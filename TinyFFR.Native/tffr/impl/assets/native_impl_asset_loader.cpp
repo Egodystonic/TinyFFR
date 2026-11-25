@@ -16,6 +16,7 @@
 #include <unordered_map>
 #include <string>
 #include "assimp/GltfMaterial.h"
+#include "assimp/Importer.hpp"
 #include "assimp/commonMetaData.h"
 #include "assimp/config.h"
 #include "stb/stb_image.h"
@@ -26,9 +27,7 @@ constexpr unsigned int MeshMaxCount = 1000000;
 constexpr unsigned int NoAnswerFoundGlobalIndex = MeshMaxCount + 1;
 
 #pragma region Asset Loading
-void native_impl_asset_loader::load_asset_file_in_to_memory(const char* filePath, interop_bool fixCommonExporterErrors, interop_bool optimize, MemoryLoadedAssetHandle* outAssetHandle) {
-	ThrowIfNull(filePath, "File path pointer was null.");
-	ThrowIfNull(outAssetHandle, "Out asset handle pointer was null.");
+unsigned int get_asset_import_flags(interop_bool fixCommonExporterErrors, interop_bool optimize) {
 	unsigned int flags = aiProcess_CalcTangentSpace 
 					   | aiProcess_GenNormals
 					   | aiProcess_GenBoundingBoxes
@@ -49,10 +48,42 @@ void native_impl_asset_loader::load_asset_file_in_to_memory(const char* filePath
 			   | aiProcess_OptimizeMeshes
 			   | aiProcess_FindInstances;
 	}
+	return flags;
+}
+aiPropertyStore* create_asset_import_properties() {
 	auto importProperties = aiCreatePropertyStore();
 	// We remove lines and points because they get "triangulated" to 0-triangle meshes which later on causes problems on the managed side
 	aiSetImportPropertyInteger(importProperties, AI_CONFIG_PP_SBP_REMOVE, aiPrimitiveType_POINT | aiPrimitiveType_LINE);
-	*outAssetHandle = aiImportFileExWithProperties(filePath, flags, nullptr, importProperties);
+	return importProperties;
+}
+
+void native_impl_asset_loader::load_asset_stream_in_to_memory(const char* data, int32_t dataLengthBytes, const char* fileTypeHint, int32_t fileTypeHintLengthBytes, interop_bool fixCommonExporterErrors, interop_bool optimize, MemoryLoadedAssetHandle* outAssetHandle) {
+	ThrowIfNull(data, "Data pointer was null.");
+	ThrowIfNull(outAssetHandle, "Out asset handle pointer was null.");
+	ThrowIfNotPositive(dataLengthBytes, "Data length must be positive.");
+	ThrowIfNegative(fileTypeHintLengthBytes, "File type hint length was negative.");
+	ThrowIf(fileTypeHintLengthBytes > static_cast<int32_t>(Assimp::Importer::MaxLenHint), "File type hint was too long.");
+	ThrowIf(fileTypeHintLengthBytes > 0 && fileTypeHint == nullptr, "File type hint pointer was null.");
+
+	char hintBuffer[Assimp::Importer::MaxLenHint + 1];
+	if (fileTypeHintLengthBytes > 0) std::memcpy(hintBuffer, fileTypeHint, static_cast<size_t>(fileTypeHintLengthBytes));
+	hintBuffer[fileTypeHintLengthBytes] = '\0';
+
+	auto importProperties = create_asset_import_properties();
+	*outAssetHandle = aiImportFileFromMemoryWithProperties(data, static_cast<unsigned int>(dataLengthBytes), get_asset_import_flags(fixCommonExporterErrors, optimize), hintBuffer, importProperties);
+	aiReleasePropertyStore(importProperties);
+	ThrowIfNull(*outAssetHandle, "Could not load asset from memory (file type hint '", hintBuffer, "'): ", aiGetErrorString());
+}
+StartExportedFunc(load_asset_stream_in_to_memory, const char* data, int32_t dataLengthBytes, const char* fileTypeHint, int32_t fileTypeHintLengthBytes, interop_bool fixCommonExporterErrors, interop_bool optimize, MemoryLoadedAssetHandle* outAssetHandle) {
+	native_impl_asset_loader::load_asset_stream_in_to_memory(data, dataLengthBytes, fileTypeHint, fileTypeHintLengthBytes, fixCommonExporterErrors, optimize, outAssetHandle);
+	EndExportedFunc
+}
+
+void native_impl_asset_loader::load_asset_file_in_to_memory(const char* filePath, interop_bool fixCommonExporterErrors, interop_bool optimize, MemoryLoadedAssetHandle* outAssetHandle) {
+	ThrowIfNull(filePath, "File path pointer was null.");
+	ThrowIfNull(outAssetHandle, "Out asset handle pointer was null.");
+	auto importProperties = create_asset_import_properties();
+	*outAssetHandle = aiImportFileExWithProperties(filePath, get_asset_import_flags(fixCommonExporterErrors, optimize), nullptr, importProperties);
 	aiReleasePropertyStore(importProperties);
 	ThrowIfNull(*outAssetHandle, "Could not load asset '", filePath, "': ", aiGetErrorString());
 }

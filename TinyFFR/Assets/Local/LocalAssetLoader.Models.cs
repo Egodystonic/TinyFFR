@@ -692,7 +692,46 @@ unsafe partial class LocalAssetLoader : IResourceDirectory<Model> {
 	}
 	#endregion
 
+	const int MaxAssetFileTypeHintLength = 200;
+
+	static UIntPtr LoadAssetStreamInToMemory(ReadOnlySpan<byte> data, ReadOnlySpan<char> fileTypeHint, bool fixCommonExportErrors, bool optimizeForGpu) {
+		if (data.IsEmpty) throw new ArgumentException("Asset data must not be empty.", nameof(data));
+
+		fileTypeHint = fileTypeHint.Trim();
+		if (fileTypeHint.Length > 0 && fileTypeHint[0] == '.') fileTypeHint = fileTypeHint[1..];
+		if (fileTypeHint.Length > MaxAssetFileTypeHintLength) {
+			throw new ArgumentException($"File type hint must be no more than {MaxAssetFileTypeHintLength} characters long.", nameof(fileTypeHint));
+		}
+
+		Span<byte> hintBytes = stackalloc byte[MaxAssetFileTypeHintLength];
+		if (Ascii.ToLower(fileTypeHint, hintBytes, out var hintByteCount) != System.Buffers.OperationStatus.Done) {
+			throw new ArgumentException("File type hint must contain only ASCII characters.", nameof(fileTypeHint));
+		}
+
+		LoadAssetStreamInToMemory(
+			in MemoryMarshal.GetReference(data),
+			data.Length,
+			in MemoryMarshal.GetReference(hintBytes),
+			hintByteCount,
+			fixCommonExportErrors,
+			optimizeForGpu,
+			out var assetHandle
+		).ThrowIfFailure();
+		return assetHandle;
+	}
+
 	#region Native Methods
+	[DllImport(LocalNativeUtils.NativeLibName, EntryPoint = "load_asset_stream_in_to_memory")]
+	static extern InteropResult LoadAssetStreamInToMemory(
+		ref readonly byte dataPtr,
+		int dataLengthBytes,
+		ref readonly byte asciiFileTypeHintPtr,
+		int fileTypeHintLengthBytes,
+		InteropBool fixCommonImporterErrors,
+		InteropBool optimize,
+		out UIntPtr outAssetHandle
+	);
+
 	[DllImport(LocalNativeUtils.NativeLibName, EntryPoint = "load_asset_file_in_to_memory")]
 	static extern InteropResult LoadAssetFileInToMemory(
 		ref readonly byte utf8FileNameBufferPtr,
