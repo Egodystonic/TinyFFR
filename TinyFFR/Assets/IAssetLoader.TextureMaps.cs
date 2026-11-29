@@ -12,6 +12,8 @@ using Egodystonic.TinyFFR.World;
 using static Egodystonic.TinyFFR.Assets.Materials.TextureCombinationSourceTexture;
 using static Egodystonic.TinyFFR.ColorChannel;
 
+#pragma warning disable CS1573
+
 namespace Egodystonic.TinyFFR.Assets;
 
 public partial interface IAssetLoader {
@@ -43,7 +45,11 @@ public partial interface IAssetLoader {
 		OutputTextureZBlueChannelSource = new(TextureA, B)
 	};
 
+	/// <inheritdoc cref="LoadCombinedTexture(ReadOnlySpan{char}, in TextureProcessingConfig, ReadOnlySpan{char}, in TextureProcessingConfig, TextureCombinationConfig, in TextureCreationConfig)"/>
+	/// <param name="aData">The contents of the first source image file.</param>
 	protected Texture LoadCombinedTextureFromDataAndFile(ReadOnlySpan<byte> aData, in TextureProcessingConfig aProcessingConfig, ReadOnlySpan<char> bFilePath, in TextureProcessingConfig bProcessingConfig, TextureCombinationConfig combinationConfig, in TextureCreationConfig finalOutputConfig);
+	/// <inheritdoc cref="LoadCombinedTextureAsync(ReadOnlySpan{char}, in TextureProcessingConfig, ReadOnlySpan{char}, in TextureProcessingConfig, TextureCombinationConfig, in TextureCreationConfig)"/>
+	/// <param name="aData">The contents of the first source image file.</param>
 	protected TinyFfrAsyncOperation<Texture> LoadCombinedTextureFromDataAndFileAsync(ReadOnlySpan<byte> aData, in TextureProcessingConfig aProcessingConfig, ReadOnlySpan<char> bFilePath, in TextureProcessingConfig bProcessingConfig, TextureCombinationConfig combinationConfig, in TextureCreationConfig finalOutputConfig);
 
 	#region Color & Canvas
@@ -56,7 +62,12 @@ public partial interface IAssetLoader {
 	/// <param name="filePath">The path of the image file to load. Must name an existing file in a supported format.</param>
 	/// <param name="compressionQuality">How aggressively to compress the texture in video memory, or <see langword="null"/> not to compress it at all. Note that compression takes time, slowing the load process down. Lower compression quality levels are faster; higher levels should generally only be used when baking assets (via the <see cref="IAssetBakery" />) as they take a considerable amount of time.</param>
 	Texture LoadColorMap(ReadOnlySpan<char> filePath, Quality? compressionQuality = null) => LoadColorMap(filePath, compressionQuality, Path.GetFileName(filePath));
+	/// <inheritdoc cref="LoadColorMap(ReadOnlySpan{char}, Quality?)"/>
+	/// <param name="name">The name to give the texture. May be left empty.</param>
 	Texture LoadColorMap(ReadOnlySpan<char> filePath, Quality? compressionQuality, ReadOnlySpan<char> name) => LoadTexture(filePath, TextureCreationConfig.ForColorTexture(compressionQuality, name));
+	/// <inheritdoc cref="LoadColorMap(ReadOnlySpan{char}, Quality?)"/>
+	/// <param name="data">The contents of the image file to load. Must be in a supported format.</param>
+	/// <param name="name">The name to give the texture. May be left empty.</param>
 	Texture LoadColorMap(ReadOnlySpan<byte> data, Quality? compressionQuality = null, ReadOnlySpan<char> name = default) => LoadTexture(data, TextureCreationConfig.ForColorTexture(compressionQuality, name));
 
 	/// <summary>
@@ -74,7 +85,12 @@ public partial interface IAssetLoader {
 	/// <param name="filePath">The path of the image file to load. Must name an existing file in a supported format.</param>
 	/// <param name="compressionQuality">How aggressively to compress the texture in video memory, or <see langword="null"/> not to compress it at all. Note that compression takes time, slowing the load process down. Lower compression quality levels are faster; higher levels should generally only be used when baking assets (via the <see cref="IAssetBakery" />) as they take a considerable amount of time.</param>
 	TinyFfrAsyncOperation<Texture> LoadColorMapAsync(ReadOnlySpan<char> filePath, Quality? compressionQuality = null) => LoadColorMapAsync(filePath, compressionQuality, Path.GetFileName(filePath));
+	/// <inheritdoc cref="LoadColorMapAsync(ReadOnlySpan{char}, Quality?)"/>
+	/// <param name="name">The name to give the texture. May be left empty.</param>
 	TinyFfrAsyncOperation<Texture> LoadColorMapAsync(ReadOnlySpan<char> filePath, Quality? compressionQuality, ReadOnlySpan<char> name) => LoadTextureAsync(filePath, TextureCreationConfig.ForColorTexture(compressionQuality, name));
+	/// <inheritdoc cref="LoadColorMapAsync(ReadOnlySpan{char}, Quality?)"/>
+	/// <param name="data">The contents of the image file to load. Must be in a supported format.</param>
+	/// <param name="name">The name to give the texture. May be left empty.</param>
 	TinyFfrAsyncOperation<Texture> LoadColorMapAsync(ReadOnlySpan<byte> data, Quality? compressionQuality = null, ReadOnlySpan<char> name = default) => LoadTextureAsync(data, TextureCreationConfig.ForColorTexture(compressionQuality, name));
 
 	/// <summary>
@@ -92,7 +108,12 @@ public partial interface IAssetLoader {
 	/// </remarks>
 	/// <param name="filePath">The path of the image file to load. Must name an existing file in a supported format.</param>
 	Texture LoadCanvasTexture(ReadOnlySpan<char> filePath) => LoadCanvasTexture(filePath, Path.GetFileName(filePath));
+	/// <inheritdoc cref="LoadCanvasTexture(ReadOnlySpan{char})"/>
+	/// <param name="name">The name to give the texture. May be left empty.</param>
 	Texture LoadCanvasTexture(ReadOnlySpan<char> filePath, ReadOnlySpan<char> name) => LoadTexture(filePath, TextureCreationConfig.ForCanvasTexture(name));
+	/// <inheritdoc cref="LoadCanvasTexture(ReadOnlySpan{char})"/>
+	/// <param name="data">The contents of the image file to load. Must be in a supported format.</param>
+	/// <param name="name">The name to give the texture. May be left empty.</param>
 	Texture LoadCanvasTexture(ReadOnlySpan<byte> data, ReadOnlySpan<char> name = default) => LoadTexture(data, TextureCreationConfig.ForCanvasTexture(name));
 
 	/// <summary>
@@ -114,7 +135,12 @@ public partial interface IAssetLoader {
 	/// </remarks>
 	/// <param name="filePath">The path of the image file to load. Must name an existing file in a supported format.</param>
 	TinyFfrAsyncOperation<Texture> LoadCanvasTextureAsync(ReadOnlySpan<char> filePath) => LoadCanvasTextureAsync(filePath, Path.GetFileName(filePath));
+	/// <inheritdoc cref="LoadCanvasTextureAsync(ReadOnlySpan{char})"/>
+	/// <param name="name">The name to give the texture. May be left empty.</param>
 	TinyFfrAsyncOperation<Texture> LoadCanvasTextureAsync(ReadOnlySpan<char> filePath, ReadOnlySpan<char> name) => LoadTextureAsync(filePath, TextureCreationConfig.ForCanvasTexture(name));
+	/// <inheritdoc cref="LoadCanvasTextureAsync(ReadOnlySpan{char})"/>
+	/// <param name="data">The contents of the image file to load. Must be in a supported format.</param>
+	/// <param name="name">The name to give the texture. May be left empty.</param>
 	TinyFfrAsyncOperation<Texture> LoadCanvasTextureAsync(ReadOnlySpan<byte> data, ReadOnlySpan<char> name = default) => LoadTextureAsync(data, TextureCreationConfig.ForCanvasTexture(name));
 	#endregion
 
@@ -140,9 +166,14 @@ public partial interface IAssetLoader {
 	/// <param name="isDirectXFormat">Whether the file is in the DirectX convention rather than the OpenGL one.</param>
 	/// <param name="compressionQuality">How aggressively to compress the texture in video memory, or <see langword="null"/> not to compress it at all. Note that compression takes time, slowing the load process down. Lower compression quality levels are faster; higher levels should generally only be used when baking assets (via the <see cref="IAssetBakery" />) as they take a considerable amount of time.</param>
 	Texture LoadNormalMap(ReadOnlySpan<char> filePath, bool isDirectXFormat = false, Quality? compressionQuality = null) => LoadNormalMap(filePath, isDirectXFormat, compressionQuality, Path.GetFileName(filePath));
+	/// <inheritdoc cref="LoadNormalMap(ReadOnlySpan{char}, bool, Quality?)"/>
+	/// <param name="name">The name to give the texture. May be left empty.</param>
 	Texture LoadNormalMap(ReadOnlySpan<char> filePath, bool isDirectXFormat, Quality? compressionQuality, ReadOnlySpan<char> name) {
 		return LoadTexture(filePath, CreateNormalMapCreationConfig(isDirectXFormat, compressionQuality, name));
 	}
+	/// <inheritdoc cref="LoadNormalMap(ReadOnlySpan{char}, bool, Quality?)"/>
+	/// <param name="data">The contents of the image file to load. Must be in a supported format.</param>
+	/// <param name="name">The name to give the texture. May be left empty.</param>
 	Texture LoadNormalMap(ReadOnlySpan<byte> data, bool isDirectXFormat = false, Quality? compressionQuality = null, ReadOnlySpan<char> name = default) {
 		return LoadTexture(data, CreateNormalMapCreationConfig(isDirectXFormat, compressionQuality, name));
 	}
@@ -167,9 +198,14 @@ public partial interface IAssetLoader {
 	/// <param name="isDirectXFormat">Whether the file is in the DirectX convention rather than the OpenGL one.</param>
 	/// <param name="compressionQuality">How aggressively to compress the texture in video memory, or <see langword="null"/> not to compress it at all. Note that compression takes time, slowing the load process down. Lower compression quality levels are faster; higher levels should generally only be used when baking assets (via the <see cref="IAssetBakery" />) as they take a considerable amount of time.</param>
 	TinyFfrAsyncOperation<Texture> LoadNormalMapAsync(ReadOnlySpan<char> filePath, bool isDirectXFormat = false, Quality? compressionQuality = null) => LoadNormalMapAsync(filePath, isDirectXFormat, compressionQuality, Path.GetFileName(filePath));
+	/// <inheritdoc cref="LoadNormalMapAsync(ReadOnlySpan{char}, bool, Quality?)"/>
+	/// <param name="name">The name to give the texture. May be left empty.</param>
 	TinyFfrAsyncOperation<Texture> LoadNormalMapAsync(ReadOnlySpan<char> filePath, bool isDirectXFormat, Quality? compressionQuality, ReadOnlySpan<char> name) {
 		return LoadTextureAsync(filePath, CreateNormalMapCreationConfig(isDirectXFormat, compressionQuality, name));
 	}
+	/// <inheritdoc cref="LoadNormalMapAsync(ReadOnlySpan{char}, bool, Quality?)"/>
+	/// <param name="data">The contents of the image file to load. Must be in a supported format.</param>
+	/// <param name="name">The name to give the texture. May be left empty.</param>
 	TinyFfrAsyncOperation<Texture> LoadNormalMapAsync(ReadOnlySpan<byte> data, bool isDirectXFormat = false, Quality? compressionQuality = null, ReadOnlySpan<char> name = default) {
 		return LoadTextureAsync(data, CreateNormalMapCreationConfig(isDirectXFormat, compressionQuality, name));
 	}
@@ -187,7 +223,12 @@ public partial interface IAssetLoader {
 	/// <param name="filePath">The path of the image file to load. Must name an existing file in a supported format.</param>
 	/// <param name="compressionQuality">How aggressively to compress the texture in video memory, or <see langword="null"/> not to compress it at all. Note that compression takes time, slowing the load process down. Lower compression quality levels are faster; higher levels should generally only be used when baking assets (via the <see cref="IAssetBakery" />) as they take a considerable amount of time.</param>
 	Texture LoadOcclusionRoughnessMetallicMap(ReadOnlySpan<char> filePath, Quality? compressionQuality = null) => LoadOcclusionRoughnessMetallicMap(filePath, compressionQuality, Path.GetFileName(filePath));
+	/// <inheritdoc cref="LoadOcclusionRoughnessMetallicMap(ReadOnlySpan{char}, Quality?)"/>
+	/// <param name="name">The name to give the texture. May be left empty.</param>
 	Texture LoadOcclusionRoughnessMetallicMap(ReadOnlySpan<char> filePath, Quality? compressionQuality, ReadOnlySpan<char> name) => LoadTexture(filePath, TextureCreationConfig.ForDataTexture(TextureDataType.LinearData, compressionQuality, name));
+	/// <inheritdoc cref="LoadOcclusionRoughnessMetallicMap(ReadOnlySpan{char}, Quality?)"/>
+	/// <param name="data">The contents of the image file to load. Must be in a supported format.</param>
+	/// <param name="name">The name to give the texture. May be left empty.</param>
 	Texture LoadOcclusionRoughnessMetallicMap(ReadOnlySpan<byte> data, Quality? compressionQuality = null, ReadOnlySpan<char> name = default) => LoadTexture(data, TextureCreationConfig.ForDataTexture(TextureDataType.LinearData, compressionQuality, name));
 	/// <summary>
 	/// Loads an ORM (occlusion, roughness, metallic) data map by combining three separate single-channel files.
@@ -214,6 +255,8 @@ public partial interface IAssetLoader {
 
 		return LoadOcclusionRoughnessMetallicMap(occlusionFilePath, roughnessFilePath, metallicFilePath, compressionQuality, name);
 	}
+	/// <inheritdoc cref="LoadOcclusionRoughnessMetallicMap(ReadOnlySpan{char}, ReadOnlySpan{char}, ReadOnlySpan{char}, Quality?)"/>
+	/// <param name="name">The name to give the texture. May be left empty.</param>
 	Texture LoadOcclusionRoughnessMetallicMap(ReadOnlySpan<char> occlusionFilePath, ReadOnlySpan<char> roughnessFilePath, ReadOnlySpan<char> metallicFilePath, Quality? compressionQuality, ReadOnlySpan<char> name) {
 		return LoadCombinedTexture(
 			occlusionFilePath,
@@ -223,6 +266,11 @@ public partial interface IAssetLoader {
 			TextureCreationConfig.ForDataTexture(TextureDataType.LinearData, compressionQuality, name)
 		);
 	}
+	/// <inheritdoc cref="LoadOcclusionRoughnessMetallicMap(ReadOnlySpan{char}, ReadOnlySpan{char}, ReadOnlySpan{char}, Quality?)"/>
+	/// <param name="occlusionData">The contents of the occlusion file to load. Must be in a supported format.</param>
+	/// <param name="roughnessData">The contents of the roughness file to load. Must be in a supported format.</param>
+	/// <param name="metallicData">The contents of the metallic file to load. Must be in a supported format.</param>
+	/// <param name="name">The name to give the texture. May be left empty.</param>
 	Texture LoadOcclusionRoughnessMetallicMap(ReadOnlySpan<byte> occlusionData, ReadOnlySpan<byte> roughnessData, ReadOnlySpan<byte> metallicData, Quality? compressionQuality = null, ReadOnlySpan<char> name = default) {
 		return LoadCombinedTexture(
 			occlusionData,
@@ -248,7 +296,12 @@ public partial interface IAssetLoader {
 	/// <param name="filePath">The path of the image file to load. Must name an existing file in a supported format.</param>
 	/// <param name="compressionQuality">How aggressively to compress the texture in video memory, or <see langword="null"/> not to compress it at all. Note that compression takes time, slowing the load process down. Lower compression quality levels are faster; higher levels should generally only be used when baking assets (via the <see cref="IAssetBakery" />) as they take a considerable amount of time.</param>
 	TinyFfrAsyncOperation<Texture> LoadOcclusionRoughnessMetallicMapAsync(ReadOnlySpan<char> filePath, Quality? compressionQuality = null) => LoadOcclusionRoughnessMetallicMapAsync(filePath, compressionQuality, Path.GetFileName(filePath));
+	/// <inheritdoc cref="LoadOcclusionRoughnessMetallicMapAsync(ReadOnlySpan{char}, Quality?)"/>
+	/// <param name="name">The name to give the texture. May be left empty.</param>
 	TinyFfrAsyncOperation<Texture> LoadOcclusionRoughnessMetallicMapAsync(ReadOnlySpan<char> filePath, Quality? compressionQuality, ReadOnlySpan<char> name) => LoadTextureAsync(filePath, TextureCreationConfig.ForDataTexture(TextureDataType.LinearData, compressionQuality, name));
+	/// <inheritdoc cref="LoadOcclusionRoughnessMetallicMapAsync(ReadOnlySpan{char}, Quality?)"/>
+	/// <param name="data">The contents of the image file to load. Must be in a supported format.</param>
+	/// <param name="name">The name to give the texture. May be left empty.</param>
 	TinyFfrAsyncOperation<Texture> LoadOcclusionRoughnessMetallicMapAsync(ReadOnlySpan<byte> data, Quality? compressionQuality = null, ReadOnlySpan<char> name = default) => LoadTextureAsync(data, TextureCreationConfig.ForDataTexture(TextureDataType.LinearData, compressionQuality, name));
 	/// <summary>
 	/// Asynchronously loads an ORM (occlusion, roughness, metallic) map by combining three separate single-channel files.
@@ -275,6 +328,8 @@ public partial interface IAssetLoader {
 
 		return LoadOcclusionRoughnessMetallicMapAsync(occlusionFilePath, roughnessFilePath, metallicFilePath, compressionQuality, name);
 	}
+	/// <inheritdoc cref="LoadOcclusionRoughnessMetallicMapAsync(ReadOnlySpan{char}, ReadOnlySpan{char}, ReadOnlySpan{char}, Quality?)"/>
+	/// <param name="name">The name to give the texture. May be left empty.</param>
 	TinyFfrAsyncOperation<Texture> LoadOcclusionRoughnessMetallicMapAsync(ReadOnlySpan<char> occlusionFilePath, ReadOnlySpan<char> roughnessFilePath, ReadOnlySpan<char> metallicFilePath, Quality? compressionQuality, ReadOnlySpan<char> name) {
 		return LoadCombinedTextureAsync(
 			occlusionFilePath,
@@ -284,6 +339,11 @@ public partial interface IAssetLoader {
 			TextureCreationConfig.ForDataTexture(TextureDataType.LinearData, compressionQuality, name)
 		);
 	}
+	/// <inheritdoc cref="LoadOcclusionRoughnessMetallicMapAsync(ReadOnlySpan{char}, ReadOnlySpan{char}, ReadOnlySpan{char}, Quality?)"/>
+	/// <param name="occlusionData">The contents of the occlusion file to load. Must be in a supported format.</param>
+	/// <param name="roughnessData">The contents of the roughness file to load. Must be in a supported format.</param>
+	/// <param name="metallicData">The contents of the metallic file to load. Must be in a supported format.</param>
+	/// <param name="name">The name to give the texture. May be left empty.</param>
 	TinyFfrAsyncOperation<Texture> LoadOcclusionRoughnessMetallicMapAsync(ReadOnlySpan<byte> occlusionData, ReadOnlySpan<byte> roughnessData, ReadOnlySpan<byte> metallicData, Quality? compressionQuality = null, ReadOnlySpan<char> name = default) {
 		return LoadCombinedTextureAsync(
 			occlusionData,
@@ -305,10 +365,15 @@ public partial interface IAssetLoader {
 	/// <param name="filePath">The path of the image file to load. Must name an existing file in a supported format.</param>
 	/// <param name="compressionQuality">How aggressively to compress the texture in video memory, or <see langword="null"/> not to compress it at all. Note that compression takes time, slowing the load process down. Lower compression quality levels are faster; higher levels should generally only be used when baking assets (via the <see cref="IAssetBakery" />) as they take a considerable amount of time.</param>
 	Texture LoadOcclusionRoughnessMetallicReflectanceMap(ReadOnlySpan<char> filePath, Quality? compressionQuality = null) => LoadOcclusionRoughnessMetallicReflectanceMap(filePath, compressionQuality, Path.GetFileName(filePath));
+	/// <inheritdoc cref="LoadOcclusionRoughnessMetallicReflectanceMap(ReadOnlySpan{char}, Quality?)"/>
+	/// <param name="name">The name to give the texture. May be left empty.</param>
 	Texture LoadOcclusionRoughnessMetallicReflectanceMap(ReadOnlySpan<char> filePath, Quality? compressionQuality, ReadOnlySpan<char> name) {
 		if (ReadTextureMetadata(filePath).IncludesAlphaChannel) return LoadTexture(filePath, TextureCreationConfig.ForDataTexture(TextureDataType.LinearData, compressionQuality, name));
 		else return LoadOcclusionRoughnessMetallicReflectanceMap(filePath, BuiltInTexturePaths.DefaultReflectanceValue, compressionQuality, name);
 	}
+	/// <inheritdoc cref="LoadOcclusionRoughnessMetallicReflectanceMap(ReadOnlySpan{char}, Quality?)"/>
+	/// <param name="data">The contents of the image file to load. Must be in a supported format.</param>
+	/// <param name="name">The name to give the texture. May be left empty.</param>
 	Texture LoadOcclusionRoughnessMetallicReflectanceMap(ReadOnlySpan<byte> data, Quality? compressionQuality = null, ReadOnlySpan<char> name = default) {
 		if (ReadTextureMetadata(data).IncludesAlphaChannel) return LoadTexture(data, TextureCreationConfig.ForDataTexture(TextureDataType.LinearData, compressionQuality, name));
 		return LoadCombinedTextureFromDataAndFile(data, TextureProcessingConfig.None, BuiltInTexturePaths.DefaultReflectanceValue, TextureProcessingConfig.None, RgbFromAAlphaFromBRedCombinationConfig, TextureCreationConfig.ForDataTexture(TextureDataType.LinearData, compressionQuality, name));
@@ -336,6 +401,8 @@ public partial interface IAssetLoader {
 
 		return LoadOcclusionRoughnessMetallicReflectanceMap(occlusionRoughnessMetallicFilePath, reflectanceFilePath, compressionQuality, name);
 	}
+	/// <inheritdoc cref="LoadOcclusionRoughnessMetallicReflectanceMap(ReadOnlySpan{char}, ReadOnlySpan{char}, Quality?)"/>
+	/// <param name="name">The name to give the texture. May be left empty.</param>
 	Texture LoadOcclusionRoughnessMetallicReflectanceMap(ReadOnlySpan<char> occlusionRoughnessMetallicFilePath, ReadOnlySpan<char> reflectanceFilePath, Quality? compressionQuality, ReadOnlySpan<char> name) {
 		return LoadCombinedTexture(
 			occlusionRoughnessMetallicFilePath,
@@ -344,6 +411,10 @@ public partial interface IAssetLoader {
 			TextureCreationConfig.ForDataTexture(TextureDataType.LinearData, compressionQuality, name)
 		);
 	}
+	/// <inheritdoc cref="LoadOcclusionRoughnessMetallicReflectanceMap(ReadOnlySpan{char}, ReadOnlySpan{char}, Quality?)"/>
+	/// <param name="occlusionRoughnessMetallicData">The contents of the ORM file to load. Must be in a supported format.</param>
+	/// <param name="reflectanceData">The contents of the reflectance file to load. Must be in a supported format.</param>
+	/// <param name="name">The name to give the texture. May be left empty.</param>
 	Texture LoadOcclusionRoughnessMetallicReflectanceMap(ReadOnlySpan<byte> occlusionRoughnessMetallicData, ReadOnlySpan<byte> reflectanceData, Quality? compressionQuality = null, ReadOnlySpan<char> name = default) {
 		return LoadCombinedTexture(
 			occlusionRoughnessMetallicData,
@@ -379,6 +450,8 @@ public partial interface IAssetLoader {
 
 		return LoadOcclusionRoughnessMetallicReflectanceMap(occlusionFilePath, roughnessFilePath, metallicFilePath, reflectanceFilePath, compressionQuality, name);
 	}
+	/// <inheritdoc cref="LoadOcclusionRoughnessMetallicReflectanceMap(ReadOnlySpan{char}, ReadOnlySpan{char}, ReadOnlySpan{char}, ReadOnlySpan{char}, Quality?)"/>
+	/// <param name="name">The name to give the texture. May be left empty.</param>
 	Texture LoadOcclusionRoughnessMetallicReflectanceMap(ReadOnlySpan<char> occlusionFilePath, ReadOnlySpan<char> roughnessFilePath, ReadOnlySpan<char> metallicFilePath, ReadOnlySpan<char> reflectanceFilePath, Quality? compressionQuality, ReadOnlySpan<char> name) {
 		return LoadCombinedTexture(
 			occlusionFilePath,
@@ -389,6 +462,12 @@ public partial interface IAssetLoader {
 			TextureCreationConfig.ForDataTexture(TextureDataType.LinearData, compressionQuality, name)
 		);
 	}
+	/// <inheritdoc cref="LoadOcclusionRoughnessMetallicReflectanceMap(ReadOnlySpan{char}, ReadOnlySpan{char}, ReadOnlySpan{char}, ReadOnlySpan{char}, Quality?)"/>
+	/// <param name="occlusionData">The contents of the occlusion file to load. Must be in a supported format.</param>
+	/// <param name="roughnessData">The contents of the roughness file to load. Must be in a supported format.</param>
+	/// <param name="metallicData">The contents of the metallic file to load. Must be in a supported format.</param>
+	/// <param name="reflectanceData">The contents of the reflectance file to load. Must be in a supported format.</param>
+	/// <param name="name">The name to give the texture. May be left empty.</param>
 	Texture LoadOcclusionRoughnessMetallicReflectanceMap(ReadOnlySpan<byte> occlusionData, ReadOnlySpan<byte> roughnessData, ReadOnlySpan<byte> metallicData, ReadOnlySpan<byte> reflectanceData, Quality? compressionQuality = null, ReadOnlySpan<char> name = default) {
 		return LoadCombinedTexture(
 			occlusionData,
@@ -415,10 +494,15 @@ public partial interface IAssetLoader {
 	/// <param name="filePath">The path of the image file to load. Must name an existing file in a supported format.</param>
 	/// <param name="compressionQuality">How aggressively to compress the texture in video memory, or <see langword="null"/> not to compress it at all. Note that compression takes time, slowing the load process down. Lower compression quality levels are faster; higher levels should generally only be used when baking assets (via the <see cref="IAssetBakery" />) as they take a considerable amount of time.</param>
 	TinyFfrAsyncOperation<Texture> LoadOcclusionRoughnessMetallicReflectanceMapAsync(ReadOnlySpan<char> filePath, Quality? compressionQuality = null) => LoadOcclusionRoughnessMetallicReflectanceMapAsync(filePath, compressionQuality, Path.GetFileName(filePath));
+	/// <inheritdoc cref="LoadOcclusionRoughnessMetallicReflectanceMapAsync(ReadOnlySpan{char}, Quality?)"/>
+	/// <param name="name">The name to give the texture. May be left empty.</param>
 	TinyFfrAsyncOperation<Texture> LoadOcclusionRoughnessMetallicReflectanceMapAsync(ReadOnlySpan<char> filePath, Quality? compressionQuality, ReadOnlySpan<char> name) {
 		if (ReadTextureMetadata(filePath).IncludesAlphaChannel) return LoadTextureAsync(filePath, TextureCreationConfig.ForDataTexture(TextureDataType.LinearData, compressionQuality, name));
 		else return LoadOcclusionRoughnessMetallicReflectanceMapAsync(filePath, BuiltInTexturePaths.DefaultReflectanceValue, compressionQuality, name);
 	}
+	/// <inheritdoc cref="LoadOcclusionRoughnessMetallicReflectanceMapAsync(ReadOnlySpan{char}, Quality?)"/>
+	/// <param name="data">The contents of the image file to load. Must be in a supported format.</param>
+	/// <param name="name">The name to give the texture. May be left empty.</param>
 	TinyFfrAsyncOperation<Texture> LoadOcclusionRoughnessMetallicReflectanceMapAsync(ReadOnlySpan<byte> data, Quality? compressionQuality = null, ReadOnlySpan<char> name = default) {
 		if (ReadTextureMetadata(data).IncludesAlphaChannel) return LoadTextureAsync(data, TextureCreationConfig.ForDataTexture(TextureDataType.LinearData, compressionQuality, name));
 		return LoadCombinedTextureFromDataAndFileAsync(data, TextureProcessingConfig.None, BuiltInTexturePaths.DefaultReflectanceValue, TextureProcessingConfig.None, RgbFromAAlphaFromBRedCombinationConfig, TextureCreationConfig.ForDataTexture(TextureDataType.LinearData, compressionQuality, name));
@@ -446,6 +530,8 @@ public partial interface IAssetLoader {
 
 		return LoadOcclusionRoughnessMetallicReflectanceMapAsync(occlusionRoughnessMetallicFilePath, reflectanceFilePath, compressionQuality, name);
 	}
+	/// <inheritdoc cref="LoadOcclusionRoughnessMetallicReflectanceMapAsync(ReadOnlySpan{char}, ReadOnlySpan{char}, Quality?)"/>
+	/// <param name="name">The name to give the texture. May be left empty.</param>
 	TinyFfrAsyncOperation<Texture> LoadOcclusionRoughnessMetallicReflectanceMapAsync(ReadOnlySpan<char> occlusionRoughnessMetallicFilePath, ReadOnlySpan<char> reflectanceFilePath, Quality? compressionQuality, ReadOnlySpan<char> name) {
 		return LoadCombinedTextureAsync(
 			occlusionRoughnessMetallicFilePath,
@@ -454,6 +540,10 @@ public partial interface IAssetLoader {
 			TextureCreationConfig.ForDataTexture(TextureDataType.LinearData, compressionQuality, name)
 		);
 	}
+	/// <inheritdoc cref="LoadOcclusionRoughnessMetallicReflectanceMapAsync(ReadOnlySpan{char}, ReadOnlySpan{char}, Quality?)"/>
+	/// <param name="occlusionRoughnessMetallicData">The contents of the ORM file to load. Must be in a supported format.</param>
+	/// <param name="reflectanceData">The contents of the reflectance file to load. Must be in a supported format.</param>
+	/// <param name="name">The name to give the texture. May be left empty.</param>
 	TinyFfrAsyncOperation<Texture> LoadOcclusionRoughnessMetallicReflectanceMapAsync(ReadOnlySpan<byte> occlusionRoughnessMetallicData, ReadOnlySpan<byte> reflectanceData, Quality? compressionQuality = null, ReadOnlySpan<char> name = default) {
 		return LoadCombinedTextureAsync(
 			occlusionRoughnessMetallicData,
@@ -489,6 +579,8 @@ public partial interface IAssetLoader {
 
 		return LoadOcclusionRoughnessMetallicReflectanceMapAsync(occlusionFilePath, roughnessFilePath, metallicFilePath, reflectanceFilePath, compressionQuality, name);
 	}
+	/// <inheritdoc cref="LoadOcclusionRoughnessMetallicReflectanceMapAsync(ReadOnlySpan{char}, ReadOnlySpan{char}, ReadOnlySpan{char}, ReadOnlySpan{char}, Quality?)"/>
+	/// <param name="name">The name to give the texture. May be left empty.</param>
 	TinyFfrAsyncOperation<Texture> LoadOcclusionRoughnessMetallicReflectanceMapAsync(ReadOnlySpan<char> occlusionFilePath, ReadOnlySpan<char> roughnessFilePath, ReadOnlySpan<char> metallicFilePath, ReadOnlySpan<char> reflectanceFilePath, Quality? compressionQuality, ReadOnlySpan<char> name) {
 		return LoadCombinedTextureAsync(
 			occlusionFilePath,
@@ -499,6 +591,12 @@ public partial interface IAssetLoader {
 			TextureCreationConfig.ForDataTexture(TextureDataType.LinearData, compressionQuality, name)
 		);
 	}
+	/// <inheritdoc cref="LoadOcclusionRoughnessMetallicReflectanceMapAsync(ReadOnlySpan{char}, ReadOnlySpan{char}, ReadOnlySpan{char}, ReadOnlySpan{char}, Quality?)"/>
+	/// <param name="occlusionData">The contents of the occlusion file to load. Must be in a supported format.</param>
+	/// <param name="roughnessData">The contents of the roughness file to load. Must be in a supported format.</param>
+	/// <param name="metallicData">The contents of the metallic file to load. Must be in a supported format.</param>
+	/// <param name="reflectanceData">The contents of the reflectance file to load. Must be in a supported format.</param>
+	/// <param name="name">The name to give the texture. May be left empty.</param>
 	TinyFfrAsyncOperation<Texture> LoadOcclusionRoughnessMetallicReflectanceMapAsync(ReadOnlySpan<byte> occlusionData, ReadOnlySpan<byte> roughnessData, ReadOnlySpan<byte> metallicData, ReadOnlySpan<byte> reflectanceData, Quality? compressionQuality = null, ReadOnlySpan<char> name = default) {
 		return LoadCombinedTextureAsync(
 			occlusionData,
@@ -537,11 +635,16 @@ public partial interface IAssetLoader {
 	/// <param name="invertAbsorption">Whether to invert the absorption data as it loads. Set this when supplying an ordinary colour image, whose colours say what is <i>seen</i> through the surface rather than what is absorbed by it.</param>
 	/// <param name="compressionQuality">How aggressively to compress the texture in video memory, or <see langword="null"/> not to compress it at all. Note that compression takes time, slowing the load process down. Lower compression quality levels are faster; higher levels should generally only be used when baking assets (via the <see cref="IAssetBakery" />) as they take a considerable amount of time.</param>
 	Texture LoadAbsorptionTransmissionMap(ReadOnlySpan<char> filePath, bool invertAbsorption = false, Quality? compressionQuality = null) => LoadAbsorptionTransmissionMap(filePath, invertAbsorption, compressionQuality, Path.GetFileName(filePath));
+	/// <inheritdoc cref="LoadAbsorptionTransmissionMap(ReadOnlySpan{char}, bool, Quality?)"/>
+	/// <param name="name">The name to give the texture. May be left empty.</param>
 	Texture LoadAbsorptionTransmissionMap(ReadOnlySpan<char> filePath, bool invertAbsorption, Quality? compressionQuality, ReadOnlySpan<char> name) {
 		var includesTransmission = ReadTextureMetadata(filePath).IncludesAlphaChannel;
 		if (!includesTransmission) return LoadAbsorptionTransmissionMap(filePath, BuiltInTexturePaths.DefaultTransmissionValue, invertAbsorption, compressionQuality, name);
 		return LoadTexture(filePath, CreateAbsorptionTransmissionCreationConfig(invertAbsorption, compressionQuality, name));
 	}
+	/// <inheritdoc cref="LoadAbsorptionTransmissionMap(ReadOnlySpan{char}, bool, Quality?)"/>
+	/// <param name="data">The contents of the image file to load. Must be in a supported format.</param>
+	/// <param name="name">The name to give the texture. May be left empty.</param>
 	Texture LoadAbsorptionTransmissionMap(ReadOnlySpan<byte> data, bool invertAbsorption = false, Quality? compressionQuality = null, ReadOnlySpan<char> name = default) {
 		if (!ReadTextureMetadata(data).IncludesAlphaChannel) {
 			return LoadCombinedTextureFromDataAndFile(data, GetAbsorptionProcessingConfig(invertAbsorption), BuiltInTexturePaths.DefaultTransmissionValue, TextureProcessingConfig.None, RgbFromAAlphaFromBRedCombinationConfig, TextureCreationConfig.ForColorTexture(compressionQuality, name));
@@ -576,6 +679,8 @@ public partial interface IAssetLoader {
 
 		return LoadAbsorptionTransmissionMap(absorptionFilePath, transmissionFilePath, invertAbsorption, compressionQuality, name);
 	}
+	/// <inheritdoc cref="LoadAbsorptionTransmissionMap(ReadOnlySpan{char}, ReadOnlySpan{char}, bool, Quality?)"/>
+	/// <param name="name">The name to give the texture. May be left empty.</param>
 	Texture LoadAbsorptionTransmissionMap(ReadOnlySpan<char> absorptionFilePath, ReadOnlySpan<char> transmissionFilePath, bool invertAbsorption, Quality? compressionQuality, ReadOnlySpan<char> name) {
 		return LoadCombinedTexture(
 			absorptionFilePath, GetAbsorptionProcessingConfig(invertAbsorption),
@@ -584,6 +689,10 @@ public partial interface IAssetLoader {
 			TextureCreationConfig.ForColorTexture(compressionQuality, name)
 		);
 	}
+	/// <inheritdoc cref="LoadAbsorptionTransmissionMap(ReadOnlySpan{char}, ReadOnlySpan{char}, bool, Quality?)"/>
+	/// <param name="absorptionData">The contents of the absorption file to load. Must be in a supported format.</param>
+	/// <param name="transmissionData">The contents of the transmission file to load. Must be in a supported format.</param>
+	/// <param name="name">The name to give the texture. May be left empty.</param>
 	Texture LoadAbsorptionTransmissionMap(ReadOnlySpan<byte> absorptionData, ReadOnlySpan<byte> transmissionData, bool invertAbsorption = false, Quality? compressionQuality = null, ReadOnlySpan<char> name = default) {
 		return LoadCombinedTexture(
 			absorptionData, GetAbsorptionProcessingConfig(invertAbsorption),
@@ -613,11 +722,16 @@ public partial interface IAssetLoader {
 	/// <param name="invertAbsorption">Whether to invert the absorption data as it loads. Set this when supplying an ordinary colour image, whose colours say what is <i>seen</i> through the surface rather than what is absorbed by it.</param>
 	/// <param name="compressionQuality">How aggressively to compress the texture in video memory, or <see langword="null"/> not to compress it at all. Note that compression takes time, slowing the load process down. Lower compression quality levels are faster; higher levels should generally only be used when baking assets (via the <see cref="IAssetBakery" />) as they take a considerable amount of time.</param>
 	TinyFfrAsyncOperation<Texture> LoadAbsorptionTransmissionMapAsync(ReadOnlySpan<char> filePath, bool invertAbsorption = false, Quality? compressionQuality = null) => LoadAbsorptionTransmissionMapAsync(filePath, invertAbsorption, compressionQuality, Path.GetFileName(filePath));
+	/// <inheritdoc cref="LoadAbsorptionTransmissionMapAsync(ReadOnlySpan{char}, bool, Quality?)"/>
+	/// <param name="name">The name to give the texture. May be left empty.</param>
 	TinyFfrAsyncOperation<Texture> LoadAbsorptionTransmissionMapAsync(ReadOnlySpan<char> filePath, bool invertAbsorption, Quality? compressionQuality, ReadOnlySpan<char> name) {
 		var includesTransmission = ReadTextureMetadata(filePath).IncludesAlphaChannel;
 		if (!includesTransmission) return LoadAbsorptionTransmissionMapAsync(filePath, BuiltInTexturePaths.DefaultTransmissionValue, invertAbsorption, compressionQuality, name);
 		return LoadTextureAsync(filePath, CreateAbsorptionTransmissionCreationConfig(invertAbsorption, compressionQuality, name));
 	}
+	/// <inheritdoc cref="LoadAbsorptionTransmissionMapAsync(ReadOnlySpan{char}, bool, Quality?)"/>
+	/// <param name="data">The contents of the image file to load. Must be in a supported format.</param>
+	/// <param name="name">The name to give the texture. May be left empty.</param>
 	TinyFfrAsyncOperation<Texture> LoadAbsorptionTransmissionMapAsync(ReadOnlySpan<byte> data, bool invertAbsorption = false, Quality? compressionQuality = null, ReadOnlySpan<char> name = default) {
 		if (!ReadTextureMetadata(data).IncludesAlphaChannel) {
 			return LoadCombinedTextureFromDataAndFileAsync(data, GetAbsorptionProcessingConfig(invertAbsorption), BuiltInTexturePaths.DefaultTransmissionValue, TextureProcessingConfig.None, RgbFromAAlphaFromBRedCombinationConfig, TextureCreationConfig.ForColorTexture(compressionQuality, name));
@@ -652,6 +766,8 @@ public partial interface IAssetLoader {
 
 		return LoadAbsorptionTransmissionMapAsync(absorptionFilePath, transmissionFilePath, invertAbsorption, compressionQuality, name);
 	}
+	/// <inheritdoc cref="LoadAbsorptionTransmissionMapAsync(ReadOnlySpan{char}, ReadOnlySpan{char}, bool, Quality?)"/>
+	/// <param name="name">The name to give the texture. May be left empty.</param>
 	TinyFfrAsyncOperation<Texture> LoadAbsorptionTransmissionMapAsync(ReadOnlySpan<char> absorptionFilePath, ReadOnlySpan<char> transmissionFilePath, bool invertAbsorption, Quality? compressionQuality, ReadOnlySpan<char> name) {
 		return LoadCombinedTextureAsync(
 			absorptionFilePath, GetAbsorptionProcessingConfig(invertAbsorption),
@@ -660,6 +776,10 @@ public partial interface IAssetLoader {
 			TextureCreationConfig.ForColorTexture(compressionQuality, name)
 		);
 	}
+	/// <inheritdoc cref="LoadAbsorptionTransmissionMapAsync(ReadOnlySpan{char}, ReadOnlySpan{char}, bool, Quality?)"/>
+	/// <param name="absorptionData">The contents of the absorption file to load. Must be in a supported format.</param>
+	/// <param name="transmissionData">The contents of the transmission file to load. Must be in a supported format.</param>
+	/// <param name="name">The name to give the texture. May be left empty.</param>
 	TinyFfrAsyncOperation<Texture> LoadAbsorptionTransmissionMapAsync(ReadOnlySpan<byte> absorptionData, ReadOnlySpan<byte> transmissionData, bool invertAbsorption = false, Quality? compressionQuality = null, ReadOnlySpan<char> name = default) {
 		return LoadCombinedTextureAsync(
 			absorptionData, GetAbsorptionProcessingConfig(invertAbsorption),
@@ -686,10 +806,15 @@ public partial interface IAssetLoader {
 	/// <param name="filePath">The path of the image file to load. Must name an existing file in a supported format.</param>
 	/// <param name="compressionQuality">How aggressively to compress the texture in video memory, or <see langword="null"/> not to compress it at all. Note that compression takes time, slowing the load process down. Lower compression quality levels are faster; higher levels should generally only be used when baking assets (via the <see cref="IAssetBakery" />) as they take a considerable amount of time.</param>
 	Texture LoadEmissiveMap(ReadOnlySpan<char> filePath, Quality? compressionQuality = null) => LoadEmissiveMap(filePath, compressionQuality, Path.GetFileName(filePath));
+	/// <inheritdoc cref="LoadEmissiveMap(ReadOnlySpan{char}, Quality?)"/>
+	/// <param name="name">The name to give the texture. May be left empty.</param>
 	Texture LoadEmissiveMap(ReadOnlySpan<char> filePath, Quality? compressionQuality, ReadOnlySpan<char> name) {
 		if (ReadTextureMetadata(filePath).IncludesAlphaChannel) return LoadTexture(filePath, TextureCreationConfig.ForColorTexture(compressionQuality, name));
 		else return LoadEmissiveMap(filePath, BuiltInTexturePaths.DefaultEmissiveIntensityValue, compressionQuality, name);
 	}
+	/// <inheritdoc cref="LoadEmissiveMap(ReadOnlySpan{char}, Quality?)"/>
+	/// <param name="data">The contents of the image file to load. Must be in a supported format.</param>
+	/// <param name="name">The name to give the texture. May be left empty.</param>
 	Texture LoadEmissiveMap(ReadOnlySpan<byte> data, Quality? compressionQuality = null, ReadOnlySpan<char> name = default) {
 		if (ReadTextureMetadata(data).IncludesAlphaChannel) return LoadTexture(data, TextureCreationConfig.ForColorTexture(compressionQuality, name));
 		return LoadCombinedTextureFromDataAndFile(data, TextureProcessingConfig.None, BuiltInTexturePaths.DefaultEmissiveIntensityValue, TextureProcessingConfig.None, RgbFromAAlphaFromBRedCombinationConfig, TextureCreationConfig.ForColorTexture(compressionQuality, name));
@@ -721,6 +846,8 @@ public partial interface IAssetLoader {
 
 		return LoadEmissiveMap(emissiveColorFilePath, emissiveIntensityFilePath, compressionQuality, name);
 	}
+	/// <inheritdoc cref="LoadEmissiveMap(ReadOnlySpan{char}, ReadOnlySpan{char}, Quality?)"/>
+	/// <param name="name">The name to give the texture. May be left empty.</param>
 	Texture LoadEmissiveMap(ReadOnlySpan<char> emissiveColorFilePath, ReadOnlySpan<char> emissiveIntensityFilePath, Quality? compressionQuality, ReadOnlySpan<char> name) {
 		return LoadCombinedTexture(
 			emissiveColorFilePath,
@@ -729,6 +856,10 @@ public partial interface IAssetLoader {
 			TextureCreationConfig.ForColorTexture(compressionQuality, name)
 		);
 	}
+	/// <inheritdoc cref="LoadEmissiveMap(ReadOnlySpan{char}, ReadOnlySpan{char}, Quality?)"/>
+	/// <param name="emissiveColorData">The contents of the emissive colour file to load. Must be in a supported format.</param>
+	/// <param name="emissiveIntensityData">The contents of the emissive intensity file to load. Must be in a supported format.</param>
+	/// <param name="name">The name to give the texture. May be left empty.</param>
 	Texture LoadEmissiveMap(ReadOnlySpan<byte> emissiveColorData, ReadOnlySpan<byte> emissiveIntensityData, Quality? compressionQuality = null, ReadOnlySpan<char> name = default) {
 		return LoadCombinedTexture(
 			emissiveColorData,
@@ -757,10 +888,15 @@ public partial interface IAssetLoader {
 	/// <param name="filePath">The path of the image file to load. Must name an existing file in a supported format.</param>
 	/// <param name="compressionQuality">How aggressively to compress the texture in video memory, or <see langword="null"/> not to compress it at all. Note that compression takes time, slowing the load process down. Lower compression quality levels are faster; higher levels should generally only be used when baking assets (via the <see cref="IAssetBakery" />) as they take a considerable amount of time.</param>
 	TinyFfrAsyncOperation<Texture> LoadEmissiveMapAsync(ReadOnlySpan<char> filePath, Quality? compressionQuality = null) => LoadEmissiveMapAsync(filePath, compressionQuality, Path.GetFileName(filePath));
+	/// <inheritdoc cref="LoadEmissiveMapAsync(ReadOnlySpan{char}, Quality?)"/>
+	/// <param name="name">The name to give the texture. May be left empty.</param>
 	TinyFfrAsyncOperation<Texture> LoadEmissiveMapAsync(ReadOnlySpan<char> filePath, Quality? compressionQuality, ReadOnlySpan<char> name) {
 		if (ReadTextureMetadata(filePath).IncludesAlphaChannel) return LoadTextureAsync(filePath, TextureCreationConfig.ForColorTexture(compressionQuality, name));
 		else return LoadEmissiveMapAsync(filePath, BuiltInTexturePaths.DefaultEmissiveIntensityValue, compressionQuality, name);
 	}
+	/// <inheritdoc cref="LoadEmissiveMapAsync(ReadOnlySpan{char}, Quality?)"/>
+	/// <param name="data">The contents of the image file to load. Must be in a supported format.</param>
+	/// <param name="name">The name to give the texture. May be left empty.</param>
 	TinyFfrAsyncOperation<Texture> LoadEmissiveMapAsync(ReadOnlySpan<byte> data, Quality? compressionQuality = null, ReadOnlySpan<char> name = default) {
 		if (ReadTextureMetadata(data).IncludesAlphaChannel) return LoadTextureAsync(data, TextureCreationConfig.ForColorTexture(compressionQuality, name));
 		return LoadCombinedTextureFromDataAndFileAsync(data, TextureProcessingConfig.None, BuiltInTexturePaths.DefaultEmissiveIntensityValue, TextureProcessingConfig.None, RgbFromAAlphaFromBRedCombinationConfig, TextureCreationConfig.ForColorTexture(compressionQuality, name));
@@ -792,6 +928,8 @@ public partial interface IAssetLoader {
 
 		return LoadEmissiveMapAsync(emissiveColorFilePath, emissiveIntensityFilePath, compressionQuality, name);
 	}
+	/// <inheritdoc cref="LoadEmissiveMapAsync(ReadOnlySpan{char}, ReadOnlySpan{char}, Quality?)"/>
+	/// <param name="name">The name to give the texture. May be left empty.</param>
 	TinyFfrAsyncOperation<Texture> LoadEmissiveMapAsync(ReadOnlySpan<char> emissiveColorFilePath, ReadOnlySpan<char> emissiveIntensityFilePath, Quality? compressionQuality, ReadOnlySpan<char> name) {
 		return LoadCombinedTextureAsync(
 			emissiveColorFilePath,
@@ -800,6 +938,10 @@ public partial interface IAssetLoader {
 			TextureCreationConfig.ForColorTexture(compressionQuality, name)
 		);
 	}
+	/// <inheritdoc cref="LoadEmissiveMapAsync(ReadOnlySpan{char}, ReadOnlySpan{char}, Quality?)"/>
+	/// <param name="emissiveColorData">The contents of the emissive colour file to load. Must be in a supported format.</param>
+	/// <param name="emissiveIntensityData">The contents of the emissive intensity file to load. Must be in a supported format.</param>
+	/// <param name="name">The name to give the texture. May be left empty.</param>
 	TinyFfrAsyncOperation<Texture> LoadEmissiveMapAsync(ReadOnlySpan<byte> emissiveColorData, ReadOnlySpan<byte> emissiveIntensityData, Quality? compressionQuality = null, ReadOnlySpan<char> name = default) {
 		return LoadCombinedTextureAsync(
 			emissiveColorData,
@@ -890,6 +1032,8 @@ public partial interface IAssetLoader {
 	/// <param name="strengthChannel">Which channel of the file holds the strength of the effect, or <see langword="null"/> if it holds none, in which case every texel is taken to be at full strength.</param>
 	/// <param name="compressionQuality">How aggressively to compress the texture in video memory, or <see langword="null"/> not to compress it at all. Note that compression takes time, slowing the load process down. Lower compression quality levels are faster; higher levels should generally only be used when baking assets (via the <see cref="IAssetBakery" />) as they take a considerable amount of time.</param>
 	Texture LoadAnisotropyMapVectorFormatted(ReadOnlySpan<char> filePath, ColorChannel? strengthChannel, Quality? compressionQuality = null) => LoadAnisotropyMapVectorFormatted(filePath, strengthChannel, compressionQuality, Path.GetFileName(filePath));
+	/// <inheritdoc cref="LoadAnisotropyMapVectorFormatted(ReadOnlySpan{char}, ColorChannel?, Quality?)"/>
+	/// <param name="name">The name to give the texture. May be left empty.</param>
 	Texture LoadAnisotropyMapVectorFormatted(ReadOnlySpan<char> filePath, ColorChannel? strengthChannel, Quality? compressionQuality, ReadOnlySpan<char> name) {
 		return strengthChannel switch {
 			B => LoadTexture(filePath, TextureCreationConfig.ForDataTexture(TextureDataType.LinearData, compressionQuality, name)),
@@ -897,6 +1041,9 @@ public partial interface IAssetLoader {
 			_ => LoadAnisotropyMapVectorFormatted(filePath, BuiltInTexturePaths.DefaultAnisotropyStrengthValue, compressionQuality, name)
 		};
 	}
+	/// <inheritdoc cref="LoadAnisotropyMapVectorFormatted(ReadOnlySpan{char}, ColorChannel?, Quality?)"/>
+	/// <param name="data">The contents of the image file to load. Must be in a supported format.</param>
+	/// <param name="name">The name to give the texture. May be left empty.</param>
 	Texture LoadAnisotropyMapVectorFormatted(ReadOnlySpan<byte> data, ColorChannel? strengthChannel, Quality? compressionQuality = null, ReadOnlySpan<char> name = default) {
 		return strengthChannel switch {
 			B => LoadTexture(data, TextureCreationConfig.ForDataTexture(TextureDataType.LinearData, compressionQuality, name)),
@@ -932,6 +1079,8 @@ public partial interface IAssetLoader {
 
 		return LoadAnisotropyMapVectorFormatted(vectorFilePath, strengthFilePath, compressionQuality, name);
 	}
+	/// <inheritdoc cref="LoadAnisotropyMapVectorFormatted(ReadOnlySpan{char}, ReadOnlySpan{char}, Quality?)"/>
+	/// <param name="name">The name to give the texture. May be left empty.</param>
 	Texture LoadAnisotropyMapVectorFormatted(ReadOnlySpan<char> vectorFilePath, ReadOnlySpan<char> strengthFilePath, Quality? compressionQuality, ReadOnlySpan<char> name) {
 		return LoadCombinedTexture(
 			vectorFilePath,
@@ -940,6 +1089,10 @@ public partial interface IAssetLoader {
 			TextureCreationConfig.ForDataTexture(TextureDataType.LinearData, compressionQuality, name)
 		);
 	}
+	/// <inheritdoc cref="LoadAnisotropyMapVectorFormatted(ReadOnlySpan{char}, ReadOnlySpan{char}, Quality?)"/>
+	/// <param name="vectorData">The contents of the vector-formatted anisotropy file to load. Must be in a supported format.</param>
+	/// <param name="strengthData">The contents of the strength file to load. Must be in a supported format.</param>
+	/// <param name="name">The name to give the texture. May be left empty.</param>
 	Texture LoadAnisotropyMapVectorFormatted(ReadOnlySpan<byte> vectorData, ReadOnlySpan<byte> strengthData, Quality? compressionQuality = null, ReadOnlySpan<char> name = default) {
 		return LoadCombinedTexture(
 			vectorData,
@@ -970,6 +1123,8 @@ public partial interface IAssetLoader {
 	/// <param name="strengthChannel">Which channel of the file holds the strength of the effect, or <see langword="null"/> if it holds none, in which case every texel is taken to be at full strength.</param>
 	/// <param name="compressionQuality">How aggressively to compress the texture in video memory, or <see langword="null"/> not to compress it at all. Note that compression takes time, slowing the load process down. Lower compression quality levels are faster; higher levels should generally only be used when baking assets (via the <see cref="IAssetBakery" />) as they take a considerable amount of time.</param>
 	TinyFfrAsyncOperation<Texture> LoadAnisotropyMapVectorFormattedAsync(ReadOnlySpan<char> filePath, ColorChannel? strengthChannel, Quality? compressionQuality = null) => LoadAnisotropyMapVectorFormattedAsync(filePath, strengthChannel, compressionQuality, Path.GetFileName(filePath));
+	/// <inheritdoc cref="LoadAnisotropyMapVectorFormattedAsync(ReadOnlySpan{char}, ColorChannel?, Quality?)"/>
+	/// <param name="name">The name to give the texture. May be left empty.</param>
 	TinyFfrAsyncOperation<Texture> LoadAnisotropyMapVectorFormattedAsync(ReadOnlySpan<char> filePath, ColorChannel? strengthChannel, Quality? compressionQuality, ReadOnlySpan<char> name) {
 		return strengthChannel switch {
 			B => LoadTextureAsync(filePath, TextureCreationConfig.ForDataTexture(TextureDataType.LinearData, compressionQuality, name)),
@@ -977,6 +1132,9 @@ public partial interface IAssetLoader {
 			_ => LoadAnisotropyMapVectorFormattedAsync(filePath, BuiltInTexturePaths.DefaultAnisotropyStrengthValue, compressionQuality, name)
 		};
 	}
+	/// <inheritdoc cref="LoadAnisotropyMapVectorFormattedAsync(ReadOnlySpan{char}, ColorChannel?, Quality?)"/>
+	/// <param name="data">The contents of the image file to load. Must be in a supported format.</param>
+	/// <param name="name">The name to give the texture. May be left empty.</param>
 	TinyFfrAsyncOperation<Texture> LoadAnisotropyMapVectorFormattedAsync(ReadOnlySpan<byte> data, ColorChannel? strengthChannel, Quality? compressionQuality = null, ReadOnlySpan<char> name = default) {
 		return strengthChannel switch {
 			B => LoadTextureAsync(data, TextureCreationConfig.ForDataTexture(TextureDataType.LinearData, compressionQuality, name)),
@@ -1012,6 +1170,8 @@ public partial interface IAssetLoader {
 
 		return LoadAnisotropyMapVectorFormattedAsync(vectorFilePath, strengthFilePath, compressionQuality, name);
 	}
+	/// <inheritdoc cref="LoadAnisotropyMapVectorFormattedAsync(ReadOnlySpan{char}, ReadOnlySpan{char}, Quality?)"/>
+	/// <param name="name">The name to give the texture. May be left empty.</param>
 	TinyFfrAsyncOperation<Texture> LoadAnisotropyMapVectorFormattedAsync(ReadOnlySpan<char> vectorFilePath, ReadOnlySpan<char> strengthFilePath, Quality? compressionQuality, ReadOnlySpan<char> name) {
 		return LoadCombinedTextureAsync(
 			vectorFilePath,
@@ -1020,6 +1180,10 @@ public partial interface IAssetLoader {
 			TextureCreationConfig.ForDataTexture(TextureDataType.LinearData, compressionQuality, name)
 		);
 	}
+	/// <inheritdoc cref="LoadAnisotropyMapVectorFormattedAsync(ReadOnlySpan{char}, ReadOnlySpan{char}, Quality?)"/>
+	/// <param name="vectorData">The contents of the vector-formatted anisotropy file to load. Must be in a supported format.</param>
+	/// <param name="strengthData">The contents of the strength file to load. Must be in a supported format.</param>
+	/// <param name="name">The name to give the texture. May be left empty.</param>
 	TinyFfrAsyncOperation<Texture> LoadAnisotropyMapVectorFormattedAsync(ReadOnlySpan<byte> vectorData, ReadOnlySpan<byte> strengthData, Quality? compressionQuality = null, ReadOnlySpan<char> name = default) {
 		return LoadCombinedTextureAsync(
 			vectorData,
@@ -1140,6 +1304,8 @@ public partial interface IAssetLoader {
 	/// <param name="strengthChannel">Which channel of the file holds the strength of the effect, or <see langword="null"/> if it holds none, in which case every texel is taken to be at full strength.</param>
 	/// <param name="compressionQuality">How aggressively to compress the texture in video memory, or <see langword="null"/> not to compress it at all. Note that compression takes time, slowing the load process down. Lower compression quality levels are faster; higher levels should generally only be used when baking assets (via the <see cref="IAssetBakery" />) as they take a considerable amount of time.</param>
 	Texture LoadAnisotropyMapRadialAngleFormatted(ReadOnlySpan<char> filePath, Orientation2D zeroDirection, AnisotropyRadialAngleRange encodedRange, bool encodedAnticlockwise, ColorChannel? strengthChannel, Quality? compressionQuality = null) => LoadAnisotropyMapRadialAngleFormatted(filePath, zeroDirection, encodedRange, encodedAnticlockwise, strengthChannel, compressionQuality, Path.GetFileName(filePath));
+	/// <inheritdoc cref="LoadAnisotropyMapRadialAngleFormatted(ReadOnlySpan{char}, Orientation2D, AnisotropyRadialAngleRange, bool, ColorChannel?, Quality?)"/>
+	/// <param name="name">The name to give the texture. May be left empty.</param>
 	Texture LoadAnisotropyMapRadialAngleFormatted(ReadOnlySpan<char> filePath, Orientation2D zeroDirection, AnisotropyRadialAngleRange encodedRange, bool encodedAnticlockwise, ColorChannel? strengthChannel, Quality? compressionQuality, ReadOnlySpan<char> name) {
 		var includesAlphaChannel = ReadTextureMetadata(filePath).IncludesAlphaChannel;
 		return LoadTexture(
@@ -1150,6 +1316,9 @@ public partial interface IAssetLoader {
 			new TextureReadConfig { IncludeWAlphaChannel = includesAlphaChannel, ForceWAlphaChannelPresence = includesAlphaChannel }
 		);
 	}
+	/// <inheritdoc cref="LoadAnisotropyMapRadialAngleFormatted(ReadOnlySpan{char}, Orientation2D, AnisotropyRadialAngleRange, bool, ColorChannel?, Quality?)"/>
+	/// <param name="data">The contents of the image file to load. Must be in a supported format.</param>
+	/// <param name="name">The name to give the texture. May be left empty.</param>
 	Texture LoadAnisotropyMapRadialAngleFormatted(ReadOnlySpan<byte> data, Orientation2D zeroDirection, AnisotropyRadialAngleRange encodedRange, bool encodedAnticlockwise, ColorChannel? strengthChannel, Quality? compressionQuality = null, ReadOnlySpan<char> name = default) {
 		var includesAlphaChannel = ReadTextureMetadata(data).IncludesAlphaChannel;
 		return LoadTexture(
@@ -1196,6 +1365,8 @@ public partial interface IAssetLoader {
 
 		return LoadAnisotropyMapRadialAngleFormatted(radialAngleFilePath, strengthFilePath, zeroDirection, encodedRange, encodedAnticlockwise, compressionQuality, name);
 	}
+	/// <inheritdoc cref="LoadAnisotropyMapRadialAngleFormatted(ReadOnlySpan{char}, ReadOnlySpan{char}, Orientation2D, AnisotropyRadialAngleRange, bool, Quality?)"/>
+	/// <param name="name">The name to give the texture. May be left empty.</param>
 	Texture LoadAnisotropyMapRadialAngleFormatted(ReadOnlySpan<char> radialAngleFilePath, ReadOnlySpan<char> strengthFilePath, Orientation2D zeroDirection, AnisotropyRadialAngleRange encodedRange, bool encodedAnticlockwise, Quality? compressionQuality, ReadOnlySpan<char> name) {
 		return LoadCombinedTexture(
 			radialAngleFilePath,
@@ -1206,6 +1377,10 @@ public partial interface IAssetLoader {
 			}
 		);
 	}
+	/// <inheritdoc cref="LoadAnisotropyMapRadialAngleFormatted(ReadOnlySpan{char}, ReadOnlySpan{char}, Orientation2D, AnisotropyRadialAngleRange, bool, Quality?)"/>
+	/// <param name="radialAngleData">The contents of the angle-formatted anisotropy file to load. Must be in a supported format.</param>
+	/// <param name="strengthData">The contents of the strength file to load. Must be in a supported format.</param>
+	/// <param name="name">The name to give the texture. May be left empty.</param>
 	Texture LoadAnisotropyMapRadialAngleFormatted(ReadOnlySpan<byte> radialAngleData, ReadOnlySpan<byte> strengthData, Orientation2D zeroDirection, AnisotropyRadialAngleRange encodedRange, bool encodedAnticlockwise, Quality? compressionQuality = null, ReadOnlySpan<char> name = default) {
 		return LoadCombinedTexture(
 			radialAngleData,
@@ -1250,6 +1425,8 @@ public partial interface IAssetLoader {
 	/// <param name="strengthChannel">Which channel of the file holds the strength of the effect, or <see langword="null"/> if it holds none, in which case every texel is taken to be at full strength.</param>
 	/// <param name="compressionQuality">How aggressively to compress the texture in video memory, or <see langword="null"/> not to compress it at all. Note that compression takes time, slowing the load process down. Lower compression quality levels are faster; higher levels should generally only be used when baking assets (via the <see cref="IAssetBakery" />) as they take a considerable amount of time.</param>
 	TinyFfrAsyncOperation<Texture> LoadAnisotropyMapRadialAngleFormattedAsync(ReadOnlySpan<char> filePath, Orientation2D zeroDirection, AnisotropyRadialAngleRange encodedRange, bool encodedAnticlockwise, ColorChannel? strengthChannel, Quality? compressionQuality = null) => LoadAnisotropyMapRadialAngleFormattedAsync(filePath, zeroDirection, encodedRange, encodedAnticlockwise, strengthChannel, compressionQuality, Path.GetFileName(filePath));
+	/// <inheritdoc cref="LoadAnisotropyMapRadialAngleFormattedAsync(ReadOnlySpan{char}, Orientation2D, AnisotropyRadialAngleRange, bool, ColorChannel?, Quality?)"/>
+	/// <param name="name">The name to give the texture. May be left empty.</param>
 	TinyFfrAsyncOperation<Texture> LoadAnisotropyMapRadialAngleFormattedAsync(ReadOnlySpan<char> filePath, Orientation2D zeroDirection, AnisotropyRadialAngleRange encodedRange, bool encodedAnticlockwise, ColorChannel? strengthChannel, Quality? compressionQuality, ReadOnlySpan<char> name) {
 		var includesAlphaChannel = ReadTextureMetadata(filePath).IncludesAlphaChannel;
 		return LoadTextureAsync(
@@ -1260,6 +1437,9 @@ public partial interface IAssetLoader {
 			new TextureReadConfig { IncludeWAlphaChannel = includesAlphaChannel, ForceWAlphaChannelPresence = includesAlphaChannel }
 		);
 	}
+	/// <inheritdoc cref="LoadAnisotropyMapRadialAngleFormattedAsync(ReadOnlySpan{char}, Orientation2D, AnisotropyRadialAngleRange, bool, ColorChannel?, Quality?)"/>
+	/// <param name="data">The contents of the image file to load. Must be in a supported format.</param>
+	/// <param name="name">The name to give the texture. May be left empty.</param>
 	TinyFfrAsyncOperation<Texture> LoadAnisotropyMapRadialAngleFormattedAsync(ReadOnlySpan<byte> data, Orientation2D zeroDirection, AnisotropyRadialAngleRange encodedRange, bool encodedAnticlockwise, ColorChannel? strengthChannel, Quality? compressionQuality = null, ReadOnlySpan<char> name = default) {
 		var includesAlphaChannel = ReadTextureMetadata(data).IncludesAlphaChannel;
 		return LoadTextureAsync(
@@ -1310,6 +1490,8 @@ public partial interface IAssetLoader {
 
 		return LoadAnisotropyMapRadialAngleFormattedAsync(radialAngleFilePath, strengthFilePath, zeroDirection, encodedRange, encodedAnticlockwise, compressionQuality, name);
 	}
+	/// <inheritdoc cref="LoadAnisotropyMapRadialAngleFormattedAsync(ReadOnlySpan{char}, ReadOnlySpan{char}, Orientation2D, AnisotropyRadialAngleRange, bool, Quality?)"/>
+	/// <param name="name">The name to give the texture. May be left empty.</param>
 	TinyFfrAsyncOperation<Texture> LoadAnisotropyMapRadialAngleFormattedAsync(ReadOnlySpan<char> radialAngleFilePath, ReadOnlySpan<char> strengthFilePath, Orientation2D zeroDirection, AnisotropyRadialAngleRange encodedRange, bool encodedAnticlockwise, Quality? compressionQuality, ReadOnlySpan<char> name) {
 		return LoadCombinedTextureAsync(
 			radialAngleFilePath,
@@ -1320,6 +1502,10 @@ public partial interface IAssetLoader {
 			}
 		);
 	}
+	/// <inheritdoc cref="LoadAnisotropyMapRadialAngleFormattedAsync(ReadOnlySpan{char}, ReadOnlySpan{char}, Orientation2D, AnisotropyRadialAngleRange, bool, Quality?)"/>
+	/// <param name="radialAngleData">The contents of the angle-formatted anisotropy file to load. Must be in a supported format.</param>
+	/// <param name="strengthData">The contents of the strength file to load. Must be in a supported format.</param>
+	/// <param name="name">The name to give the texture. May be left empty.</param>
 	TinyFfrAsyncOperation<Texture> LoadAnisotropyMapRadialAngleFormattedAsync(ReadOnlySpan<byte> radialAngleData, ReadOnlySpan<byte> strengthData, Orientation2D zeroDirection, AnisotropyRadialAngleRange encodedRange, bool encodedAnticlockwise, Quality? compressionQuality = null, ReadOnlySpan<char> name = default) {
 		return LoadCombinedTextureAsync(
 			radialAngleData,
@@ -1349,7 +1535,12 @@ public partial interface IAssetLoader {
 	/// <param name="filePath">The path of the image file to load. Must name an existing file in a supported format.</param>
 	/// <param name="compressionQuality">How aggressively to compress the texture in video memory, or <see langword="null"/> not to compress it at all. Note that compression takes time, slowing the load process down. Lower compression quality levels are faster; higher levels should generally only be used when baking assets (via the <see cref="IAssetBakery" />) as they take a considerable amount of time.</param>
 	Texture LoadClearCoatMap(ReadOnlySpan<char> filePath, Quality? compressionQuality = null) => LoadClearCoatMap(filePath, compressionQuality, Path.GetFileName(filePath));
+	/// <inheritdoc cref="LoadClearCoatMap(ReadOnlySpan{char}, Quality?)"/>
+	/// <param name="name">The name to give the texture. May be left empty.</param>
 	Texture LoadClearCoatMap(ReadOnlySpan<char> filePath, Quality? compressionQuality, ReadOnlySpan<char> name) => LoadTexture(filePath, TextureCreationConfig.ForDataTexture(TextureDataType.LinearDataTwoChannelMax, compressionQuality, name));
+	/// <inheritdoc cref="LoadClearCoatMap(ReadOnlySpan{char}, Quality?)"/>
+	/// <param name="data">The contents of the image file to load. Must be in a supported format.</param>
+	/// <param name="name">The name to give the texture. May be left empty.</param>
 	Texture LoadClearCoatMap(ReadOnlySpan<byte> data, Quality? compressionQuality = null, ReadOnlySpan<char> name = default) => LoadTexture(data, TextureCreationConfig.ForDataTexture(TextureDataType.LinearDataTwoChannelMax, compressionQuality, name));
 	/// <summary>
 	/// Loads a clearcoat map by combining separate thickness and roughness files.
@@ -1379,6 +1570,8 @@ public partial interface IAssetLoader {
 
 		return LoadClearCoatMap(thicknessFilePath, roughnessFilePath, compressionQuality, name);
 	}
+	/// <inheritdoc cref="LoadClearCoatMap(ReadOnlySpan{char}, ReadOnlySpan{char}, Quality?)"/>
+	/// <param name="name">The name to give the texture. May be left empty.</param>
 	Texture LoadClearCoatMap(ReadOnlySpan<char> thicknessFilePath, ReadOnlySpan<char> roughnessFilePath, Quality? compressionQuality, ReadOnlySpan<char> name) {
 		return LoadCombinedTexture(
 			thicknessFilePath,
@@ -1387,6 +1580,10 @@ public partial interface IAssetLoader {
 			TextureCreationConfig.ForDataTexture(TextureDataType.LinearDataTwoChannelMax, compressionQuality, name)
 		);
 	}
+	/// <inheritdoc cref="LoadClearCoatMap(ReadOnlySpan{char}, ReadOnlySpan{char}, Quality?)"/>
+	/// <param name="thicknessData">The contents of the thickness file to load. Must be in a supported format.</param>
+	/// <param name="roughnessData">The contents of the roughness file to load. Must be in a supported format.</param>
+	/// <param name="name">The name to give the texture. May be left empty.</param>
 	Texture LoadClearCoatMap(ReadOnlySpan<byte> thicknessData, ReadOnlySpan<byte> roughnessData, Quality? compressionQuality = null, ReadOnlySpan<char> name = default) {
 		return LoadCombinedTexture(
 			thicknessData,
@@ -1416,7 +1613,12 @@ public partial interface IAssetLoader {
 	/// <param name="filePath">The path of the image file to load. Must name an existing file in a supported format.</param>
 	/// <param name="compressionQuality">How aggressively to compress the texture in video memory, or <see langword="null"/> not to compress it at all. Note that compression takes time, slowing the load process down. Lower compression quality levels are faster; higher levels should generally only be used when baking assets (via the <see cref="IAssetBakery" />) as they take a considerable amount of time.</param>
 	TinyFfrAsyncOperation<Texture> LoadClearCoatMapAsync(ReadOnlySpan<char> filePath, Quality? compressionQuality = null) => LoadClearCoatMapAsync(filePath, compressionQuality, Path.GetFileName(filePath));
+	/// <inheritdoc cref="LoadClearCoatMapAsync(ReadOnlySpan{char}, Quality?)"/>
+	/// <param name="name">The name to give the texture. May be left empty.</param>
 	TinyFfrAsyncOperation<Texture> LoadClearCoatMapAsync(ReadOnlySpan<char> filePath, Quality? compressionQuality, ReadOnlySpan<char> name) => LoadTextureAsync(filePath, TextureCreationConfig.ForDataTexture(TextureDataType.LinearDataTwoChannelMax, compressionQuality, name));
+	/// <inheritdoc cref="LoadClearCoatMapAsync(ReadOnlySpan{char}, Quality?)"/>
+	/// <param name="data">The contents of the image file to load. Must be in a supported format.</param>
+	/// <param name="name">The name to give the texture. May be left empty.</param>
 	TinyFfrAsyncOperation<Texture> LoadClearCoatMapAsync(ReadOnlySpan<byte> data, Quality? compressionQuality = null, ReadOnlySpan<char> name = default) => LoadTextureAsync(data, TextureCreationConfig.ForDataTexture(TextureDataType.LinearDataTwoChannelMax, compressionQuality, name));
 	/// <summary>
 	/// Asynchronously loads a clearcoat map by combining separate thickness and roughness files.
@@ -1446,6 +1648,8 @@ public partial interface IAssetLoader {
 
 		return LoadClearCoatMapAsync(thicknessFilePath, roughnessFilePath, compressionQuality, name);
 	}
+	/// <inheritdoc cref="LoadClearCoatMapAsync(ReadOnlySpan{char}, ReadOnlySpan{char}, Quality?)"/>
+	/// <param name="name">The name to give the texture. May be left empty.</param>
 	TinyFfrAsyncOperation<Texture> LoadClearCoatMapAsync(ReadOnlySpan<char> thicknessFilePath, ReadOnlySpan<char> roughnessFilePath, Quality? compressionQuality, ReadOnlySpan<char> name) {
 		return LoadCombinedTextureAsync(
 			thicknessFilePath,
@@ -1454,6 +1658,10 @@ public partial interface IAssetLoader {
 			TextureCreationConfig.ForDataTexture(TextureDataType.LinearDataTwoChannelMax, compressionQuality, name)
 		);
 	}
+	/// <inheritdoc cref="LoadClearCoatMapAsync(ReadOnlySpan{char}, ReadOnlySpan{char}, Quality?)"/>
+	/// <param name="thicknessData">The contents of the thickness file to load. Must be in a supported format.</param>
+	/// <param name="roughnessData">The contents of the roughness file to load. Must be in a supported format.</param>
+	/// <param name="name">The name to give the texture. May be left empty.</param>
 	TinyFfrAsyncOperation<Texture> LoadClearCoatMapAsync(ReadOnlySpan<byte> thicknessData, ReadOnlySpan<byte> roughnessData, Quality? compressionQuality = null, ReadOnlySpan<char> name = default) {
 		return LoadCombinedTextureAsync(
 			thicknessData,
