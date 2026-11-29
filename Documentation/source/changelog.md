@@ -19,6 +19,7 @@ __:simple-github: [Downloads](https://github.com/Egodystonic/TinyFFR/releases/ta
 ### Improvements
 
 * Vastly improved performance of Avalonia + WPF integration
+* Every asset type can now also be loaded from in-memory data (`ReadOnlySpan<byte>`) as well as from a file path
 
 ### Bug Fixes
 

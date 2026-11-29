@@ -47,6 +47,18 @@ All materials (and canvas images) in TinyFFR are comprised of one or more textur
 
 	TinyFFR does not currently support some more esoteric formats or compression types for the image formats listed above.	
 	
+??? example "Loading From Binary Data"
+	`LoadTexture()`, every `Load[...]Map()` function and `LoadCombinedTexture()` can also take the contents of an image file directly as a `ReadOnlySpan<byte>`:
+
+	```csharp
+	var data = GetAssetDataFromMemoryStream(); // (1)!
+	using var crateColorTex = factory.AssetLoader.LoadColorMap(data, name: "Crate Albedo"); // (2)!
+	```
+	
+	1.	`GetAssetDataFromMemoryStream()` is assumed to return a `byte[]` or `ReadOnlySpan<byte>` representing the texture file data.
+
+	2.	When loading from a file, a texture is named after the file by default. There's no file name to use when loading from memory, so pass a `name` if you want the texture to have one.
+
 ### Load[...]Map() Functions vs LoadTexture()
 
 The easiest way to load a texture is to use one of the many `Load[...]Map()` functions (e.g. `LoadColorMap()`, `LoadNormalMap()`) or `LoadCanvasTexture()` for canvas textures. These methods set the `TextureDataType`, `TextureCreationConfig`, and `TextureReadConfig` (all explained below) correctly for the indicated usage. Each map type is described in detail on the [next page](texture_map_types.md).

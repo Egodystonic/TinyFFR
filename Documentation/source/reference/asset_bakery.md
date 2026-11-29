@@ -100,6 +100,16 @@ Methods that load more than one resource (`LoadBakedMaterial()`, `LoadBakedModel
 
 `LoadBakedBundledAsset()` returns a `ModelBundle`. Disposing the bundle disposes every resource in it.
 
+??? example "Loading From Binary Data"
+	Every `LoadBaked[...]()` method can also take the contents of a baked asset file directly as a `ReadOnlySpan<byte>`:
+
+	```csharp
+	var data = GetAssetDataFromMemoryStream(); // (1)!
+	using var crateMesh = factory.AssetLoader.LoadBakedMesh(data);
+	```
+	
+	1.	`GetAssetDataFromMemoryStream()` is assumed to return a `byte[]` or `ReadOnlySpan<byte>` representing the previously-baked asset.
+
 ## Versioning & Compatibility
 
 Every baked file records the version of the TinyFFR bakery schemata that baked it. Files baked by a version of TinyFFR with a large enough difference in schemata can not be loaded, and attempting to do so throws an `AssetBakeException`. Similarly, an `AssetBakeException` is thrown if a file isn't a baked asset, has been corrupted, or is loaded with the wrong method for the type of resource it contains.

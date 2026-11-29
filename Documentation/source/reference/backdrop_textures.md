@@ -52,6 +52,20 @@ There are three ways to load a backdrop texture:
 | A preprocessed pair of `.ktx` files          | Fast                                  | Portable files that can be produced once from an `.hdr`/`.exr` image |
 | A baked asset file                           | Fastest                               | Produced by the [asset bakery](asset_bakery.md)                      |
 
+??? example "Loading From Binary Data"
+	All three sources can also be loaded from data held in memory rather than from files on disk, by passing the files' contents as `ReadOnlySpan<byte>`s:
+
+	```csharp
+	// Assuming each parameter (e.g. 'sunsetData') is a byte[] or ReadOnlySpan<byte>:
+	using var sunset = factory.AssetLoader.LoadBackdropTexture(sunsetData);
+	using var preprocessedSunset = factory.AssetLoader.LoadPreprocessedBackdropTexture(skyboxKtxData, iblKtxData);
+	using var bakedSunset = factory.AssetLoader.LoadBakedBackdropTexture(bakedSunsetData);
+	```
+
+	Whether high-dynamic-range data is in `.hdr` or `.exr` format is detected from the data itself. 
+	
+	`PreprocessHdrOrExrTextureToBackdropTextureDirectory()` (see [Preprocessing](#preprocessing) below) can likewise take an `.hdr`/`.exr` image's contents instead of its file path.
+
 ### From HDR or EXR Files
 
 ```csharp

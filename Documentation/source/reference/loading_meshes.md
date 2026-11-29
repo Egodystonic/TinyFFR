@@ -104,6 +104,22 @@ You can combine a `Mesh` with a `Material` to create a `ModelInstance` which is 
 	- XGL
 	- ZGL
 
+??? example "Loading From Binary Data"
+	Every mesh loading method (`LoadMesh()`, [`LoadMeshGroup()`](#mesh-groups), `ReadMesh()` and `ReadMeshMetadata()`) can also take the contents of a mesh file directly as a `ReadOnlySpan<byte>`:
+
+	```csharp
+	var data = GetAssetDataFromMemoryStream(); // (1)!
+	using var crateMesh = factory.AssetLoader.LoadMesh(data, "glb"); // (2)!
+	```
+	
+	1.	`GetAssetDataFromMemoryStream()` is assumed to return a `byte[]` or `ReadOnlySpan<byte>` representing the bundled asset.
+	
+	2.	You should also pass a file type hint that is the file extension of the format the data is in (e.g. `"glb"` in this case). Case doesn't matter and the leading dot is optional. 
+	
+		If you don't supply a hint TinyFFR will attempt to guess from the file format but this is not foolproof and not all file formats can be guessed this way, so passing a hint is generally recommended.
+
+	The data must be self-contained. TinyFFR never reads any other file from disk when loading from memory, so companion files (such as the `.bin` buffers of a `.gltf` file, or the `.mtl` file of an `.obj`) can't be used. Prefer single-file formats such as `.glb` where possible.
+
 ## Customizing the Load Operation
 
 You can pass a `MeshCreationConfig` and `MeshReadConfig` to `LoadMesh(...)` to customize how the mesh data should be loaded:
