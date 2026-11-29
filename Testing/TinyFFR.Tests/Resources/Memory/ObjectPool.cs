@@ -1,6 +1,9 @@
 ﻿// Created on 2024-11-27 by Ben Bowen
 // (c) Egodystonic / TinyFFR 2024
 
+using System.Collections.Concurrent;
+using System.Threading;
+
 namespace Egodystonic.TinyFFR.Resources.Memory;
 
 [TestFixture]
@@ -365,5 +368,48 @@ unsafe class ArrayPoolBackedObjectPoolTest {
 
 		AssertArrayPoolCanRentWithoutAllocating<KeyValuePair<ConstantHashKey, int>>();
 		map.Dispose();
+	}
+
+	readonly record struct SharedVectorPoolStressElement(int Value);
+
+	[Test]
+	public void SharedVectorPoolShouldNeverHandTheSameVectorToTwoConcurrentRenters() {
+		const int ThreadCount = 8;
+		const int IterationsPerThread = 2000;
+		const int VectorsHeldPerIteration = 4;
+		var liveVectors = new ConcurrentDictionary<object, int>(ReferenceEqualityComparer.Instance);
+		var invalidRentals = 0;
+		using var startBarrier = new Barrier(ThreadCount);
+
+		var threads = new Thread[ThreadCount];
+		for (var t = 0; t < ThreadCount; ++t) {
+			threads[t] = new Thread(() => {
+				var held = new ArrayPoolBackedVector<SharedVectorPoolStressElement>?[VectorsHeldPerIteration];
+				startBarrier.SignalAndWait();
+				for (var iteration = 0; iteration < IterationsPerThread; ++iteration) {
+					try {
+						for (var i = 0; i < VectorsHeldPerIteration; ++i) {
+							held[i] = ThreadSafeVectorPool<SharedVectorPoolStressElement>.Shared.Rent();
+							if (held[i] is not { } vector || !liveVectors.TryAdd(vector, 0)) Interlocked.Increment(ref invalidRentals);
+						}
+						for (var i = 0; i < VectorsHeldPerIteration; ++i) {
+							if (held[i] is not { } vector) continue;
+							liveVectors.TryRemove(vector, out _);
+							ThreadSafeVectorPool<SharedVectorPoolStressElement>.Shared.Return(vector);
+							held[i] = null;
+						}
+					}
+#pragma warning disable CA1031
+					catch (Exception) {
+						Interlocked.Increment(ref invalidRentals);
+					}
+#pragma warning restore CA1031
+				}
+			});
+			threads[t].Start();
+		}
+		foreach (var thread in threads) thread.Join();
+
+		Assert.AreEqual(0, invalidRentals, "The shared vector pool handed out a null vector, the same vector to two renters at once, or threw under concurrent use.");
 	}
 }

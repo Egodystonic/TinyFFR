@@ -86,7 +86,7 @@ sealed unsafe class LocalFontLoader : IFontImplProvider, IResourceDirectory<Font
 		public ArrayPoolBackedMap<Rune, AtlasRuneData> RuneMap { get; set; } = null!;
 		public ArrayPoolBackedMap<ulong, float> KerningMap { get; set; } = null!;
 		public EmbeddedResourceResolver.ResourceDataRef? DataRef { get; set; } = null;
-		public PooledHeapMemory<char>? HeapPoolFilePath { get; set; } = null;
+		public AssetLoadContextDataSource Source { get; } = new();
 	
 		// Worker thead owned
 		public PooledHeapMemory<TexelRgb24>? TexelBuffer { get; set; }		
@@ -102,8 +102,7 @@ sealed unsafe class LocalFontLoader : IFontImplProvider, IResourceDirectory<Font
 			if (FontLoadRuneToGlyphMap != null) Self._fontLoadRuneToGlyphMapMap.Return(FontLoadRuneToGlyphMap);
 			if (RuneMap != null) Self._runeMapPool.Return(RuneMap);
 			if (KerningMap != null) Self._kerningMapPool.Return(KerningMap);
-			HeapPoolFilePath?.Dispose();
-			HeapPoolFilePath = null;
+			Source.Reset();
 			HeapPool = null!;
 			DataRef = null;
 			RuneMap = null!;
@@ -153,7 +152,7 @@ sealed unsafe class LocalFontLoader : IFontImplProvider, IResourceDirectory<Font
 		config.ThrowIfInvalid();
 		
 		var contextWrapper = _fontLoadWorkerSyncHelper.CreateContextWrapper();
-		contextWrapper.Context.HeapPoolFilePath = _globals.HeapPool.BorrowAndCopy(fontFilePath);
+		contextWrapper.Context.Source.SetAsFilePath(fontFilePath, _globals.HeapPool);
 		SetUpContext(contextWrapper.Context, !config.Name.IsEmpty ? config.Name : Path.GetFileName(fontFilePath));
 		
 		return contextWrapper.DispatchResourceReturningSynchronousOperation(&LoadFontCore, in config);
@@ -182,12 +181,38 @@ sealed unsafe class LocalFontLoader : IFontImplProvider, IResourceDirectory<Font
 		config.ThrowIfInvalid();
 		
 		var contextWrapper = _fontLoadWorkerSyncHelper.CreateContextWrapper();
-		contextWrapper.Context.HeapPoolFilePath = _globals.HeapPool.BorrowAndCopy(fontFilePath);
+		contextWrapper.Context.Source.SetAsFilePath(fontFilePath, _globals.HeapPool);
 		SetUpContext(contextWrapper.Context, !config.Name.IsEmpty ? config.Name : Path.GetFileName(fontFilePath));
 		
 		return contextWrapper.DispatchResourceReturningAsynchronousOperation(&LoadFontCore, in config);
 	}
 
+
+	public Font LoadFont(ReadOnlySpan<byte> fontData, in FontCreationConfig config) {
+		ThreadSafetyTracker.AssertCurrentThreadIsPrimary();
+		ThrowIfThisIsDisposed();
+		config.ThrowIfInvalid();
+		LocalAssetLoader.ThrowIfAssetDataIsEmpty(fontData, nameof(fontData));
+
+		var contextWrapper = _fontLoadWorkerSyncHelper.CreateContextWrapper();
+		fixed (byte* fontDataPtr = fontData) {
+			contextWrapper.Context.Source.SetAsBorrowedReference(fontDataPtr, fontData.Length, default, _globals.HeapPool);
+			SetUpContext(contextWrapper.Context, config.Name);
+			return contextWrapper.DispatchResourceReturningSynchronousOperation(&LoadFontCore, in config);
+		}
+	}
+	public TinyFfrAsyncOperation<Font> LoadFontAsync(ReadOnlySpan<byte> fontData, in FontCreationConfig config) {
+		ThreadSafetyTracker.AssertCurrentThreadIsPrimary();
+		ThrowIfThisIsDisposed();
+		config.ThrowIfInvalid();
+		LocalAssetLoader.ThrowIfAssetDataIsEmpty(fontData, nameof(fontData));
+
+		var contextWrapper = _fontLoadWorkerSyncHelper.CreateContextWrapper();
+		contextWrapper.Context.Source.SetAsOwnedBinarySpan(fontData, default, _globals.HeapPool);
+		SetUpContext(contextWrapper.Context, config.Name);
+
+		return contextWrapper.DispatchResourceReturningAsynchronousOperation(&LoadFontCore, in config);
+	}
 
 	static int GetAtlasCellHeight(int renderHeight) => renderHeight + SdfRenderPadding * 2 + AdditionalAtlasGlyphCellPadding;
 	static (int RenderHeight, float ScalingConstant, int AtlasDimension, float Ascent, float Descent, float LineGap) DetermineAppropriateFontRenderMetrics(UIntPtr fontHandle, ArrayPoolBackedMap<Rune, int> fontLoadRuneToGlyphMap, in FontCreationConfig config) {
@@ -263,13 +288,17 @@ sealed unsafe class LocalFontLoader : IFontImplProvider, IResourceDirectory<Font
 				ttfFileStreamPtr = (byte*) dataRef.DataPtr;
 				ttfFileStreamLengthBytes = dataRef.DataLenBytes;
 			}
-			else if (context.HeapPoolFilePath is { } filePath) {
+			else if (context.Source.Type == AssetLoadContextDataSourceType.BorrowedReference) {
+				var borrowedRef = context.Source.AsBorrowedReference;
+				ttfFileStreamPtr = borrowedRef.Pointer;
+				ttfFileStreamLengthBytes = borrowedRef.LengthBytes;
+			}
+			else if (context.Source.Type != AssetLoadContextDataSourceType.Unset) {
 				try {
-					ttfFileData = LocalFileSystemUtils.ReadFileIntoPooledMemory(context.HeapPool, filePath.Span, "font file");
+					ttfFileData = context.Source.TakeOrExtractToHeapPoolBuffer(context.HeapPool, "font file");
 				}
 				catch (Exception e) {
-					var filePathString = filePath.Span.ToString();
-					if (!File.Exists(filePathString)) throw new InvalidOperationException($"File '{filePathString}' does not exist.", e);
+					context.Source.RethrowWrappedExceptionIfSetAsMissingFilePath(e);
 					throw new InvalidOperationException("Error occured when reading and/or loading font file.", e);
 				}
 				
@@ -278,7 +307,7 @@ sealed unsafe class LocalFontLoader : IFontImplProvider, IResourceDirectory<Font
 				ttfFileStreamLengthBytes = ttfFileData.Value.Span.Length;
 			}
 			else {
-				throw new InvalidOperationException("No data ref or file path set in context (this is a bug in TinyFFR).");
+				throw new InvalidOperationException("No data ref, file path or data set in context (this is a bug in TinyFFR).");
 			}
 			
 			fontLoadInteropResult = FontLoad(

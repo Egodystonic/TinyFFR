@@ -20,6 +20,11 @@ __:simple-github: [Downloads](https://github.com/Egodystonic/TinyFFR/releases/ta
 
 * Vastly improved performance of Avalonia + WPF integration
 
+### Bug Fixes
+
+* Fixed a concurrency bug that could occasionally cause errant exceptions with async asset loads
+* Fixed a hard crash on Linux when attempting to load a corrupted asset file
+
 ## <span style="font-size: 1.2em; font-weight: bold;">1.0</span> <span style="font-size: 0.7em; opacity: 0.5;">:material-calendar: Oct 2026</span>
 
 __:simple-github: [Issues](https://github.com/Egodystonic/TinyFFR/milestone/8?closed=1) | [Code](https://github.com/Egodystonic/TinyFFR/releases/tag/v1.0.0)__

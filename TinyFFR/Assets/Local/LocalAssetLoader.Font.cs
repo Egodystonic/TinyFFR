@@ -31,6 +31,11 @@ unsafe partial class LocalAssetLoader : IResourceDirectory<Font> {
 		return _fontLoader.LoadFont(fontFilePath, in config);
 	}
 
+	public Font LoadFont(ReadOnlySpan<byte> fontData, in FontCreationConfig config) {
+		ThrowIfThisIsDisposed();
+		return _fontLoader.LoadFont(fontData, in config);
+	}
+
 	public TinyFfrAsyncOperation<Font> LoadFontAsync(BuiltInFont font, in FontCreationConfig config) {
 		ThrowIfThisIsDisposed();
 		return _fontLoader.LoadFontAsync(font, in config);
@@ -38,6 +43,11 @@ unsafe partial class LocalAssetLoader : IResourceDirectory<Font> {
 	public TinyFfrAsyncOperation<Font> LoadFontAsync(ReadOnlySpan<char> fontFilePath, in FontCreationConfig config) {
 		ThrowIfThisIsDisposed();
 		return _fontLoader.LoadFontAsync(fontFilePath, in config);
+	}
+
+	public TinyFfrAsyncOperation<Font> LoadFontAsync(ReadOnlySpan<byte> fontData, in FontCreationConfig config) {
+		ThrowIfThisIsDisposed();
+		return _fontLoader.LoadFontAsync(fontData, in config);
 	}
 
 	IndirectEnumerable<object, Font> IResourceDirectory<Font>.AllActiveInstances {
@@ -55,9 +65,15 @@ unsafe partial class LocalAssetLoader : IResourceDirectory<Font> {
 	public Font LoadBakedFont(ReadOnlySpan<char> bakedAssetFilePath, ReadOnlySpan<char> name = default) {
 		return _globals.Bakery.Load<Font, Font, LocalAssetLoader>(this, bakedAssetFilePath, name, &LoadBakedFontCore);
 	}
+	public Font LoadBakedFont(ReadOnlySpan<byte> bakedAssetData, ReadOnlySpan<char> name = default) {
+		return _globals.Bakery.Load<Font, Font, LocalAssetLoader>(this, bakedAssetData, name, &LoadBakedFontCore);
+	}
 
 	public TinyFfrAsyncOperation<Font> LoadBakedFontAsync(ReadOnlySpan<char> bakedAssetFilePath, ReadOnlySpan<char> name = default) {
 		return _globals.Bakery.LoadAsync<Font, Font, LocalAssetLoader>(this, bakedAssetFilePath, name, &LoadBakedFontCore);
+	}
+	public TinyFfrAsyncOperation<Font> LoadBakedFontAsync(ReadOnlySpan<byte> bakedAssetData, ReadOnlySpan<char> name = default) {
+		return _globals.Bakery.LoadAsync<Font, Font, LocalAssetLoader>(this, bakedAssetData, name, &LoadBakedFontCore);
 	}
 
 	static Font LoadBakedFontCore(LocalAssetBakery.AssetLoadContext ctx) {

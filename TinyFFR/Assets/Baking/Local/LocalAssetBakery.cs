@@ -115,7 +115,7 @@ sealed unsafe class LocalAssetBakery : IAssetBakery, IDisposable {
 	public sealed class AssetLoadContext : WorkerJobSyncHelper<LocalAssetBakery, AssetLoadContext, AssetLoadConfig>.WorkerJobSyncHelperContext {
 		public object This { get; set; } = null!;
 		public LoadedBakedAsset AssetData { get; set; } = null!;
-		public PooledHeapMemory<char>? AssetFilePath { get; set; } = null;
+		public AssetLoadContextDataSource Source { get; } = new();
 		
 		public TThis Invoker<TThis>() where TThis : class => (TThis) This;
 		public ReadOnlySpan<char> StoredOrOverridingName {
@@ -128,8 +128,7 @@ sealed unsafe class LocalAssetBakery : IAssetBakery, IDisposable {
 		public override void TearDown() {
 			AssetData?.Dispose();
 			AssetData = null!;
-			AssetFilePath?.Dispose();
-			AssetFilePath = null;
+			Source.Reset();
 			This = null!;
 		}
 		
@@ -524,13 +523,21 @@ sealed unsafe class LocalAssetBakery : IAssetBakery, IDisposable {
 		}
 	}
 	
-	LoadedBakedAsset Load<TResource>(ReadOnlySpan<char> filePath) where TResource : IResource {
-		if (!_typeToTypeIdMap.TryGetValue(typeof(TResource), out var typeId)) {
-			throw new InvalidOperationException($"Could not load {typeof(TResource).Name} resource at '{filePath}' because of unsupported type ID (this is a bug in TinyFFR).");
+	LoadedBakedAsset Load<TResource>(AssetLoadContextDataSource source) where TResource : IResource {
+		if (!_typeToTypeIdMap.TryGetValue(typeof(TResource), out _)) {
+			throw new InvalidOperationException($"Could not load {typeof(TResource).Name} resource {source} because of unsupported type ID (this is a bug in TinyFFR).");
 		}
 		
-		var stream = LocalFileSystemUtils.ReadFileIntoPooledMemory(_globals.HeapPool.ThreadSafeWrapper, filePath, "Baked resource");
+		var stream = source.TakeOrExtractToHeapPoolBuffer(_globals.HeapPool.ThreadSafeWrapper, "Baked resource");
+		return LoadFromStream<TResource>(stream, source);
+	}
+
+	LoadedBakedAsset LoadFromStream<TResource>(PooledHeapMemory<byte> stream, AssetLoadContextDataSource source) where TResource : IResource {
 		try {
+			if (!_typeToTypeIdMap.TryGetValue(typeof(TResource), out var typeId)) {
+				throw new InvalidOperationException($"Could not load {typeof(TResource).Name} resource {source} because of unsupported type ID (this is a bug in TinyFFR).");
+			}
+
 			var span = stream.Span;
 			if (span.Length < FileHeaderLengthBytes) throw new AssetBakeException("Stream length shorter than expected file header length.");
 			if (!span[..BakedAssetStreamStartString.Length].SequenceEqual(BakedAssetStreamStartString)) throw new AssetBakeException("File header corrupt or not a TinyFFR baked asset.");
@@ -548,7 +555,7 @@ sealed unsafe class LocalAssetBakery : IAssetBakery, IDisposable {
 		}
 		catch (Exception e) {
 			stream.Dispose();
-			throw new AssetBakeException($"Could not load baked {typeof(TResource).Name} at '{filePath.ToString()}'.", e);
+			throw new AssetBakeException($"Could not load baked {typeof(TResource).Name} {source}.", e);
 		}
 	}
 	
@@ -638,43 +645,57 @@ sealed unsafe class LocalAssetBakery : IAssetBakery, IDisposable {
 		return result;
 	}
 	
-	public TResult Load<TAsset, TResult, TThis>(TThis @this, ReadOnlySpan<char> bakedAssetFilePath, ReadOnlySpan<char> nameOverride, delegate* managed<AssetLoadContext, TResult> callback) where TAsset : IResource where TResult : struct, IResource<TResult> where TThis : class {
-		static TResult Execute(AssetLoadContext ctx, in AssetLoadConfig cfg) {
-			ctx.AssetData = ctx.Self.Load<TAsset>(ctx.AssetFilePath!.Value.Span);
-			return ((delegate* managed<AssetLoadContext, TResult>) cfg.Callback)(ctx);
-		}
-		
+	static TResult ExecuteLoad<TAsset, TResult>(AssetLoadContext ctx, in AssetLoadConfig cfg) where TAsset : IResource where TResult : struct, IResource<TResult> {
+		ctx.AssetData = ctx.Self.Load<TAsset>(ctx.Source);
+		return ((delegate* managed<AssetLoadContext, TResult>) cfg.Callback)(ctx);
+	}
+
+	WorkerJobSyncHelper<LocalAssetBakery, AssetLoadContext, AssetLoadConfig>.WorkerJobSyncContextWrapper CreateLoadContextWrapper<TThis>(TThis @this, ReadOnlySpan<char> nameOverride) where TThis : class {
 		var ctxWrapper = _loadSyncHelper.CreateContextWrapper();
 		ctxWrapper.Context.SetName(nameOverride);
-		ctxWrapper.Context.AssetFilePath = ctxWrapper.Context.HeapPool.BorrowAndCopy(bakedAssetFilePath);
 		ctxWrapper.Context.This = @this;
-		return ctxWrapper.DispatchResourceReturningSynchronousOperation(&Execute, new AssetLoadConfig { Callback = callback });
+		return ctxWrapper;
+	}
+
+	public TResult Load<TAsset, TResult, TThis>(TThis @this, ReadOnlySpan<char> bakedAssetFilePath, ReadOnlySpan<char> nameOverride, delegate* managed<AssetLoadContext, TResult> callback) where TAsset : IResource where TResult : struct, IResource<TResult> where TThis : class {
+		var ctxWrapper = CreateLoadContextWrapper(@this, nameOverride);
+		ctxWrapper.Context.Source.SetAsFilePath(bakedAssetFilePath, ctxWrapper.Context.HeapPool);
+		return ctxWrapper.DispatchResourceReturningSynchronousOperation(&ExecuteLoad<TAsset, TResult>, new AssetLoadConfig { Callback = callback });
 	}
 
 	public TinyFfrAsyncOperation<TResult> LoadAsync<TAsset, TResult, TThis>(TThis @this, ReadOnlySpan<char> bakedAssetFilePath, ReadOnlySpan<char> nameOverride, delegate* managed<AssetLoadContext, TResult> callback) where TAsset : IResource where TResult : struct, IResource<TResult> where TThis : class {
-		static TResult Execute(AssetLoadContext ctx, in AssetLoadConfig cfg) {
-			ctx.AssetData = ctx.Self.Load<TAsset>(ctx.AssetFilePath!.Value.Span);
-			return ((delegate* managed<AssetLoadContext, TResult>) cfg.Callback)(ctx);
-		}
-		
-		var ctxWrapper = _loadSyncHelper.CreateContextWrapper();
-		ctxWrapper.Context.SetName(nameOverride);
-		ctxWrapper.Context.AssetFilePath = ctxWrapper.Context.HeapPool.BorrowAndCopy(bakedAssetFilePath);
-		ctxWrapper.Context.This = @this;
-		return ctxWrapper.DispatchResourceReturningAsynchronousOperation(&Execute, new AssetLoadConfig { Callback = callback });
+		var ctxWrapper = CreateLoadContextWrapper(@this, nameOverride);
+		ctxWrapper.Context.Source.SetAsFilePath(bakedAssetFilePath, ctxWrapper.Context.HeapPool);
+		return ctxWrapper.DispatchResourceReturningAsynchronousOperation(&ExecuteLoad<TAsset, TResult>, new AssetLoadConfig { Callback = callback });
 	}
 
 	public TinyFfrAsyncOperation<TWrapper> LoadWrappedAsync<TAsset, TResult, TWrapper, TThis>(TThis @this, ReadOnlySpan<char> bakedAssetFilePath, ReadOnlySpan<char> nameOverride, delegate* managed<AssetLoadContext, TResult> callback) where TAsset : IResource where TResult : struct, IResource<TResult> where TWrapper : IResourceWrapper<TWrapper, TResult> where TThis : class {
-		static TResult Execute(AssetLoadContext ctx, in AssetLoadConfig cfg) {
-			ctx.AssetData = ctx.Self.Load<TAsset>(ctx.AssetFilePath!.Value.Span);
-			return ((delegate* managed<AssetLoadContext, TResult>) cfg.Callback)(ctx);
-		}
+		var ctxWrapper = CreateLoadContextWrapper(@this, nameOverride);
+		ctxWrapper.Context.Source.SetAsFilePath(bakedAssetFilePath, ctxWrapper.Context.HeapPool);
+		return ctxWrapper.DispatchWrappedResourceReturningAsynchronousOperation<TResult, TWrapper>(&ExecuteLoad<TAsset, TResult>, new AssetLoadConfig { Callback = callback });
+	}
 
-		var ctxWrapper = _loadSyncHelper.CreateContextWrapper();
-		ctxWrapper.Context.SetName(nameOverride);
-		ctxWrapper.Context.AssetFilePath = ctxWrapper.Context.HeapPool.BorrowAndCopy(bakedAssetFilePath);
-		ctxWrapper.Context.This = @this;
-		return ctxWrapper.DispatchWrappedResourceReturningAsynchronousOperation<TResult, TWrapper>(&Execute, new AssetLoadConfig { Callback = callback });
+	public TResult Load<TAsset, TResult, TThis>(TThis @this, ReadOnlySpan<byte> bakedAssetData, ReadOnlySpan<char> nameOverride, delegate* managed<AssetLoadContext, TResult> callback) where TAsset : IResource where TResult : struct, IResource<TResult> where TThis : class {
+		LocalAssetLoader.ThrowIfAssetDataIsEmpty(bakedAssetData, nameof(bakedAssetData));
+		var ctxWrapper = CreateLoadContextWrapper(@this, nameOverride);
+		fixed (byte* dataPtr = bakedAssetData) {
+			ctxWrapper.Context.Source.SetAsBorrowedReference(dataPtr, bakedAssetData.Length, default, ctxWrapper.Context.HeapPool);
+			return ctxWrapper.DispatchResourceReturningSynchronousOperation(&ExecuteLoad<TAsset, TResult>, new AssetLoadConfig { Callback = callback });
+		}
+	}
+
+	public TinyFfrAsyncOperation<TResult> LoadAsync<TAsset, TResult, TThis>(TThis @this, ReadOnlySpan<byte> bakedAssetData, ReadOnlySpan<char> nameOverride, delegate* managed<AssetLoadContext, TResult> callback) where TAsset : IResource where TResult : struct, IResource<TResult> where TThis : class {
+		LocalAssetLoader.ThrowIfAssetDataIsEmpty(bakedAssetData, nameof(bakedAssetData));
+		var ctxWrapper = CreateLoadContextWrapper(@this, nameOverride);
+		ctxWrapper.Context.Source.SetAsOwnedBinarySpan(bakedAssetData, default, ctxWrapper.Context.HeapPool);
+		return ctxWrapper.DispatchResourceReturningAsynchronousOperation(&ExecuteLoad<TAsset, TResult>, new AssetLoadConfig { Callback = callback });
+	}
+
+	public TinyFfrAsyncOperation<TWrapper> LoadWrappedAsync<TAsset, TResult, TWrapper, TThis>(TThis @this, ReadOnlySpan<byte> bakedAssetData, ReadOnlySpan<char> nameOverride, delegate* managed<AssetLoadContext, TResult> callback) where TAsset : IResource where TResult : struct, IResource<TResult> where TWrapper : IResourceWrapper<TWrapper, TResult> where TThis : class {
+		LocalAssetLoader.ThrowIfAssetDataIsEmpty(bakedAssetData, nameof(bakedAssetData));
+		var ctxWrapper = CreateLoadContextWrapper(@this, nameOverride);
+		ctxWrapper.Context.Source.SetAsOwnedBinarySpan(bakedAssetData, default, ctxWrapper.Context.HeapPool);
+		return ctxWrapper.DispatchWrappedResourceReturningAsynchronousOperation<TResult, TWrapper>(&ExecuteLoad<TAsset, TResult>, new AssetLoadConfig { Callback = callback });
 	}
 	#endregion
 	

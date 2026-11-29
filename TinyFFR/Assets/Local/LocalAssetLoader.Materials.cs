@@ -15,9 +15,15 @@ unsafe partial class LocalAssetLoader {
 	public ResourceGroup LoadBakedMaterial(ReadOnlySpan<char> bakedAssetFilePath, ReadOnlySpan<char> name = default) {
 		return _globals.Bakery.Load<Material, ResourceGroup, LocalAssetLoader>(this, bakedAssetFilePath, name, &LoadBakedMaterialCore);
 	}
+	public ResourceGroup LoadBakedMaterial(ReadOnlySpan<byte> bakedAssetData, ReadOnlySpan<char> name = default) {
+		return _globals.Bakery.Load<Material, ResourceGroup, LocalAssetLoader>(this, bakedAssetData, name, &LoadBakedMaterialCore);
+	}
 
 	public TinyFfrAsyncOperation<ResourceGroup> LoadBakedMaterialAsync(ReadOnlySpan<char> bakedAssetFilePath, ReadOnlySpan<char> name = default) {
 		return _globals.Bakery.LoadAsync<Material, ResourceGroup, LocalAssetLoader>(this, bakedAssetFilePath, name, &LoadBakedMaterialCore);
+	}
+	public TinyFfrAsyncOperation<ResourceGroup> LoadBakedMaterialAsync(ReadOnlySpan<byte> bakedAssetData, ReadOnlySpan<char> name = default) {
+		return _globals.Bakery.LoadAsync<Material, ResourceGroup, LocalAssetLoader>(this, bakedAssetData, name, &LoadBakedMaterialCore);
 	}
 
 	static ResourceGroup LoadBakedMaterialCore(LocalAssetBakery.AssetLoadContext ctx) {

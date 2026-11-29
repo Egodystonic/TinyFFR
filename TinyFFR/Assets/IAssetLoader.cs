@@ -104,12 +104,22 @@ public partial interface IAssetLoader {
 			}
 		);
 	}
+	Texture LoadTexture(ReadOnlySpan<byte> data, TextureDataType dataType, ReadOnlySpan<char> name = default) {
+		return LoadTexture(
+			data,
+			new TextureCreationConfig {
+				DataType = dataType,
+				Name = name
+			}
+		);
+	}
 	/// <summary>
 	/// Loads a texture from an image file, using the given creation config.
 	/// </summary>
 	/// <param name="filePath">The path of the image file to load. Must name an existing file in a supported format.</param>
 	/// <param name="config">Controls how the texture is created on the GPU.</param>
 	Texture LoadTexture(ReadOnlySpan<char> filePath, in TextureCreationConfig config) => LoadTexture(filePath, in config, new TextureReadConfig());
+	Texture LoadTexture(ReadOnlySpan<byte> data, in TextureCreationConfig config) => LoadTexture(data, in config, new TextureReadConfig());
 	/// <summary>
 	/// Loads a texture from an image file, using the given creation and read configs.
 	/// </summary>
@@ -117,6 +127,7 @@ public partial interface IAssetLoader {
 	/// <param name="config">Controls how the texture is created on the GPU.</param>
 	/// <param name="readConfig">Controls how the file's data is read, such as whether its alpha channel is kept.</param>
 	Texture LoadTexture(ReadOnlySpan<char> filePath, in TextureCreationConfig config, in TextureReadConfig readConfig);
+	Texture LoadTexture(ReadOnlySpan<byte> data, in TextureCreationConfig config, in TextureReadConfig readConfig);
 
 	/// <summary>
 	/// Asynchronously loads a texture from an image file.
@@ -137,6 +148,15 @@ public partial interface IAssetLoader {
 			}
 		);
 	}
+	TinyFfrAsyncOperation<Texture> LoadTextureAsync(ReadOnlySpan<byte> data, TextureDataType dataType, ReadOnlySpan<char> name = default) {
+		return LoadTextureAsync(
+			data,
+			new TextureCreationConfig {
+				DataType = dataType,
+				Name = name
+			}
+		);
+	}
 	/// <summary>
 	/// Asynchronously loads a texture from an image file, using the given creation config.
 	/// </summary>
@@ -147,6 +167,7 @@ public partial interface IAssetLoader {
 	/// <param name="filePath">The path of the image file to load. Must name an existing file in a supported format.</param>
 	/// <param name="config">Controls how the texture is created on the GPU.</param>
 	TinyFfrAsyncOperation<Texture> LoadTextureAsync(ReadOnlySpan<char> filePath, in TextureCreationConfig config) => LoadTextureAsync(filePath, in config, new TextureReadConfig());
+	TinyFfrAsyncOperation<Texture> LoadTextureAsync(ReadOnlySpan<byte> data, in TextureCreationConfig config) => LoadTextureAsync(data, in config, new TextureReadConfig());
 	/// <summary>
 	/// Asynchronously loads a texture from an image file, using the given creation and read configs.
 	/// </summary>
@@ -158,12 +179,14 @@ public partial interface IAssetLoader {
 	/// <param name="config">Controls how the texture is created on the GPU.</param>
 	/// <param name="readConfig">Controls how the file's data is read, such as whether its alpha channel is kept.</param>
 	TinyFfrAsyncOperation<Texture> LoadTextureAsync(ReadOnlySpan<char> filePath, in TextureCreationConfig config, in TextureReadConfig readConfig);
+	TinyFfrAsyncOperation<Texture> LoadTextureAsync(ReadOnlySpan<byte> data, in TextureCreationConfig config, in TextureReadConfig readConfig);
 
 	/// <summary>
 	/// Reads an image file's dimensions and channel layout without loading it, so that a buffer for its texels can be sized.
 	/// </summary>
 	/// <param name="filePath">The path of the image file to inspect. Must name an existing file in a supported format.</param>
 	TextureReadMetadata ReadTextureMetadata(ReadOnlySpan<char> filePath);
+	TextureReadMetadata ReadTextureMetadata(ReadOnlySpan<byte> data);
 	/// <summary>
 	/// Reads an image file's texels in to the given buffer without creating any texture resource.
 	/// </summary>
@@ -184,6 +207,7 @@ public partial interface IAssetLoader {
 	/// <paramref name="destinationBuffer"/>.</returns>
 	/// <exception cref="ArgumentException">Thrown if the destination buffer is not large enough to accomodate the texel data.</exception>
 	int ReadTexture<TTexel>(ReadOnlySpan<char> filePath, Span<TTexel> destinationBuffer) where TTexel : unmanaged, ITexel<TTexel> => ReadTexture(filePath, TextureProcessingConfig.None, destinationBuffer);
+	int ReadTexture<TTexel>(ReadOnlySpan<byte> data, Span<TTexel> destinationBuffer) where TTexel : unmanaged, ITexel<TTexel> => ReadTexture(data, TextureProcessingConfig.None, destinationBuffer);
 	/// <summary>
 	/// Reads an image file's texels in to the given buffer without creating any texture resource, applying the given processing
 	/// as it does so.
@@ -207,6 +231,7 @@ public partial interface IAssetLoader {
 	/// <paramref name="destinationBuffer"/>.</returns>
 	/// <exception cref="ArgumentException">Thrown if the destination buffer is not large enough to accomodate the texel data.</exception>
 	int ReadTexture<TTexel>(ReadOnlySpan<char> filePath, in TextureProcessingConfig processingConfig, Span<TTexel> destinationBuffer) where TTexel : unmanaged, ITexel<TTexel>;
+	int ReadTexture<TTexel>(ReadOnlySpan<byte> data, in TextureProcessingConfig processingConfig, Span<TTexel> destinationBuffer) where TTexel : unmanaged, ITexel<TTexel>;
 
 	/// <summary>
 	/// Loads a texture from a previously baked asset file (i.e. via the <see cref="IAssetBakery"/>).
@@ -219,6 +244,7 @@ public partial interface IAssetLoader {
 	/// produced by an <see cref="Baking.IAssetBakery"/>.</param>
 	/// <param name="name">The name to give the texture. May be left empty.</param>
 	Texture LoadBakedTexture(ReadOnlySpan<char> bakedAssetFilePath, ReadOnlySpan<char> name = default);
+	Texture LoadBakedTexture(ReadOnlySpan<byte> bakedAssetData, ReadOnlySpan<char> name = default);
 	/// <summary>
 	/// Asynchronously loads a texture from a previously baked asset file (i.e. via the <see cref="IAssetBakery"/>).
 	/// </summary>
@@ -236,6 +262,7 @@ public partial interface IAssetLoader {
 	/// produced by an <see cref="Baking.IAssetBakery"/>.</param>
 	/// <param name="name">The name to give the texture. May be left empty.</param>
 	TinyFfrAsyncOperation<Texture> LoadBakedTextureAsync(ReadOnlySpan<char> bakedAssetFilePath, ReadOnlySpan<char> name = default);
+	TinyFfrAsyncOperation<Texture> LoadBakedTextureAsync(ReadOnlySpan<byte> bakedAssetData, ReadOnlySpan<char> name = default);
 
 	/// <summary>
 	/// Loads a material, and the textures it uses, from a previously baked asset file (i.e. via the <see cref="IAssetBakery"/>).
@@ -253,6 +280,7 @@ public partial interface IAssetLoader {
 	/// produced by an <see cref="Baking.IAssetBakery"/>.</param>
 	/// <param name="name">The name to give the resource group. May be left empty.</param>
 	ResourceGroup LoadBakedMaterial(ReadOnlySpan<char> bakedAssetFilePath, ReadOnlySpan<char> name = default);
+	ResourceGroup LoadBakedMaterial(ReadOnlySpan<byte> bakedAssetData, ReadOnlySpan<char> name = default);
 	/// <summary>
 	/// Asynchronously loads a material, and the textures it uses, from a previously baked asset file (i.e. via the <see cref="IAssetBakery"/>).
 	/// </summary>
@@ -273,6 +301,7 @@ public partial interface IAssetLoader {
 	/// produced by an <see cref="Baking.IAssetBakery"/>.</param>
 	/// <param name="name">The name to give the resource group. May be left empty.</param>
 	TinyFfrAsyncOperation<ResourceGroup> LoadBakedMaterialAsync(ReadOnlySpan<char> bakedAssetFilePath, ReadOnlySpan<char> name = default);
+	TinyFfrAsyncOperation<ResourceGroup> LoadBakedMaterialAsync(ReadOnlySpan<byte> bakedAssetData, ReadOnlySpan<char> name = default);
 	#endregion
 
 	#region Load / Read Combined Texture
@@ -294,6 +323,11 @@ public partial interface IAssetLoader {
 		ReadOnlySpan<char> bFilePath,
 		TextureCombinationConfig combinationConfig, in TextureCreationConfig finalOutputConfig
 	) => LoadCombinedTexture(aFilePath, TextureProcessingConfig.None, bFilePath, TextureProcessingConfig.None, combinationConfig, in finalOutputConfig);
+	Texture LoadCombinedTexture(
+		ReadOnlySpan<byte> aData,
+		ReadOnlySpan<byte> bData,
+		TextureCombinationConfig combinationConfig, in TextureCreationConfig finalOutputConfig
+	) => LoadCombinedTexture(aData, TextureProcessingConfig.None, bData, TextureProcessingConfig.None, combinationConfig, in finalOutputConfig);
 	/// <summary>
 	/// Loads two image files, processes each one, and combines their channels in to a single texture.
 	/// </summary>
@@ -319,6 +353,11 @@ public partial interface IAssetLoader {
 		ReadOnlySpan<char> bFilePath, in TextureProcessingConfig bProcessingConfig,
 		TextureCombinationConfig combinationConfig, in TextureCreationConfig finalOutputConfig
 	);
+	Texture LoadCombinedTexture(
+		ReadOnlySpan<byte> aData, in TextureProcessingConfig aProcessingConfig,
+		ReadOnlySpan<byte> bData, in TextureProcessingConfig bProcessingConfig,
+		TextureCombinationConfig combinationConfig, in TextureCreationConfig finalOutputConfig
+	);
 	/// <summary>
 	/// Loads three image files and combines their channels in to a single texture.
 	/// </summary>
@@ -339,6 +378,12 @@ public partial interface IAssetLoader {
 		ReadOnlySpan<char> cFilePath,
 		TextureCombinationConfig combinationConfig, in TextureCreationConfig finalOutputConfig
 	) => LoadCombinedTexture(aFilePath, TextureProcessingConfig.None, bFilePath, TextureProcessingConfig.None, cFilePath, TextureProcessingConfig.None, combinationConfig, in finalOutputConfig);
+	Texture LoadCombinedTexture(
+		ReadOnlySpan<byte> aData,
+		ReadOnlySpan<byte> bData,
+		ReadOnlySpan<byte> cData,
+		TextureCombinationConfig combinationConfig, in TextureCreationConfig finalOutputConfig
+	) => LoadCombinedTexture(aData, TextureProcessingConfig.None, bData, TextureProcessingConfig.None, cData, TextureProcessingConfig.None, combinationConfig, in finalOutputConfig);
 	/// <summary>
 	/// Loads three image files, processes each one, and combines their channels in to a single texture.
 	/// </summary>
@@ -367,6 +412,12 @@ public partial interface IAssetLoader {
 		ReadOnlySpan<char> cFilePath, in TextureProcessingConfig cProcessingConfig,
 		TextureCombinationConfig combinationConfig, in TextureCreationConfig finalOutputConfig
 	);
+	Texture LoadCombinedTexture(
+		ReadOnlySpan<byte> aData, in TextureProcessingConfig aProcessingConfig,
+		ReadOnlySpan<byte> bData, in TextureProcessingConfig bProcessingConfig,
+		ReadOnlySpan<byte> cData, in TextureProcessingConfig cProcessingConfig,
+		TextureCombinationConfig combinationConfig, in TextureCreationConfig finalOutputConfig
+	);
 	/// <summary>
 	/// Loads four image files and combines their channels in to a single texture.
 	/// </summary>
@@ -388,6 +439,13 @@ public partial interface IAssetLoader {
 		ReadOnlySpan<char> dFilePath,
 		TextureCombinationConfig combinationConfig, in TextureCreationConfig finalOutputConfig
 	) => LoadCombinedTexture(aFilePath, TextureProcessingConfig.None, bFilePath, TextureProcessingConfig.None, cFilePath, TextureProcessingConfig.None, dFilePath, TextureProcessingConfig.None, combinationConfig, in finalOutputConfig);
+	Texture LoadCombinedTexture(
+		ReadOnlySpan<byte> aData,
+		ReadOnlySpan<byte> bData,
+		ReadOnlySpan<byte> cData,
+		ReadOnlySpan<byte> dData,
+		TextureCombinationConfig combinationConfig, in TextureCreationConfig finalOutputConfig
+	) => LoadCombinedTexture(aData, TextureProcessingConfig.None, bData, TextureProcessingConfig.None, cData, TextureProcessingConfig.None, dData, TextureProcessingConfig.None, combinationConfig, in finalOutputConfig);
 	/// <summary>
 	/// Loads four image files, processes each one, and combines their channels in to a single texture.
 	/// </summary>
@@ -418,6 +476,13 @@ public partial interface IAssetLoader {
 		ReadOnlySpan<char> dFilePath, in TextureProcessingConfig dProcessingConfig,
 		TextureCombinationConfig combinationConfig, in TextureCreationConfig finalOutputConfig
 	);
+	Texture LoadCombinedTexture(
+		ReadOnlySpan<byte> aData, in TextureProcessingConfig aProcessingConfig,
+		ReadOnlySpan<byte> bData, in TextureProcessingConfig bProcessingConfig,
+		ReadOnlySpan<byte> cData, in TextureProcessingConfig cProcessingConfig,
+		ReadOnlySpan<byte> dData, in TextureProcessingConfig dProcessingConfig,
+		TextureCombinationConfig combinationConfig, in TextureCreationConfig finalOutputConfig
+	);
 
 	/// <summary>
 	/// Asynchronously loads two image files and combines their channels in to a single texture.
@@ -443,6 +508,11 @@ public partial interface IAssetLoader {
 		ReadOnlySpan<char> bFilePath,
 		TextureCombinationConfig combinationConfig, in TextureCreationConfig finalOutputConfig
 	) => LoadCombinedTextureAsync(aFilePath, TextureProcessingConfig.None, bFilePath, TextureProcessingConfig.None, combinationConfig, in finalOutputConfig);
+	TinyFfrAsyncOperation<Texture> LoadCombinedTextureAsync(
+		ReadOnlySpan<byte> aData,
+		ReadOnlySpan<byte> bData,
+		TextureCombinationConfig combinationConfig, in TextureCreationConfig finalOutputConfig
+	) => LoadCombinedTextureAsync(aData, TextureProcessingConfig.None, bData, TextureProcessingConfig.None, combinationConfig, in finalOutputConfig);
 	/// <summary>
 	/// Asynchronously loads two image files, processes each one, and combines their channels in to a single texture.
 	/// </summary>
@@ -472,6 +542,11 @@ public partial interface IAssetLoader {
 		ReadOnlySpan<char> bFilePath, in TextureProcessingConfig bProcessingConfig,
 		TextureCombinationConfig combinationConfig, in TextureCreationConfig finalOutputConfig
 	);
+	TinyFfrAsyncOperation<Texture> LoadCombinedTextureAsync(
+		ReadOnlySpan<byte> aData, in TextureProcessingConfig aProcessingConfig,
+		ReadOnlySpan<byte> bData, in TextureProcessingConfig bProcessingConfig,
+		TextureCombinationConfig combinationConfig, in TextureCreationConfig finalOutputConfig
+	);
 	/// <summary>
 	/// Asynchronously loads three image files and combines their channels in to a single texture.
 	/// </summary>
@@ -498,6 +573,12 @@ public partial interface IAssetLoader {
 		ReadOnlySpan<char> cFilePath,
 		TextureCombinationConfig combinationConfig, in TextureCreationConfig finalOutputConfig
 	) => LoadCombinedTextureAsync(aFilePath, TextureProcessingConfig.None, bFilePath, TextureProcessingConfig.None, cFilePath, TextureProcessingConfig.None, combinationConfig, in finalOutputConfig);
+	TinyFfrAsyncOperation<Texture> LoadCombinedTextureAsync(
+		ReadOnlySpan<byte> aData,
+		ReadOnlySpan<byte> bData,
+		ReadOnlySpan<byte> cData,
+		TextureCombinationConfig combinationConfig, in TextureCreationConfig finalOutputConfig
+	) => LoadCombinedTextureAsync(aData, TextureProcessingConfig.None, bData, TextureProcessingConfig.None, cData, TextureProcessingConfig.None, combinationConfig, in finalOutputConfig);
 	/// <summary>
 	/// Asynchronously loads three image files, processes each one, and combines their channels in to a single texture.
 	/// </summary>
@@ -530,6 +611,12 @@ public partial interface IAssetLoader {
 		ReadOnlySpan<char> cFilePath, in TextureProcessingConfig cProcessingConfig,
 		TextureCombinationConfig combinationConfig, in TextureCreationConfig finalOutputConfig
 	);
+	TinyFfrAsyncOperation<Texture> LoadCombinedTextureAsync(
+		ReadOnlySpan<byte> aData, in TextureProcessingConfig aProcessingConfig,
+		ReadOnlySpan<byte> bData, in TextureProcessingConfig bProcessingConfig,
+		ReadOnlySpan<byte> cData, in TextureProcessingConfig cProcessingConfig,
+		TextureCombinationConfig combinationConfig, in TextureCreationConfig finalOutputConfig
+	);
 	/// <summary>
 	/// Asynchronously loads four image files and combines their channels in to a single texture.
 	/// </summary>
@@ -557,6 +644,13 @@ public partial interface IAssetLoader {
 		ReadOnlySpan<char> dFilePath,
 		TextureCombinationConfig combinationConfig, in TextureCreationConfig finalOutputConfig
 	) => LoadCombinedTextureAsync(aFilePath, TextureProcessingConfig.None, bFilePath, TextureProcessingConfig.None, cFilePath, TextureProcessingConfig.None, dFilePath, TextureProcessingConfig.None, combinationConfig, in finalOutputConfig);
+	TinyFfrAsyncOperation<Texture> LoadCombinedTextureAsync(
+		ReadOnlySpan<byte> aData,
+		ReadOnlySpan<byte> bData,
+		ReadOnlySpan<byte> cData,
+		ReadOnlySpan<byte> dData,
+		TextureCombinationConfig combinationConfig, in TextureCreationConfig finalOutputConfig
+	) => LoadCombinedTextureAsync(aData, TextureProcessingConfig.None, bData, TextureProcessingConfig.None, cData, TextureProcessingConfig.None, dData, TextureProcessingConfig.None, combinationConfig, in finalOutputConfig);
 	/// <summary>
 	/// Asynchronously loads four image files, processes each one, and combines their channels in to a single texture.
 	/// </summary>
@@ -591,6 +685,13 @@ public partial interface IAssetLoader {
 		ReadOnlySpan<char> dFilePath, in TextureProcessingConfig dProcessingConfig,
 		TextureCombinationConfig combinationConfig, in TextureCreationConfig finalOutputConfig
 	);
+	TinyFfrAsyncOperation<Texture> LoadCombinedTextureAsync(
+		ReadOnlySpan<byte> aData, in TextureProcessingConfig aProcessingConfig,
+		ReadOnlySpan<byte> bData, in TextureProcessingConfig bProcessingConfig,
+		ReadOnlySpan<byte> cData, in TextureProcessingConfig cProcessingConfig,
+		ReadOnlySpan<byte> dData, in TextureProcessingConfig dProcessingConfig,
+		TextureCombinationConfig combinationConfig, in TextureCreationConfig finalOutputConfig
+	);
 
 	/// <summary>
 	/// Reports the dimensions and channel layout the texture combining these two files would have, without loading them.
@@ -601,6 +702,7 @@ public partial interface IAssetLoader {
 	/// <param name="aFilePath">The path of the first source image file.</param>
 	/// <param name="bFilePath">The path of the second source image file.</param>
 	TextureReadMetadata ReadCombinedTextureMetadata(ReadOnlySpan<char> aFilePath, ReadOnlySpan<char> bFilePath);
+	TextureReadMetadata ReadCombinedTextureMetadata(ReadOnlySpan<byte> aData, ReadOnlySpan<byte> bData);
 	/// <summary>
 	/// Reports the dimensions and channel layout the texture combining these three files would have, without loading them.
 	/// </summary>
@@ -611,6 +713,7 @@ public partial interface IAssetLoader {
 	/// <param name="bFilePath">The path of the second source image file.</param>
 	/// <param name="cFilePath">The path of the third source image file.</param>
 	TextureReadMetadata ReadCombinedTextureMetadata(ReadOnlySpan<char> aFilePath, ReadOnlySpan<char> bFilePath, ReadOnlySpan<char> cFilePath);
+	TextureReadMetadata ReadCombinedTextureMetadata(ReadOnlySpan<byte> aData, ReadOnlySpan<byte> bData, ReadOnlySpan<byte> cData);
 	/// <summary>
 	/// Reports the dimensions and channel layout the texture combining these four files would have, without loading them.
 	/// </summary>
@@ -622,6 +725,7 @@ public partial interface IAssetLoader {
 	/// <param name="cFilePath">The path of the third source image file.</param>
 	/// <param name="dFilePath">The path of the fourth source image file.</param>
 	TextureReadMetadata ReadCombinedTextureMetadata(ReadOnlySpan<char> aFilePath, ReadOnlySpan<char> bFilePath, ReadOnlySpan<char> cFilePath, ReadOnlySpan<char> dFilePath);
+	TextureReadMetadata ReadCombinedTextureMetadata(ReadOnlySpan<byte> aData, ReadOnlySpan<byte> bData, ReadOnlySpan<byte> cData, ReadOnlySpan<byte> dData);
 
 	/// <summary>
 	/// Combines the channels of two image files in to the given buffer without creating any texture resource.
@@ -641,6 +745,11 @@ public partial interface IAssetLoader {
 		ReadOnlySpan<char> bFilePath,
 		TextureCombinationConfig combinationConfig, in TextureProcessingConfig finalOutputProcessingConfig, Span<TTexel> destinationBuffer
 	) where TTexel : unmanaged, IConversionSupplyingTexel<TTexel, TexelRgba32> => ReadCombinedTexture(aFilePath, TextureProcessingConfig.None, bFilePath, TextureProcessingConfig.None, combinationConfig, in finalOutputProcessingConfig, destinationBuffer);
+	int ReadCombinedTexture<TTexel>(
+		ReadOnlySpan<byte> aData,
+		ReadOnlySpan<byte> bData,
+		TextureCombinationConfig combinationConfig, in TextureProcessingConfig finalOutputProcessingConfig, Span<TTexel> destinationBuffer
+	) where TTexel : unmanaged, IConversionSupplyingTexel<TTexel, TexelRgba32> => ReadCombinedTexture(aData, TextureProcessingConfig.None, bData, TextureProcessingConfig.None, combinationConfig, in finalOutputProcessingConfig, destinationBuffer);
 	/// <summary>
 	/// Processes and combines the channels of two image files in to the given buffer without creating any texture resource.
 	/// </summary>
@@ -659,6 +768,11 @@ public partial interface IAssetLoader {
 	int ReadCombinedTexture<TTexel>(
 		ReadOnlySpan<char> aFilePath, in TextureProcessingConfig aProcessingConfig,
 		ReadOnlySpan<char> bFilePath, in TextureProcessingConfig bProcessingConfig,
+		TextureCombinationConfig combinationConfig, in TextureProcessingConfig finalOutputProcessingConfig, Span<TTexel> destinationBuffer
+	) where TTexel : unmanaged, IConversionSupplyingTexel<TTexel, TexelRgba32>;
+	int ReadCombinedTexture<TTexel>(
+		ReadOnlySpan<byte> aData, in TextureProcessingConfig aProcessingConfig,
+		ReadOnlySpan<byte> bData, in TextureProcessingConfig bProcessingConfig,
 		TextureCombinationConfig combinationConfig, in TextureProcessingConfig finalOutputProcessingConfig, Span<TTexel> destinationBuffer
 	) where TTexel : unmanaged, IConversionSupplyingTexel<TTexel, TexelRgba32>;
 
@@ -682,6 +796,12 @@ public partial interface IAssetLoader {
 		ReadOnlySpan<char> cFilePath,
 		TextureCombinationConfig combinationConfig, in TextureProcessingConfig finalOutputProcessingConfig, Span<TTexel> destinationBuffer
 	) where TTexel : unmanaged, IConversionSupplyingTexel<TTexel, TexelRgba32> => ReadCombinedTexture(aFilePath, TextureProcessingConfig.None, bFilePath, TextureProcessingConfig.None, cFilePath, TextureProcessingConfig.None, combinationConfig, in finalOutputProcessingConfig, destinationBuffer);
+	int ReadCombinedTexture<TTexel>(
+		ReadOnlySpan<byte> aData,
+		ReadOnlySpan<byte> bData,
+		ReadOnlySpan<byte> cData,
+		TextureCombinationConfig combinationConfig, in TextureProcessingConfig finalOutputProcessingConfig, Span<TTexel> destinationBuffer
+	) where TTexel : unmanaged, IConversionSupplyingTexel<TTexel, TexelRgba32> => ReadCombinedTexture(aData, TextureProcessingConfig.None, bData, TextureProcessingConfig.None, cData, TextureProcessingConfig.None, combinationConfig, in finalOutputProcessingConfig, destinationBuffer);
 	/// <summary>
 	/// Processes and combines the channels of three image files in to the given buffer without creating any texture resource.
 	/// </summary>
@@ -703,6 +823,12 @@ public partial interface IAssetLoader {
 		ReadOnlySpan<char> aFilePath, in TextureProcessingConfig aProcessingConfig,
 		ReadOnlySpan<char> bFilePath, in TextureProcessingConfig bProcessingConfig,
 		ReadOnlySpan<char> cFilePath, in TextureProcessingConfig cProcessingConfig,
+		TextureCombinationConfig combinationConfig, in TextureProcessingConfig finalOutputProcessingConfig, Span<TTexel> destinationBuffer
+	) where TTexel : unmanaged, IConversionSupplyingTexel<TTexel, TexelRgba32>;
+	int ReadCombinedTexture<TTexel>(
+		ReadOnlySpan<byte> aData, in TextureProcessingConfig aProcessingConfig,
+		ReadOnlySpan<byte> bData, in TextureProcessingConfig bProcessingConfig,
+		ReadOnlySpan<byte> cData, in TextureProcessingConfig cProcessingConfig,
 		TextureCombinationConfig combinationConfig, in TextureProcessingConfig finalOutputProcessingConfig, Span<TTexel> destinationBuffer
 	) where TTexel : unmanaged, IConversionSupplyingTexel<TTexel, TexelRgba32>;
 
@@ -727,6 +853,13 @@ public partial interface IAssetLoader {
 		ReadOnlySpan<char> dFilePath,
 		TextureCombinationConfig combinationConfig, in TextureProcessingConfig finalOutputProcessingConfig, Span<TTexel> destinationBuffer
 	) where TTexel : unmanaged, IConversionSupplyingTexel<TTexel, TexelRgba32> => ReadCombinedTexture(aFilePath, TextureProcessingConfig.None, bFilePath, TextureProcessingConfig.None, cFilePath, TextureProcessingConfig.None, dFilePath, TextureProcessingConfig.None, combinationConfig, in finalOutputProcessingConfig, destinationBuffer);
+	int ReadCombinedTexture<TTexel>(
+		ReadOnlySpan<byte> aData,
+		ReadOnlySpan<byte> bData,
+		ReadOnlySpan<byte> cData,
+		ReadOnlySpan<byte> dData,
+		TextureCombinationConfig combinationConfig, in TextureProcessingConfig finalOutputProcessingConfig, Span<TTexel> destinationBuffer
+	) where TTexel : unmanaged, IConversionSupplyingTexel<TTexel, TexelRgba32> => ReadCombinedTexture(aData, TextureProcessingConfig.None, bData, TextureProcessingConfig.None, cData, TextureProcessingConfig.None, dData, TextureProcessingConfig.None, combinationConfig, in finalOutputProcessingConfig, destinationBuffer);
 	/// <summary>
 	/// Processes and combines the channels of four image files in to the given buffer without creating any texture resource.
 	/// </summary>
@@ -752,6 +885,13 @@ public partial interface IAssetLoader {
 		ReadOnlySpan<char> dFilePath, in TextureProcessingConfig dProcessingConfig,
 		TextureCombinationConfig combinationConfig, in TextureProcessingConfig finalOutputProcessingConfig, Span<TTexel> destinationBuffer
 	) where TTexel : unmanaged, IConversionSupplyingTexel<TTexel, TexelRgba32>;
+	int ReadCombinedTexture<TTexel>(
+		ReadOnlySpan<byte> aData, in TextureProcessingConfig aProcessingConfig,
+		ReadOnlySpan<byte> bData, in TextureProcessingConfig bProcessingConfig,
+		ReadOnlySpan<byte> cData, in TextureProcessingConfig cProcessingConfig,
+		ReadOnlySpan<byte> dData, in TextureProcessingConfig dProcessingConfig,
+		TextureCombinationConfig combinationConfig, in TextureProcessingConfig finalOutputProcessingConfig, Span<TTexel> destinationBuffer
+	) where TTexel : unmanaged, IConversionSupplyingTexel<TTexel, TexelRgba32>;
 	#endregion
 
 	#region Load Backdrop Texture
@@ -771,6 +911,12 @@ public partial interface IAssetLoader {
 			new BackdropTextureCreationConfig { Name = name }
 		);
 	}
+	BackdropTexture LoadPreprocessedBackdropTexture(ReadOnlySpan<byte> skyboxKtxData, ReadOnlySpan<byte> iblKtxData, ReadOnlySpan<char> name = default) {
+		return LoadPreprocessedBackdropTexture(
+			skyboxKtxData, iblKtxData,
+			new BackdropTextureCreationConfig { Name = name }
+		);
+	}
 	/// <summary>
 	/// Loads a scene backdrop from a pair of files that have already been converted to a skybox <c>.ktx</c> file and an image-based lighting <c>.ktx</c> file, using the given
 	/// config.
@@ -779,6 +925,7 @@ public partial interface IAssetLoader {
 	/// <param name="iblKtxFilePath">The path of the file holding the lighting derived from that sky.</param>
 	/// <param name="config">Controls how the backdrop texture is created.</param>
 	BackdropTexture LoadPreprocessedBackdropTexture(ReadOnlySpan<char> skyboxKtxFilePath, ReadOnlySpan<char> iblKtxFilePath, in BackdropTextureCreationConfig config);
+	BackdropTexture LoadPreprocessedBackdropTexture(ReadOnlySpan<byte> skyboxKtxData, ReadOnlySpan<byte> iblKtxData, in BackdropTextureCreationConfig config);
 
 	/// <summary>
 	/// Asynchronously loads a scene backdrop from a pair of files that have already been converted to a skybox <c>.ktx</c> file and an image-based lighting <c>.ktx</c> file.
@@ -796,6 +943,12 @@ public partial interface IAssetLoader {
 			new BackdropTextureCreationConfig { Name = name }
 		);
 	}
+	TinyFfrAsyncOperation<BackdropTexture> LoadPreprocessedBackdropTextureAsync(ReadOnlySpan<byte> skyboxKtxData, ReadOnlySpan<byte> iblKtxData, ReadOnlySpan<char> name = default) {
+		return LoadPreprocessedBackdropTextureAsync(
+			skyboxKtxData, iblKtxData,
+			new BackdropTextureCreationConfig { Name = name }
+		);
+	}
 	/// <summary>
 	/// Asynchronously loads a scene backdrop from a pair of files that have already been converted to a skybox <c>.ktx</c> file and an image-based lighting <c>.ktx</c> file, using
 	/// the given config.
@@ -808,6 +961,7 @@ public partial interface IAssetLoader {
 	/// <param name="iblKtxFilePath">The path of the file holding the lighting derived from that sky.</param>
 	/// <param name="config">Controls how the backdrop texture is created.</param>
 	TinyFfrAsyncOperation<BackdropTexture> LoadPreprocessedBackdropTextureAsync(ReadOnlySpan<char> skyboxKtxFilePath, ReadOnlySpan<char> iblKtxFilePath, in BackdropTextureCreationConfig config);
+	TinyFfrAsyncOperation<BackdropTexture> LoadPreprocessedBackdropTextureAsync(ReadOnlySpan<byte> skyboxKtxData, ReadOnlySpan<byte> iblKtxData, in BackdropTextureCreationConfig config);
 
 	/// <summary>
 	/// Loads a scene backdrop from a previously baked asset file.
@@ -816,6 +970,7 @@ public partial interface IAssetLoader {
 	/// produced by an <see cref="Baking.IAssetBakery"/>.</param>
 	/// <param name="name">The name to give the backdrop texture. May be left empty.</param>
 	BackdropTexture LoadBakedBackdropTexture(ReadOnlySpan<char> bakedAssetFilePath, ReadOnlySpan<char> name = default);
+	BackdropTexture LoadBakedBackdropTexture(ReadOnlySpan<byte> bakedAssetData, ReadOnlySpan<char> name = default);
 	/// <summary>
 	/// Asynchronously loads a scene backdrop from a previously baked asset file.
 	/// </summary>
@@ -827,6 +982,7 @@ public partial interface IAssetLoader {
 	/// produced by an <see cref="Baking.IAssetBakery"/>.</param>
 	/// <param name="name">The name to give the backdrop texture. May be left empty.</param>
 	TinyFfrAsyncOperation<BackdropTexture> LoadBakedBackdropTextureAsync(ReadOnlySpan<char> bakedAssetFilePath, ReadOnlySpan<char> name = default);
+	TinyFfrAsyncOperation<BackdropTexture> LoadBakedBackdropTextureAsync(ReadOnlySpan<byte> bakedAssetData, ReadOnlySpan<char> name = default);
 	#endregion
 
 	#region Load Font
@@ -846,6 +1002,9 @@ public partial interface IAssetLoader {
 	Font LoadFont(ReadOnlySpan<char> fontFilePath, ReadOnlySpan<char> name = default) {
 		return LoadFont(fontFilePath, new FontCreationConfig { Name = name });
 	}
+	Font LoadFont(ReadOnlySpan<byte> fontData, ReadOnlySpan<char> name = default) {
+		return LoadFont(fontData, new FontCreationConfig { Name = name });
+	}
 	/// <summary>
 	/// Loads one of the typefaces built in to TinyFFR, using the given config.
 	/// </summary>
@@ -858,6 +1017,7 @@ public partial interface IAssetLoader {
 	/// <param name="fontFilePath">The path of the font file to load. Must name an existing file in <c>TTF</c> format.</param>
 	/// <param name="config">Controls how the font is prepared, such as which characters it covers.</param>
 	Font LoadFont(ReadOnlySpan<char> fontFilePath, in FontCreationConfig config);
+	Font LoadFont(ReadOnlySpan<byte> fontData, in FontCreationConfig config);
 
 	/// <summary>
 	/// Asynchronously loads one of the typefaces built in to TinyFFR.
@@ -883,6 +1043,9 @@ public partial interface IAssetLoader {
 	TinyFfrAsyncOperation<Font> LoadFontAsync(ReadOnlySpan<char> fontFilePath, ReadOnlySpan<char> name = default) {
 		return LoadFontAsync(fontFilePath, new FontCreationConfig { Name = name });
 	}
+	TinyFfrAsyncOperation<Font> LoadFontAsync(ReadOnlySpan<byte> fontData, ReadOnlySpan<char> name = default) {
+		return LoadFontAsync(fontData, new FontCreationConfig { Name = name });
+	}
 	/// <summary>
 	/// Asynchronously loads one of the typefaces built in to TinyFFR, using the given config.
 	/// </summary>
@@ -903,6 +1066,7 @@ public partial interface IAssetLoader {
 	/// <param name="fontFilePath">The path of the font file to load. Must name an existing file in <c>TTF</c> format.</param>
 	/// <param name="config">Controls how the font is prepared, such as which characters it covers.</param>
 	TinyFfrAsyncOperation<Font> LoadFontAsync(ReadOnlySpan<char> fontFilePath, in FontCreationConfig config);
+	TinyFfrAsyncOperation<Font> LoadFontAsync(ReadOnlySpan<byte> fontData, in FontCreationConfig config);
 
 	/// <summary>
 	/// Loads a font from a previously baked asset file.
@@ -911,6 +1075,7 @@ public partial interface IAssetLoader {
 	/// produced by an <see cref="Baking.IAssetBakery"/>.</param>
 	/// <param name="name">The name to give the font. May be left empty.</param>
 	Font LoadBakedFont(ReadOnlySpan<char> bakedAssetFilePath, ReadOnlySpan<char> name = default);
+	Font LoadBakedFont(ReadOnlySpan<byte> bakedAssetData, ReadOnlySpan<char> name = default);
 	/// <summary>
 	/// Asynchronously loads a font from a previously baked asset file.
 	/// </summary>
@@ -922,6 +1087,7 @@ public partial interface IAssetLoader {
 	/// produced by an <see cref="Baking.IAssetBakery"/>.</param>
 	/// <param name="name">The name to give the font. May be left empty.</param>
 	TinyFfrAsyncOperation<Font> LoadBakedFontAsync(ReadOnlySpan<char> bakedAssetFilePath, ReadOnlySpan<char> name = default);
+	TinyFfrAsyncOperation<Font> LoadBakedFontAsync(ReadOnlySpan<byte> bakedAssetData, ReadOnlySpan<char> name = default);
 	#endregion
 
 	#region Load / Read Mesh
@@ -943,6 +1109,14 @@ public partial interface IAssetLoader {
 			}
 		);
 	}
+	Mesh LoadMesh(ReadOnlySpan<byte> data, ReadOnlySpan<char> fileTypeHint, ReadOnlySpan<char> name = default) {
+		return LoadMesh(
+			data, fileTypeHint,
+			new MeshCreationConfig {
+				Name = name
+			}
+		);
+	}
 	/// <summary>
 	/// Loads a mesh from a 3D model file, using the given creation config.
 	/// </summary>
@@ -954,6 +1128,7 @@ public partial interface IAssetLoader {
 	/// companion data files alongside it.</param>
 	/// <param name="config">Controls how the mesh is created, such as whether its bounding box is overridden.</param>
 	Mesh LoadMesh(ReadOnlySpan<char> filePath, in MeshCreationConfig config) => LoadMesh(filePath, config, new MeshReadConfig());
+	Mesh LoadMesh(ReadOnlySpan<byte> data, ReadOnlySpan<char> fileTypeHint, in MeshCreationConfig config) => LoadMesh(data, fileTypeHint, config, new MeshReadConfig());
 	/// <summary>
 	/// Loads a mesh from a 3D model file, using the given creation and read configs.
 	/// </summary>
@@ -966,6 +1141,7 @@ public partial interface IAssetLoader {
 	/// <param name="config">Controls how the mesh is created, such as whether its bounding box is overridden.</param>
 	/// <param name="readConfig">Controls how the file's geometry is interpreted as it is read.</param>
 	Mesh LoadMesh(ReadOnlySpan<char> filePath, in MeshCreationConfig config, in MeshReadConfig readConfig);
+	Mesh LoadMesh(ReadOnlySpan<byte> data, ReadOnlySpan<char> fileTypeHint, in MeshCreationConfig config, in MeshReadConfig readConfig);
 
 	/// <summary>
 	/// Asynchronously loads a mesh from a 3D model file.
@@ -991,6 +1167,14 @@ public partial interface IAssetLoader {
 			}
 		);
 	}
+	TinyFfrAsyncOperation<Mesh> LoadMeshAsync(ReadOnlySpan<byte> data, ReadOnlySpan<char> fileTypeHint, ReadOnlySpan<char> name = default) {
+		return LoadMeshAsync(
+			data, fileTypeHint,
+			new MeshCreationConfig {
+				Name = name
+			}
+		);
+	}
 	/// <summary>
 	/// Asynchronously loads a mesh from a 3D model file, using the given creation config.
 	/// </summary>
@@ -1008,6 +1192,7 @@ public partial interface IAssetLoader {
 	/// companion data files alongside it.</param>
 	/// <param name="config">Controls how the mesh is created, such as whether its bounding box is overridden.</param>
 	TinyFfrAsyncOperation<Mesh> LoadMeshAsync(ReadOnlySpan<char> filePath, in MeshCreationConfig config) => LoadMeshAsync(filePath, config, new MeshReadConfig());
+	TinyFfrAsyncOperation<Mesh> LoadMeshAsync(ReadOnlySpan<byte> data, ReadOnlySpan<char> fileTypeHint, in MeshCreationConfig config) => LoadMeshAsync(data, fileTypeHint, config, new MeshReadConfig());
 	/// <summary>
 	/// Asynchronously loads a mesh from a 3D model file, using the given creation and read configs.
 	/// </summary>
@@ -1026,6 +1211,7 @@ public partial interface IAssetLoader {
 	/// <param name="config">Controls how the mesh is created, such as whether its bounding box is overridden.</param>
 	/// <param name="readConfig">Controls how the file's geometry is interpreted as it is read.</param>
 	TinyFfrAsyncOperation<Mesh> LoadMeshAsync(ReadOnlySpan<char> filePath, in MeshCreationConfig config, in MeshReadConfig readConfig);
+	TinyFfrAsyncOperation<Mesh> LoadMeshAsync(ReadOnlySpan<byte> data, ReadOnlySpan<char> fileTypeHint, in MeshCreationConfig config, in MeshReadConfig readConfig);
 
 	/// <summary>
 	/// Loads every sub-mesh in a 3D model file as a separate mesh, along with any skeletal animations they share, in to a new resource group.
@@ -1057,6 +1243,14 @@ public partial interface IAssetLoader {
 			}
 		);
 	}
+	ResourceGroup LoadMeshGroup(ReadOnlySpan<byte> data, ReadOnlySpan<char> fileTypeHint, ReadOnlySpan<char> name = default) {
+		return LoadMeshGroup(
+			data, fileTypeHint,
+			new MeshCreationConfig {
+				Name = name
+			}
+		);
+	}
 	/// <summary>
 	/// Loads every sub-mesh in a 3D model file as a separate mesh, along with any skeletal animations they share, in to a new resource group, using the given creation config.
 	/// </summary>
@@ -1080,6 +1274,7 @@ public partial interface IAssetLoader {
 	/// <param name="config">Controls how each mesh is created. Its <see cref="MeshCreationConfig.Name"/> is used as the group's name (or the file's own name if
 	/// empty), and each mesh is named after the group with its sub-mesh index appended.</param>
 	ResourceGroup LoadMeshGroup(ReadOnlySpan<char> filePath, in MeshCreationConfig config) => LoadMeshGroup(filePath, config, new MeshReadConfig());
+	ResourceGroup LoadMeshGroup(ReadOnlySpan<byte> data, ReadOnlySpan<char> fileTypeHint, in MeshCreationConfig config) => LoadMeshGroup(data, fileTypeHint, config, new MeshReadConfig());
 	/// <summary>
 	/// Loads every sub-mesh in a 3D model file as a separate mesh, along with any skeletal animations they share, in to a new resource group, using the given creation and read configs.
 	/// </summary>
@@ -1104,6 +1299,7 @@ public partial interface IAssetLoader {
 	/// empty), and each mesh is named after the group with its sub-mesh index appended.</param>
 	/// <param name="readConfig">Controls how the file's geometry is interpreted as it is read.</param>
 	ResourceGroup LoadMeshGroup(ReadOnlySpan<char> filePath, in MeshCreationConfig config, in MeshReadConfig readConfig);
+	ResourceGroup LoadMeshGroup(ReadOnlySpan<byte> data, ReadOnlySpan<char> fileTypeHint, in MeshCreationConfig config, in MeshReadConfig readConfig);
 
 	/// <summary>
 	/// Asynchronously loads every sub-mesh in a 3D model file as a separate mesh, along with any skeletal animations they share, in to a new resource group.
@@ -1144,6 +1340,14 @@ public partial interface IAssetLoader {
 			}
 		);
 	}
+	TinyFfrAsyncOperation<ResourceGroup> LoadMeshGroupAsync(ReadOnlySpan<byte> data, ReadOnlySpan<char> fileTypeHint, ReadOnlySpan<char> name = default) {
+		return LoadMeshGroupAsync(
+			data, fileTypeHint,
+			new MeshCreationConfig {
+				Name = name
+			}
+		);
+	}
 	/// <summary>
 	/// Asynchronously loads every sub-mesh in a 3D model file as a separate mesh, along with any skeletal animations they share, in to a new resource group, using the given creation config.
 	/// </summary>
@@ -1176,6 +1380,7 @@ public partial interface IAssetLoader {
 	/// <param name="config">Controls how each mesh is created. Its <see cref="MeshCreationConfig.Name"/> is used as the group's name (or the file's own name if
 	/// empty), and each mesh is named after the group with its sub-mesh index appended.</param>
 	TinyFfrAsyncOperation<ResourceGroup> LoadMeshGroupAsync(ReadOnlySpan<char> filePath, in MeshCreationConfig config) => LoadMeshGroupAsync(filePath, config, new MeshReadConfig());
+	TinyFfrAsyncOperation<ResourceGroup> LoadMeshGroupAsync(ReadOnlySpan<byte> data, ReadOnlySpan<char> fileTypeHint, in MeshCreationConfig config) => LoadMeshGroupAsync(data, fileTypeHint, config, new MeshReadConfig());
 	/// <summary>
 	/// Asynchronously loads every sub-mesh in a 3D model file as a separate mesh, along with any skeletal animations they share, in to a new resource group, using the given creation and read configs.
 	/// </summary>
@@ -1209,6 +1414,7 @@ public partial interface IAssetLoader {
 	/// empty), and each mesh is named after the group with its sub-mesh index appended.</param>
 	/// <param name="readConfig">Controls how the file's geometry is interpreted as it is read.</param>
 	TinyFfrAsyncOperation<ResourceGroup> LoadMeshGroupAsync(ReadOnlySpan<char> filePath, in MeshCreationConfig config, in MeshReadConfig readConfig);
+	TinyFfrAsyncOperation<ResourceGroup> LoadMeshGroupAsync(ReadOnlySpan<byte> data, ReadOnlySpan<char> fileTypeHint, in MeshCreationConfig config, in MeshReadConfig readConfig);
 
 	/// <summary>
 	/// Reports how many vertices, triangles and sub-meshes a model file holds without loading it, so that buffers for its
@@ -1216,6 +1422,7 @@ public partial interface IAssetLoader {
 	/// </summary>
 	/// <param name="filePath">The path of the model file to inspect. Must name an existing file in a supported format.</param>
 	MeshReadMetadata ReadMeshMetadata(ReadOnlySpan<char> filePath) => ReadMeshMetadata(filePath, new MeshReadConfig());
+	MeshReadMetadata ReadMeshMetadata(ReadOnlySpan<byte> data, ReadOnlySpan<char> fileTypeHint) => ReadMeshMetadata(data, fileTypeHint, new MeshReadConfig());
 	/// <summary>
 	/// Reports how many vertices, triangles and sub-meshes a model file holds without loading it, using the given read config.
 	/// </summary>
@@ -1226,6 +1433,7 @@ public partial interface IAssetLoader {
 	/// <param name="filePath">The path of the model file to inspect. Must name an existing file in a supported format.</param>
 	/// <param name="readConfig">Controls how the file's geometry is interpreted.</param>
 	MeshReadMetadata ReadMeshMetadata(ReadOnlySpan<char> filePath, in MeshReadConfig readConfig);
+	MeshReadMetadata ReadMeshMetadata(ReadOnlySpan<byte> data, ReadOnlySpan<char> fileTypeHint, in MeshReadConfig readConfig);
 	/// <summary>
 	/// Reads a model file's geometry in to the given buffers without creating any mesh resource.
 	/// </summary>
@@ -1240,6 +1448,7 @@ public partial interface IAssetLoader {
 	/// <returns>A <see cref="MeshReadCountData"/> telling you how much data was actually read in to each buffer.</returns>
 	/// <exception cref="ArgumentException">Thrown if either buffer is too small.</exception>
 	MeshReadCountData ReadMesh(ReadOnlySpan<char> filePath, Span<MeshVertex> vertexBuffer, Span<VertexTriangle> triangleBuffer) => ReadMesh(filePath, vertexBuffer, triangleBuffer, new MeshReadConfig());
+	MeshReadCountData ReadMesh(ReadOnlySpan<byte> data, ReadOnlySpan<char> fileTypeHint, Span<MeshVertex> vertexBuffer, Span<VertexTriangle> triangleBuffer) => ReadMesh(data, fileTypeHint, vertexBuffer, triangleBuffer, new MeshReadConfig());
 	/// <summary>
 	/// Reads a model file's geometry in to the given buffers without creating any mesh resource, using the given read config.
 	/// </summary>
@@ -1252,6 +1461,7 @@ public partial interface IAssetLoader {
 	/// <returns>A <see cref="MeshReadCountData"/> telling you how much data was actually read in to each buffer.</returns>
 	/// <exception cref="ArgumentException">Thrown if either buffer is too small.</exception>
 	MeshReadCountData ReadMesh(ReadOnlySpan<char> filePath, Span<MeshVertex> vertexBuffer, Span<VertexTriangle> triangleBuffer, in MeshReadConfig readConfig);
+	MeshReadCountData ReadMesh(ReadOnlySpan<byte> data, ReadOnlySpan<char> fileTypeHint, Span<MeshVertex> vertexBuffer, Span<VertexTriangle> triangleBuffer, in MeshReadConfig readConfig);
 	/// <summary>
 	/// Reads a model file's geometry, including its bone weightings, in to the given buffers without creating any mesh resource.
 	/// </summary>
@@ -1267,6 +1477,7 @@ public partial interface IAssetLoader {
 	/// <returns>A <see cref="MeshReadCountData"/> telling you how much data was actually read in to each buffer.</returns>
 	/// <exception cref="ArgumentException">Thrown if either buffer is too small.</exception>
 	MeshReadCountData ReadMesh(ReadOnlySpan<char> filePath, Span<MeshVertexSkeletal> vertexBuffer, Span<VertexTriangle> triangleBuffer) => ReadMesh(filePath, vertexBuffer, triangleBuffer, new MeshReadConfig());
+	MeshReadCountData ReadMesh(ReadOnlySpan<byte> data, ReadOnlySpan<char> fileTypeHint, Span<MeshVertexSkeletal> vertexBuffer, Span<VertexTriangle> triangleBuffer) => ReadMesh(data, fileTypeHint, vertexBuffer, triangleBuffer, new MeshReadConfig());
 	/// <summary>
 	/// Reads a model file's geometry, including its bone weightings, in to the given buffers without creating any mesh resource,
 	/// using the given read config.
@@ -1280,6 +1491,7 @@ public partial interface IAssetLoader {
 	/// <returns>A <see cref="MeshReadCountData"/> telling you how much data was actually read in to each buffer.</returns>
 	/// <exception cref="ArgumentException">Thrown if either buffer is too small.</exception>
 	MeshReadCountData ReadMesh(ReadOnlySpan<char> filePath, Span<MeshVertexSkeletal> vertexBuffer, Span<VertexTriangle> triangleBuffer, in MeshReadConfig readConfig);
+	MeshReadCountData ReadMesh(ReadOnlySpan<byte> data, ReadOnlySpan<char> fileTypeHint, Span<MeshVertexSkeletal> vertexBuffer, Span<VertexTriangle> triangleBuffer, in MeshReadConfig readConfig);
 
 	/// <summary>
 	/// Loads a mesh from a previously baked asset file.
@@ -1288,6 +1500,7 @@ public partial interface IAssetLoader {
 	/// produced by an <see cref="Baking.IAssetBakery"/>.</param>
 	/// <param name="name">The name to give the mesh. May be left empty.</param>
 	Mesh LoadBakedMesh(ReadOnlySpan<char> bakedAssetFilePath, ReadOnlySpan<char> name = default);
+	Mesh LoadBakedMesh(ReadOnlySpan<byte> bakedAssetData, ReadOnlySpan<char> name = default);
 	/// <summary>
 	/// Asynchronously loads a mesh from a previously baked asset file.
 	/// </summary>
@@ -1299,6 +1512,7 @@ public partial interface IAssetLoader {
 	/// produced by an <see cref="Baking.IAssetBakery"/>.</param>
 	/// <param name="name">The name to give the mesh. May be left empty.</param>
 	TinyFfrAsyncOperation<Mesh> LoadBakedMeshAsync(ReadOnlySpan<char> bakedAssetFilePath, ReadOnlySpan<char> name = default);
+	TinyFfrAsyncOperation<Mesh> LoadBakedMeshAsync(ReadOnlySpan<byte> bakedAssetData, ReadOnlySpan<char> name = default);
 	#endregion
 
 	#region Load Generic / Combined
@@ -1330,6 +1544,7 @@ public partial interface IAssetLoader {
 	/// produced by an <see cref="Baking.IAssetBakery"/>.</param>
 	/// <param name="name">The name to give the resource group. May be left empty.</param>
 	ResourceGroup LoadBakedModel(ReadOnlySpan<char> bakedAssetFilePath, ReadOnlySpan<char> name = default);
+	ResourceGroup LoadBakedModel(ReadOnlySpan<byte> bakedAssetData, ReadOnlySpan<char> name = default);
 	/// <summary>
 	/// Asynchronously loads a model, and the mesh, material and textures it uses, from a previously baked asset file.
 	/// </summary>
@@ -1346,6 +1561,7 @@ public partial interface IAssetLoader {
 	/// produced by an <see cref="Baking.IAssetBakery"/>.</param>
 	/// <param name="name">The name to give the resource group. May be left empty.</param>
 	TinyFfrAsyncOperation<ResourceGroup> LoadBakedModelAsync(ReadOnlySpan<char> bakedAssetFilePath, ReadOnlySpan<char> name = default);
+	TinyFfrAsyncOperation<ResourceGroup> LoadBakedModelAsync(ReadOnlySpan<byte> bakedAssetData, ReadOnlySpan<char> name = default);
 
 	/// <summary>
 	/// Loads every resource held in a previously baked asset file.
@@ -1357,6 +1573,7 @@ public partial interface IAssetLoader {
 	/// produced by an <see cref="Baking.IAssetBakery"/>.</param>
 	/// <param name="name">The name to give the resource group. May be left empty.</param>
 	ResourceGroup LoadBakedResourceGroup(ReadOnlySpan<char> bakedAssetFilePath, ReadOnlySpan<char> name = default);
+	ResourceGroup LoadBakedResourceGroup(ReadOnlySpan<byte> bakedAssetData, ReadOnlySpan<char> name = default);
 	/// <summary>
 	/// Asynchronously loads every resource held in a previously baked asset file.
 	/// </summary>
@@ -1373,6 +1590,7 @@ public partial interface IAssetLoader {
 	/// produced by an <see cref="Baking.IAssetBakery"/>.</param>
 	/// <param name="name">The name to give the resource group. May be left empty.</param>
 	TinyFfrAsyncOperation<ResourceGroup> LoadBakedResourceGroupAsync(ReadOnlySpan<char> bakedAssetFilePath, ReadOnlySpan<char> name = default);
+	TinyFfrAsyncOperation<ResourceGroup> LoadBakedResourceGroupAsync(ReadOnlySpan<byte> bakedAssetData, ReadOnlySpan<char> name = default);
 
 	/// <summary>
 	/// Loads a bundled asset (i.e. a <see cref="ModelBundle"/>) from a previously baked asset file.
@@ -1389,6 +1607,7 @@ public partial interface IAssetLoader {
 	/// produced by an <see cref="Baking.IAssetBakery"/>.</param>
 	/// <param name="name">The name to give the bundle. May be left empty.</param>
 	ModelBundle LoadBakedBundledAsset(ReadOnlySpan<char> bakedAssetFilePath, ReadOnlySpan<char> name = default);
+	ModelBundle LoadBakedBundledAsset(ReadOnlySpan<byte> bakedAssetData, ReadOnlySpan<char> name = default);
 	/// <summary>
 	/// Asynchronously loads a bundled asset (i.e. a <see cref="ModelBundle"/>) from a previously baked asset file.
 	/// </summary>
@@ -1406,6 +1625,7 @@ public partial interface IAssetLoader {
 	/// produced by an <see cref="Baking.IAssetBakery"/>.</param>
 	/// <param name="name">The name to give the bundle. May be left empty.</param>
 	TinyFfrAsyncOperation<ModelBundle> LoadBakedBundledAssetAsync(ReadOnlySpan<char> bakedAssetFilePath, ReadOnlySpan<char> name = default);
+	TinyFfrAsyncOperation<ModelBundle> LoadBakedBundledAssetAsync(ReadOnlySpan<byte> bakedAssetData, ReadOnlySpan<char> name = default);
 
 	/// <summary>
 	/// Loads every mesh, texture, material and model contained in a composite file (such as <c>glTF</c>/<c>glb</c> and similar).
@@ -1437,6 +1657,14 @@ public partial interface IAssetLoader {
 			}
 		);
 	}
+	ModelBundle LoadBundledAsset(ReadOnlySpan<byte> data, ReadOnlySpan<char> fileTypeHint, ReadOnlySpan<char> name = default) {
+		return LoadBundledAsset(
+			data, fileTypeHint,
+			new ModelCreationConfig {
+				Name = name
+			}
+		);
+	}
 	/// <summary>
 	/// Loads every mesh, texture, material and model contained in a composite file (such as <c>glTF</c>/<c>glb</c> and similar), using the given creation config.
 	/// </summary>
@@ -1447,6 +1675,7 @@ public partial interface IAssetLoader {
 	/// companion data files alongside it.</param>
 	/// <param name="config">Controls how the resources are created.</param>
 	ModelBundle LoadBundledAsset(ReadOnlySpan<char> filePath, in ModelCreationConfig config) => LoadBundledAsset(filePath, in config, new ModelReadConfig());
+	ModelBundle LoadBundledAsset(ReadOnlySpan<byte> data, ReadOnlySpan<char> fileTypeHint, in ModelCreationConfig config) => LoadBundledAsset(data, fileTypeHint, in config, new ModelReadConfig());
 	/// <summary>
 	/// Loads every mesh, texture, material and model contained in a composite file (such as <c>glTF</c>/<c>glb</c> and similar), using the given creation and read configs.
 	/// </summary>
@@ -1458,6 +1687,7 @@ public partial interface IAssetLoader {
 	/// <param name="config">Controls how the resources are created.</param>
 	/// <param name="readConfig">Controls how the file's contents are interpreted as they are read.</param>
 	ModelBundle LoadBundledAsset(ReadOnlySpan<char> filePath, in ModelCreationConfig config, in ModelReadConfig readConfig);
+	ModelBundle LoadBundledAsset(ReadOnlySpan<byte> data, ReadOnlySpan<char> fileTypeHint, in ModelCreationConfig config, in ModelReadConfig readConfig);
 
 	/// <summary>
 	/// Asynchronously loads every mesh, texture, material and model contained in a composite file (such as <c>glTF</c>/<c>glb</c> and similar).
@@ -1488,6 +1718,14 @@ public partial interface IAssetLoader {
 			}
 		);
 	}
+	TinyFfrAsyncOperation<ModelBundle> LoadBundledAssetAsync(ReadOnlySpan<byte> data, ReadOnlySpan<char> fileTypeHint, ReadOnlySpan<char> name = default) {
+		return LoadBundledAssetAsync(
+			data, fileTypeHint,
+			new ModelCreationConfig {
+				Name = name
+			}
+		);
+	}
 	/// <summary>
 	/// Asynchronously loads every mesh, texture, material and model contained in a composite file (such as <c>glTF</c>/<c>glb</c> and similar), using the given creation
 	/// config.
@@ -1510,6 +1748,7 @@ public partial interface IAssetLoader {
 	/// companion data files alongside it.</param>
 	/// <param name="config">Controls how the resources are created.</param>
 	TinyFfrAsyncOperation<ModelBundle> LoadBundledAssetAsync(ReadOnlySpan<char> filePath, in ModelCreationConfig config) => LoadBundledAssetAsync(filePath, in config, new ModelReadConfig());
+	TinyFfrAsyncOperation<ModelBundle> LoadBundledAssetAsync(ReadOnlySpan<byte> data, ReadOnlySpan<char> fileTypeHint, in ModelCreationConfig config) => LoadBundledAssetAsync(data, fileTypeHint, in config, new ModelReadConfig());
 	/// <summary>
 	/// Asynchronously loads every mesh, texture, material and model contained in a composite file (such as <c>glTF</c>/<c>glb</c> and similar), using the given creation and
 	/// read configs.
@@ -1533,5 +1772,6 @@ public partial interface IAssetLoader {
 	/// <param name="config">Controls how the resources are created.</param>
 	/// <param name="readConfig">Controls how the file's contents are interpreted as they are read.</param>
 	TinyFfrAsyncOperation<ModelBundle> LoadBundledAssetAsync(ReadOnlySpan<char> filePath, in ModelCreationConfig config, in ModelReadConfig readConfig);
+	TinyFfrAsyncOperation<ModelBundle> LoadBundledAssetAsync(ReadOnlySpan<byte> data, ReadOnlySpan<char> fileTypeHint, in ModelCreationConfig config, in ModelReadConfig readConfig);
 	#endregion
 }

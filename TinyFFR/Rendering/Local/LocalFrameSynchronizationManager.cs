@@ -43,7 +43,7 @@ static unsafe class LocalFrameSynchronizationManager {
 	const int MaxUnassignedCallbacksBeforeImmediateFence = 4096;
 	static readonly ArrayPoolBackedMap<ResourceHandle<Renderer>, FenceData> _rendererMap = new();
 	static readonly ArrayPoolBackedMap<UIntPtr, ArrayPoolBackedVector<QueuedResourceCallback>> _fenceCallbackMap = new();
-	static readonly VectorPool<QueuedResourceCallback> _callbackQueuePool = new();
+	static readonly ThreadSafeVectorPool<QueuedResourceCallback> _callbackQueuePool = new();
 	static ArrayPoolBackedVector<QueuedResourceCallback> _unassignedCallbacks = _callbackQueuePool.Rent();
 	static int _openFrameScopeDepth = 0;
 
@@ -105,13 +105,21 @@ static unsafe class LocalFrameSynchronizationManager {
 		_rendererMap[renderer] = fenceData with { Buffer = new() };
 	}
 
-	public static void StallForPendingCallbacks(ResourceHandle<Renderer> renderer) {
+	public static void FlushAllPendingCallbacks(ResourceHandle<Renderer> renderer) {
 		if (!_rendererMap.ContainsKey(renderer)) throw new InvalidOperationException($"Renderer '{renderer}' was not registered.");
 
-		StallForPendingCallbacks();
+		FlushAllPendingCallbacks();
 	}
 
-	public static void StallForPendingCallbacksHeadless() => StallForPendingCallbacks();
+	public static void FlushAllPendingCallbacksHeadless() => FlushAllPendingCallbacks();
+
+	static void FlushAllPendingCallbacks() {
+		StallForPendingCallbacks().ThrowIfFailure();
+		if (IsInOpenFrameScope) return;
+
+		foreach (var callback in _unassignedCallbacks) callback.Invoke();
+		_unassignedCallbacks.Clear();
+	}
 
 	public static void QueueResourceDisposal(UIntPtr handle, delegate*<UIntPtr, InteropResult> callback) {
 		var qrc = new QueuedResourceCallback(handle, callback);

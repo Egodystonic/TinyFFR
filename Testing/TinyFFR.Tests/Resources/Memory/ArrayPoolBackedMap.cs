@@ -1,7 +1,9 @@
 ﻿// Created on 2024-11-26 by Ben Bowen
 // (c) Egodystonic / TinyFFR 2024
 
+using System.Collections.Concurrent;
 using System.Reflection;
+using System.Threading;
 
 namespace Egodystonic.TinyFFR.Resources.Memory;
 
@@ -233,5 +235,46 @@ class ArrayPoolBackedMapTest {
 		map.Add(1, 2);
 		Assert.AreEqual(2, map[1]);
 		map.Dispose();
+	}
+
+	readonly record struct ConcurrentStressKey(int Value);
+
+	[Test]
+	public void MapsGrownAndDisposedConcurrentlyOnDifferentThreadsShouldNotCorruptEachOther() {
+		const int ThreadCount = 8;
+		const int IterationsPerThread = 400;
+		const int EntriesPerMap = 300;
+		var failures = new ConcurrentQueue<string>();
+		using var startBarrier = new Barrier(ThreadCount);
+
+		var threads = new Thread[ThreadCount];
+		for (var t = 0; t < ThreadCount; ++t) {
+			var threadIndex = t;
+			threads[t] = new Thread(() => {
+				startBarrier.SignalAndWait();
+				for (var iteration = 0; iteration < IterationsPerThread; ++iteration) {
+					try {
+						var map = new ArrayPoolBackedMap<ConcurrentStressKey, int>();
+						for (var i = 0; i < EntriesPerMap; ++i) map.Add(new ConcurrentStressKey(i), i * 3 + threadIndex);
+						if (map.Count != EntriesPerMap) failures.Enqueue($"Thread {threadIndex} iteration {iteration}: count was {map.Count}.");
+						for (var i = 0; i < EntriesPerMap; ++i) {
+							if (!map.TryGetValue(new ConcurrentStressKey(i), out var value) || value != i * 3 + threadIndex) {
+								failures.Enqueue($"Thread {threadIndex} iteration {iteration}: entry {i} was missing or wrong.");
+								break;
+							}
+						}
+						map.ClearAndShrinkToInitialBucketCount();
+						map.Dispose();
+					}
+					catch (Exception e) {
+						failures.Enqueue($"Thread {threadIndex} iteration {iteration}: {e.GetType().Name}: {e.Message}");
+					}
+				}
+			});
+			threads[t].Start();
+		}
+		foreach (var thread in threads) thread.Join();
+
+		Assert.IsEmpty(failures, $"{failures.Count} failure(s), first: {failures.FirstOrDefault()}");
 	}
 }

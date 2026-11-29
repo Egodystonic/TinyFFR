@@ -8,21 +8,16 @@ namespace Egodystonic.TinyFFR.Resources.Memory;
 
 unsafe abstract class ArrayPoolBackedStringKeyMap {
 	protected static readonly ManagedStringPool StringPool = new();
-	static readonly Lock StringHandleVectorPoolLock = new();
-	static readonly VectorPool<ManagedStringPool.RentedStringHandle> StringHandleVectorPool = new(&CreateVector);
+	static readonly ThreadSafeVectorPool<ManagedStringPool.RentedStringHandle> StringHandleVectorPool = new(&CreateVector);
 
 	static ArrayPoolBackedVector<ManagedStringPool.RentedStringHandle> CreateVector() => new(initialCapacity: 1);
 
 	protected static ArrayPoolBackedVector<ManagedStringPool.RentedStringHandle> RentStringHandleVector() {
-		lock (StringHandleVectorPoolLock) {
-			return StringHandleVectorPool.Rent();
-		}
+		return StringHandleVectorPool.Rent();
 	}
 
 	protected static void ReturnStringHandleVector(ArrayPoolBackedVector<ManagedStringPool.RentedStringHandle> vector) {
-		lock (StringHandleVectorPoolLock) {
-			StringHandleVectorPool.Return(vector);
-		}
+		StringHandleVectorPool.Return(vector);
 	}
 }
 

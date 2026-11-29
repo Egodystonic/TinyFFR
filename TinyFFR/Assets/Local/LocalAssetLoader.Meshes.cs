@@ -94,7 +94,7 @@ unsafe partial class LocalAssetLoader {
 	#region Creation
 	sealed class MeshLoadContext : WorkerJobSyncHelper<LocalAssetLoader, MeshLoadContext, MeshLoadConfig>.WorkerJobSyncHelperContext {
 		// Primary thread owned
-		public PooledHeapMemory<char>? FilePath { get; set; } = null;
+		public AssetLoadContextDataSource Source { get; } = new();
 
 		// Worker thread owned
 		public InteropStringBuffer? NameBuffer { get; set; } = null;
@@ -131,8 +131,7 @@ unsafe partial class LocalAssetLoader {
 			InternalNodeData = null;
 			SkeletalNodes?.Dispose();
 			SkeletalNodes = null;
-			FilePath?.Dispose();
-			FilePath = null;
+			Source.Reset();
 			VertexCount = 0;
 			TriangleCount = 0;
 			NodeCount = 0;
@@ -159,7 +158,7 @@ unsafe partial class LocalAssetLoader {
 		config.ThrowIfInvalid();
 
 		var contextWrapper = _meshLoadWorkerSyncHelper.CreateContextWrapper();
-		contextWrapper.Context.FilePath = _globals.HeapPool.BorrowAndCopy(filePath);
+		contextWrapper.Context.Source.SetAsFilePath(filePath, _globals.HeapPool);
 		contextWrapper.Context.SetName(config.Name);
 
 		return contextWrapper.DispatchResourceReturningSynchronousOperation(&LoadMeshCore, new MeshLoadConfig { CreationConfig = config, ReadConfig = readConfig });
@@ -172,31 +171,63 @@ unsafe partial class LocalAssetLoader {
 		config.ThrowIfInvalid();
 
 		var contextWrapper = _meshLoadWorkerSyncHelper.CreateContextWrapper();
-		contextWrapper.Context.FilePath = _globals.HeapPool.BorrowAndCopy(filePath);
+		contextWrapper.Context.Source.SetAsFilePath(filePath, _globals.HeapPool);
+		contextWrapper.Context.SetName(config.Name);
+
+		return contextWrapper.DispatchResourceReturningAsynchronousOperation(&LoadMeshCore, new MeshLoadConfig { CreationConfig = config, ReadConfig = readConfig });
+	}
+
+	public Mesh LoadMesh(ReadOnlySpan<byte> data, ReadOnlySpan<char> fileTypeHint, in MeshCreationConfig config, in MeshReadConfig readConfig) {
+		ThreadSafetyTracker.AssertCurrentThreadIsPrimary();
+		ThrowIfThisIsDisposed();
+		readConfig.ThrowIfInvalid();
+		config.ThrowIfInvalid();
+		ThrowIfAssetDataIsEmpty(data, nameof(data));
+		Span<byte> fileTypeHintBuffer = stackalloc byte[MaxFileTypeHintLength];
+		var normalizedFileTypeHint = NormalizeAndEncodeFileTypeHint(fileTypeHint, fileTypeHintBuffer, nameof(fileTypeHint));
+
+		var contextWrapper = _meshLoadWorkerSyncHelper.CreateContextWrapper();
+		fixed (byte* dataPtr = data) {
+			contextWrapper.Context.Source.SetAsBorrowedReference(dataPtr, data.Length, normalizedFileTypeHint, _globals.HeapPool);
+			contextWrapper.Context.SetName(config.Name);
+			return contextWrapper.DispatchResourceReturningSynchronousOperation(&LoadMeshCore, new MeshLoadConfig { CreationConfig = config, ReadConfig = readConfig });
+		}
+	}
+
+	public TinyFfrAsyncOperation<Mesh> LoadMeshAsync(ReadOnlySpan<byte> data, ReadOnlySpan<char> fileTypeHint, in MeshCreationConfig config, in MeshReadConfig readConfig) {
+		ThreadSafetyTracker.AssertCurrentThreadIsPrimary();
+		ThrowIfThisIsDisposed();
+		readConfig.ThrowIfInvalid();
+		config.ThrowIfInvalid();
+		ThrowIfAssetDataIsEmpty(data, nameof(data));
+		Span<byte> fileTypeHintBuffer = stackalloc byte[MaxFileTypeHintLength];
+		var normalizedFileTypeHint = NormalizeAndEncodeFileTypeHint(fileTypeHint, fileTypeHintBuffer, nameof(fileTypeHint));
+
+		var contextWrapper = _meshLoadWorkerSyncHelper.CreateContextWrapper();
+		contextWrapper.Context.Source.SetAsOwnedBinarySpan(data, normalizedFileTypeHint, _globals.HeapPool);
 		contextWrapper.Context.SetName(config.Name);
 
 		return contextWrapper.DispatchResourceReturningAsynchronousOperation(&LoadMeshCore, new MeshLoadConfig { CreationConfig = config, ReadConfig = readConfig });
 	}
 
 	static Mesh LoadMeshCore(MeshLoadContext context, in MeshLoadConfig config) {
-		if (context.FilePath is not { } filePath) {
-			throw new InvalidOperationException("No file path set in context (this is a bug in TinyFFR).");
-		}
+		var source = context.Source;
+		if (source.Type == AssetLoadContextDataSourceType.Unset) throw new InvalidOperationException("No file path or data set in context (this is a bug in TinyFFR).");
 
 		var readConfig = config.ReadConfig;
 		var creationConfig = config.CreationConfig;
 
 		try {
-			var assetHandle = OpenAssetFileOnWorker(context, filePath.Span, in readConfig);
+			var assetHandle = OpenAssetFileOnWorker(context, in readConfig);
 
 			var metadata = GetAmalgamatedMeshMetadataFromOpenedFile(assetHandle);
-			if (metadata.SubMeshCount <= 0) throw new ArgumentException($"Given file '{filePath.Span}' does not contain any mesh data.");
+			if (metadata.SubMeshCount <= 0) throw new ArgumentException($"Given asset {source} does not contain any mesh data.");
 
 			var loadSkeletalAnimationData = readConfig.LoadSkeletalAnimationDataIfPresent;
 			var skeletalSubMeshIndex = readConfig.SubMeshIndex ?? 0;
 			if (loadSkeletalAnimationData) {
 				if (metadata.SubMeshCount != 1 && readConfig.SubMeshIndex == null) {
-					Console.WriteLine($"Can not load skeletal animation data for file '{filePath.Span}' as it contains multiple sub-meshes and no {nameof(MeshReadConfig.SubMeshIndex)} was given " +
+					Console.WriteLine($"Can not load skeletal animation data for {source} as it contains multiple sub-meshes and no {nameof(MeshReadConfig.SubMeshIndex)} was given " +
 									  $"(TinyFFR can not currently amalgamate multi-mesh animations in to a single object; use {nameof(LoadMeshGroup)}(...) instead).");
 					loadSkeletalAnimationData = false;
 				}
@@ -208,7 +239,7 @@ unsafe partial class LocalAssetLoader {
 						loadSkeletalAnimationData = false;
 						break;
 					case > IMeshBuilder.MaxSkeletalBoneCount:
-						Console.WriteLine($"Can not load skeletal animation data for file '{filePath.Span}' as its bone count ({boneCount}) is higher than the maximum TinyFFR supports ({IMeshBuilder.MaxSkeletalBoneCount}).");
+						Console.WriteLine($"Can not load skeletal animation data for {source} as its bone count ({boneCount}) is higher than the maximum TinyFFR supports ({IMeshBuilder.MaxSkeletalBoneCount}).");
 						loadSkeletalAnimationData = false;
 						break;
 				}
@@ -250,14 +281,20 @@ unsafe partial class LocalAssetLoader {
 			return context.GenerateResourceOnPrimaryAndWait(&CompleteMeshLoad);
 		}
 		catch (Exception e) {
-			if (!File.Exists(new String(filePath.Span))) throw new InvalidOperationException($"File '{filePath.Span}' does not exist.", e);
-			else throw;
+			source.RethrowWrappedExceptionIfSetAsMissingFilePath(e);
+			throw;
 		}
 	}
 
-	static UIntPtr OpenAssetFileOnWorker(MeshLoadContext context, ReadOnlySpan<char> filePath, in MeshReadConfig readConfig) {
+	static UIntPtr OpenAssetFileOnWorker(MeshLoadContext context, in MeshReadConfig readConfig) {
+		var source = context.Source;
+		if (source.HasInMemoryData) {
+			context.AssetHandle = LoadAssetStreamInToMemory(source.InMemoryData, source.FileTypeHint, readConfig.FixCommonExportErrors, readConfig.OptimizeForGpu);
+			return context.AssetHandle;
+		}
+
 		var pathBuffer = context.Self.AssetFilePathBuffer;
-		pathBuffer.ConvertFromUtf16(filePath);
+		pathBuffer.ConvertFromUtf16(source.AsFilePath);
 
 		LoadAssetFileInToMemory(
 			in pathBuffer.AsRef,
@@ -526,6 +563,23 @@ unsafe partial class LocalAssetLoader {
 		}
 	}
 
+	public MeshReadMetadata ReadMeshMetadata(ReadOnlySpan<byte> data, ReadOnlySpan<char> fileTypeHint, in MeshReadConfig readConfig) {
+		ThreadSafetyTracker.AssertCurrentThreadIsPrimary();
+		ThrowIfThisIsDisposed();
+		readConfig.ThrowIfInvalid();
+
+		ThrowIfAssetDataIsEmpty(data, nameof(data));
+		Span<byte> fileTypeHintBuffer = stackalloc byte[MaxFileTypeHintLength];
+		var normalizedFileTypeHint = NormalizeAndEncodeFileTypeHint(fileTypeHint, fileTypeHintBuffer, nameof(fileTypeHint));
+		var assetHandle = LoadAssetStreamInToMemory(data, normalizedFileTypeHint, readConfig.FixCommonExportErrors, readConfig.OptimizeForGpu);
+		try {
+			return GetAmalgamatedMeshMetadataFromOpenedFile(assetHandle);
+		}
+		finally {
+			UnloadAssetFileFromMemory(assetHandle).ThrowIfFailure();
+		}
+	}
+
 	static MeshReadMetadata GetAmalgamatedMeshMetadataFromOpenedFile(UIntPtr assetHandle) {
 		GetLoadedAssetMeshCount(assetHandle, out var meshCount).ThrowIfFailure();
 
@@ -551,6 +605,13 @@ unsafe partial class LocalAssetLoader {
 		return ReadMesh<MeshVertexSkeletal>(filePath, vertexBuffer, triangleBuffer, in readConfig);
 	}
 
+	public MeshReadCountData ReadMesh(ReadOnlySpan<byte> data, ReadOnlySpan<char> fileTypeHint, Span<MeshVertex> vertexBuffer, Span<VertexTriangle> triangleBuffer, in MeshReadConfig readConfig) {
+		return ReadMesh<MeshVertex>(data, fileTypeHint, vertexBuffer, triangleBuffer, in readConfig);
+	}
+	public MeshReadCountData ReadMesh(ReadOnlySpan<byte> data, ReadOnlySpan<char> fileTypeHint, Span<MeshVertexSkeletal> vertexBuffer, Span<VertexTriangle> triangleBuffer, in MeshReadConfig readConfig) {
+		return ReadMesh<MeshVertexSkeletal>(data, fileTypeHint, vertexBuffer, triangleBuffer, in readConfig);
+	}
+
 	MeshReadCountData ReadMesh<TVertex>(ReadOnlySpan<char> filePath, Span<TVertex> vertexBuffer, Span<VertexTriangle> triangleBuffer, in MeshReadConfig readConfig) where TVertex : unmanaged, IMeshVertex {
 		ThreadSafetyTracker.AssertCurrentThreadIsPrimary();
 		ThrowIfThisIsDisposed();
@@ -567,38 +628,7 @@ unsafe partial class LocalAssetLoader {
 			).ThrowIfFailure();
 
 			try {
-				var metadata = GetAmalgamatedMeshMetadataFromOpenedFile(assetHandle);
-
-				int vertexCount;
-				int triangleCount;
-				if (readConfig.SubMeshIndex is { } subMeshIndex) {
-					GetLoadedAssetMeshVertexCount(assetHandle, subMeshIndex, out vertexCount).ThrowIfFailure();
-					GetLoadedAssetMeshTriangleCount(assetHandle, subMeshIndex, out triangleCount).ThrowIfFailure();
-				}
-				else {
-					vertexCount = metadata.TotalVertexCount;
-					triangleCount = metadata.TotalTriangleCount;
-				}
-
-				ThrowIfAssetBufferSizeExceedsMaximum((long) vertexCount * sizeof(TVertex), $"mesh vertex data ({vertexCount} vertices)");
-				ThrowIfAssetBufferSizeExceedsMaximum((long) triangleCount * sizeof(VertexTriangle), $"mesh triangle data ({triangleCount} triangles)");
-
-				using var vertexData = _globals.HeapPool.Borrow<TVertex>(vertexCount);
-				using var triangleData = _globals.HeapPool.Borrow<VertexTriangle>(triangleCount);
-
-				fixed (TVertex* vertexPtr = vertexData.Span)
-				fixed (VertexTriangle* trianglePtr = triangleData.Span) {
-					if (readConfig.SubMeshIndex is { } copySubMeshIndex) {
-						CopySubMeshDataFromAsset(assetHandle, readConfig.CorrectFlippedOrientation, copySubMeshIndex, vertexPtr, vertexCount, trianglePtr, triangleCount);
-					}
-					else {
-						CopyAllMeshDataFromAsset(assetHandle, metadata, readConfig.CorrectFlippedOrientation, vertexPtr, vertexCount, trianglePtr, triangleCount);
-					}
-				}
-
-				vertexData.Span[..vertexCount].CopyTo(vertexBuffer);
-				triangleData.Span[..triangleCount].CopyTo(triangleBuffer);
-				return new(vertexCount, triangleCount);
+				return ReadMeshFromOpenedAsset(assetHandle, vertexBuffer, triangleBuffer, in readConfig);
 			}
 			finally {
 				UnloadAssetFileFromMemory(assetHandle).ThrowIfFailure();
@@ -608,6 +638,58 @@ unsafe partial class LocalAssetLoader {
 			if (!File.Exists(filePath.ToString())) throw new InvalidOperationException($"File '{filePath}' does not exist.", e);
 			else throw;
 		}
+	}
+
+	MeshReadCountData ReadMesh<TVertex>(ReadOnlySpan<byte> data, ReadOnlySpan<char> fileTypeHint, Span<TVertex> vertexBuffer, Span<VertexTriangle> triangleBuffer, in MeshReadConfig readConfig) where TVertex : unmanaged, IMeshVertex {
+		ThreadSafetyTracker.AssertCurrentThreadIsPrimary();
+		ThrowIfThisIsDisposed();
+		readConfig.ThrowIfInvalid();
+
+		ThrowIfAssetDataIsEmpty(data, nameof(data));
+		Span<byte> fileTypeHintBuffer = stackalloc byte[MaxFileTypeHintLength];
+		var normalizedFileTypeHint = NormalizeAndEncodeFileTypeHint(fileTypeHint, fileTypeHintBuffer, nameof(fileTypeHint));
+		var assetHandle = LoadAssetStreamInToMemory(data, normalizedFileTypeHint, readConfig.FixCommonExportErrors, readConfig.OptimizeForGpu);
+		try {
+			return ReadMeshFromOpenedAsset(assetHandle, vertexBuffer, triangleBuffer, in readConfig);
+		}
+		finally {
+			UnloadAssetFileFromMemory(assetHandle).ThrowIfFailure();
+		}
+	}
+
+	MeshReadCountData ReadMeshFromOpenedAsset<TVertex>(UIntPtr assetHandle, Span<TVertex> vertexBuffer, Span<VertexTriangle> triangleBuffer, in MeshReadConfig readConfig) where TVertex : unmanaged, IMeshVertex {
+		var metadata = GetAmalgamatedMeshMetadataFromOpenedFile(assetHandle);
+
+		int vertexCount;
+		int triangleCount;
+		if (readConfig.SubMeshIndex is { } subMeshIndex) {
+			GetLoadedAssetMeshVertexCount(assetHandle, subMeshIndex, out vertexCount).ThrowIfFailure();
+			GetLoadedAssetMeshTriangleCount(assetHandle, subMeshIndex, out triangleCount).ThrowIfFailure();
+		}
+		else {
+			vertexCount = metadata.TotalVertexCount;
+			triangleCount = metadata.TotalTriangleCount;
+		}
+
+		ThrowIfAssetBufferSizeExceedsMaximum((long) vertexCount * sizeof(TVertex), $"mesh vertex data ({vertexCount} vertices)");
+		ThrowIfAssetBufferSizeExceedsMaximum((long) triangleCount * sizeof(VertexTriangle), $"mesh triangle data ({triangleCount} triangles)");
+
+		using var vertexData = _globals.HeapPool.Borrow<TVertex>(vertexCount);
+		using var triangleData = _globals.HeapPool.Borrow<VertexTriangle>(triangleCount);
+
+		fixed (TVertex* vertexPtr = vertexData.Span)
+		fixed (VertexTriangle* trianglePtr = triangleData.Span) {
+			if (readConfig.SubMeshIndex is { } copySubMeshIndex) {
+				CopySubMeshDataFromAsset(assetHandle, readConfig.CorrectFlippedOrientation, copySubMeshIndex, vertexPtr, vertexCount, trianglePtr, triangleCount);
+			}
+			else {
+				CopyAllMeshDataFromAsset(assetHandle, metadata, readConfig.CorrectFlippedOrientation, vertexPtr, vertexCount, trianglePtr, triangleCount);
+			}
+		}
+
+		vertexData.Span[..vertexCount].CopyTo(vertexBuffer);
+		triangleData.Span[..triangleCount].CopyTo(triangleBuffer);
+		return new(vertexCount, triangleCount);
 	}
 
 	static void CopyAllMeshDataFromAsset<TVertex>(UIntPtr assetHandle, MeshReadMetadata metadata, bool correctFlippedOrientation, TVertex* vertexBufferPtr, int vertexBufferCount, VertexTriangle* triangleBufferPtr, int triangleBufferCount) where TVertex : unmanaged, IMeshVertex {
@@ -902,9 +984,15 @@ unsafe partial class LocalAssetLoader {
 	public Mesh LoadBakedMesh(ReadOnlySpan<char> bakedAssetFilePath, ReadOnlySpan<char> name = default) {
 		return _globals.Bakery.Load<Mesh, Mesh, LocalAssetLoader>(this, bakedAssetFilePath, name, &LoadBakedMeshCore);
 	}
+	public Mesh LoadBakedMesh(ReadOnlySpan<byte> bakedAssetData, ReadOnlySpan<char> name = default) {
+		return _globals.Bakery.Load<Mesh, Mesh, LocalAssetLoader>(this, bakedAssetData, name, &LoadBakedMeshCore);
+	}
 
 	public TinyFfrAsyncOperation<Mesh> LoadBakedMeshAsync(ReadOnlySpan<char> bakedAssetFilePath, ReadOnlySpan<char> name = default) {
 		return _globals.Bakery.LoadAsync<Mesh, Mesh, LocalAssetLoader>(this, bakedAssetFilePath, name, &LoadBakedMeshCore);
+	}
+	public TinyFfrAsyncOperation<Mesh> LoadBakedMeshAsync(ReadOnlySpan<byte> bakedAssetData, ReadOnlySpan<char> name = default) {
+		return _globals.Bakery.LoadAsync<Mesh, Mesh, LocalAssetLoader>(this, bakedAssetData, name, &LoadBakedMeshCore);
 	}
 
 	static Mesh LoadBakedMeshCore(LocalAssetBakery.AssetLoadContext ctx) {

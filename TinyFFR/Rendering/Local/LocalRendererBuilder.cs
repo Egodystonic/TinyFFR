@@ -456,7 +456,7 @@ sealed partial class LocalRendererBuilder : IRendererBuilder, IRendererImplProvi
 				// These next three lines ensure we don't hold on to the VRAM represented by this swap chain
 				// while allocating the next. If it's a 4K double back buffer that's a lot of memory.
 				if (_loadedRenderers[fenceEmittingHandle].EmitFences) LocalFrameSynchronizationManager.FlushAllPendingFences(fenceEmittingHandle);
-				LocalFrameSynchronizationManager.StallForPendingCallbacksHeadless();
+				LocalFrameSynchronizationManager.FlushAllPendingCallbacksHeadless();
 				CollectGpuGarbage();
 				UIntPtr newSwapChainHandle;
 				if (rendererData.RenderTarget.IsWindow) {
@@ -607,7 +607,7 @@ sealed partial class LocalRendererBuilder : IRendererBuilder, IRendererImplProvi
 			LocalFrameSynchronizationManager.FlushAllPendingFences(handle);
 		}
 
-		LocalFrameSynchronizationManager.StallForPendingCallbacks(handle);
+		LocalFrameSynchronizationManager.FlushAllPendingCallbacks(handle);
 		CollectGpuGarbage();
 	}
 	
@@ -1027,7 +1027,7 @@ sealed partial class LocalRendererBuilder : IRendererBuilder, IRendererImplProvi
 			).ThrowIfFailure();
 
 			Render(pickRendererHandle);
-			LocalFrameSynchronizationManager.StallForPendingCallbacks(pickRendererHandle);
+			LocalFrameSynchronizationManager.FlushAllPendingCallbacks(pickRendererHandle);
 
 			TryGetPickResult(pickId, out var pickedInstanceHandle, out _, out var worldPosition, out var found).ThrowIfFailure();
 			if (!found) return null;

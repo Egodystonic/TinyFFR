@@ -203,7 +203,7 @@ sealed partial class LocalRendererBuilder {
 			WaitForGpu(fenceEmittingHandle);
 		}
 		else {
-			LocalFrameSynchronizationManager.StallForPendingCallbacksHeadless();
+			LocalFrameSynchronizationManager.FlushAllPendingCallbacksHeadless();
 			CollectGpuGarbage();
 		}
 	}
