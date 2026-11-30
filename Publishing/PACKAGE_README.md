@@ -1,6 +1,6 @@
 # ![TinyFFR logo](tinyffr_logo_32.png) TinyFFR
 
-A **Tiny** **F**ixed **F**unction **R**endering library for C#/.NET 9+.
+A **Tiny** **F**ixed **F**unction **R**endering library for C#/.NET 10+.
 
 ---
 
