@@ -204,7 +204,7 @@ sealed partial class LocalRendererBuilder {
 		}
 		else {
 			LocalFrameSynchronizationManager.FlushAllPendingCallbacksHeadless();
-			CollectGpuGarbage();
+			CollectGpuGarbageAndForceDisposalQueueDrain();
 		}
 	}
 
@@ -499,7 +499,7 @@ sealed partial class LocalRendererBuilder {
 		_compositedRendererVectorPool.Return(data.AddedRenderers);
 		_globals.DisposeResourceNameIfExists(handle.Ident);
 		_loadedCompositors.Remove(handle);
-		ReleaseRenderTargetUnionIfUnused(data.RenderTarget);
+		if (ReleaseRenderTargetUnionIfUnused(data.RenderTarget)) CollectGpuGarbageAndForceDisposalQueueDrain(); 
 	}
 	void ThrowIfThisOrHandleIsDisposed(ResourceHandle<RendererCompositor> handle) => ObjectDisposedException.ThrowIf(IsDisposed(handle), typeof(RendererCompositor));
 	#endregion

@@ -323,6 +323,8 @@ class LocalResourceDisposalTest {
 				v => _ = v.ImageCount,
 				v => _ = v.CurrentImageSet,
 				v => v.CopyDeviceUuid(new byte[ExportableRenderSurfaceCapabilities.DeviceUuidLengthBytes]),
+				v => v.TryCopyDeviceLuid(new byte[ExportableRenderSurfaceCapabilities.DeviceLuidLengthBytes]),
+				v => v.CloseExportedHandle(default),
 				v => v.ExtractImage(0, 0),
 				v => v.TryTakeLatestPresentedImage(0, out _, out _, out _),
 				v => v.ReturnImage(0, 0, false)
