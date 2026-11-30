@@ -103,6 +103,10 @@ sealed unsafe partial class LocalAssetLoader : ILocalAssetLoader, IModelImplProv
 	}
 
 	public override string ToString() => _isDisposed ? "TinyFFR Local Asset Loader [Disposed]" : "TinyFFR Local Asset Loader";
+	
+	public static void ThrowIfAssetBinaryArgumentIsEmpty<T>(ReadOnlySpan<T> data, ReadOnlySpan<char> paramName) {
+		if (data.IsEmpty) throw new ArgumentException("Asset data must not be empty.", paramName.ToString());
+	}
 
 	#region Disposal
 	public void Dispose() {

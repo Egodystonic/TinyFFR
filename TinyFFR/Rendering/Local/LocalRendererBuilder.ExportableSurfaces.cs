@@ -167,6 +167,11 @@ sealed partial class LocalRendererBuilder {
 		_globals.DependencyTracker.ThrowForPrematureDisposalIfTargetHasDependents(HandleToInstance(handle));
 
 		var data = _loadedExportableSurfaces[handle];
+		// Collecting garbage is crucial to prevent a nasty bug.
+		// If something using this surface is disposed (in managed land) immediately before this dispose call, filament may queue that disposal for the end of a frame. 
+		// This surface object does not get queued, and therefore without forcing that disposal queue to drain first this can result in an attempt to use freed resources (typically a mutex at this time)
+		// when the queued object's destructor IS invoked and attempts to reference THIS surface's data.
+		CollectGpuGarbageAndForceDisposalQueueDrain(); 
 		DisposeExportableSurfaceDescriptor(data.DescriptorHandle).ThrowIfFailure();
 		_globals.DisposeResourceNameIfExists(handle.Ident);
 		_loadedExportableSurfaces.Remove(handle);

@@ -67,6 +67,10 @@ class LocalResourceNamingTest {
 		using var mesh = factory.AssetLoader.MeshBuilder.CreateCuboid(new Cuboid(1f));
 		TestNameStorageAndRetrieval(n => factory.ObjectBuilder.CreateModelInstance(mesh, mat, name: n));
 		TestNameStorageAndRetrieval(n => factory.RendererBuilder.CreateRenderOutputBuffer(name: n));
+		if (factory.RendererBuilder.TryCreateExportableRenderSurface() is { } supportProbeSurface) {
+			supportProbeSurface.Dispose();
+			TestNameStorageAndRetrieval(n => factory.RendererBuilder.TryCreateExportableRenderSurface(name: n)!.Value);
+		}
 		TestNameStorageAndRetrieval(n => factory.AssetLoader.CreateModel(mesh, mat, name: n));
 		var boneIdx = MeshVertexSkeletal.BoneIndexArray.Create(0, 0, 0, 0);
 		var boneWgt = MeshVertexSkeletal.BoneWeightArray.Create(1f, 0f, 0f, 0f);

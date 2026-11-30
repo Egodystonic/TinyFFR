@@ -114,7 +114,7 @@ sealed class ArrayPoolBackedMap<TKey, TValue> : IArrayPoolBackedDictionary<TKey,
 		_numBuckets = InitialBucketCount;
 		_hashMask = InitialBucketCount - 1;
 		_buckets = TinyFfrArrayPool<ArrayPoolBackedVector<KeyValuePair<TKey, TValue>>>.Shared.Rent(_numBuckets);
-		for (var i = 0; i < _numBuckets; ++i) _buckets[i] = VectorPool<KeyValuePair<TKey, TValue>>.Shared.Rent();
+		ThreadSafeVectorPool<KeyValuePair<TKey, TValue>>.Shared.RentInto(_buckets.AsSpan(0, _numBuckets));
 	}
 
 	public int Version { get; private set; } = 0;
@@ -320,7 +320,7 @@ sealed class ArrayPoolBackedMap<TKey, TValue> : IArrayPoolBackedDictionary<TKey,
 
 	void ShrinkToInitialBucketCount() {
 		if (_numBuckets > InitialBucketCount) {
-			for (var i = InitialBucketCount; i < _numBuckets; ++i) VectorPool<KeyValuePair<TKey, TValue>>.Shared.Return(_buckets[i]);
+			ThreadSafeVectorPool<KeyValuePair<TKey, TValue>>.Shared.ReturnFrom(_buckets.AsSpan(InitialBucketCount, _numBuckets - InitialBucketCount));
 
 			var newBuckets = TinyFfrArrayPool<ArrayPoolBackedVector<KeyValuePair<TKey, TValue>>>.Shared.Rent(InitialBucketCount);
 			for (var i = 0; i < InitialBucketCount; ++i) newBuckets[i] = _buckets[i];
@@ -336,7 +336,7 @@ sealed class ArrayPoolBackedMap<TKey, TValue> : IArrayPoolBackedDictionary<TKey,
 	}
 
 	public void Dispose() {
-		for (var i = 0; i < _numBuckets; ++i) VectorPool<KeyValuePair<TKey, TValue>>.Shared.Return(_buckets[i]);
+		ThreadSafeVectorPool<KeyValuePair<TKey, TValue>>.Shared.ReturnFrom(_buckets.AsSpan(0, _numBuckets));
 		TinyFfrArrayPool<ArrayPoolBackedVector<KeyValuePair<TKey, TValue>>>.Shared.Return(_buckets, clearArray: true);
 		_buckets = null!;
 		++Version;
@@ -353,7 +353,7 @@ sealed class ArrayPoolBackedMap<TKey, TValue> : IArrayPoolBackedDictionary<TKey,
 		// Bucket count is always a power of two, so widening the mask by one bit splits each existing bucket in to
 		// itself and exactly one new bucket. That lets us keep the existing bucket instances rather than reallocating all of them.
 		for (var i = 0; i < _numBuckets; ++i) newBuckets[i] = _buckets[i];
-		for (var i = _numBuckets; i < newNumBuckets; ++i) newBuckets[i] = VectorPool<KeyValuePair<TKey, TValue>>.Shared.Rent();
+		ThreadSafeVectorPool<KeyValuePair<TKey, TValue>>.Shared.RentInto(newBuckets.AsSpan(_numBuckets, newNumBuckets - _numBuckets));
 
 		for (var i = 0; i < _numBuckets; ++i) {
 			var bucket = newBuckets[i];

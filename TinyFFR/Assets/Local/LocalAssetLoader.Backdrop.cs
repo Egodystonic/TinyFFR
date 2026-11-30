@@ -40,10 +40,10 @@ unsafe partial class LocalAssetLoader : IResourceDirectory<BackdropTexture> {
 	#region Creation
 	sealed class BackdropLoadContext : WorkerJobSyncHelper<LocalAssetLoader, BackdropLoadContext, BackdropTextureCreationConfig>.WorkerJobSyncHelperContext {
 		// Primary thread owned
-		public PooledHeapMemory<char>? SkyboxFilePath { get; set; } = null;
-		public PooledHeapMemory<char>? IblFilePath { get; set; } = null;
+		public AssetLoadContextDataSource SkyboxSource { get; } = new();
+		public AssetLoadContextDataSource IblSource { get; } = new();
 		public PooledHeapMemory<char>? DirectoryPath { get; set; } = null;
-		public PooledHeapMemory<char>? HdrOrExrFilePath { get; set; } = null;
+		public AssetLoadContextDataSource HdrOrExrSource { get; } = new();
 		public PooledHeapMemory<char>? DestinationDirectoryPath { get; set; } = null;
 		public Quality Resolution { get; set; } = Quality.Standard;
 		public BackdropAspectRatioCorrection AspectRatioCorrection { get; set; } = BackdropAspectRatioCorrection.Stretch;
@@ -69,14 +69,11 @@ unsafe partial class LocalAssetLoader : IResourceDirectory<BackdropTexture> {
 #pragma warning restore CA1031
 				PerCallWorkspaceDirectory = null;
 			}
-			SkyboxFilePath?.Dispose();
-			SkyboxFilePath = null;
-			IblFilePath?.Dispose();
-			IblFilePath = null;
+			SkyboxSource.Reset();
+			IblSource.Reset();
 			DirectoryPath?.Dispose();
 			DirectoryPath = null;
-			HdrOrExrFilePath?.Dispose();
-			HdrOrExrFilePath = null;
+			HdrOrExrSource.Reset();
 			DestinationDirectoryPath?.Dispose();
 			DestinationDirectoryPath = null;
 			Resolution = Quality.Standard;
@@ -112,8 +109,8 @@ unsafe partial class LocalAssetLoader : IResourceDirectory<BackdropTexture> {
 	}
 
 	void SetUpPreprocessedFileContext(BackdropLoadContext context, ReadOnlySpan<char> skyboxKtxFilePath, ReadOnlySpan<char> iblKtxFilePath, ReadOnlySpan<char> name) {
-		context.SkyboxFilePath = _globals.HeapPool.BorrowAndCopy(skyboxKtxFilePath);
-		context.IblFilePath = _globals.HeapPool.BorrowAndCopy(iblKtxFilePath);
+		context.SkyboxSource.SetAsFilePath(skyboxKtxFilePath, _globals.HeapPool);
+		context.IblSource.SetAsFilePath(iblKtxFilePath, _globals.HeapPool);
 		context.SetName(name);
 	}
 	void SetUpDirectoryContext(BackdropLoadContext context, ReadOnlySpan<char> directoryPath, ReadOnlySpan<char> name) {
@@ -122,14 +119,14 @@ unsafe partial class LocalAssetLoader : IResourceDirectory<BackdropTexture> {
 	}
 	void SetUpHdrOrExrContext(BackdropLoadContext context, ReadOnlySpan<char> hdrOrExrFilePath, ReadOnlySpan<char> name, Quality resolution, BackdropAspectRatioCorrection aspectRatioCorrection) {
 		ExtractHdrPreprocessorIfNecessary();
-		context.HdrOrExrFilePath = _globals.HeapPool.BorrowAndCopy(hdrOrExrFilePath);
+		context.HdrOrExrSource.SetAsFilePath(hdrOrExrFilePath, _globals.HeapPool);
 		context.Resolution = resolution;
 		context.AspectRatioCorrection = aspectRatioCorrection;
 		context.SetName(name);
 	}
 	void SetUpPreprocessOnlyContext(BackdropLoadContext context, ReadOnlySpan<char> hdrOrExrFilePath, ReadOnlySpan<char> destinationDirectoryPath, Quality resolution, BackdropAspectRatioCorrection aspectRatioCorrection) {
 		ExtractHdrPreprocessorIfNecessary();
-		context.HdrOrExrFilePath = _globals.HeapPool.BorrowAndCopy(hdrOrExrFilePath);
+		context.HdrOrExrSource.SetAsFilePath(hdrOrExrFilePath, _globals.HeapPool);
 		context.DestinationDirectoryPath = _globals.HeapPool.BorrowAndCopy(destinationDirectoryPath);
 		context.Resolution = resolution;
 		context.AspectRatioCorrection = aspectRatioCorrection;
@@ -217,6 +214,123 @@ unsafe partial class LocalAssetLoader : IResourceDirectory<BackdropTexture> {
 		return contextWrapper.DispatchResourceReturningAsynchronousOperation(&LoadBackdropTextureCore, in config);
 	}
 
+	const string HdrWorkspaceSourceFileName = "source.hdr";
+	const string ExrWorkspaceSourceFileName = "source.exr";
+
+	static string? GetHdrOrExrWorkspaceSourceFileName(ReadOnlySpan<byte> hdrOrExrData) {
+		if (hdrOrExrData.StartsWith("#?"u8)) return HdrWorkspaceSourceFileName;
+		if (hdrOrExrData.StartsWith((ReadOnlySpan<byte>) [0x76, 0x2F, 0x31, 0x01])) return ExrWorkspaceSourceFileName;
+		return null;
+	}
+
+	static void ThrowIfNotHdrOrExrData(ReadOnlySpan<byte> hdrOrExrData, string paramName) {
+		ThrowIfAssetDataIsEmpty(hdrOrExrData, paramName);
+		if (GetHdrOrExrWorkspaceSourceFileName(hdrOrExrData) == null) {
+			throw new ArgumentException("Given data is neither a Radiance HDR (.hdr) nor an OpenEXR (.exr) image.", paramName);
+		}
+	}
+
+	void SetUpHdrOrExrDataContext(BackdropLoadContext context, ReadOnlySpan<byte> hdrOrExrData, ReadOnlySpan<char> name, Quality resolution, BackdropAspectRatioCorrection aspectRatioCorrection) {
+		ExtractHdrPreprocessorIfNecessary();
+		context.HdrOrExrSource.SetAsOwnedBinarySpan(hdrOrExrData, default, _globals.HeapPool);
+		context.Resolution = resolution;
+		context.AspectRatioCorrection = aspectRatioCorrection;
+		context.SetName(name);
+	}
+
+	void SetUpPreprocessedDataContext(BackdropLoadContext context, ReadOnlySpan<byte> skyboxKtxData, ReadOnlySpan<byte> iblKtxData, ReadOnlySpan<char> name) {
+		context.SkyboxSource.SetAsOwnedBinarySpan(skyboxKtxData, default, _globals.HeapPool);
+		context.IblSource.SetAsOwnedBinarySpan(iblKtxData, default, _globals.HeapPool);
+		context.SetName(name);
+	}
+
+	public void PreprocessHdrOrExrTextureToBackdropTextureDirectory(ReadOnlySpan<byte> hdrOrExrData, ReadOnlySpan<char> destinationDirectoryPath, Quality backdropTextureResolution = Quality.Standard, BackdropAspectRatioCorrection aspectRatioCorrection = BackdropAspectRatioCorrection.Stretch) {
+		ThreadSafetyTracker.AssertCurrentThreadIsPrimary();
+		ThrowIfThisIsDisposed();
+		ThrowIfNotHdrOrExrData(hdrOrExrData, nameof(hdrOrExrData));
+
+		var contextWrapper = _backdropLoadWorkerSyncHelper.CreateContextWrapper();
+		SetUpHdrOrExrDataContext(contextWrapper.Context, hdrOrExrData, default, backdropTextureResolution, aspectRatioCorrection);
+		contextWrapper.Context.DestinationDirectoryPath = _globals.HeapPool.BorrowAndCopy(destinationDirectoryPath);
+
+		_ = contextWrapper.DispatchArbitrarySynchronousOperation(&PreprocessHdrOrExrCore);
+	}
+	public TinyFfrAsyncOperation PreprocessHdrOrExrTextureToBackdropTextureDirectoryAsync(ReadOnlySpan<byte> hdrOrExrData, ReadOnlySpan<char> destinationDirectoryPath, Quality backdropTextureResolution = Quality.Standard, BackdropAspectRatioCorrection aspectRatioCorrection = BackdropAspectRatioCorrection.Stretch) {
+		ThreadSafetyTracker.AssertCurrentThreadIsPrimary();
+		ThrowIfThisIsDisposed();
+		ThrowIfNotHdrOrExrData(hdrOrExrData, nameof(hdrOrExrData));
+
+		var contextWrapper = _backdropLoadWorkerSyncHelper.CreateContextWrapper();
+		SetUpHdrOrExrDataContext(contextWrapper.Context, hdrOrExrData, default, backdropTextureResolution, aspectRatioCorrection);
+		contextWrapper.Context.DestinationDirectoryPath = _globals.HeapPool.BorrowAndCopy(destinationDirectoryPath);
+
+		return contextWrapper.DispatchArbitraryAsynchronousOperation(&PreprocessHdrOrExrCore);
+	}
+
+	public BackdropTexture LoadPreprocessedBackdropTexture(ReadOnlySpan<byte> skyboxKtxData, ReadOnlySpan<byte> iblKtxData, in BackdropTextureCreationConfig config) {
+		ThreadSafetyTracker.AssertCurrentThreadIsPrimary();
+		ThrowIfThisIsDisposed();
+		config.ThrowIfInvalid();
+		ThrowIfAssetDataIsEmpty(skyboxKtxData, nameof(skyboxKtxData));
+		ThrowIfAssetDataIsEmpty(iblKtxData, nameof(iblKtxData));
+
+		var contextWrapper = _backdropLoadWorkerSyncHelper.CreateContextWrapper();
+		SetUpPreprocessedDataContext(contextWrapper.Context, skyboxKtxData, iblKtxData, config.Name);
+
+		return contextWrapper.DispatchResourceReturningSynchronousOperation(&LoadPreprocessedBackdropTextureCore, in config);
+	}
+	public TinyFfrAsyncOperation<BackdropTexture> LoadPreprocessedBackdropTextureAsync(ReadOnlySpan<byte> skyboxKtxData, ReadOnlySpan<byte> iblKtxData, in BackdropTextureCreationConfig config) {
+		ThreadSafetyTracker.AssertCurrentThreadIsPrimary();
+		ThrowIfThisIsDisposed();
+		config.ThrowIfInvalid();
+		ThrowIfAssetDataIsEmpty(skyboxKtxData, nameof(skyboxKtxData));
+		ThrowIfAssetDataIsEmpty(iblKtxData, nameof(iblKtxData));
+
+		var contextWrapper = _backdropLoadWorkerSyncHelper.CreateContextWrapper();
+		SetUpPreprocessedDataContext(contextWrapper.Context, skyboxKtxData, iblKtxData, config.Name);
+
+		return contextWrapper.DispatchResourceReturningAsynchronousOperation(&LoadPreprocessedBackdropTextureCore, in config);
+	}
+
+	public BackdropTexture LoadBackdropTexture(ReadOnlySpan<byte> hdrOrExrData, in BackdropTextureCreationConfig config, Quality backdropTextureResolution = Quality.Standard, BackdropAspectRatioCorrection aspectRatioCorrection = BackdropAspectRatioCorrection.Stretch) {
+		ThreadSafetyTracker.AssertCurrentThreadIsPrimary();
+		ThrowIfThisIsDisposed();
+		config.ThrowIfInvalid();
+		ThrowIfNotHdrOrExrData(hdrOrExrData, nameof(hdrOrExrData));
+
+		var contextWrapper = _backdropLoadWorkerSyncHelper.CreateContextWrapper();
+		SetUpHdrOrExrDataContext(contextWrapper.Context, hdrOrExrData, config.Name, backdropTextureResolution, aspectRatioCorrection);
+
+		return contextWrapper.DispatchResourceReturningSynchronousOperation(&LoadBackdropTextureCore, in config);
+	}
+	public TinyFfrAsyncOperation<BackdropTexture> LoadBackdropTextureAsync(ReadOnlySpan<byte> hdrOrExrData, in BackdropTextureCreationConfig config, Quality backdropTextureResolution = Quality.Standard, BackdropAspectRatioCorrection aspectRatioCorrection = BackdropAspectRatioCorrection.Stretch) {
+		ThreadSafetyTracker.AssertCurrentThreadIsPrimary();
+		ThrowIfThisIsDisposed();
+		config.ThrowIfInvalid();
+		ThrowIfNotHdrOrExrData(hdrOrExrData, nameof(hdrOrExrData));
+
+		var contextWrapper = _backdropLoadWorkerSyncHelper.CreateContextWrapper();
+		SetUpHdrOrExrDataContext(contextWrapper.Context, hdrOrExrData, config.Name, backdropTextureResolution, aspectRatioCorrection);
+
+		return contextWrapper.DispatchResourceReturningAsynchronousOperation(&LoadBackdropTextureCore, in config);
+	}
+
+	static string WriteHdrOrExrDataToWorkspaceFile(BackdropLoadContext context, string workspaceDirectory) {
+		var data = context.HdrOrExrSource.InMemoryData;
+		var sourceFileName = GetHdrOrExrWorkspaceSourceFileName(data) ?? throw new InvalidOperationException("HDR/EXR data in context is neither HDR nor EXR (this is a bug in TinyFFR).");
+		var sourceFilePath = Path.Combine(workspaceDirectory, sourceFileName);
+		using var destination = new FileStream(sourceFilePath, FileMode.CreateNew, FileAccess.Write, FileShare.None, bufferSize: 1 << 20);
+		destination.Write(data);
+		return sourceFilePath;
+	}
+
+	static string CreatePerCallWorkspaceDirectory(BackdropLoadContext context) {
+		var workspaceDirectory = Path.Combine(ILocalAssetLoader.HdrExrToKtxWorkspaceDirectoryPath, Guid.NewGuid().ToString("N"));
+		context.PerCallWorkspaceDirectory = workspaceDirectory;
+		Directory.CreateDirectory(workspaceDirectory);
+		return workspaceDirectory;
+	}
+
 	public BackdropTexture LoadBinaryBackdropTexture(EmbeddedResourceResolver.ResourceDataRef iblData, EmbeddedResourceResolver.ResourceDataRef skyData, in BackdropTextureCreationConfig config) {
 		ThrowIfThisIsDisposed();
 		config.ThrowIfInvalid();
@@ -245,16 +359,34 @@ unsafe partial class LocalAssetLoader : IResourceDirectory<BackdropTexture> {
 	}
 
 	static object? PreprocessHdrOrExrCore(BackdropLoadContext context) {
-		if (context.HdrOrExrFilePath is not { } hdrOrExrFilePath || context.DestinationDirectoryPath is not { } destinationDirectoryPath) {
+		if (context.HdrOrExrSource.HasInMemoryData && context.DestinationDirectoryPath is { } dataDestinationDirectoryPath) {
+			var sourceFilePath = WriteHdrOrExrDataToWorkspaceFile(context, CreatePerCallWorkspaceDirectory(context));
+			RunHdrPreprocessor(context, sourceFilePath, new String(dataDestinationDirectoryPath.Span));
+			return null;
+		}
+		if (context.HdrOrExrSource.Type != AssetLoadContextDataSourceType.FilePath || context.DestinationDirectoryPath is not { } destinationDirectoryPath) {
 			throw new InvalidOperationException("No HDR/EXR file path and/or destination directory path set in context (this is a bug in TinyFFR).");
 		}
 
-		RunHdrPreprocessor(context, hdrOrExrFilePath.Span, new String(destinationDirectoryPath.Span));
+		RunHdrPreprocessor(context, context.HdrOrExrSource.AsFilePath, new String(destinationDirectoryPath.Span));
 		return null;
 	}
 
 	static BackdropTexture LoadBackdropTextureCore(BackdropLoadContext context, in BackdropTextureCreationConfig config) {
-		if (context.HdrOrExrFilePath is not { } hdrOrExrFilePath) {
+		if (context.HdrOrExrSource.HasInMemoryData) {
+			var dataWorkspaceDirectory = "<uncreated workspace>";
+			try {
+				dataWorkspaceDirectory = CreatePerCallWorkspaceDirectory(context);
+				var sourceFilePath = WriteHdrOrExrDataToWorkspaceFile(context, dataWorkspaceDirectory);
+				RunHdrPreprocessor(context, sourceFilePath, dataWorkspaceDirectory);
+			}
+			catch (Exception e) {
+				throw new InvalidOperationException("Can not generate and load HDR data: When attempting to preprocess " +
+													$"and generate KTX files in directory '{dataWorkspaceDirectory}', an error was encountered.", e);
+			}
+			return LoadBackdropTextureFromDirectory(context, dataWorkspaceDirectory);
+		}
+		if (context.HdrOrExrSource.Type != AssetLoadContextDataSourceType.FilePath) {
 			throw new InvalidOperationException("No HDR/EXR file path set in context (this is a bug in TinyFFR).");
 		}
 
@@ -262,7 +394,7 @@ unsafe partial class LocalAssetLoader : IResourceDirectory<BackdropTexture> {
 		try {
 			context.PerCallWorkspaceDirectory = workspaceDirectory;
 			Directory.CreateDirectory(workspaceDirectory);
-			RunHdrPreprocessor(context, hdrOrExrFilePath.Span, workspaceDirectory);
+			RunHdrPreprocessor(context, context.HdrOrExrSource.AsFilePath, workspaceDirectory);
 		}
 		catch (Exception e) {
 			throw new InvalidOperationException("Can not generate and load HDR file: When attempting to preprocess " +
@@ -281,11 +413,11 @@ unsafe partial class LocalAssetLoader : IResourceDirectory<BackdropTexture> {
 	}
 
 	static BackdropTexture LoadPreprocessedBackdropTextureCore(BackdropLoadContext context, in BackdropTextureCreationConfig config) {
-		if (context.SkyboxFilePath is not { } skyboxFilePath || context.IblFilePath is not { } iblFilePath) {
-			throw new InvalidOperationException("No skybox and/or IBL file path set in context (this is a bug in TinyFFR).");
+		if (context.SkyboxSource.Type == AssetLoadContextDataSourceType.Unset || context.IblSource.Type == AssetLoadContextDataSourceType.Unset) {
+			throw new InvalidOperationException("No skybox and/or IBL source set in context (this is a bug in TinyFFR).");
 		}
 
-		return ReadKtxFilesAndCreateBackdropTexture(context, skyboxFilePath.Span, iblFilePath.Span);
+		return ReadKtxSourcesAndCreateBackdropTexture(context);
 	}
 
 	static BackdropTexture LoadBackdropTextureFromDirectory(BackdropLoadContext context, string directoryPath) {
@@ -303,17 +435,19 @@ unsafe partial class LocalAssetLoader : IResourceDirectory<BackdropTexture> {
 			throw new InvalidOperationException($"Could not find skybox ({HdrPreprocessedSkyboxFileSearch}) and/or IBL ({HdrPreprocessedIblFileSearch}) file in given directory ({directoryPath}).");
 		}
 
-		return ReadKtxFilesAndCreateBackdropTexture(context, skyboxFile, iblFile);
+		context.SkyboxSource.SetAsFilePath(skyboxFile, context.HeapPool);
+		context.IblSource.SetAsFilePath(iblFile, context.HeapPool);
+		return ReadKtxSourcesAndCreateBackdropTexture(context);
 	}
 
-	static BackdropTexture ReadKtxFilesAndCreateBackdropTexture(BackdropLoadContext context, ReadOnlySpan<char> skyboxKtxFilePath, ReadOnlySpan<char> iblKtxFilePath) {
+	static BackdropTexture ReadKtxSourcesAndCreateBackdropTexture(BackdropLoadContext context) {
 		try {
-			context.SkyboxFileData = LocalFileSystemUtils.ReadFileIntoPooledMemory(context.HeapPool, skyboxKtxFilePath, "KTX file");
-			context.IblFileData = LocalFileSystemUtils.ReadFileIntoPooledMemory(context.HeapPool, iblKtxFilePath, "KTX file");
+			context.SkyboxFileData = context.SkyboxSource.TakeOrExtractToHeapPoolBuffer(context.HeapPool, "KTX file");
+			context.IblFileData = context.IblSource.TakeOrExtractToHeapPoolBuffer(context.HeapPool, "KTX file");
 		}
 		catch (Exception e) {
-			if (!File.Exists(skyboxKtxFilePath.ToString())) throw new InvalidOperationException($"File '{skyboxKtxFilePath}' does not exist.", e);
-			if (!File.Exists(iblKtxFilePath.ToString())) throw new InvalidOperationException($"File '{iblKtxFilePath}' does not exist.", e);
+			context.SkyboxSource.RethrowWrappedExceptionIfSetAsMissingFilePath(e);
+			context.IblSource.RethrowWrappedExceptionIfSetAsMissingFilePath(e);
 			throw new InvalidOperationException("Error occured when reading and/or loading skybox or IBL file.", e);
 		}
 
@@ -566,9 +700,15 @@ unsafe partial class LocalAssetLoader : IResourceDirectory<BackdropTexture> {
 	public BackdropTexture LoadBakedBackdropTexture(ReadOnlySpan<char> bakedAssetFilePath, ReadOnlySpan<char> name = default) {
 		return _globals.Bakery.Load<BackdropTexture, BackdropTexture, LocalAssetLoader>(this, bakedAssetFilePath, name, &LoadBakedBackdropTextureCore);
 	}
+	public BackdropTexture LoadBakedBackdropTexture(ReadOnlySpan<byte> bakedAssetData, ReadOnlySpan<char> name = default) {
+		return _globals.Bakery.Load<BackdropTexture, BackdropTexture, LocalAssetLoader>(this, bakedAssetData, name, &LoadBakedBackdropTextureCore);
+	}
 	
 	public TinyFfrAsyncOperation<BackdropTexture> LoadBakedBackdropTextureAsync(ReadOnlySpan<char> bakedAssetFilePath, ReadOnlySpan<char> name = default) {
 		return _globals.Bakery.LoadAsync<BackdropTexture, BackdropTexture, LocalAssetLoader>(this, bakedAssetFilePath, name, &LoadBakedBackdropTextureCore);
+	}
+	public TinyFfrAsyncOperation<BackdropTexture> LoadBakedBackdropTextureAsync(ReadOnlySpan<byte> bakedAssetData, ReadOnlySpan<char> name = default) {
+		return _globals.Bakery.LoadAsync<BackdropTexture, BackdropTexture, LocalAssetLoader>(this, bakedAssetData, name, &LoadBakedBackdropTextureCore);
 	}
 	
 	static BackdropTexture LoadBakedBackdropTextureCore(LocalAssetBakery.AssetLoadContext ctx) {

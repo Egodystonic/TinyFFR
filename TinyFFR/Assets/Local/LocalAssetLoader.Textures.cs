@@ -23,10 +23,8 @@ unsafe partial class LocalAssetLoader {
 	readonly LocalMaterialBuilder _materialBuilder;
 	readonly Lazy<ResourceGroup> _testMaterialTextures;
 
-	#region Read / Load Texture
 	#region Async / Shared Loading Core
 	readonly WorkerJobSyncHelper<LocalAssetLoader, TextureLoadContext, TextureLoadConfig> _textureLoadWorkerSyncHelper;
-	readonly WorkerJobSyncHelper<LocalAssetLoader, CombinedTextureLoadContext, TextureCombinedLoadConfig> _combinedTextureLoadWorkerSyncHelper;
 
 	sealed class TextureCreationMetadata {
 		public IntPtr OwnedStbTexelBufferPtr { get; set; } = 0;
@@ -82,7 +80,7 @@ unsafe partial class LocalAssetLoader {
 		public TextureCreationMetadata CreationMetadata { get; } = new();
 
 		// Primary thread owned
-		public PooledHeapMemory<char>? FilePath { get; set; } = null;
+		public AssetLoadContextDataSource Source { get; } = new();
 		public EmbeddedResourceResolver.ResourceDataRef? BuiltInEmbeddedDataRef { get; set; } = null;
 		public PooledHeapMemory<byte>? BuiltInTexelData { get; set; } = null;
 		public XYPair<int> BuiltInDimensions { get; set; } = default;
@@ -97,8 +95,7 @@ unsafe partial class LocalAssetLoader {
 			BuiltInDimensions = default;
 			BuiltInContainsAlpha = false;
 			HasBuiltInSource = false;
-			FilePath?.Dispose();
-			FilePath = null;
+			Source.Reset();
 			HeapPool = null!;
 			Self = null!;
 		}
@@ -106,35 +103,20 @@ unsafe partial class LocalAssetLoader {
 		public override void Dispose() { /* no-op */ }
 	}
 
-	sealed unsafe class CombinedTextureLoadContext : WorkerJobSyncHelper<LocalAssetLoader, CombinedTextureLoadContext, TextureCombinedLoadConfig>.WorkerJobSyncHelperContext {
-		public TextureCreationMetadata CreationMetadata { get; } = new();
+	readonly ref struct TextureLoadUnion {
+		public readonly ReadOnlySpan<char> FilePath;
+		public readonly ReadOnlySpan<byte> Data;
+		public readonly bool IsData;
 
-		// Primary thread owned
-		public PooledHeapMemory<char>? FilePathAMemory { get; set; } = null;
-		public PooledHeapMemory<char>? FilePathBMemory { get; set; } = null;
-		public PooledHeapMemory<char>? FilePathCMemory { get; set; } = null;
-		public PooledHeapMemory<char>? FilePathDMemory { get; set; } = null;
-		public ReadOnlySpan<char> FilePathA => FilePathAMemory is { } mem ? mem.Span : throw new InvalidOperationException("Expected file path A to exist (this is a bug in TinyFFR).");
-		public ReadOnlySpan<char> FilePathB => FilePathBMemory is { } mem ? mem.Span : throw new InvalidOperationException("Expected file path B to exist (this is a bug in TinyFFR).");
-		public ReadOnlySpan<char> FilePathC => FilePathCMemory is { } mem ? mem.Span : throw new InvalidOperationException("Expected file path C to exist (this is a bug in TinyFFR).");
-		public ReadOnlySpan<char> FilePathD => FilePathDMemory is { } mem ? mem.Span : throw new InvalidOperationException("Expected file path D to exist (this is a bug in TinyFFR).");
-		
-
-		public override void TearDown() {
-			CreationMetadata.TearDown();
-			FilePathAMemory?.Dispose();
-			FilePathAMemory = null;
-			FilePathBMemory?.Dispose();
-			FilePathBMemory = null;
-			FilePathCMemory?.Dispose();
-			FilePathCMemory = null;
-			FilePathDMemory?.Dispose();
-			FilePathDMemory = null;
-			HeapPool = null!;
-			Self = null!;
+		TextureLoadUnion(ReadOnlySpan<char> filePath, ReadOnlySpan<byte> data, bool isData) {
+			FilePath = filePath;
+			Data = data;
+			IsData = isData;
 		}
-		
-		public override void Dispose() { /* no-op */ }
+
+		public static TextureLoadUnion FromFile(ReadOnlySpan<char> filePath) => new(filePath, default, false);
+		public static TextureLoadUnion FromData(ReadOnlySpan<byte> data) => new(default, data, true);
+		public static TextureLoadUnion FromSource(AssetLoadContextDataSource source) => source.HasInMemoryData ? FromData(source.InMemoryData) : FromFile(source.AsFilePath);
 	}
 
 	void SetUpTextureLoadContext(TextureLoadContext context, ReadOnlySpan<char> filePath, ReadOnlySpan<char> name) {
@@ -175,7 +157,7 @@ unsafe partial class LocalAssetLoader {
 				break;
 		}
 
-		context.FilePath = _globals.HeapPool.BorrowAndCopy(filePath);
+		context.Source.SetAsFilePath(filePath, _globals.HeapPool);
 	}
 
 	public Texture LoadTexture(ReadOnlySpan<char> filePath, in TextureCreationConfig config, in TextureReadConfig readConfig) {
@@ -202,6 +184,35 @@ unsafe partial class LocalAssetLoader {
 		return contextWrapper.DispatchResourceReturningAsynchronousOperation(&LoadTextureCore, new TextureLoadConfig { CreationConfig = config, ReadConfig = readConfig });
 	}
 
+	public Texture LoadTexture(ReadOnlySpan<byte> data, in TextureCreationConfig config, in TextureReadConfig readConfig) {
+		ThreadSafetyTracker.AssertCurrentThreadIsPrimary();
+		ThrowIfThisIsDisposed();
+		config.ThrowIfInvalid();
+		readConfig.ThrowIfInvalid();
+		ThrowIfAssetDataIsEmpty(data, nameof(data));
+
+		var contextWrapper = _textureLoadWorkerSyncHelper.CreateContextWrapper();
+		fixed (byte* dataPtr = data) {
+			contextWrapper.Context.SetName(config.Name);
+			contextWrapper.Context.Source.SetAsBorrowedReference(dataPtr, data.Length, default, _globals.HeapPool);
+			return contextWrapper.DispatchResourceReturningSynchronousOperation(&LoadTextureCore, new TextureLoadConfig { CreationConfig = config, ReadConfig = readConfig });
+		}
+	}
+
+	public TinyFfrAsyncOperation<Texture> LoadTextureAsync(ReadOnlySpan<byte> data, in TextureCreationConfig config, in TextureReadConfig readConfig) {
+		ThreadSafetyTracker.AssertCurrentThreadIsPrimary();
+		ThrowIfThisIsDisposed();
+		config.ThrowIfInvalid();
+		readConfig.ThrowIfInvalid();
+		ThrowIfAssetDataIsEmpty(data, nameof(data));
+
+		var contextWrapper = _textureLoadWorkerSyncHelper.CreateContextWrapper();
+		contextWrapper.Context.SetName(config.Name);
+		contextWrapper.Context.Source.SetAsOwnedBinarySpan(data, default, _globals.HeapPool);
+
+		return contextWrapper.DispatchResourceReturningAsynchronousOperation(&LoadTextureCore, new TextureLoadConfig { CreationConfig = config, ReadConfig = readConfig });
+	}
+
 	static Texture LoadTextureCore(TextureLoadContext context, in TextureLoadConfig config) {
 		var creationConfig = config.CreationConfig;
 		var readConfig = config.ReadConfig;
@@ -213,8 +224,8 @@ unsafe partial class LocalAssetLoader {
 		if (context.HasBuiltInSource) {
 			LoadBuiltInTextureCore(context, readConfig.ForceWAlphaChannelPresence, in processingConfig);
 		}
-		else if (context.FilePath is { } filePath) {
-			LoadFileTextureCore(context, filePath.Span, in readConfig, in processingConfig);
+		else if (context.Source.Type != AssetLoadContextDataSourceType.Unset) {
+			LoadSourceTextureCore(context, TextureLoadUnion.FromSource(context.Source), in readConfig, in processingConfig);
 		}
 		else {
 			throw new InvalidOperationException("No file path or built-in source set in context (this is a bug in TinyFFR).");
@@ -308,30 +319,58 @@ unsafe partial class LocalAssetLoader {
 		else TextureUtils.ProcessTexture(MemoryMarshal.Cast<byte, TexelRgb24>(destBuffer.Span), creationMetadata.Dimensions, in processingConfig);
 	}
 
-	static void LoadFileTextureCore(TextureLoadContext context, ReadOnlySpan<char> filePath, in TextureReadConfig readConfig, in TextureProcessingConfig processingConfig) {
+	static void LoadSourceTextureCore(TextureLoadContext context, TextureLoadUnion source, in TextureReadConfig readConfig, in TextureProcessingConfig processingConfig) {
 		var creationMetadata = context.CreationMetadata;
 		var forceAlpha = readConfig.ForceWAlphaChannelPresence;
 		var includeWAlphaChannel = readConfig.IncludeWAlphaChannel;
+		var filePath = source.FilePath;
 
 		try {
 			var pathBuffer = context.Self.AssetFilePathBuffer;
-			pathBuffer.ConvertFromUtf16(filePath);
-			GetTextureFileData(
-				in pathBuffer.AsRef,
-				out _,
-				out _,
-				out var channelCount
-			).ThrowIfFailure();
+			int channelCount;
+			if (source.IsData) {
+				GetTextureFileStreamData(
+					in MemoryMarshal.GetReference(source.Data),
+					source.Data.Length,
+					out _,
+					out _,
+					out channelCount
+				).ThrowIfFailure();
+			}
+			else {
+				pathBuffer.ConvertFromUtf16(filePath);
+				GetTextureFileData(
+					in pathBuffer.AsRef,
+					out _,
+					out _,
+					out channelCount
+				).ThrowIfFailure();
+			}
 
 			var includeAlpha = includeWAlphaChannel && (channelCount > 3 || forceAlpha);
 
-			LoadTextureFileInToMemory(
-				in pathBuffer.AsRef,
-				includeWAlphaChannel: includeAlpha,
-				out var width,
-				out var height,
-				out var texelBuffer
-			).ThrowIfFailure();
+			int width;
+			int height;
+			void* texelBuffer;
+			if (source.IsData) {
+				LoadTextureFileStreamInToMemory(
+					in MemoryMarshal.GetReference(source.Data),
+					source.Data.Length,
+					includeWAlphaChannel: includeAlpha,
+					out width,
+					out height,
+					out texelBuffer
+				).ThrowIfFailure();
+			}
+			else {
+				LoadTextureFileInToMemory(
+					in pathBuffer.AsRef,
+					includeWAlphaChannel: includeAlpha,
+					out width,
+					out height,
+					out texelBuffer
+				).ThrowIfFailure();
+			}
 			creationMetadata.OwnedStbTexelBufferPtr = (nint) texelBuffer;
 
 			if (width < 0 || height < 0) throw new InvalidOperationException($"Loaded texture had width/height of {width}/{height}.");
@@ -345,7 +384,7 @@ unsafe partial class LocalAssetLoader {
 			else TextureUtils.ProcessTexture(new Span<TexelRgb24>(texelBuffer, texelCount), creationMetadata.Dimensions, in processingConfig);
 		}
 		catch (Exception e) {
-			if (!File.Exists(new String(filePath))) throw new InvalidOperationException($"File '{filePath}' does not exist.", e);
+			if (!source.IsData && !File.Exists(new String(filePath))) throw new InvalidOperationException($"File '{filePath}' does not exist.", e);
 			else throw;
 		}
 	}
@@ -374,8 +413,28 @@ unsafe partial class LocalAssetLoader {
 	}
 	#endregion
 
-	public TextureReadMetadata ReadTextureMetadata(ReadOnlySpan<char> filePath) {
+	public TextureReadMetadata ReadTextureMetadata(ReadOnlySpan<char> filePath) => ReadTextureMetadataCore(TextureLoadUnion.FromFile(filePath));
+
+	public TextureReadMetadata ReadTextureMetadata(ReadOnlySpan<byte> data) {
+		ThrowIfAssetDataIsEmpty(data, nameof(data));
+		return ReadTextureMetadataCore(TextureLoadUnion.FromData(data));
+	}
+
+	TextureReadMetadata ReadTextureMetadataCore(TextureLoadUnion source) {
 		ThrowIfThisIsDisposed();
+
+		if (source.IsData) {
+			GetTextureFileStreamData(
+				in MemoryMarshal.GetReference(source.Data),
+				source.Data.Length,
+				out var dataWidth,
+				out var dataHeight,
+				out var dataChannelCount
+			).ThrowIfFailure();
+			return new((dataWidth, dataHeight), dataChannelCount > 3);
+		}
+
+		var filePath = source.FilePath;
 
 		switch (_builtInTextureLibrary.GetLikelyBuiltInTextureType(filePath)) {
 			case LocalBuiltInTexturePathLibrary.BuiltInTextureType.Texel:
@@ -406,9 +465,19 @@ unsafe partial class LocalAssetLoader {
 		}
 	}
 	public int ReadTexture<TTexel>(ReadOnlySpan<char> filePath, in TextureProcessingConfig processingConfig, Span<TTexel> destinationBuffer) where TTexel : unmanaged, ITexel<TTexel> {
-		ThrowIfThisIsDisposed();
+		return ReadTextureCore(TextureLoadUnion.FromFile(filePath), in processingConfig, destinationBuffer);
+	}
 
-		switch (_builtInTextureLibrary.GetLikelyBuiltInTextureType(filePath)) {
+	public int ReadTexture<TTexel>(ReadOnlySpan<byte> data, in TextureProcessingConfig processingConfig, Span<TTexel> destinationBuffer) where TTexel : unmanaged, ITexel<TTexel> {
+		ThrowIfAssetDataIsEmpty(data, nameof(data));
+		return ReadTextureCore(TextureLoadUnion.FromData(data), in processingConfig, destinationBuffer);
+	}
+
+	int ReadTextureCore<TTexel>(TextureLoadUnion source, in TextureProcessingConfig processingConfig, Span<TTexel> destinationBuffer) where TTexel : unmanaged, ITexel<TTexel> {
+		ThrowIfThisIsDisposed();
+		var filePath = source.FilePath;
+
+		switch (source.IsData ? LocalBuiltInTexturePathLibrary.BuiltInTextureType.None : _builtInTextureLibrary.GetLikelyBuiltInTextureType(filePath)) {
 			case LocalBuiltInTexturePathLibrary.BuiltInTextureType.Texel:
 				var builtInTexel = _builtInTextureLibrary.TryGetBuiltInTexel(filePath);
 				if (builtInTexel.HasValue) {
@@ -495,6 +564,18 @@ unsafe partial class LocalAssetLoader {
 			_ => throw new ArgumentOutOfRangeException(nameof(TTexel), "Unknown texel blit type.")
 		};
 
+		if (source.IsData) {
+			LoadTextureFileStreamInToMemory(
+				in MemoryMarshal.GetReference(source.Data),
+				source.Data.Length,
+				includeWChannel,
+				out var dataWidth,
+				out var dataHeight,
+				out var dataTexelBuffer
+			).ThrowIfFailure();
+			return CopyLoadedTexelsAndUnload(dataWidth, dataHeight, dataTexelBuffer, includeWChannel, in processingConfig, destinationBuffer);
+		}
+
 		try {
 			var pathBuffer = AssetFilePathBuffer;
 			pathBuffer.ConvertFromUtf16(filePath);
@@ -506,28 +587,7 @@ unsafe partial class LocalAssetLoader {
 				out var texelBuffer
 			).ThrowIfFailure();
 
-			try {
-				if (width < 0 || height < 0) throw new InvalidOperationException($"Loaded texture had width/height of {width}/{height}.");
-				var texelCount = width * height;
-
-				if (destinationBuffer.Length < texelCount) {
-					throw new ArgumentException($"Given destination buffer size ({destinationBuffer.Length}) is too small to accomodate texture data ({texelCount} texels).");
-				}
-
-				var destinationBufferAsBytes = MemoryMarshal.AsBytes(destinationBuffer);
-				if (includeWChannel) {
-					MemoryMarshal.AsBytes(new ReadOnlySpan<TexelRgba32>(texelBuffer, texelCount)).CopyTo(destinationBufferAsBytes);
-				}
-				else {
-					MemoryMarshal.AsBytes(new ReadOnlySpan<TexelRgb24>(texelBuffer, texelCount)).CopyTo(destinationBufferAsBytes);
-				}
-
-				TextureUtils.ProcessTexture(destinationBuffer, (width, height), in processingConfig);
-				return texelCount;
-			}
-			finally {
-				UnloadTextureFileFromMemory(texelBuffer).ThrowIfFailure();
-			}
+			return CopyLoadedTexelsAndUnload(width, height, texelBuffer, includeWChannel, in processingConfig, destinationBuffer);
 		}
 		catch (Exception e) {
 			var filePathAsStr = filePath.ToString();
@@ -535,363 +595,31 @@ unsafe partial class LocalAssetLoader {
 			else throw;
 		}
 	}
-	#endregion
 
-	#region Read / Load Combined Texture
-	PooledHeapMemory<TexelRgba32> ReadTextureForCombination(ReadOnlySpan<char> filePath, TextureReadMetadata metadata, in TextureProcessingConfig processingConfig) {
-		processingConfig.ThrowIfInvalid();
-		var result = _globals.HeapPool.ThreadSafeWrapper.Borrow<TexelRgba32>(metadata.Dimensions.Area);
-		ReadTexture(filePath, in processingConfig, result.Span);
-		return result;
-	}
-	
-	void CombineTextures<TTexel>(
-		ReadOnlySpan<char> aFilePath, in TextureProcessingConfig aProcessingConfig, TextureReadMetadata aMetadata,
-		ReadOnlySpan<char> bFilePath, in TextureProcessingConfig bProcessingConfig, TextureReadMetadata bMetadata,
-		TextureCombinationConfig combinationConfig, Span<TTexel> destinationBuffer
-	) where TTexel : unmanaged, IConversionSupplyingTexel<TTexel, TexelRgba32> {
-		using var aPool = ReadTextureForCombination(aFilePath, aMetadata, in aProcessingConfig);
-		using var bPool = ReadTextureForCombination(bFilePath, bMetadata, in bProcessingConfig);
-		var destDimensions = TextureUtils.GetCombinedTextureDimensions(aMetadata.Dimensions, bMetadata.Dimensions);
-		if (destinationBuffer.Length < destDimensions.Area) {
-			throw new ArgumentException(
-				$"Destination buffer length needs to be at least {destDimensions.Area} " +
-				$"(output combined texture would have dimensions {destDimensions}). " +
-				$"Calculate the dimensions of the output texture first using {nameof(ReadCombinedTextureMetadata)}.",
-				nameof(destinationBuffer)
-			);
-		}
+	static int CopyLoadedTexelsAndUnload<TTexel>(int width, int height, void* texelBuffer, bool includeWChannel, in TextureProcessingConfig processingConfig, Span<TTexel> destinationBuffer) where TTexel : unmanaged, ITexel<TTexel> {
+		try {
+			if (width < 0 || height < 0) throw new InvalidOperationException($"Loaded texture had width/height of {width}/{height}.");
+			var texelCount = width * height;
 
-		var aBuffer = aPool.Span;
-		var bBuffer = bPool.Span;
-
-		if (typeof(TTexel) == typeof(TexelRgba32)) {
-			var rgbaBuffer = MemoryMarshal.Cast<TTexel, TexelRgba32>(destinationBuffer);
-			TextureUtils.CombineTextures(aBuffer, aMetadata.Dimensions, bBuffer, bMetadata.Dimensions, combinationConfig, rgbaBuffer);
-		}
-		else {
-			using var destPool = _globals.HeapPool.ThreadSafeWrapper.Borrow<TexelRgba32>(destDimensions.Area);
-			TextureUtils.CombineTextures(aBuffer, aMetadata.Dimensions, bBuffer, bMetadata.Dimensions, combinationConfig, destPool.Span);
-			for (var i = 0; i < destDimensions.Area; ++i) destinationBuffer[i] = TTexel.ConvertFrom(destPool.Span[i]);
-		}
-	}
-	void CombineTextures<TTexel>(
-		ReadOnlySpan<char> aFilePath, in TextureProcessingConfig aProcessingConfig, TextureReadMetadata aMetadata,
-		ReadOnlySpan<char> bFilePath, in TextureProcessingConfig bProcessingConfig, TextureReadMetadata bMetadata,
-		ReadOnlySpan<char> cFilePath, in TextureProcessingConfig cProcessingConfig, TextureReadMetadata cMetadata,
-		TextureCombinationConfig combinationConfig, Span<TTexel> destinationBuffer
-	) where TTexel : unmanaged, IConversionSupplyingTexel<TTexel, TexelRgba32> {
-		using var aPool = ReadTextureForCombination(aFilePath, aMetadata, in aProcessingConfig);
-		using var bPool = ReadTextureForCombination(bFilePath, bMetadata, in bProcessingConfig);
-		using var cPool = ReadTextureForCombination(cFilePath, cMetadata, in cProcessingConfig);
-		var destDimensions = TextureUtils.GetCombinedTextureDimensions(aMetadata.Dimensions, bMetadata.Dimensions, cMetadata.Dimensions);
-		if (destinationBuffer.Length < destDimensions.Area) {
-			throw new ArgumentException(
-				$"Destination buffer length needs to be at least {destDimensions.Area} " +
-				$"(output combined texture would have dimensions {destDimensions}). " +
-				$"Calculate the dimensions of the output texture first using {nameof(ReadCombinedTextureMetadata)}.",
-				nameof(destinationBuffer)
-			);
-		}
-
-		var aBuffer = aPool.Span;
-		var bBuffer = bPool.Span;
-		var cBuffer = cPool.Span;
-
-		if (typeof(TTexel) == typeof(TexelRgba32)) {
-			var rgbaBuffer = MemoryMarshal.Cast<TTexel, TexelRgba32>(destinationBuffer);
-			TextureUtils.CombineTextures(aBuffer, aMetadata.Dimensions, bBuffer, bMetadata.Dimensions, cBuffer, cMetadata.Dimensions, combinationConfig, rgbaBuffer);
-		}
-		else {
-			using var destPool = _globals.HeapPool.ThreadSafeWrapper.Borrow<TexelRgba32>(destDimensions.Area);
-			TextureUtils.CombineTextures(aBuffer, aMetadata.Dimensions, bBuffer, bMetadata.Dimensions, cBuffer, cMetadata.Dimensions, combinationConfig, destPool.Span);
-			for (var i = 0; i < destDimensions.Area; ++i) destinationBuffer[i] = TTexel.ConvertFrom(destPool.Span[i]);
-		}
-	}
-	void CombineTextures<TTexel>(
-		ReadOnlySpan<char> aFilePath, in TextureProcessingConfig aProcessingConfig, TextureReadMetadata aMetadata,
-		ReadOnlySpan<char> bFilePath, in TextureProcessingConfig bProcessingConfig, TextureReadMetadata bMetadata,
-		ReadOnlySpan<char> cFilePath, in TextureProcessingConfig cProcessingConfig, TextureReadMetadata cMetadata,
-		ReadOnlySpan<char> dFilePath, in TextureProcessingConfig dProcessingConfig, TextureReadMetadata dMetadata,
-		TextureCombinationConfig combinationConfig, Span<TTexel> destinationBuffer
-	) where TTexel : unmanaged, IConversionSupplyingTexel<TTexel, TexelRgba32> {
-		using var aPool = ReadTextureForCombination(aFilePath, aMetadata, in aProcessingConfig);
-		using var bPool = ReadTextureForCombination(bFilePath, bMetadata, in bProcessingConfig);
-		using var cPool = ReadTextureForCombination(cFilePath, cMetadata, in cProcessingConfig);
-		using var dPool = ReadTextureForCombination(dFilePath, dMetadata, in dProcessingConfig);
-		var destDimensions = TextureUtils.GetCombinedTextureDimensions(aMetadata.Dimensions, bMetadata.Dimensions, cMetadata.Dimensions, dMetadata.Dimensions);
-		if (destinationBuffer.Length < destDimensions.Area) {
-			throw new ArgumentException(
-				$"Destination buffer length needs to be at least {destDimensions.Area} " +
-				$"(output combined texture would have dimensions {destDimensions}). " +
-				$"Calculate the dimensions of the output texture first using {nameof(ReadCombinedTextureMetadata)}.",
-				nameof(destinationBuffer)
-			);
-		}
-
-		var aBuffer = aPool.Span;
-		var bBuffer = bPool.Span;
-		var cBuffer = cPool.Span;
-		var dBuffer = dPool.Span;
-
-		if (typeof(TTexel) == typeof(TexelRgba32)) {
-			var rgbaBuffer = MemoryMarshal.Cast<TTexel, TexelRgba32>(destinationBuffer);
-			TextureUtils.CombineTextures(aBuffer, aMetadata.Dimensions, bBuffer, bMetadata.Dimensions, cBuffer, cMetadata.Dimensions, dBuffer, dMetadata.Dimensions, combinationConfig, rgbaBuffer);
-		}
-		else {
-			using var destPool = _globals.HeapPool.ThreadSafeWrapper.Borrow<TexelRgba32>(destDimensions.Area);
-			TextureUtils.CombineTextures(aBuffer, aMetadata.Dimensions, bBuffer, bMetadata.Dimensions, cBuffer, cMetadata.Dimensions, dBuffer, dMetadata.Dimensions, combinationConfig, destPool.Span);
-			for (var i = 0; i < destDimensions.Area; ++i) destinationBuffer[i] = TTexel.ConvertFrom(destPool.Span[i]);
-		}
-	}
-
-	void SetUpCombinedTextureLoadContext(CombinedTextureLoadContext context, ReadOnlySpan<char> aFilePath, ReadOnlySpan<char> bFilePath, ReadOnlySpan<char> cFilePath, ReadOnlySpan<char> dFilePath, int sourceCount, ReadOnlySpan<char> name) {
-		ThreadSafetyTracker.AssertCurrentThreadIsPrimary();
-		context.SetName(name);
-		context.FilePathAMemory = _globals.HeapPool.BorrowAndCopy(aFilePath);
-		context.FilePathBMemory = _globals.HeapPool.BorrowAndCopy(bFilePath);
-		if (sourceCount > 2) context.FilePathCMemory = _globals.HeapPool.BorrowAndCopy(cFilePath);
-		if (sourceCount > 3) context.FilePathDMemory = _globals.HeapPool.BorrowAndCopy(dFilePath);
-	}
-
-	Texture DispatchSynchronousCombinedLoad(ReadOnlySpan<char> aFilePath, in TextureProcessingConfig aProcessingConfig, ReadOnlySpan<char> bFilePath, in TextureProcessingConfig bProcessingConfig, ReadOnlySpan<char> cFilePath, in TextureProcessingConfig cProcessingConfig, ReadOnlySpan<char> dFilePath, in TextureProcessingConfig dProcessingConfig, int sourceCount, TextureCombinationConfig combinationConfig, in TextureCreationConfig finalOutputConfig) {
-		ThreadSafetyTracker.AssertCurrentThreadIsPrimary();
-		ThrowIfThisIsDisposed();
-		finalOutputConfig.ThrowIfInvalid();
-		combinationConfig.ThrowIfInvalid(sourceCount);
-
-		var contextWrapper = _combinedTextureLoadWorkerSyncHelper.CreateContextWrapper();
-		SetUpCombinedTextureLoadContext(contextWrapper.Context, aFilePath, bFilePath, cFilePath, dFilePath, sourceCount, finalOutputConfig.Name);
-
-		return contextWrapper.DispatchResourceReturningSynchronousOperation(
-			&LoadCombinedTextureCore,
-			new TextureCombinedLoadConfig {
-				CreationConfig = finalOutputConfig,
-				CombinationConfig = combinationConfig,
-				ProcessingConfigA = aProcessingConfig,
-				ProcessingConfigB = bProcessingConfig,
-				ProcessingConfigC = cProcessingConfig,
-				ProcessingConfigD = dProcessingConfig,
-				SourceCount = sourceCount
+			if (destinationBuffer.Length < texelCount) {
+				throw new ArgumentException($"Given destination buffer size ({destinationBuffer.Length}) is too small to accomodate texture data ({texelCount} texels).");
 			}
-		);
-	}
 
-	TinyFfrAsyncOperation<Texture> DispatchAsynchronousCombinedLoad(ReadOnlySpan<char> aFilePath, in TextureProcessingConfig aProcessingConfig, ReadOnlySpan<char> bFilePath, in TextureProcessingConfig bProcessingConfig, ReadOnlySpan<char> cFilePath, in TextureProcessingConfig cProcessingConfig, ReadOnlySpan<char> dFilePath, in TextureProcessingConfig dProcessingConfig, int sourceCount, TextureCombinationConfig combinationConfig, in TextureCreationConfig finalOutputConfig) {
-		ThreadSafetyTracker.AssertCurrentThreadIsPrimary();
-		ThrowIfThisIsDisposed();
-		finalOutputConfig.ThrowIfInvalid();
-		combinationConfig.ThrowIfInvalid(sourceCount);
-
-		var contextWrapper = _combinedTextureLoadWorkerSyncHelper.CreateContextWrapper();
-		SetUpCombinedTextureLoadContext(contextWrapper.Context, aFilePath, bFilePath, cFilePath, dFilePath, sourceCount, finalOutputConfig.Name);
-
-		return contextWrapper.DispatchResourceReturningAsynchronousOperation(
-			&LoadCombinedTextureCore,
-			new TextureCombinedLoadConfig {
-				CreationConfig = finalOutputConfig,
-				CombinationConfig = combinationConfig,
-				ProcessingConfigA = aProcessingConfig,
-				ProcessingConfigB = bProcessingConfig,
-				ProcessingConfigC = cProcessingConfig,
-				ProcessingConfigD = dProcessingConfig,
-				SourceCount = sourceCount
+			var destinationBufferAsBytes = MemoryMarshal.AsBytes(destinationBuffer);
+			if (includeWChannel) {
+				MemoryMarshal.AsBytes(new ReadOnlySpan<TexelRgba32>(texelBuffer, texelCount)).CopyTo(destinationBufferAsBytes);
 			}
-		);
-	}
+			else {
+				MemoryMarshal.AsBytes(new ReadOnlySpan<TexelRgb24>(texelBuffer, texelCount)).CopyTo(destinationBufferAsBytes);
+			}
 
-	public Texture LoadCombinedTexture(
-		ReadOnlySpan<char> aFilePath, in TextureProcessingConfig aProcessingConfig,
-		ReadOnlySpan<char> bFilePath, in TextureProcessingConfig bProcessingConfig,
-		TextureCombinationConfig combinationConfig, in TextureCreationConfig finalOutputConfig
-	) => DispatchSynchronousCombinedLoad(aFilePath, in aProcessingConfig, bFilePath, in bProcessingConfig, default, TextureProcessingConfig.None, default, TextureProcessingConfig.None, 2, combinationConfig, in finalOutputConfig);
-
-	public Texture LoadCombinedTexture(
-		ReadOnlySpan<char> aFilePath, in TextureProcessingConfig aProcessingConfig,
-		ReadOnlySpan<char> bFilePath, in TextureProcessingConfig bProcessingConfig,
-		ReadOnlySpan<char> cFilePath, in TextureProcessingConfig cProcessingConfig,
-		TextureCombinationConfig combinationConfig, in TextureCreationConfig finalOutputConfig
-	) => DispatchSynchronousCombinedLoad(aFilePath, in aProcessingConfig, bFilePath, in bProcessingConfig, cFilePath, in cProcessingConfig, default, TextureProcessingConfig.None, 3, combinationConfig, in finalOutputConfig);
-
-	public Texture LoadCombinedTexture(
-		ReadOnlySpan<char> aFilePath, in TextureProcessingConfig aProcessingConfig,
-		ReadOnlySpan<char> bFilePath, in TextureProcessingConfig bProcessingConfig,
-		ReadOnlySpan<char> cFilePath, in TextureProcessingConfig cProcessingConfig,
-		ReadOnlySpan<char> dFilePath, in TextureProcessingConfig dProcessingConfig,
-		TextureCombinationConfig combinationConfig, in TextureCreationConfig finalOutputConfig
-	) => DispatchSynchronousCombinedLoad(aFilePath, in aProcessingConfig, bFilePath, in bProcessingConfig, cFilePath, in cProcessingConfig, dFilePath, in dProcessingConfig, 4, combinationConfig, in finalOutputConfig);
-
-	public TinyFfrAsyncOperation<Texture> LoadCombinedTextureAsync(
-		ReadOnlySpan<char> aFilePath, in TextureProcessingConfig aProcessingConfig,
-		ReadOnlySpan<char> bFilePath, in TextureProcessingConfig bProcessingConfig,
-		TextureCombinationConfig combinationConfig, in TextureCreationConfig finalOutputConfig
-	) => DispatchAsynchronousCombinedLoad(aFilePath, in aProcessingConfig, bFilePath, in bProcessingConfig, default, TextureProcessingConfig.None, default, TextureProcessingConfig.None, 2, combinationConfig, in finalOutputConfig);
-
-	public TinyFfrAsyncOperation<Texture> LoadCombinedTextureAsync(
-		ReadOnlySpan<char> aFilePath, in TextureProcessingConfig aProcessingConfig,
-		ReadOnlySpan<char> bFilePath, in TextureProcessingConfig bProcessingConfig,
-		ReadOnlySpan<char> cFilePath, in TextureProcessingConfig cProcessingConfig,
-		TextureCombinationConfig combinationConfig, in TextureCreationConfig finalOutputConfig
-	) => DispatchAsynchronousCombinedLoad(aFilePath, in aProcessingConfig, bFilePath, in bProcessingConfig, cFilePath, in cProcessingConfig, default, TextureProcessingConfig.None, 3, combinationConfig, in finalOutputConfig);
-
-	public TinyFfrAsyncOperation<Texture> LoadCombinedTextureAsync(
-		ReadOnlySpan<char> aFilePath, in TextureProcessingConfig aProcessingConfig,
-		ReadOnlySpan<char> bFilePath, in TextureProcessingConfig bProcessingConfig,
-		ReadOnlySpan<char> cFilePath, in TextureProcessingConfig cProcessingConfig,
-		ReadOnlySpan<char> dFilePath, in TextureProcessingConfig dProcessingConfig,
-		TextureCombinationConfig combinationConfig, in TextureCreationConfig finalOutputConfig
-	) => DispatchAsynchronousCombinedLoad(aFilePath, in aProcessingConfig, bFilePath, in bProcessingConfig, cFilePath, in cProcessingConfig, dFilePath, in dProcessingConfig, 4, combinationConfig, in finalOutputConfig);
-
-	static Texture LoadCombinedTextureCore(CombinedTextureLoadContext context, in TextureCombinedLoadConfig config) {
-		var self = context.Self;
-		var creationConfig = config.CreationConfig;
-		var combinationConfig = config.CombinationConfig;
-		var sourceCount = config.SourceCount;
-		var data = context.CreationMetadata;
-
-		ApplyCreationConfigToMetadata(data, in creationConfig);
-
-		var aMetadata = self.ReadTextureMetadata(context.FilePathA);
-		var bMetadata = self.ReadTextureMetadata(context.FilePathB);
-		var cMetadata = sourceCount > 2 ? self.ReadTextureMetadata(context.FilePathC) : default;
-		var dMetadata = sourceCount > 3 ? self.ReadTextureMetadata(context.FilePathD) : default;
-
-		var destDimensions = sourceCount switch {
-			2 => TextureUtils.GetCombinedTextureDimensions(aMetadata.Dimensions, bMetadata.Dimensions),
-			3 => TextureUtils.GetCombinedTextureDimensions(aMetadata.Dimensions, bMetadata.Dimensions, cMetadata.Dimensions),
-			_ => TextureUtils.GetCombinedTextureDimensions(aMetadata.Dimensions, bMetadata.Dimensions, cMetadata.Dimensions, dMetadata.Dimensions)
-		};
-
-		data.Dimensions = destDimensions;
-		data.IsRgba = combinationConfig.OutputTextureWAlphaChannelSource != null;
-
-		var destTexelSizeBytes = data.IsRgba ? sizeof(TexelRgba32) : sizeof(TexelRgb24);
-		ThrowIfAssetBufferSizeExceedsMaximum((long) destDimensions.Area * destTexelSizeBytes, $"combined texture ({destDimensions.X}x{destDimensions.Y})");
-		var destBuffer = context.HeapPool.Borrow<byte>(destDimensions.Area * destTexelSizeBytes);
-		data.OwnedTexelData = destBuffer;
-
-		if (data.IsRgba) {
-			var destSpan = MemoryMarshal.Cast<byte, TexelRgba32>(destBuffer.Span);
-			CombineSourcesOnWorker(context, in config, aMetadata, bMetadata, cMetadata, dMetadata, destSpan);
-			TextureUtils.ProcessTexture(destSpan, destDimensions, creationConfig.ProcessingToApply);
+			TextureUtils.ProcessTexture(destinationBuffer, (width, height), in processingConfig);
+			return texelCount;
 		}
-		else {
-			var destSpan = MemoryMarshal.Cast<byte, TexelRgb24>(destBuffer.Span);
-			CombineSourcesOnWorker(context, in config, aMetadata, bMetadata, cMetadata, dMetadata, destSpan);
-			TextureUtils.ProcessTexture(destSpan, destDimensions, creationConfig.ProcessingToApply);
-		}
-
-		CompressTextureIfRequested(data, context.HeapPool, context.Self._globals.ThreadPoolWorkScheduler);
-
-		return context.GenerateResourceOnPrimaryAndWait(&CompleteTextureLoad);
-	}
-
-	static void CombineSourcesOnWorker<TTexel>(CombinedTextureLoadContext context, in TextureCombinedLoadConfig config, TextureReadMetadata aMetadata, TextureReadMetadata bMetadata, TextureReadMetadata cMetadata, TextureReadMetadata dMetadata, Span<TTexel> destinationBuffer) where TTexel : unmanaged, IConversionSupplyingTexel<TTexel, TexelRgba32> {
-		var self = context.Self;
-		switch (config.SourceCount) {
-			case 2:
-				self.CombineTextures(
-					context.FilePathA, config.ProcessingConfigA, aMetadata,
-					context.FilePathB, config.ProcessingConfigB, bMetadata,
-					config.CombinationConfig, destinationBuffer
-				);
-				break;
-			case 3:
-				self.CombineTextures(
-					context.FilePathA, config.ProcessingConfigA, aMetadata,
-					context.FilePathB, config.ProcessingConfigB, bMetadata,
-					context.FilePathC, config.ProcessingConfigC, cMetadata,
-					config.CombinationConfig, destinationBuffer
-				);
-				break;
-			default:
-				self.CombineTextures(
-					context.FilePathA, config.ProcessingConfigA, aMetadata,
-					context.FilePathB, config.ProcessingConfigB, bMetadata,
-					context.FilePathC, config.ProcessingConfigC, cMetadata,
-					context.FilePathD, config.ProcessingConfigD, dMetadata,
-					config.CombinationConfig, destinationBuffer
-				);
-				break;
+		finally {
+			UnloadTextureFileFromMemory(texelBuffer).ThrowIfFailure();
 		}
 	}
-
-	static Texture CompleteTextureLoad(CombinedTextureLoadContext context) => CompleteTextureLoad(context.Self, context.CreationMetadata, context.Name);
-
-	public TextureReadMetadata ReadCombinedTextureMetadata(ReadOnlySpan<char> aFilePath, ReadOnlySpan<char> bFilePath) {
-		var aMetadata = ReadTextureMetadata(aFilePath);
-		var bMetadata = ReadTextureMetadata(bFilePath);
-		return new(
-			TextureUtils.GetCombinedTextureDimensions(aMetadata.Dimensions, bMetadata.Dimensions), 
-			aMetadata.IncludesAlphaChannel || bMetadata.IncludesAlphaChannel
-		);
-	}
-	public TextureReadMetadata ReadCombinedTextureMetadata(ReadOnlySpan<char> aFilePath, ReadOnlySpan<char> bFilePath, ReadOnlySpan<char> cFilePath) {
-		var aMetadata = ReadTextureMetadata(aFilePath);
-		var bMetadata = ReadTextureMetadata(bFilePath);
-		var cMetadata = ReadTextureMetadata(cFilePath);
-		return new(
-			TextureUtils.GetCombinedTextureDimensions(aMetadata.Dimensions, bMetadata.Dimensions, cMetadata.Dimensions),
-			aMetadata.IncludesAlphaChannel || bMetadata.IncludesAlphaChannel || cMetadata.IncludesAlphaChannel
-		);
-	}
-	public TextureReadMetadata ReadCombinedTextureMetadata(ReadOnlySpan<char> aFilePath, ReadOnlySpan<char> bFilePath, ReadOnlySpan<char> cFilePath, ReadOnlySpan<char> dFilePath) {
-		var aMetadata = ReadTextureMetadata(aFilePath);
-		var bMetadata = ReadTextureMetadata(bFilePath);
-		var cMetadata = ReadTextureMetadata(cFilePath);
-		var dMetadata = ReadTextureMetadata(dFilePath);
-		return new(
-			TextureUtils.GetCombinedTextureDimensions(aMetadata.Dimensions, bMetadata.Dimensions, cMetadata.Dimensions, dMetadata.Dimensions),
-			aMetadata.IncludesAlphaChannel || bMetadata.IncludesAlphaChannel || cMetadata.IncludesAlphaChannel || dMetadata.IncludesAlphaChannel
-		);
-	}
-
-	public int ReadCombinedTexture<TTexel>(
-		ReadOnlySpan<char> aFilePath, in TextureProcessingConfig aProcessingConfig,
-		ReadOnlySpan<char> bFilePath, in TextureProcessingConfig bProcessingConfig,
-		TextureCombinationConfig combinationConfig, in TextureProcessingConfig finalOutputProcessingConfig, Span<TTexel> destinationBuffer
-	) where TTexel : unmanaged, IConversionSupplyingTexel<TTexel, TexelRgba32> {
-		var aMetadata = ReadTextureMetadata(aFilePath);
-		var bMetadata = ReadTextureMetadata(bFilePath);
-		var destDimensions = TextureUtils.GetCombinedTextureDimensions(aMetadata.Dimensions, bMetadata.Dimensions);
-
-		CombineTextures(aFilePath, in aProcessingConfig, aMetadata, bFilePath, in bProcessingConfig, bMetadata, combinationConfig, destinationBuffer);
-		TextureUtils.ProcessTexture(destinationBuffer, destDimensions, in finalOutputProcessingConfig);
-		return destDimensions.Area;
-	}
-	public int ReadCombinedTexture<TTexel>(
-		ReadOnlySpan<char> aFilePath, in TextureProcessingConfig aProcessingConfig,
-		ReadOnlySpan<char> bFilePath, in TextureProcessingConfig bProcessingConfig,
-		ReadOnlySpan<char> cFilePath, in TextureProcessingConfig cProcessingConfig,
-		TextureCombinationConfig combinationConfig, in TextureProcessingConfig finalOutputProcessingConfig, Span<TTexel> destinationBuffer
-	) where TTexel : unmanaged, IConversionSupplyingTexel<TTexel, TexelRgba32> {
-		var aMetadata = ReadTextureMetadata(aFilePath);
-		var bMetadata = ReadTextureMetadata(bFilePath);
-		var cMetadata = ReadTextureMetadata(cFilePath);
-		var destDimensions = TextureUtils.GetCombinedTextureDimensions(aMetadata.Dimensions, bMetadata.Dimensions, cMetadata.Dimensions);
-
-		CombineTextures(aFilePath, in aProcessingConfig, aMetadata, bFilePath, in bProcessingConfig, bMetadata, cFilePath, in cProcessingConfig, cMetadata, combinationConfig, destinationBuffer);
-		TextureUtils.ProcessTexture(destinationBuffer, destDimensions, in finalOutputProcessingConfig);
-		return destDimensions.Area;
-	}
-	public int ReadCombinedTexture<TTexel>(
-		ReadOnlySpan<char> aFilePath, in TextureProcessingConfig aProcessingConfig,
-		ReadOnlySpan<char> bFilePath, in TextureProcessingConfig bProcessingConfig,
-		ReadOnlySpan<char> cFilePath, in TextureProcessingConfig cProcessingConfig,
-		ReadOnlySpan<char> dFilePath, in TextureProcessingConfig dProcessingConfig,
-		TextureCombinationConfig combinationConfig, in TextureProcessingConfig finalOutputProcessingConfig, Span<TTexel> destinationBuffer
-	) where TTexel : unmanaged, IConversionSupplyingTexel<TTexel, TexelRgba32> {
-		var aMetadata = ReadTextureMetadata(aFilePath);
-		var bMetadata = ReadTextureMetadata(bFilePath);
-		var cMetadata = ReadTextureMetadata(cFilePath);
-		var dMetadata = ReadTextureMetadata(dFilePath);
-		var destDimensions = TextureUtils.GetCombinedTextureDimensions(aMetadata.Dimensions, bMetadata.Dimensions, cMetadata.Dimensions, dMetadata.Dimensions);
-
-		CombineTextures(aFilePath, in aProcessingConfig, aMetadata, bFilePath, in bProcessingConfig, bMetadata, cFilePath, in cProcessingConfig, cMetadata, dFilePath, in dProcessingConfig, dMetadata, combinationConfig, destinationBuffer);
-		TextureUtils.ProcessTexture(destinationBuffer, destDimensions, in finalOutputProcessingConfig);
-		return destDimensions.Area;
-	}
-	#endregion
 
 	ResourceGroup CreateTestMaterialTextures() {
 		var result = _globals.ResourceGroupProvider.CreateGroup(
@@ -928,9 +656,15 @@ unsafe partial class LocalAssetLoader {
 	public Texture LoadBakedTexture(ReadOnlySpan<char> bakedAssetFilePath, ReadOnlySpan<char> name = default) {
 		return _globals.Bakery.Load<Texture, Texture, LocalAssetLoader>(this, bakedAssetFilePath, name, &LoadBakedTextureCore);
 	}
+	public Texture LoadBakedTexture(ReadOnlySpan<byte> bakedAssetData, ReadOnlySpan<char> name = default) {
+		return _globals.Bakery.Load<Texture, Texture, LocalAssetLoader>(this, bakedAssetData, name, &LoadBakedTextureCore);
+	}
 
 	public TinyFfrAsyncOperation<Texture> LoadBakedTextureAsync(ReadOnlySpan<char> bakedAssetFilePath, ReadOnlySpan<char> name = default) {
 		return _globals.Bakery.LoadAsync<Texture, Texture, LocalAssetLoader>(this, bakedAssetFilePath, name, &LoadBakedTextureCore);
+	}
+	public TinyFfrAsyncOperation<Texture> LoadBakedTextureAsync(ReadOnlySpan<byte> bakedAssetData, ReadOnlySpan<char> name = default) {
+		return _globals.Bakery.LoadAsync<Texture, Texture, LocalAssetLoader>(this, bakedAssetData, name, &LoadBakedTextureCore);
 	}
 
 	static Texture LoadBakedTextureCore(LocalAssetBakery.AssetLoadContext ctx) {
@@ -993,6 +727,25 @@ unsafe partial class LocalAssetLoader {
 	[DllImport(LocalNativeUtils.NativeLibName, EntryPoint = "load_texture_file_in_to_memory")]
 	static extern InteropResult LoadTextureFileInToMemory(
 		ref readonly byte utf8FileNameBufferPtr,
+		InteropBool includeWAlphaChannel,
+		out int outWidth,
+		out int outHeight,
+		out void* outTexelBufferPtr
+	);
+
+	[DllImport(LocalNativeUtils.NativeLibName, EntryPoint = "get_texture_file_stream_data")]
+	static extern InteropResult GetTextureFileStreamData(
+		ref readonly byte dataPtr,
+		int dataLengthBytes,
+		out int outWidth,
+		out int outHeight,
+		out int outChannelCount
+	);
+
+	[DllImport(LocalNativeUtils.NativeLibName, EntryPoint = "load_texture_file_stream_in_to_memory")]
+	static extern InteropResult LoadTextureFileStreamInToMemory(
+		ref readonly byte dataPtr,
+		int dataLengthBytes,
 		InteropBool includeWAlphaChannel,
 		out int outWidth,
 		out int outHeight,

@@ -19,6 +19,12 @@ __:simple-github: [Downloads](https://github.com/Egodystonic/TinyFFR/releases/ta
 ### Improvements
 
 * Vastly improved performance of Avalonia + WPF integration
+* Every asset type can now also be loaded from in-memory data (`ReadOnlySpan<byte>`) as well as from a file path
+
+### Bug Fixes
+
+* Fixed a concurrency bug that could occasionally cause errant exceptions with async asset loads
+* Fixed a hard crash on Linux when attempting to load a corrupted asset file
 
 ## <span style="font-size: 1.2em; font-weight: bold;">1.0</span> <span style="font-size: 0.7em; opacity: 0.5;">:material-calendar: Oct 2026</span>
 

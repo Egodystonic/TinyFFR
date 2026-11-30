@@ -41,6 +41,16 @@ A font on its own doesn't draw anything. To draw text, you create a `FontPen` (w
 
 	The characters are stored in the atlas as *signed distance fields* rather than as plain images, which keeps their edges crisp at almost any size and makes it possible to draw them with outlines.
 
+??? example "Loading From Binary Data"
+	`LoadFont()` can also take the contents of a `.ttf` file directly as a `ReadOnlySpan<byte>`:
+
+	```csharp
+	var data = GetFontDataFromMemoryStream(); // (1)!
+	using var customFont = factory.AssetLoader.LoadFont(data, "Roboto");
+	```
+	
+	1.	`GetFontDataFromMemoryStream()` is assumed to return a `byte[]` or `ReadOnlySpan<byte>` representing the TTF data.
+
 ### Built-in Fonts
 
 TinyFFR comes with three built-in fonts, selected via the `BuiltInFont` enum, which can be used without supplying any font file of your own:

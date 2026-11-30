@@ -251,6 +251,8 @@ unsafe partial class LocalAssetLoader {
 		}
 	}
 
+	static ReadOnlySpan<byte> EmptyAssetRootDir => "\0"u8;
+
 	EmbeddedTextureData LoadAssetTexture(UIntPtr assetHandle, int materialIndex, int textureIndex, ref readonly byte assetRootDirStrRef, bool uriUnescapeEmbeddedResourceStrings, ThreadSafeHeapPoolWrapper heapPool) {
 		var cache = _assetTextureDecodeCache.Value!;
 		if (cache.TryGetCopy(materialIndex, textureIndex, heapPool, out var cached)) return cached;
@@ -261,12 +263,14 @@ unsafe partial class LocalAssetLoader {
 	}
 
 	EmbeddedTextureData LoadAssetTextureCore(UIntPtr assetHandle, int materialIndex, int textureIndex, ref readonly byte assetRootDirStrRef, bool uriUnescapeEmbeddedResourceStrings, ThreadSafeHeapPoolWrapper heapPool) {
+		var isDataSource = Unsafe.IsNullRef(in assetRootDirStrRef);
+		ref readonly var rootDirRef = ref isDataSource ? ref MemoryMarshal.GetReference(EmptyAssetRootDir) : ref Unsafe.AsRef(in assetRootDirStrRef);
 		if (textureIndex < 0) {
 			GetLoadedAssetTextureExternalPathLength(
 				assetHandle,
 				materialIndex,
 				textureIndex,
-				in assetRootDirStrRef,
+				in rootDirRef,
 				out var strLenLessNullTerminator
 			).ThrowIfFailure();
 			
@@ -280,11 +284,16 @@ unsafe partial class LocalAssetLoader {
 				assetHandle,
 				materialIndex,
 				textureIndex,
-				in assetRootDirStrRef,
+				in rootDirRef,
 				strBuffer,
 				strLenLessNullTerminator + 1
 			).ThrowIfFailure();
 			
+			if (isDataSource) {
+				throw new InvalidOperationException($"Model data references external texture file '{Encoding.UTF8.GetString(new ReadOnlySpan<byte>(strBuffer, strLenLessNullTerminator))}'; " +
+													$"only embedded textures are supported when loading a model from data.");
+			}
+
 			if (uriUnescapeEmbeddedResourceStrings) {
 				var strBufferSpan = new Span<byte>(strBuffer, strLenLessNullTerminator + 1);
 				var escapedStr = Encoding.UTF8.GetString(strBufferSpan[..^1]);
@@ -332,7 +341,7 @@ unsafe partial class LocalAssetLoader {
 		GetLoadedAssetTextureSize(
 			assetHandle, 
 			textureIndex,
-			in assetRootDirStrRef,
+			in rootDirRef,
 			out var outWidth,
 			out var outHeight
 		).ThrowIfFailure();
@@ -346,7 +355,7 @@ unsafe partial class LocalAssetLoader {
 			GetLoadedAssetTextureData(
 				assetHandle,
 				textureIndex,
-				in assetRootDirStrRef,
+				in rootDirRef,
 				(void*) texelBufferPtr,
 				checked(outWidth * outHeight * sizeof(TexelRgba32)),
 				out outWidth,
@@ -404,12 +413,13 @@ unsafe partial class LocalAssetLoader {
 		if (paramPtrA->Format != AssetMaterialParamDataFormat.TextureMap || paramPtrB->Format != AssetMaterialParamDataFormat.TextureMap) return false;
 		if (paramPtrA->TextureMapIndex == paramPtrB->TextureMapIndex) return true;
 		if (paramPtrA->TextureMapIndex >= 0 || paramPtrB->TextureMapIndex >= 0) return false;
+		ref readonly var rootDirRef = ref Unsafe.IsNullRef(in assetRootDirStrRef) ? ref MemoryMarshal.GetReference(EmptyAssetRootDir) : ref Unsafe.AsRef(in assetRootDirStrRef);
 		
 		GetLoadedAssetTextureExternalPathLength(
 			assetHandle,
 			materialIndex,
 			paramPtrA->TextureMapIndex,
-			in assetRootDirStrRef,
+			in rootDirRef,
 			out var aStrLenLessNullTerminator
 		).ThrowIfFailure();
 		
@@ -417,7 +427,7 @@ unsafe partial class LocalAssetLoader {
 			assetHandle,
 			materialIndex,
 			paramPtrB->TextureMapIndex,
-			in assetRootDirStrRef,
+			in rootDirRef,
 			out var bStrLenLessNullTerminator
 		).ThrowIfFailure();
 		
@@ -433,7 +443,7 @@ unsafe partial class LocalAssetLoader {
 			assetHandle,
 			materialIndex,
 			paramPtrA->TextureMapIndex,
-			in assetRootDirStrRef,
+			in rootDirRef,
 			aStrBuffer,
 			aStrLenLessNullTerminator + 1
 		).ThrowIfFailure();
@@ -442,7 +452,7 @@ unsafe partial class LocalAssetLoader {
 			assetHandle,
 			materialIndex,
 			paramPtrB->TextureMapIndex,
-			in assetRootDirStrRef,
+			in rootDirRef,
 			bStrBuffer,
 			bStrLenLessNullTerminator + 1
 		).ThrowIfFailure();

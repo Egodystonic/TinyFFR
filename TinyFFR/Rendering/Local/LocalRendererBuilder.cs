@@ -456,8 +456,8 @@ sealed partial class LocalRendererBuilder : IRendererBuilder, IRendererImplProvi
 				// These next three lines ensure we don't hold on to the VRAM represented by this swap chain
 				// while allocating the next. If it's a 4K double back buffer that's a lot of memory.
 				if (_loadedRenderers[fenceEmittingHandle].EmitFences) LocalFrameSynchronizationManager.FlushAllPendingFences(fenceEmittingHandle);
-				LocalFrameSynchronizationManager.StallForPendingCallbacksHeadless();
-				CollectGpuGarbage();
+				LocalFrameSynchronizationManager.FlushAllPendingCallbacksHeadless();
+				CollectGpuGarbageAndForceDisposalQueueDrain();
 				UIntPtr newSwapChainHandle;
 				if (rendererData.RenderTarget.IsWindow) {
 					AllocateSwapChain(
@@ -561,7 +561,7 @@ sealed partial class LocalRendererBuilder : IRendererBuilder, IRendererImplProvi
 			// Technically this is wasted effort if we're also rendering to a window each frame so maybe in future we could check to see if there's been a
 			// window/swapchain render since the previous time this was invoked and only then collect
 			if (ordering is RenderOrdering.Standalone or RenderOrdering.Last) {
-				CollectGpuGarbage(targetData.RendererPtr, _reclamationSwapChainHandle).ThrowIfFailure();
+				CollectGpuGarbageAndForceDisposalQueueDrain(targetData.RendererPtr, _reclamationSwapChainHandle).ThrowIfFailure();
 			}
 		}
 
@@ -607,14 +607,15 @@ sealed partial class LocalRendererBuilder : IRendererBuilder, IRendererImplProvi
 			LocalFrameSynchronizationManager.FlushAllPendingFences(handle);
 		}
 
-		LocalFrameSynchronizationManager.StallForPendingCallbacks(handle);
-		CollectGpuGarbage();
+		LocalFrameSynchronizationManager.FlushAllPendingCallbacks(handle);
+		CollectGpuGarbageAndForceDisposalQueueDrain();
 	}
 	
 	// This method works by triggering filament's internal VRAM GC
 	// Filament only executes the GC at the end of a frame targeting a swap chain, so the reclamation swap
 	// chain (created at init time) is a 1x1 headless SC used to trigger it
-	void CollectGpuGarbage() => CollectGpuGarbage(_reclamationRendererHandle, _reclamationSwapChainHandle).ThrowIfFailure();
+	// The way this works is necessary (critically so) for some things that call it, so changes to this implementation must be done with a lot of thought
+	void CollectGpuGarbageAndForceDisposalQueueDrain() => CollectGpuGarbageAndForceDisposalQueueDrain(_reclamationRendererHandle, _reclamationSwapChainHandle).ThrowIfFailure();
 
 	static unsafe void HandleRenderTargetReadback(nuint bufferIdentity, Span<byte> data) {
 		if (!_pendingRenderTargetReadbacks.Remove(bufferIdentity, out var tuple)) return; // Can happen if user has cancelled pending readbacks
@@ -1027,7 +1028,7 @@ sealed partial class LocalRendererBuilder : IRendererBuilder, IRendererImplProvi
 			).ThrowIfFailure();
 
 			Render(pickRendererHandle);
-			LocalFrameSynchronizationManager.StallForPendingCallbacks(pickRendererHandle);
+			LocalFrameSynchronizationManager.FlushAllPendingCallbacks(pickRendererHandle);
 
 			TryGetPickResult(pickId, out var pickedInstanceHandle, out _, out var worldPosition, out var found).ThrowIfFailure();
 			if (!found) return null;
@@ -1315,7 +1316,7 @@ sealed partial class LocalRendererBuilder : IRendererBuilder, IRendererImplProvi
 		out InteropBool outResult
 	);
 	[DllImport(LocalNativeUtils.NativeLibName, EntryPoint = "collect_gpu_garbage")]
-	static extern InteropResult CollectGpuGarbage(
+	static extern InteropResult CollectGpuGarbageAndForceDisposalQueueDrain(
 		UIntPtr rendererHandle,
 		UIntPtr swapChainHandle
 	);
@@ -1550,7 +1551,7 @@ sealed partial class LocalRendererBuilder : IRendererBuilder, IRendererImplProvi
 		// If we did hold on to it and it's e.g. 4K double buffered we'd risk hitting the VRAM limit if the user
 		// is invoking an RTU recreation many times over a few frames (sounds unlikely but imagine e.g window resize
 		// via click + drag).
-		if (ReleaseRenderTargetUnionIfUnused(data.RenderTarget)) CollectGpuGarbage();
+		if (ReleaseRenderTargetUnionIfUnused(data.RenderTarget)) CollectGpuGarbageAndForceDisposalQueueDrain();
 	}
 
 	bool ReleaseRenderTargetUnionIfUnused(RenderTargetUnion rtu) {
@@ -1602,7 +1603,7 @@ sealed partial class LocalRendererBuilder : IRendererBuilder, IRendererImplProvi
 			while (_loadedExportableSurfaces.Count > 0) {
 				Dispose(_loadedExportableSurfaces.GetPairAtIndex(0).Key);
 			}
-			CollectGpuGarbage();
+			CollectGpuGarbageAndForceDisposalQueueDrain();
 
 			DisposeRenderer(_reclamationRendererHandle).ThrowIfFailure();
 			DisposeSwapChain(_reclamationSwapChainHandle).ThrowIfFailure();

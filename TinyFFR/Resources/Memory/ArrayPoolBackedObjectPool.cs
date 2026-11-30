@@ -1,6 +1,8 @@
 ﻿// Created on 2024-09-27 by Ben Bowen
 // (c) Egodystonic / TinyFFR 2024
 
+using System.Threading;
+
 namespace Egodystonic.TinyFFR.Resources.Memory;
 
 sealed unsafe class ArrayPoolBackedObjectPool<T> : IDisposable {
@@ -19,7 +21,9 @@ sealed unsafe class ArrayPoolBackedObjectPool<T> : IDisposable {
 		return _newItemCreationFunc();
 	}
 
-	public void Return(T item) => _pool.Add(item);
+	public void Return(T item) {
+		_pool.Add(item);
+	}
 
 	public void ReleasePooledObjects(bool invokeDisposeOnEachItemBeforeRelease) {
 		if (invokeDisposeOnEachItemBeforeRelease) {
@@ -55,7 +59,9 @@ sealed unsafe class ArrayPoolBackedObjectPool<T, TArg> : IDisposable {
 		return _newItemCreationFunc(_arg);
 	}
 
-	public void Return(T item) => _pool.Add(item);
+	public void Return(T item) {
+		_pool.Add(item);
+	}
 	
 	public void ReleasePooledObjects(bool invokeDisposeOnEachItemBeforeRelease) {
 		if (invokeDisposeOnEachItemBeforeRelease) {
@@ -73,20 +79,8 @@ sealed unsafe class ArrayPoolBackedObjectPool<T, TArg> : IDisposable {
 	}
 }
 
-sealed unsafe class VectorPool<T> : IDisposable, IReleasablePool {
-	public static VectorPool<T> Shared { get; } = CreateSharedInstance();
-
+sealed unsafe class VectorPool<T> : IDisposable {
 	readonly ArrayPoolBackedObjectPool<ArrayPoolBackedVector<T>> _objectPool;
-
-	public int ReleaseOrder => TinyFfrArrayPool.ObjectPoolReleaseOrder;
-
-	static VectorPool<T> CreateSharedInstance() {
-		var result = new VectorPool<T>();
-		TinyFfrArrayPool.Register(result);
-		return result;
-	}
-
-	public void ReleaseAllPooledMemory() => _objectPool.ReleasePooledObjects(invokeDisposeOnEachItemBeforeRelease: true);
 
 	public VectorPool(int initialPoolCount = ArrayPoolBackedVector<VectorPool<T>>.DefaultInitialCapacity) : this(&CreateNewVector, initialPoolCount) { }
 
@@ -103,7 +97,60 @@ sealed unsafe class VectorPool<T> : IDisposable, IReleasablePool {
 		_objectPool.Return(item);
 	}
 
+	public void ReleaseAllPooledMemory() => _objectPool.ReleasePooledObjects(invokeDisposeOnEachItemBeforeRelease: true);
+
 	public void Dispose() => _objectPool.Dispose(invokeDisposeOnEachItemBeforeRelease: true);
+}
+
+sealed unsafe class ThreadSafeVectorPool<T> : IDisposable, IReleasablePool {
+	public static ThreadSafeVectorPool<T> Shared { get; } = CreateSharedInstance();
+
+	readonly Lock _lock = new();
+	readonly VectorPool<T> _pool;
+
+	public int ReleaseOrder => TinyFfrArrayPool.ObjectPoolReleaseOrder;
+
+	static ThreadSafeVectorPool<T> CreateSharedInstance() {
+		var result = new ThreadSafeVectorPool<T>();
+		TinyFfrArrayPool.Register(result);
+		return result;
+	}
+
+	public ThreadSafeVectorPool(int initialPoolCount = ArrayPoolBackedVector<VectorPool<T>>.DefaultInitialCapacity) {
+		_pool = new(initialPoolCount);
+	}
+
+	public ThreadSafeVectorPool(delegate*<ArrayPoolBackedVector<T>> newItemCreationFunc, int initialPoolCount = ArrayPoolBackedVector<VectorPool<T>>.DefaultInitialCapacity) {
+		_pool = new(newItemCreationFunc, initialPoolCount);
+	}
+
+	public ArrayPoolBackedVector<T> Rent() {
+		lock (_lock) return _pool.Rent();
+	}
+
+	public void RentInto(Span<ArrayPoolBackedVector<T>> destination) {
+		lock (_lock) {
+			for (var i = 0; i < destination.Length; ++i) destination[i] = _pool.Rent();
+		}
+	}
+
+	public void Return(ArrayPoolBackedVector<T> item) {
+		lock (_lock) _pool.Return(item);
+	}
+
+	public void ReturnFrom(ReadOnlySpan<ArrayPoolBackedVector<T>> items) {
+		lock (_lock) {
+			for (var i = 0; i < items.Length; ++i) _pool.Return(items[i]);
+		}
+	}
+
+	public void ReleaseAllPooledMemory() {
+		lock (_lock) _pool.ReleaseAllPooledMemory();
+	}
+
+	public void Dispose() {
+		lock (_lock) _pool.Dispose();
+	}
 }
 
 sealed unsafe class MapPool<TKey, TValue> : IDisposable {

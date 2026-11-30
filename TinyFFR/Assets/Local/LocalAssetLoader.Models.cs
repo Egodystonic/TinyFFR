@@ -112,7 +112,7 @@ unsafe partial class LocalAssetLoader : IResourceDirectory<Model> {
 
 	sealed class ModelLoadContext : WorkerJobSyncHelper<LocalAssetLoader, ModelLoadContext, ModelLoadConfig>.WorkerJobSyncHelperContext {
 		// Primary thread owned
-		public PooledHeapMemory<char>? FilePath { get; set; } = null;
+		public AssetLoadContextDataSource Source { get; } = new();
 
 		// Worker thread owned
 		public InteropStringBuffer? NameBuffer { get; set; } = null;
@@ -138,8 +138,7 @@ unsafe partial class LocalAssetLoader : IResourceDirectory<Model> {
 			AssetIndexToMaterialMap.Clear();
 			NameBuffer?.Dispose();
 			NameBuffer = null;
-			FilePath?.Dispose();
-			FilePath = null;
+			Source.Reset();
 			TotalResourceCountHint = 0;
 			ModelIndex = 0;
 			HeapPool = null!;
@@ -160,7 +159,7 @@ unsafe partial class LocalAssetLoader : IResourceDirectory<Model> {
 		readConfig.ThrowIfInvalid();
 
 		var contextWrapper = _modelLoadWorkerSyncHelper.CreateContextWrapper();
-		contextWrapper.Context.FilePath = _globals.HeapPool.BorrowAndCopy(filePath);
+		contextWrapper.Context.Source.SetAsFilePath(filePath, _globals.HeapPool);
 		contextWrapper.Context.SetName(config.Name.IsEmpty ? Path.GetFileName(filePath) : config.Name);
 
 		return new ModelBundle(contextWrapper.DispatchResourceReturningSynchronousOperation(&LoadBundledAssetCore, new ModelLoadConfig { CreationConfig = config, ReadConfig = readConfig }));
@@ -173,7 +172,7 @@ unsafe partial class LocalAssetLoader : IResourceDirectory<Model> {
 		readConfig.ThrowIfInvalid();
 
 		var contextWrapper = _modelLoadWorkerSyncHelper.CreateContextWrapper();
-		contextWrapper.Context.FilePath = _globals.HeapPool.BorrowAndCopy(filePath);
+		contextWrapper.Context.Source.SetAsFilePath(filePath, _globals.HeapPool);
 		contextWrapper.Context.SetName(config.Name.IsEmpty ? Path.GetFileName(filePath) : config.Name);
 
 		return contextWrapper.DispatchWrappedResourceReturningAsynchronousOperation<ResourceGroup, ModelBundle>(&LoadBundledAssetCore, new ModelLoadConfig { CreationConfig = config, ReadConfig = readConfig });
@@ -186,7 +185,7 @@ unsafe partial class LocalAssetLoader : IResourceDirectory<Model> {
 		config.ThrowIfInvalid();
 
 		var contextWrapper = _modelLoadWorkerSyncHelper.CreateContextWrapper();
-		contextWrapper.Context.FilePath = _globals.HeapPool.BorrowAndCopy(filePath);
+		contextWrapper.Context.Source.SetAsFilePath(filePath, _globals.HeapPool);
 		contextWrapper.Context.SetName(config.Name.IsEmpty ? Path.GetFileName(filePath) : config.Name);
 
 		return contextWrapper.DispatchResourceReturningSynchronousOperation(&LoadMeshGroupCore, CreateMeshGroupLoadConfig(in config, in readConfig));
@@ -199,8 +198,74 @@ unsafe partial class LocalAssetLoader : IResourceDirectory<Model> {
 		config.ThrowIfInvalid();
 
 		var contextWrapper = _modelLoadWorkerSyncHelper.CreateContextWrapper();
-		contextWrapper.Context.FilePath = _globals.HeapPool.BorrowAndCopy(filePath);
+		contextWrapper.Context.Source.SetAsFilePath(filePath, _globals.HeapPool);
 		contextWrapper.Context.SetName(config.Name.IsEmpty ? Path.GetFileName(filePath) : config.Name);
+
+		return contextWrapper.DispatchResourceReturningAsynchronousOperation(&LoadMeshGroupCore, CreateMeshGroupLoadConfig(in config, in readConfig));
+	}
+
+	public ModelBundle LoadBundledAsset(ReadOnlySpan<byte> data, ReadOnlySpan<char> fileTypeHint, in ModelCreationConfig config, in ModelReadConfig readConfig) {
+		ThreadSafetyTracker.AssertCurrentThreadIsPrimary();
+		ThrowIfThisIsDisposed();
+		config.ThrowIfInvalid();
+		readConfig.ThrowIfInvalid();
+		ThrowIfAssetDataIsEmpty(data, nameof(data));
+		Span<byte> fileTypeHintBuffer = stackalloc byte[MaxFileTypeHintLength];
+		var normalizedFileTypeHint = NormalizeAndEncodeFileTypeHint(fileTypeHint, fileTypeHintBuffer, nameof(fileTypeHint));
+
+		var contextWrapper = _modelLoadWorkerSyncHelper.CreateContextWrapper();
+		fixed (byte* dataPtr = data) {
+			contextWrapper.Context.Source.SetAsBorrowedReference(dataPtr, data.Length, normalizedFileTypeHint, _globals.HeapPool);
+			contextWrapper.Context.SetName(config.Name.IsEmpty ? DefaultDataAssetGroupName : config.Name);
+			return new ModelBundle(contextWrapper.DispatchResourceReturningSynchronousOperation(&LoadBundledAssetCore, new ModelLoadConfig { CreationConfig = config, ReadConfig = readConfig }));
+		}
+	}
+
+	public TinyFfrAsyncOperation<ModelBundle> LoadBundledAssetAsync(ReadOnlySpan<byte> data, ReadOnlySpan<char> fileTypeHint, in ModelCreationConfig config, in ModelReadConfig readConfig) {
+		ThreadSafetyTracker.AssertCurrentThreadIsPrimary();
+		ThrowIfThisIsDisposed();
+		config.ThrowIfInvalid();
+		readConfig.ThrowIfInvalid();
+		ThrowIfAssetDataIsEmpty(data, nameof(data));
+		Span<byte> fileTypeHintBuffer = stackalloc byte[MaxFileTypeHintLength];
+		var normalizedFileTypeHint = NormalizeAndEncodeFileTypeHint(fileTypeHint, fileTypeHintBuffer, nameof(fileTypeHint));
+
+		var contextWrapper = _modelLoadWorkerSyncHelper.CreateContextWrapper();
+		contextWrapper.Context.Source.SetAsOwnedBinarySpan(data, normalizedFileTypeHint, _globals.HeapPool);
+		contextWrapper.Context.SetName(config.Name.IsEmpty ? DefaultDataAssetGroupName : config.Name);
+
+		return contextWrapper.DispatchWrappedResourceReturningAsynchronousOperation<ResourceGroup, ModelBundle>(&LoadBundledAssetCore, new ModelLoadConfig { CreationConfig = config, ReadConfig = readConfig });
+	}
+
+	public ResourceGroup LoadMeshGroup(ReadOnlySpan<byte> data, ReadOnlySpan<char> fileTypeHint, in MeshCreationConfig config, in MeshReadConfig readConfig) {
+		ThreadSafetyTracker.AssertCurrentThreadIsPrimary();
+		ThrowIfThisIsDisposed();
+		readConfig.ThrowIfInvalid();
+		config.ThrowIfInvalid();
+		ThrowIfAssetDataIsEmpty(data, nameof(data));
+		Span<byte> fileTypeHintBuffer = stackalloc byte[MaxFileTypeHintLength];
+		var normalizedFileTypeHint = NormalizeAndEncodeFileTypeHint(fileTypeHint, fileTypeHintBuffer, nameof(fileTypeHint));
+
+		var contextWrapper = _modelLoadWorkerSyncHelper.CreateContextWrapper();
+		fixed (byte* dataPtr = data) {
+			contextWrapper.Context.Source.SetAsBorrowedReference(dataPtr, data.Length, normalizedFileTypeHint, _globals.HeapPool);
+			contextWrapper.Context.SetName(config.Name.IsEmpty ? DefaultDataAssetGroupName : config.Name);
+			return contextWrapper.DispatchResourceReturningSynchronousOperation(&LoadMeshGroupCore, CreateMeshGroupLoadConfig(in config, in readConfig));
+		}
+	}
+
+	public TinyFfrAsyncOperation<ResourceGroup> LoadMeshGroupAsync(ReadOnlySpan<byte> data, ReadOnlySpan<char> fileTypeHint, in MeshCreationConfig config, in MeshReadConfig readConfig) {
+		ThreadSafetyTracker.AssertCurrentThreadIsPrimary();
+		ThrowIfThisIsDisposed();
+		readConfig.ThrowIfInvalid();
+		config.ThrowIfInvalid();
+		ThrowIfAssetDataIsEmpty(data, nameof(data));
+		Span<byte> fileTypeHintBuffer = stackalloc byte[MaxFileTypeHintLength];
+		var normalizedFileTypeHint = NormalizeAndEncodeFileTypeHint(fileTypeHint, fileTypeHintBuffer, nameof(fileTypeHint));
+
+		var contextWrapper = _modelLoadWorkerSyncHelper.CreateContextWrapper();
+		contextWrapper.Context.Source.SetAsOwnedBinarySpan(data, normalizedFileTypeHint, _globals.HeapPool);
+		contextWrapper.Context.SetName(config.Name.IsEmpty ? DefaultDataAssetGroupName : config.Name);
 
 		return contextWrapper.DispatchResourceReturningAsynchronousOperation(&LoadMeshGroupCore, CreateMeshGroupLoadConfig(in config, in readConfig));
 	}
@@ -216,9 +281,9 @@ unsafe partial class LocalAssetLoader : IResourceDirectory<Model> {
 	static ResourceGroup LoadMeshGroupCore(ModelLoadContext context, in ModelLoadConfig config) => LoadAssetGroupCore(context, in config, includeMaterialsAndModels: false);
 
 	static ResourceGroup LoadAssetGroupCore(ModelLoadContext context, in ModelLoadConfig config, bool includeMaterialsAndModels) {
-		if (context.FilePath is not { } filePath) {
-			throw new InvalidOperationException("No file path set in context (this is a bug in TinyFFR).");
-		}
+		var source = context.Source;
+		if (source.Type == AssetLoadContextDataSourceType.Unset) throw new InvalidOperationException("No file path or data set in context (this is a bug in TinyFFR).");
+		var isDataSource = source.HasInMemoryData;
 
 		var self = context.Self;
 		var creationConfig = config.CreationConfig;
@@ -227,20 +292,25 @@ unsafe partial class LocalAssetLoader : IResourceDirectory<Model> {
 
 		try {
 			var pathBuffer = self.AssetFilePathBuffer;
-			pathBuffer.ConvertFromUtf16(filePath.Span);
-
-			LoadAssetFileInToMemory(
-				in pathBuffer.AsRef,
-				readConfig.MeshConfig.FixCommonExportErrors,
-				readConfig.MeshConfig.OptimizeForGpu,
-				out var assetHandle
-			).ThrowIfFailure();
+			UIntPtr assetHandle;
+			if (isDataSource) {
+				assetHandle = LoadAssetStreamInToMemory(source, readConfig.MeshConfig.FixCommonExportErrors, readConfig.MeshConfig.OptimizeForGpu);
+			}
+			else {
+				pathBuffer.ConvertFromUtf16(source.AsFilePath);
+				LoadAssetFileInToMemory(
+					in pathBuffer.AsRef,
+					readConfig.MeshConfig.FixCommonExportErrors,
+					readConfig.MeshConfig.OptimizeForGpu,
+					out assetHandle
+				).ThrowIfFailure();
+			}
 			context.AssetHandle = assetHandle;
 
 			GetLoadedAssetMeshCount(assetHandle, out var meshCount).ThrowIfFailure();
 			var materialCount = 0;
 			if (includeMaterialsAndModels) {
-				pathBuffer.ConvertFromUtf16(Path.GetDirectoryName(filePath.Span));
+				if (!isDataSource) pathBuffer.ConvertFromUtf16(Path.GetDirectoryName(source.AsFilePath));
 				GetLoadedAssetMaterialCount(assetHandle, out materialCount).ThrowIfFailure();
 				GetLoadedAssetTextureCount(assetHandle, out var textureCount).ThrowIfFailure();
 				context.TotalResourceCountHint = meshCount + materialCount + textureCount;
@@ -261,7 +331,7 @@ unsafe partial class LocalAssetLoader : IResourceDirectory<Model> {
 				GetLoadedAssetMeshSkeletalBoneCount(assetHandle, i, out var boneCount).ThrowIfFailure();
 				var loadSkeletalAnimationData = boneCount > 0 && readConfig.MeshConfig.LoadSkeletalAnimationDataIfPresent;
 				if (loadSkeletalAnimationData && boneCount > IMeshBuilder.MaxSkeletalBoneCount) {
-					Console.WriteLine($"Can not load skeletal animation data for file '{filePath.Span}' (sub-mesh {i}) as its bone count ({boneCount}) is higher than the maximum TinyFFR supports ({IMeshBuilder.MaxSkeletalBoneCount}).");
+					Console.WriteLine($"Can not load skeletal animation data for {source} (sub-mesh {i}) as its bone count ({boneCount}) is higher than the maximum TinyFFR supports ({IMeshBuilder.MaxSkeletalBoneCount}).");
 					loadSkeletalAnimationData = false;
 				}
 
@@ -286,7 +356,7 @@ unsafe partial class LocalAssetLoader : IResourceDirectory<Model> {
 						creationConfig.TextureConfig,
 						creationConfig.TransmissiveMaterialQuality,
 						in readConfig,
-						in pathBuffer.AsRef,
+						in isDataSource ? ref Unsafe.NullRef<byte>() : ref pathBuffer.AsRef,
 						context.CurrentSubMeshData.TextureRegistry,
 						context.HeapPool
 					);
@@ -312,8 +382,8 @@ unsafe partial class LocalAssetLoader : IResourceDirectory<Model> {
 			return context.GenerateResourceOnPrimaryAndWait(&CompleteModelLoad);
 		}
 		catch (Exception e) {
-			if (!File.Exists(new String(filePath.Span))) throw new InvalidOperationException($"File '{filePath.Span}' does not exist.", e);
-			else throw;
+			source.RethrowWrappedExceptionIfSetAsMissingFilePath(e);
+			throw;
 		}
 		finally {
 			self._assetTextureDecodeCache.Value!.Clear();
@@ -444,10 +514,10 @@ unsafe partial class LocalAssetLoader : IResourceDirectory<Model> {
 			var vertexSpan = new Span<TVertex>(vertexPtr, vertexCount);
 			var triangleSpan = new Span<VertexTriangle>(trianglePtr, triangleCount);
 
-			LocalMeshBuilder.ValidateMeshData<TVertex>(vertexSpan, triangleSpan, in meshConfig);
+			LocalMeshBuilder.ValidateMeshData(vertexSpan, triangleSpan, in meshConfig);
 			if (meshConfig.FlipTriangles) LocalMeshBuilder.FlipTriangleWindings(triangleSpan);
 			LocalMeshBuilder.ApplyVertexTransforms(vertexSpan, in meshConfig);
-			buffers.BoundingBox = LocalMeshBuilder.CalculateMeshBoundingBox<TVertex>(vertexSpan, in meshConfig);
+			buffers.BoundingBox = LocalMeshBuilder.CalculateMeshBoundingBox(vertexSpan, in meshConfig);
 		}
 	}
 
@@ -570,25 +640,43 @@ unsafe partial class LocalAssetLoader : IResourceDirectory<Model> {
 	public ResourceGroup LoadBakedModel(ReadOnlySpan<char> bakedAssetFilePath, ReadOnlySpan<char> name = default) {
 		return _globals.Bakery.Load<Model, ResourceGroup, LocalAssetLoader>(this, bakedAssetFilePath, name, &LoadBakedModelCore);
 	}
+	public ResourceGroup LoadBakedModel(ReadOnlySpan<byte> bakedAssetData, ReadOnlySpan<char> name = default) {
+		return _globals.Bakery.Load<Model, ResourceGroup, LocalAssetLoader>(this, bakedAssetData, name, &LoadBakedModelCore);
+	}
 
 	public TinyFfrAsyncOperation<ResourceGroup> LoadBakedModelAsync(ReadOnlySpan<char> bakedAssetFilePath, ReadOnlySpan<char> name = default) {
 		return _globals.Bakery.LoadAsync<Model, ResourceGroup, LocalAssetLoader>(this, bakedAssetFilePath, name, &LoadBakedModelCore);
+	}
+	public TinyFfrAsyncOperation<ResourceGroup> LoadBakedModelAsync(ReadOnlySpan<byte> bakedAssetData, ReadOnlySpan<char> name = default) {
+		return _globals.Bakery.LoadAsync<Model, ResourceGroup, LocalAssetLoader>(this, bakedAssetData, name, &LoadBakedModelCore);
 	}
 
 	public ResourceGroup LoadBakedResourceGroup(ReadOnlySpan<char> bakedAssetFilePath, ReadOnlySpan<char> name = default) {
 		return _globals.Bakery.Load<ResourceGroup, ResourceGroup, LocalAssetLoader>(this, bakedAssetFilePath, name, &LoadBakedResourceGroupCore);
 	}
+	public ResourceGroup LoadBakedResourceGroup(ReadOnlySpan<byte> bakedAssetData, ReadOnlySpan<char> name = default) {
+		return _globals.Bakery.Load<ResourceGroup, ResourceGroup, LocalAssetLoader>(this, bakedAssetData, name, &LoadBakedResourceGroupCore);
+	}
 
 	public TinyFfrAsyncOperation<ResourceGroup> LoadBakedResourceGroupAsync(ReadOnlySpan<char> bakedAssetFilePath, ReadOnlySpan<char> name = default) {
 		return _globals.Bakery.LoadAsync<ResourceGroup, ResourceGroup, LocalAssetLoader>(this, bakedAssetFilePath, name, &LoadBakedResourceGroupCore);
+	}
+	public TinyFfrAsyncOperation<ResourceGroup> LoadBakedResourceGroupAsync(ReadOnlySpan<byte> bakedAssetData, ReadOnlySpan<char> name = default) {
+		return _globals.Bakery.LoadAsync<ResourceGroup, ResourceGroup, LocalAssetLoader>(this, bakedAssetData, name, &LoadBakedResourceGroupCore);
 	}
 
 	public ModelBundle LoadBakedBundledAsset(ReadOnlySpan<char> bakedAssetFilePath, ReadOnlySpan<char> name = default) {
 		return new ModelBundle(_globals.Bakery.Load<ResourceGroup, ResourceGroup, LocalAssetLoader>(this, bakedAssetFilePath, name, &LoadBakedResourceGroupCore));
 	}
+	public ModelBundle LoadBakedBundledAsset(ReadOnlySpan<byte> bakedAssetData, ReadOnlySpan<char> name = default) {
+		return new ModelBundle(_globals.Bakery.Load<ResourceGroup, ResourceGroup, LocalAssetLoader>(this, bakedAssetData, name, &LoadBakedResourceGroupCore));
+	}
 
 	public TinyFfrAsyncOperation<ModelBundle> LoadBakedBundledAssetAsync(ReadOnlySpan<char> bakedAssetFilePath, ReadOnlySpan<char> name = default) {
 		return _globals.Bakery.LoadWrappedAsync<ResourceGroup, ResourceGroup, ModelBundle, LocalAssetLoader>(this, bakedAssetFilePath, name, &LoadBakedResourceGroupCore);
+	}
+	public TinyFfrAsyncOperation<ModelBundle> LoadBakedBundledAssetAsync(ReadOnlySpan<byte> bakedAssetData, ReadOnlySpan<char> name = default) {
+		return _globals.Bakery.LoadWrappedAsync<ResourceGroup, ResourceGroup, ModelBundle, LocalAssetLoader>(this, bakedAssetData, name, &LoadBakedResourceGroupCore);
 	}
 
 	static ResourceGroup LoadBakedModelCore(LocalAssetBakery.AssetLoadContext ctx) {
@@ -692,7 +780,54 @@ unsafe partial class LocalAssetLoader : IResourceDirectory<Model> {
 	}
 	#endregion
 
+	const string DefaultDataAssetGroupName = "Asset Data";
+	public const int MaxFileTypeHintLength = 200;
+
+	public static void ThrowIfAssetDataIsEmpty(ReadOnlySpan<byte> data, string paramName) {
+		if (data.IsEmpty) throw new ArgumentException("Asset data must not be empty.", paramName);
+	}
+
+	public static ReadOnlySpan<byte> NormalizeAndEncodeFileTypeHint(ReadOnlySpan<char> fileTypeHint, Span<byte> destination, string paramName) {
+		fileTypeHint = fileTypeHint.Trim();
+		if (fileTypeHint.Length > 0 && fileTypeHint[0] == '.') fileTypeHint = fileTypeHint[1..];
+		if (fileTypeHint.Length > MaxFileTypeHintLength) {
+			throw new ArgumentException($"File type hint must be no more than {MaxFileTypeHintLength} characters long.", paramName);
+		}
+		if (Ascii.ToLower(fileTypeHint, destination, out var hintByteCount) != System.Buffers.OperationStatus.Done) {
+			throw new ArgumentException("File type hint must contain only ASCII characters.", paramName);
+		}
+		return destination[..hintByteCount];
+	}
+
+	static UIntPtr LoadAssetStreamInToMemory(AssetLoadContextDataSource source, bool fixCommonExportErrors, bool optimizeForGpu) {
+		return LoadAssetStreamInToMemory(source.InMemoryData, source.FileTypeHint, fixCommonExportErrors, optimizeForGpu);
+	}
+
+	static UIntPtr LoadAssetStreamInToMemory(ReadOnlySpan<byte> data, ReadOnlySpan<byte> fileTypeHint, bool fixCommonExportErrors, bool optimizeForGpu) {
+		LoadAssetStreamInToMemory(
+			in MemoryMarshal.GetReference(data),
+			data.Length,
+			in MemoryMarshal.GetReference(fileTypeHint),
+			fileTypeHint.Length,
+			fixCommonExportErrors,
+			optimizeForGpu,
+			out var assetHandle
+		).ThrowIfFailure();
+		return assetHandle;
+	}
+
 	#region Native Methods
+	[DllImport(LocalNativeUtils.NativeLibName, EntryPoint = "load_asset_stream_in_to_memory")]
+	static extern InteropResult LoadAssetStreamInToMemory(
+		ref readonly byte dataPtr,
+		int dataLengthBytes,
+		ref readonly byte asciiFileTypeHintPtr,
+		int fileTypeHintLengthBytes,
+		InteropBool fixCommonImporterErrors,
+		InteropBool optimize,
+		out UIntPtr outAssetHandle
+	);
+
 	[DllImport(LocalNativeUtils.NativeLibName, EntryPoint = "load_asset_file_in_to_memory")]
 	static extern InteropResult LoadAssetFileInToMemory(
 		ref readonly byte utf8FileNameBufferPtr,

@@ -35,7 +35,6 @@ var commandLists = new Dictionary<string, List<string>> { [LibAssimp] = new(), [
 if (OperatingSystem.IsLinux()) {
 	Environment.SetEnvironmentVariable("CC", "/usr/bin/clang");
 	Environment.SetEnvironmentVariable("CXX", "/usr/bin/clang++");
-	Environment.SetEnvironmentVariable("CXXFLAGS", "-stdlib=libc++");
 }
 
 var windowsToolsetArg = OperatingSystem.IsWindows() ? "-T v143 " : "";
@@ -255,6 +254,7 @@ void BuildLib(string lib, string configuration) {
 		Console.WriteLine($"BUILD | {lib.ToUpperInvariant()} | {configuration}");
 		Console.WriteLine($"===============================================");
 		Console.WriteLine($"Beginning build for {lib}...");
+		if (OperatingSystem.IsLinux()) Environment.SetEnvironmentVariable("CXXFLAGS", lib == LibAssimp ? null : "-stdlib=libc++");
 		var buildOutputDir = GetBuildOutputPath(lib, configuration);
 		var thirdPartyRepoRootDir = GetThirdPartyRepoRootPath(lib);
 		if (Directory.Exists(buildOutputDir)) Directory.Delete(buildOutputDir, true);

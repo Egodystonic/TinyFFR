@@ -134,6 +134,11 @@ class LocalResourceDependencyTest {
 			compositor = factory.RendererBuilder.CreateCompositor(compBuffer);
 			AssertDependency(compBuffer, compositor);
 
+			if (factory.RendererBuilder.TryCreateExportableRenderSurface() is { } compSurface) {
+				compositor = factory.RendererBuilder.CreateCompositor(compSurface);
+				AssertDependency(compSurface, compositor);
+			}
+
 			var font = factory.AssetLoader.LoadFont();
 			var pen = font.CreatePen(ColorVect.WhiteOpaque);
 			var fontString = font.CreateString("Test");

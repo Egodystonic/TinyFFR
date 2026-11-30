@@ -61,7 +61,7 @@ static unsafe class LocalFileSystemUtils {
 		return result;
 	}
 
-	public static PooledHeapMemory<byte> ReadFileIntoPooledMemory(IHeapPool heapPool, ReadOnlySpan<char> filePath, string assetKindDescription) {
+	public static PooledHeapMemory<byte> ReadFileIntoPooledMemory(IHeapPool heapPool, ReadOnlySpan<char> filePath, ReadOnlySpan<char> assetKindDescription) {
 		var pathBuffer = ConvertPathToUtf8(filePath);
 		OpenFileForRead(in pathBuffer.AsRef, out var fileHandle, out var fileLengthBytes).ThrowIfFailure();
 

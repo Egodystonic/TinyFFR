@@ -16,6 +16,8 @@
 #include <unordered_map>
 #include <string>
 #include "assimp/GltfMaterial.h"
+#include "assimp/cfileio.h"
+#include "assimp/Importer.hpp"
 #include "assimp/commonMetaData.h"
 #include "assimp/config.h"
 #include "stb/stb_image.h"
@@ -26,9 +28,7 @@ constexpr unsigned int MeshMaxCount = 1000000;
 constexpr unsigned int NoAnswerFoundGlobalIndex = MeshMaxCount + 1;
 
 #pragma region Asset Loading
-void native_impl_asset_loader::load_asset_file_in_to_memory(const char* filePath, interop_bool fixCommonExporterErrors, interop_bool optimize, MemoryLoadedAssetHandle* outAssetHandle) {
-	ThrowIfNull(filePath, "File path pointer was null.");
-	ThrowIfNull(outAssetHandle, "Out asset handle pointer was null.");
+unsigned int get_asset_import_flags(interop_bool fixCommonExporterErrors, interop_bool optimize) {
 	unsigned int flags = aiProcess_CalcTangentSpace 
 					   | aiProcess_GenNormals
 					   | aiProcess_GenBoundingBoxes
@@ -49,10 +49,111 @@ void native_impl_asset_loader::load_asset_file_in_to_memory(const char* filePath
 			   | aiProcess_OptimizeMeshes
 			   | aiProcess_FindInstances;
 	}
+	return flags;
+}
+aiPropertyStore* create_asset_import_properties() {
 	auto importProperties = aiCreatePropertyStore();
 	// We remove lines and points because they get "triangulated" to 0-triangle meshes which later on causes problems on the managed side
 	aiSetImportPropertyInteger(importProperties, AI_CONFIG_PP_SBP_REMOVE, aiPrimitiveType_POINT | aiPrimitiveType_LINE);
-	*outAssetHandle = aiImportFileExWithProperties(filePath, flags, nullptr, importProperties);
+	return importProperties;
+}
+
+struct memory_asset_source {
+	const char* Data;
+	size_t LengthBytes;
+	const char* FileName;
+};
+struct memory_asset_stream {
+	const char* Data;
+	size_t LengthBytes;
+	size_t Position;
+};
+size_t memory_asset_stream_read(aiFile* file, char* buffer, size_t size, size_t count) {
+	auto stream = reinterpret_cast<memory_asset_stream*>(file->UserData);
+	if (size == 0U) return 0U;
+	auto elementCount = std::min(count, (stream->LengthBytes - stream->Position) / size);
+	std::memcpy(buffer, stream->Data + stream->Position, elementCount * size);
+	stream->Position += elementCount * size;
+	return elementCount;
+}
+size_t memory_asset_stream_write(aiFile*, const char*, size_t, size_t) {
+	return 0U;
+}
+size_t memory_asset_stream_tell(aiFile* file) {
+	return reinterpret_cast<memory_asset_stream*>(file->UserData)->Position;
+}
+size_t memory_asset_stream_size(aiFile* file) {
+	return reinterpret_cast<memory_asset_stream*>(file->UserData)->LengthBytes;
+}
+aiReturn memory_asset_stream_seek(aiFile* file, size_t offset, aiOrigin origin) {
+	auto stream = reinterpret_cast<memory_asset_stream*>(file->UserData);
+	size_t newPosition;
+	switch (origin) {
+		case aiOrigin_SET: newPosition = offset; break;
+		case aiOrigin_CUR: newPosition = stream->Position + offset; break;
+		case aiOrigin_END: newPosition = stream->LengthBytes - offset; break;
+		default: return aiReturn_FAILURE;
+	}
+	if (newPosition > stream->LengthBytes) return aiReturn_FAILURE;
+	stream->Position = newPosition;
+	return aiReturn_SUCCESS;
+}
+void memory_asset_stream_flush(aiFile*) { }
+aiFile* memory_asset_source_open(aiFileIO* io, const char* fileName, const char*) {
+	auto source = reinterpret_cast<memory_asset_source*>(io->UserData);
+	if (fileName == nullptr || std::strcmp(fileName, source->FileName) != 0) return nullptr;
+	auto stream = new memory_asset_stream{ source->Data, source->LengthBytes, 0U };
+	return new aiFile{
+		memory_asset_stream_read,
+		memory_asset_stream_write,
+		memory_asset_stream_tell,
+		memory_asset_stream_size,
+		memory_asset_stream_seek,
+		memory_asset_stream_flush,
+		reinterpret_cast<aiUserData>(stream)
+	};
+}
+void memory_asset_source_close(aiFileIO*, aiFile* file) {
+	if (file == nullptr) return;
+	delete reinterpret_cast<memory_asset_stream*>(file->UserData);
+	delete file;
+}
+
+void native_impl_asset_loader::load_asset_stream_in_to_memory(const char* data, int32_t dataLengthBytes, const char* fileTypeHint, int32_t fileTypeHintLengthBytes, interop_bool fixCommonExporterErrors, interop_bool optimize, MemoryLoadedAssetHandle* outAssetHandle) {
+	ThrowIfNull(data, "Data pointer was null.");
+	ThrowIfNull(outAssetHandle, "Out asset handle pointer was null.");
+	ThrowIfNotPositive(dataLengthBytes, "Data length must be positive.");
+	ThrowIfNegative(fileTypeHintLengthBytes, "File type hint length was negative.");
+	ThrowIf(fileTypeHintLengthBytes > static_cast<int32_t>(Assimp::Importer::MaxLenHint), "File type hint was too long.");
+	ThrowIf(fileTypeHintLengthBytes > 0 && fileTypeHint == nullptr, "File type hint pointer was null.");
+
+	char hintBuffer[Assimp::Importer::MaxLenHint + 1];
+	if (fileTypeHintLengthBytes > 0) std::memcpy(hintBuffer, fileTypeHint, static_cast<size_t>(fileTypeHintLengthBytes));
+	hintBuffer[fileTypeHintLengthBytes] = '\0';
+
+	constexpr char MemoryAssetFileNamePrefix[] = "tffr_memory_asset.";
+	char fileNameBuffer[sizeof(MemoryAssetFileNamePrefix) + Assimp::Importer::MaxLenHint];
+	std::memcpy(fileNameBuffer, MemoryAssetFileNamePrefix, sizeof(MemoryAssetFileNamePrefix) - 1U);
+	std::memcpy(fileNameBuffer + sizeof(MemoryAssetFileNamePrefix) - 1U, hintBuffer, static_cast<size_t>(fileTypeHintLengthBytes) + 1U);
+
+	memory_asset_source source{ data, static_cast<size_t>(dataLengthBytes), fileNameBuffer };
+	aiFileIO fileIo{ memory_asset_source_open, memory_asset_source_close, reinterpret_cast<aiUserData>(&source) };
+
+	auto importProperties = create_asset_import_properties();
+	*outAssetHandle = aiImportFileExWithProperties(fileNameBuffer, get_asset_import_flags(fixCommonExporterErrors, optimize), &fileIo, importProperties);
+	aiReleasePropertyStore(importProperties);
+	ThrowIfNull(*outAssetHandle, "Could not load asset from memory (file type hint '", hintBuffer, "'): ", aiGetErrorString());
+}
+StartExportedFunc(load_asset_stream_in_to_memory, const char* data, int32_t dataLengthBytes, const char* fileTypeHint, int32_t fileTypeHintLengthBytes, interop_bool fixCommonExporterErrors, interop_bool optimize, MemoryLoadedAssetHandle* outAssetHandle) {
+	native_impl_asset_loader::load_asset_stream_in_to_memory(data, dataLengthBytes, fileTypeHint, fileTypeHintLengthBytes, fixCommonExporterErrors, optimize, outAssetHandle);
+	EndExportedFunc
+}
+
+void native_impl_asset_loader::load_asset_file_in_to_memory(const char* filePath, interop_bool fixCommonExporterErrors, interop_bool optimize, MemoryLoadedAssetHandle* outAssetHandle) {
+	ThrowIfNull(filePath, "File path pointer was null.");
+	ThrowIfNull(outAssetHandle, "Out asset handle pointer was null.");
+	auto importProperties = create_asset_import_properties();
+	*outAssetHandle = aiImportFileExWithProperties(filePath, get_asset_import_flags(fixCommonExporterErrors, optimize), nullptr, importProperties);
 	aiReleasePropertyStore(importProperties);
 	ThrowIfNull(*outAssetHandle, "Could not load asset '", filePath, "': ", aiGetErrorString());
 }
@@ -1035,6 +1136,42 @@ void native_impl_asset_loader::load_texture_file_in_to_memory(const char* filePa
 }
 StartExportedFunc(load_texture_file_in_to_memory, const char* filePath, interop_bool includeWAlphaChannel, int32_t* outWidth, int32_t* outHeight, MemoryLoadedTextureRgba32DataPtr* outTextureHandle) {
 	native_impl_asset_loader::load_texture_file_in_to_memory(filePath, includeWAlphaChannel, outWidth, outHeight, outTextureHandle);
+	EndExportedFunc
+}
+
+void native_impl_asset_loader::get_texture_file_stream_data(const uint8_t* data, int32_t dataLengthBytes, int32_t* outWidth, int32_t* outHeight, int32_t* outChannelCount) {
+	ThrowIfNull(data, "Data pointer was null.");
+	ThrowIfNotPositive(dataLengthBytes, "Data length must be positive.");
+	ThrowIfNull(outWidth, "Out width pointer was null.");
+	ThrowIfNull(outHeight, "Out height pointer was null.");
+	ThrowIfNull(outChannelCount, "Out channel count pointer was null.");
+	int width, height, channelCount;
+	auto result = stbi_info_from_memory(data, dataLengthBytes, &width, &height, &channelCount);
+	ThrowIfNotPositive(result, "Could not load metadata for texture data: ", stbi_failure_reason());
+	*outWidth = static_cast<int32_t>(width);
+	*outHeight = static_cast<int32_t>(height);
+	*outChannelCount = static_cast<int32_t>(channelCount);
+}
+StartExportedFunc(get_texture_file_stream_data, const uint8_t* data, int32_t dataLengthBytes, int32_t* outWidth, int32_t* outHeight, int32_t* outChannelCount) {
+	native_impl_asset_loader::get_texture_file_stream_data(data, dataLengthBytes, outWidth, outHeight, outChannelCount);
+	EndExportedFunc
+}
+void native_impl_asset_loader::load_texture_file_stream_in_to_memory(const uint8_t* data, int32_t dataLengthBytes, interop_bool includeWAlphaChannel, int32_t* outWidth, int32_t* outHeight, MemoryLoadedTextureRgba32DataPtr* outTextureData) {
+	ThrowIfNull(data, "Data pointer was null.");
+	ThrowIfNotPositive(dataLengthBytes, "Data length must be positive.");
+	ThrowIfNull(outWidth, "Out width pointer was null.");
+	ThrowIfNull(outHeight, "Out height pointer was null.");
+	ThrowIfNull(outTextureData, "Out texture data pointer was null.");
+	int width, height, channelCount;
+	stbi_set_flip_vertically_on_load_thread(true);
+	auto imageData = stbi_load_from_memory(data, dataLengthBytes, &width, &height, &channelCount, includeWAlphaChannel ? 4 : 3);
+	ThrowIfNull(imageData, "Could not load texture data: ", stbi_failure_reason());
+	*outTextureData = imageData;
+	*outWidth = static_cast<int32_t>(width);
+	*outHeight = static_cast<int32_t>(height);
+}
+StartExportedFunc(load_texture_file_stream_in_to_memory, const uint8_t* data, int32_t dataLengthBytes, interop_bool includeWAlphaChannel, int32_t* outWidth, int32_t* outHeight, MemoryLoadedTextureRgba32DataPtr* outTextureHandle) {
+	native_impl_asset_loader::load_texture_file_stream_in_to_memory(data, dataLengthBytes, includeWAlphaChannel, outWidth, outHeight, outTextureHandle);
 	EndExportedFunc
 }
 

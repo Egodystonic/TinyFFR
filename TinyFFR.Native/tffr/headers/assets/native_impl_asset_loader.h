@@ -77,6 +77,7 @@ public:
 	PopSafeStructPacking
 	static_assert(sizeof(NodeHandle) == 3 * 8);
 	
+	static void load_asset_stream_in_to_memory(const char* data, int32_t dataLengthBytes, const char* fileTypeHint, int32_t fileTypeHintLengthBytes, interop_bool fixCommonExporterErrors, interop_bool optimize, MemoryLoadedAssetHandle* outAssetHandle);
 	static void load_asset_file_in_to_memory(const char* filePath, interop_bool fixCommonExporterErrors, interop_bool optimize, MemoryLoadedAssetHandle* outAssetHandle);
 	static void get_loaded_asset_mesh_count(MemoryLoadedAssetHandle assetHandle, int32_t* outMeshCount);
 	static void get_loaded_asset_material_count(MemoryLoadedAssetHandle assetHandle, int32_t* outMaterialCount);
@@ -107,6 +108,8 @@ public:
 
 	static void get_texture_file_data(const char* filePath, int32_t* outWidth, int32_t* outHeight, int32_t* outChannelCount);
 	static void load_texture_file_in_to_memory(const char* filePath, interop_bool includeWAlphaChannel, int32_t* outWidth, int32_t* outHeight, MemoryLoadedTextureRgba32DataPtr* outTextureData);
+	static void get_texture_file_stream_data(const uint8_t* data, int32_t dataLengthBytes, int32_t* outWidth, int32_t* outHeight, int32_t* outChannelCount);
+	static void load_texture_file_stream_in_to_memory(const uint8_t* data, int32_t dataLengthBytes, interop_bool includeWAlphaChannel, int32_t* outWidth, int32_t* outHeight, MemoryLoadedTextureRgba32DataPtr* outTextureData);
 	static void unload_texture_file_from_memory(MemoryLoadedTextureRgba32DataPtr textureData);
 	static void write_texels_to_disk(const char* filePath, int32_t width, int32_t height, int32_t bytesPerPixel, const void* data);
 

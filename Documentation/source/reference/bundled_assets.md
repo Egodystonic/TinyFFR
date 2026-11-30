@@ -98,6 +98,22 @@ Modern 3D assets are typically packaged in a composite/bundled "transmission" fo
 	- XGL
 	- ZGL
 
+??? example "Loading From Binary Data"
+	`LoadBundledAsset()` can also take the contents of a model file directly as a `ReadOnlySpan<byte>`:
+	
+	```csharp
+	var data = GetAssetDataFromMemoryStream(); // (1)!
+	using var bundle = factory.AssetLoader.LoadBundledAsset(data, "glb"); // (2)!
+	```
+	
+	1.	`GetAssetDataFromMemoryStream()` is assumed to return a `byte[]` or `ReadOnlySpan<byte>` representing the bundled asset.
+	
+	2.	You should also pass a file type hint that is the file extension of the format the data is in (e.g. `"glb"` in this case). Case doesn't matter and the leading dot is optional. 
+	
+		If you don't supply a hint TinyFFR will attempt to guess from the file format but this is not foolproof and not all file formats can be guessed this way, so passing a hint is generally recommended.
+
+	TinyFFR never reads any other file from disk when loading from memory, so the data must be self-contained. Any textures and mesh data must be embedded in the file itself (typically `.glb` files do this anyway). Attempting to load an asset from binary data that refers to any external file throws an exception.
+
 #### What's Actually Loaded
 
 `LoadBundledAsset()` reads every `Mesh`, `Texture` and `Material` inside the target file. It associates linked `Mesh`es and `Material`s in to `Model`s (see below).
