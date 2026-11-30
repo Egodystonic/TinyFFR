@@ -9,7 +9,6 @@ jobs:
         uses: actions/setup-dotnet@v4
         with:
           dotnet-version: |
-            9.0.x
             10.0.x
 
       - name: Checkout
@@ -50,7 +49,6 @@ jobs:
         uses: actions/setup-dotnet@v4
         with:
           dotnet-version: |
-            9.0.x
             10.0.x
     
       - name: Checkout
@@ -116,7 +114,6 @@ jobs:
         uses: actions/setup-dotnet@v4
         with:
           dotnet-version: |
-            9.0.x
             10.0.x
 
       - name: Set up MSBuild
@@ -160,7 +157,7 @@ jobs:
         uses: actions/setup-dotnet@v4
         with:
           dotnet-version: |
-            9.0.x
+            10.0.x
 
       - name: Checkout
         uses: actions/checkout@v4
@@ -253,13 +250,6 @@ jobs:
             ./Publishing/TinyFFR.ImGui.NuGet/build_output/*.nupkg
             ./Publishing/TinyFFR.Wpf.NuGet/build_output/*.nupkg
             ./Publishing/TinyFFR.WinForms.NuGet/build_output/*.nupkg
-
-      - name: Install DotNet 10 (For AI Assistance Package Script)
-        continue-on-error: true
-        uses: actions/setup-dotnet@v4
-        with:
-          dotnet-version: |
-            10.0.x
 
       - name: Build AI Assistance Package
         continue-on-error: true

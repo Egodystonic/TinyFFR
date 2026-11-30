@@ -11,7 +11,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-TinyFFR (Tiny Fixed Function Renderer) is a C#/.NET 9 rendering library providing physically-based rendering (PBR) via Google's Filament engine. It targets developers who want simple 3D rendering without needing a full game engine. Cross-platform: Windows (x64), Linux (x64), macOS (ARM64).
+TinyFFR (Tiny Fixed Function Renderer) is a C#/.NET 10 rendering library providing physically-based rendering (PBR) via Google's Filament engine. It targets developers who want simple 3D rendering without needing a full game engine. Cross-platform: Windows (x64), Linux (x64), macOS (ARM64).
 
 ### Build Third-Party Dependencies (first time only)
 To rebuild a single dependency (e.g. assimp debug):

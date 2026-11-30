@@ -4,7 +4,7 @@
   <!-- Build/Project properties -->
   <PropertyGroup>
     <TffrRootNamespace>Egodystonic.TinyFFR</TffrRootNamespace>
-    <TffrTargetFramework>net9.0</TffrTargetFramework> <!-- Note this does not affect publishing/nuget projects or the main TinyFFR project, they must be updated manually (due to technical difficulties) -->
+    <TffrTargetFramework>net10.0</TffrTargetFramework>
     <LangVersion>latest</LangVersion>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <Nullable>enable</Nullable>
