@@ -392,46 +392,25 @@ unsafe partial class LocalAssetLoader : IResourceDirectory<BackdropTexture> {
 		}
 	}
 
-	static string GetUnsupportedAspectRatioMessage(string sourceDescription, int width, int height) {
-		return $"Image {sourceDescription} has an unsupported aspect ratio ({width}x{height}). Backdrop textures must be " +
-			$"2:1 equirectangular images, or 4:3/3:4 cross cubemaps whose longer side is a power of two.";
-	}
-
 	static void GenerateBackdropKtxDataFromHdr(BackdropLoadContext context, ReadOnlySpan<byte> hdrData, string sourceDescription) {
-		if (!RadianceHdrConformer.TryReadHeader(hdrData, out var width, out var height, out _, out _)) {
-			throw new InvalidOperationException($"Could not find the resolution line in the header of HDR source {sourceDescription}.");
+		PooledHeapMemory<byte> rgbe;
+		int width;
+		int height;
+		try {
+			rgbe = BackdropAspectRatioConformer.DecodeRgbe(context.HeapPool, hdrData, out width, out height);
+		}
+		catch (Exception e) {
+			throw new InvalidOperationException($"Could not decode HDR source {sourceDescription}.", e);
 		}
 
-		NativeHeapMemory<float> texels;
-		int texelsWidth;
-		int texelsHeight;
-		if (RadianceHdrConformer.IsCmgenCompatible(width, height)) {
-			try {
-				texels = RadianceHdrConformer.DecodeToLinear(context.HeapPool, hdrData, out texelsWidth, out texelsHeight);
+		using (rgbe) {
+			var source = new BackdropAspectRatioConformer.RgbeRowSource(rgbe.Span, width, height);
+			if (!TryConformBackdropSource(context, source, sourceDescription, out var texels, out var texelsWidth, out var texelsHeight)) {
+				texels = BackdropAspectRatioConformer.ReadAllRows(source);
+				texelsWidth = width;
+				texelsHeight = height;
 			}
-			catch (Exception e) {
-				throw new InvalidOperationException($"Could not decode HDR source {sourceDescription}.", e);
-			}
-		}
-		else {
-			if (context.AspectRatioCorrection == BackdropAspectRatioCorrection.Throw) {
-				throw new InvalidOperationException(GetUnsupportedAspectRatioMessage(sourceDescription, width, height) + $" Pass a " +
-													$"{nameof(BackdropAspectRatioCorrection)} value other than {nameof(BackdropAspectRatioCorrection.Throw)} to have " +
-													$"the image converted automatically.");
-			}
-			try {
-				texels = RadianceHdrConformer.DecodeConformedToLinear(context.HeapPool, hdrData, context.AspectRatioCorrection, out texelsWidth, out texelsHeight);
-			}
-			catch (Exception e) {
-				throw new InvalidOperationException($"Could not convert HDR source {sourceDescription} to a 2:1 aspect ratio " +
-													$"({nameof(BackdropAspectRatioCorrection)}.{context.AspectRatioCorrection}).", e);
-			}
-		}
-
-		using (texels) {
-			fixed (float* texelsPtr = texels.Span) {
-				GenerateBackdropKtxDataFromTexels(context, texelsPtr, texelsWidth, texelsHeight, RadianceHdrConformer.FloatsPerLinearTexel);
-			}
+			GenerateBackdropKtxDataFromTexels(context, texels, texelsWidth, texelsHeight);
 		}
 	}
 
@@ -444,15 +423,55 @@ unsafe partial class LocalAssetLoader : IResourceDirectory<BackdropTexture> {
 			DecodeExr(exrDataPtr, exrData.Length, out texels, out width, out height).ThrowIfFailure();
 		}
 
+		NativeHeapMemory<float> conformedTexels;
+		int conformedWidth;
+		int conformedHeight;
 		try {
-			if (!RadianceHdrConformer.IsCmgenCompatible(width, height)) {
-				throw new InvalidOperationException(GetUnsupportedAspectRatioMessage(sourceDescription, width, height) + " Automatic aspect " +
-													"ratio correction is only supported for Radiance HDR (.hdr) images.");
+			var numFloats = (long) width * height * ExrFloatsPerTexel;
+			if (numFloats > Int32.MaxValue) throw new InvalidOperationException($"EXR source {sourceDescription} ({width}x{height}) is too large to load.");
+			var source = new BackdropAspectRatioConformer.LinearRowSource(new ReadOnlySpan<float>(texels, (int) numFloats), width, height, ExrFloatsPerTexel);
+			if (!TryConformBackdropSource(context, source, sourceDescription, out conformedTexels, out conformedWidth, out conformedHeight)) {
+				GenerateBackdropKtxDataFromTexels(context, texels, width, height, ExrFloatsPerTexel);
+				return;
 			}
-			GenerateBackdropKtxDataFromTexels(context, texels, width, height, ExrFloatsPerTexel);
 		}
 		finally {
 			_ = FreeDecodedExr(texels);
+		}
+
+		GenerateBackdropKtxDataFromTexels(context, conformedTexels, conformedWidth, conformedHeight);
+	}
+
+	static bool TryConformBackdropSource<TSource>(BackdropLoadContext context, TSource source, string sourceDescription, out NativeHeapMemory<float> conformedTexels, out int conformedWidth, out int conformedHeight) where TSource : BackdropAspectRatioConformer.IRowSource, allows ref struct {
+		if (BackdropAspectRatioConformer.IsSupportedBackdropShape(source.Width, source.Height)) {
+			conformedTexels = default;
+			conformedWidth = 0;
+			conformedHeight = 0;
+			return false;
+		}
+
+		if (context.AspectRatioCorrection == BackdropAspectRatioCorrection.Throw) {
+			throw new InvalidOperationException($"Image {sourceDescription} has an unsupported aspect ratio ({source.Width}x{source.Height}). Backdrop textures must be " +
+												$"2:1 equirectangular images, or 4:3/3:4 cross cubemaps whose longer side is a power of two. Pass a " +
+												$"{nameof(BackdropAspectRatioCorrection)} value other than {nameof(BackdropAspectRatioCorrection.Throw)} to have " +
+												$"the image converted automatically.");
+		}
+
+		try {
+			conformedTexels = BackdropAspectRatioConformer.Conform(context.HeapPool, source, context.AspectRatioCorrection, out conformedWidth, out conformedHeight);
+			return true;
+		}
+		catch (Exception e) {
+			throw new InvalidOperationException($"Could not convert image {sourceDescription} to a 2:1 aspect ratio " +
+												$"({nameof(BackdropAspectRatioCorrection)}.{context.AspectRatioCorrection}).", e);
+		}
+	}
+
+	static void GenerateBackdropKtxDataFromTexels(BackdropLoadContext context, NativeHeapMemory<float> texels, int width, int height) {
+		using (texels) {
+			fixed (float* texelsPtr = texels.Span) {
+				GenerateBackdropKtxDataFromTexels(context, texelsPtr, width, height, BackdropAspectRatioConformer.FloatsPerLinearTexel);
+			}
 		}
 	}
 
