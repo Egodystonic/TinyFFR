@@ -1,10 +1,7 @@
 ﻿// Created on 2024-08-19 by Ben Bowen
 // (c) Egodystonic / TinyFFR 2024
 
-using System.Diagnostics;
-using System.Globalization;
 using System.IO;
-using System.Text;
 using Egodystonic.TinyFFR.Assets.Baking;
 using Egodystonic.TinyFFR.Assets.Materials;
 using Egodystonic.TinyFFR.Factory.Local;
@@ -22,20 +19,14 @@ namespace Egodystonic.TinyFFR.Assets.Local;
 unsafe partial class LocalAssetLoader : IResourceDirectory<BackdropTexture> {
 	readonly record struct BackdropTextureData(UIntPtr SkyboxTextureHandle, UIntPtr IblTextureHandle, float MeasuredLux);
 	const string DefaultBackdropTextureName = "Unnamed Backdrop Texture";
-	const string HdrPreprocessorNameWin = "cmgen.exe";
-	const string HdrPreprocessorNameLinux = "cmgen";
-	const string HdrPreprocessorNameMacos = "cmgen_mac";
-	const string HdrPreprocessorResourceNameStart = "Assets.Local.";
-	const string HdrPreprocessedSkyboxFileSearch = "*_skybox.ktx";
-	const string HdrPreprocessedIblFileSearch = "*_ibl.ktx";
-	readonly string _hdrPreprocessorFilePath;
-	readonly string _hdrPreprocessorResourceName;
+	const string HdrPreprocessedSkyboxFileSuffix = "_skybox.ktx";
+	const string HdrPreprocessedIblFileSuffix = "_ibl.ktx";
+	const string HdrPreprocessedSkyboxFileSearch = "*" + HdrPreprocessedSkyboxFileSuffix;
+	const string HdrPreprocessedIblFileSearch = "*" + HdrPreprocessedIblFileSuffix;
 	readonly LocalBackdropTextureImplProvider _backdropTextureImplProvider;
-	readonly TimeSpan _maxHdrProcessingTime;
 	readonly WorkerJobSyncHelper<LocalAssetLoader, BackdropLoadContext, BackdropTextureCreationConfig> _backdropLoadWorkerSyncHelper;
 	readonly ArrayPoolBackedMap<ResourceHandle<BackdropTexture>, BackdropTextureData> _loadedBackdropTextures = new();
 	nuint _prevBackdropTextureHandle = 0;
-	bool _hdrPreprocessorHasBeenExtracted = false;
 
 	#region Creation
 	sealed class BackdropLoadContext : WorkerJobSyncHelper<LocalAssetLoader, BackdropLoadContext, BackdropTextureCreationConfig>.WorkerJobSyncHelperContext {
@@ -51,24 +42,12 @@ unsafe partial class LocalAssetLoader : IResourceDirectory<BackdropTexture> {
 		// Worker thread owned
 		public PooledHeapMemory<byte>? SkyboxFileData { get; set; } = null;
 		public PooledHeapMemory<byte>? IblFileData { get; set; } = null;
-		public string? PerCallWorkspaceDirectory { get; set; } = null;
 
 		public override void TearDown() {
 			SkyboxFileData?.Dispose();
 			SkyboxFileData = null;
 			IblFileData?.Dispose();
 			IblFileData = null;
-			if (PerCallWorkspaceDirectory is { } workspaceDir) {
-				try {
-					Directory.Delete(workspaceDir, recursive: true);
-				}
-#pragma warning disable CA1031 // "Don't catch & swallow exceptions" -- A workspace directory we can not delete must not fail the load that already succeeded
-				catch (Exception e) {
-					Console.WriteLine($"Could not clear out backdrop texture generation workspace directory at {workspaceDir}: {e.GetAllMessages()}");
-				}
-#pragma warning restore CA1031
-				PerCallWorkspaceDirectory = null;
-			}
 			SkyboxSource.Reset();
 			IblSource.Reset();
 			DirectoryPath?.Dispose();
@@ -85,29 +64,6 @@ unsafe partial class LocalAssetLoader : IResourceDirectory<BackdropTexture> {
 		public override void Dispose() { /* no-op */ }
 	}
 
-	void ExtractHdrPreprocessorIfNecessary() {
-		ThreadSafetyTracker.AssertCurrentThreadIsPrimary();
-		if (_hdrPreprocessorHasBeenExtracted) return;
-
-		try {
-			var data = EmbeddedResourceResolver.GetResource(_hdrPreprocessorResourceName);
-			File.WriteAllBytes(_hdrPreprocessorFilePath, data.AsSpan);
-			if (!OperatingSystem.IsWindows()) {
-				var chmodProc = Process.Start("chmod", $"+x \"{_hdrPreprocessorFilePath}\"");
-				if (!chmodProc.WaitForExit(_maxHdrProcessingTime) || chmodProc.ExitCode != 0) {
-					throw new InvalidOperationException($"Could not set execution permission on extracted HDR preprocessor executable (" +
-														$"{(chmodProc.HasExited ? $"0x{chmodProc.ExitCode.ToString("x", CultureInfo.InvariantCulture)}" : "timed out")}).");
-				}
-			}
-		}
-		catch (Exception e) {
-			throw new InvalidOperationException($"Could not extract HDR preprocessor executable ({_hdrPreprocessorResourceName}) " +
-												$"to target directory ({LocalFileSystemUtils.ApplicationDataDirectoryPath}).", e);
-		}
-
-		_hdrPreprocessorHasBeenExtracted = true;
-	}
-
 	void SetUpPreprocessedFileContext(BackdropLoadContext context, ReadOnlySpan<char> skyboxKtxFilePath, ReadOnlySpan<char> iblKtxFilePath, ReadOnlySpan<char> name) {
 		context.SkyboxSource.SetAsFilePath(skyboxKtxFilePath, _globals.HeapPool);
 		context.IblSource.SetAsFilePath(iblKtxFilePath, _globals.HeapPool);
@@ -118,14 +74,12 @@ unsafe partial class LocalAssetLoader : IResourceDirectory<BackdropTexture> {
 		context.SetName(name);
 	}
 	void SetUpHdrOrExrContext(BackdropLoadContext context, ReadOnlySpan<char> hdrOrExrFilePath, ReadOnlySpan<char> name, Quality resolution, BackdropAspectRatioCorrection aspectRatioCorrection) {
-		ExtractHdrPreprocessorIfNecessary();
 		context.HdrOrExrSource.SetAsFilePath(hdrOrExrFilePath, _globals.HeapPool);
 		context.Resolution = resolution;
 		context.AspectRatioCorrection = aspectRatioCorrection;
 		context.SetName(name);
 	}
 	void SetUpPreprocessOnlyContext(BackdropLoadContext context, ReadOnlySpan<char> hdrOrExrFilePath, ReadOnlySpan<char> destinationDirectoryPath, Quality resolution, BackdropAspectRatioCorrection aspectRatioCorrection) {
-		ExtractHdrPreprocessorIfNecessary();
 		context.HdrOrExrSource.SetAsFilePath(hdrOrExrFilePath, _globals.HeapPool);
 		context.DestinationDirectoryPath = _globals.HeapPool.BorrowAndCopy(destinationDirectoryPath);
 		context.Resolution = resolution;
@@ -214,24 +168,26 @@ unsafe partial class LocalAssetLoader : IResourceDirectory<BackdropTexture> {
 		return contextWrapper.DispatchResourceReturningAsynchronousOperation(&LoadBackdropTextureCore, in config);
 	}
 
-	const string HdrWorkspaceSourceFileName = "source.hdr";
-	const string ExrWorkspaceSourceFileName = "source.exr";
+	enum HdrOrExrFormat {
+		Unknown,
+		RadianceHdr,
+		OpenExr
+	}
 
-	static string? GetHdrOrExrWorkspaceSourceFileName(ReadOnlySpan<byte> hdrOrExrData) {
-		if (hdrOrExrData.StartsWith("#?"u8)) return HdrWorkspaceSourceFileName;
-		if (hdrOrExrData.StartsWith((ReadOnlySpan<byte>) [0x76, 0x2F, 0x31, 0x01])) return ExrWorkspaceSourceFileName;
-		return null;
+	static HdrOrExrFormat DetectHdrOrExrFormat(ReadOnlySpan<byte> hdrOrExrData) {
+		if (hdrOrExrData.StartsWith("#?"u8)) return HdrOrExrFormat.RadianceHdr;
+		if (hdrOrExrData.StartsWith((ReadOnlySpan<byte>) [0x76, 0x2F, 0x31, 0x01])) return HdrOrExrFormat.OpenExr;
+		return HdrOrExrFormat.Unknown;
 	}
 
 	static void ThrowIfNotHdrOrExrData(ReadOnlySpan<byte> hdrOrExrData, string paramName) {
 		ThrowIfAssetDataIsEmpty(hdrOrExrData, paramName);
-		if (GetHdrOrExrWorkspaceSourceFileName(hdrOrExrData) == null) {
+		if (DetectHdrOrExrFormat(hdrOrExrData) == HdrOrExrFormat.Unknown) {
 			throw new ArgumentException("Given data is neither a Radiance HDR (.hdr) nor an OpenEXR (.exr) image.", paramName);
 		}
 	}
 
 	void SetUpHdrOrExrDataContext(BackdropLoadContext context, ReadOnlySpan<byte> hdrOrExrData, ReadOnlySpan<char> name, Quality resolution, BackdropAspectRatioCorrection aspectRatioCorrection) {
-		ExtractHdrPreprocessorIfNecessary();
 		context.HdrOrExrSource.SetAsOwnedBinarySpan(hdrOrExrData, default, _globals.HeapPool);
 		context.Resolution = resolution;
 		context.AspectRatioCorrection = aspectRatioCorrection;
@@ -315,22 +271,6 @@ unsafe partial class LocalAssetLoader : IResourceDirectory<BackdropTexture> {
 		return contextWrapper.DispatchResourceReturningAsynchronousOperation(&LoadBackdropTextureCore, in config);
 	}
 
-	static string WriteHdrOrExrDataToWorkspaceFile(BackdropLoadContext context, string workspaceDirectory) {
-		var data = context.HdrOrExrSource.InMemoryData;
-		var sourceFileName = GetHdrOrExrWorkspaceSourceFileName(data) ?? throw new InvalidOperationException("HDR/EXR data in context is neither HDR nor EXR (this is a bug in TinyFFR).");
-		var sourceFilePath = Path.Combine(workspaceDirectory, sourceFileName);
-		using var destination = new FileStream(sourceFilePath, FileMode.CreateNew, FileAccess.Write, FileShare.None, bufferSize: 1 << 20);
-		destination.Write(data);
-		return sourceFilePath;
-	}
-
-	static string CreatePerCallWorkspaceDirectory(BackdropLoadContext context) {
-		var workspaceDirectory = Path.Combine(ILocalAssetLoader.HdrExrToKtxWorkspaceDirectoryPath, Guid.NewGuid().ToString("N"));
-		context.PerCallWorkspaceDirectory = workspaceDirectory;
-		Directory.CreateDirectory(workspaceDirectory);
-		return workspaceDirectory;
-	}
-
 	public BackdropTexture LoadBinaryBackdropTexture(EmbeddedResourceResolver.ResourceDataRef iblData, EmbeddedResourceResolver.ResourceDataRef skyData, in BackdropTextureCreationConfig config) {
 		ThrowIfThisIsDisposed();
 		config.ThrowIfInvalid();
@@ -359,49 +299,18 @@ unsafe partial class LocalAssetLoader : IResourceDirectory<BackdropTexture> {
 	}
 
 	static object? PreprocessHdrOrExrCore(BackdropLoadContext context) {
-		if (context.HdrOrExrSource.HasInMemoryData && context.DestinationDirectoryPath is { } dataDestinationDirectoryPath) {
-			var sourceFilePath = WriteHdrOrExrDataToWorkspaceFile(context, CreatePerCallWorkspaceDirectory(context));
-			RunHdrPreprocessor(context, sourceFilePath, new String(dataDestinationDirectoryPath.Span));
-			return null;
-		}
-		if (context.HdrOrExrSource.Type != AssetLoadContextDataSourceType.FilePath || context.DestinationDirectoryPath is not { } destinationDirectoryPath) {
-			throw new InvalidOperationException("No HDR/EXR file path and/or destination directory path set in context (this is a bug in TinyFFR).");
+		if (context.DestinationDirectoryPath is not { } destinationDirectoryPath) {
+			throw new InvalidOperationException("No destination directory path set in context (this is a bug in TinyFFR).");
 		}
 
-		RunHdrPreprocessor(context, context.HdrOrExrSource.AsFilePath, new String(destinationDirectoryPath.Span));
+		GenerateBackdropKtxData(context);
+		WriteGeneratedKtxFiles(context, new String(destinationDirectoryPath.Span));
 		return null;
 	}
 
 	static BackdropTexture LoadBackdropTextureCore(BackdropLoadContext context, in BackdropTextureCreationConfig config) {
-		if (context.HdrOrExrSource.HasInMemoryData) {
-			var dataWorkspaceDirectory = "<uncreated workspace>";
-			try {
-				dataWorkspaceDirectory = CreatePerCallWorkspaceDirectory(context);
-				var sourceFilePath = WriteHdrOrExrDataToWorkspaceFile(context, dataWorkspaceDirectory);
-				RunHdrPreprocessor(context, sourceFilePath, dataWorkspaceDirectory);
-			}
-			catch (Exception e) {
-				throw new InvalidOperationException("Can not generate and load HDR data: When attempting to preprocess " +
-													$"and generate KTX files in directory '{dataWorkspaceDirectory}', an error was encountered.", e);
-			}
-			return LoadBackdropTextureFromDirectory(context, dataWorkspaceDirectory);
-		}
-		if (context.HdrOrExrSource.Type != AssetLoadContextDataSourceType.FilePath) {
-			throw new InvalidOperationException("No HDR/EXR file path set in context (this is a bug in TinyFFR).");
-		}
-
-		var workspaceDirectory = Path.Combine(ILocalAssetLoader.HdrExrToKtxWorkspaceDirectoryPath, Guid.NewGuid().ToString("N"));
-		try {
-			context.PerCallWorkspaceDirectory = workspaceDirectory;
-			Directory.CreateDirectory(workspaceDirectory);
-			RunHdrPreprocessor(context, context.HdrOrExrSource.AsFilePath, workspaceDirectory);
-		}
-		catch (Exception e) {
-			throw new InvalidOperationException("Can not generate and load HDR file: When attempting to preprocess " +
-												$"and generate KTX files in directory '{workspaceDirectory}', an error was encountered.", e);
-		}
-
-		return LoadBackdropTextureFromDirectory(context, workspaceDirectory);
+		GenerateBackdropKtxData(context);
+		return context.GenerateResourceOnPrimaryAndWait(&CompleteBackdropTextureCreation);
 	}
 
 	static BackdropTexture LoadBackdropTextureFromPreprocessedDirectoryCore(BackdropLoadContext context, in BackdropTextureCreationConfig config) {
@@ -454,128 +363,156 @@ unsafe partial class LocalAssetLoader : IResourceDirectory<BackdropTexture> {
 		return context.GenerateResourceOnPrimaryAndWait(&CompleteBackdropTextureCreation);
 	}
 
-	static void RunHdrPreprocessor(BackdropLoadContext context, ReadOnlySpan<char> hdrOrExrFilePath, string destinationDirectoryPath) {
-		var self = context.Self;
-		var fileString = new String(hdrOrExrFilePath);
-
-		if (!File.Exists(self._hdrPreprocessorFilePath)) {
-			throw new InvalidOperationException($"Can not preprocess HDR textures as the preprocessor executable ({self._hdrPreprocessorResourceName}) " +
-												$"is not present at the expected location ({self._hdrPreprocessorFilePath}).");
-		}
-		if (!File.Exists(fileString)) {
-			throw new ArgumentException($"File '{fileString}' does not exist.", nameof(hdrOrExrFilePath));
+	static void GenerateBackdropKtxData(BackdropLoadContext context) {
+		if (context.HdrOrExrSource.Type == AssetLoadContextDataSourceType.Unset) {
+			throw new InvalidOperationException("No HDR/EXR source set in context (this is a bug in TinyFFR).");
 		}
 
-		string? conformedSourceDirectory = null;
+		var sourceDescription = context.HdrOrExrSource.ToString();
+		PooledHeapMemory<byte> sourceData;
 		try {
-			var preprocessorInputFilePath = fileString;
-			if (RequiresAspectRatioCorrection(context, fileString)) {
-				conformedSourceDirectory = Path.Combine(destinationDirectoryPath, Guid.NewGuid().ToString("N"));
-				preprocessorInputFilePath = Path.Combine(conformedSourceDirectory, Path.GetFileName(fileString));
-				WriteAspectRatioCorrectedHdr(context, fileString, conformedSourceDirectory, preprocessorInputFilePath);
-			}
-
-			RunHdrPreprocessorExecutable(context, preprocessorInputFilePath, destinationDirectoryPath);
+			sourceData = context.HdrOrExrSource.TakeOrExtractToHeapPoolBuffer(context.HeapPool, "HDR/EXR file");
 		}
-		finally {
-			if (conformedSourceDirectory != null && Directory.Exists(conformedSourceDirectory)) {
-				try {
-					Directory.Delete(conformedSourceDirectory, recursive: true);
-				}
-#pragma warning disable CA1031 // "Don't catch & swallow exceptions" -- A leftover intermediate file must not fail a preprocessing operation that already succeeded
-				catch (Exception e) {
-					Console.WriteLine($"Could not delete intermediate aspect-ratio-corrected HDR directory at {conformedSourceDirectory}: {e.GetAllMessages()}");
-				}
-#pragma warning restore CA1031
+		catch (Exception e) {
+			context.HdrOrExrSource.RethrowWrappedExceptionIfSetAsMissingFilePath(e);
+			throw new InvalidOperationException($"Could not read HDR/EXR source {sourceDescription}.", e);
+		}
+
+		using (sourceData) {
+			switch (DetectHdrOrExrFormat(sourceData.Span)) {
+				case HdrOrExrFormat.RadianceHdr:
+					GenerateBackdropKtxDataFromHdr(context, sourceData.Span, sourceDescription);
+					break;
+				case HdrOrExrFormat.OpenExr:
+					GenerateBackdropKtxDataFromExr(context, sourceData.Span, sourceDescription);
+					break;
+				default:
+					throw new InvalidOperationException($"HDR/EXR source {sourceDescription} is neither a Radiance HDR (.hdr) nor an OpenEXR (.exr) image.");
 			}
 		}
 	}
 
-	static bool RequiresAspectRatioCorrection(BackdropLoadContext context, string hdrOrExrFilePath) {
-		if (!Path.GetExtension(hdrOrExrFilePath.AsSpan()).Equals(".hdr", StringComparison.OrdinalIgnoreCase)) return false;
-
-		Span<byte> header = stackalloc byte[RadianceHdrConformer.MaxHeaderSizeBytes];
-		int headerLength;
+	static void GenerateBackdropKtxDataFromHdr(BackdropLoadContext context, ReadOnlySpan<byte> hdrData, string sourceDescription) {
+		PooledHeapMemory<byte> rgbe;
+		int width;
+		int height;
 		try {
-			using var fileHandle = File.OpenHandle(hdrOrExrFilePath);
-			headerLength = RandomAccess.Read(fileHandle, header, 0L);
+			rgbe = BackdropAspectRatioConformer.DecodeRgbe(context.HeapPool, hdrData, out width, out height);
 		}
 		catch (Exception e) {
-			throw new InvalidOperationException($"Could not read header of HDR file '{hdrOrExrFilePath}'.", e);
+			throw new InvalidOperationException($"Could not decode HDR source {sourceDescription}.", e);
 		}
 
-		if (!RadianceHdrConformer.TryReadHeader(header[..headerLength], out var width, out var height, out _, out _)) return false;
-		if (RadianceHdrConformer.IsCmgenCompatible(width, height)) return false;
+		using (rgbe) {
+			var source = new BackdropAspectRatioConformer.RgbeRowSource(rgbe.Span, width, height);
+			if (!TryConformBackdropSource(context, source, sourceDescription, out var texels, out var texelsWidth, out var texelsHeight)) {
+				texels = BackdropAspectRatioConformer.ReadAllRows(source);
+				texelsWidth = width;
+				texelsHeight = height;
+			}
+			GenerateBackdropKtxDataFromTexels(context, texels, texelsWidth, texelsHeight);
+		}
+	}
+
+	static void GenerateBackdropKtxDataFromExr(BackdropLoadContext context, ReadOnlySpan<byte> exrData, string sourceDescription) {
+		const int ExrFloatsPerTexel = 4;
+		float* texels;
+		int width;
+		int height;
+		fixed (byte* exrDataPtr = exrData) {
+			DecodeExr(exrDataPtr, exrData.Length, out texels, out width, out height).ThrowIfFailure();
+		}
+
+		NativeHeapMemory<float> conformedTexels;
+		int conformedWidth;
+		int conformedHeight;
+		try {
+			var numFloats = (long) width * height * ExrFloatsPerTexel;
+			if (numFloats > Int32.MaxValue) throw new InvalidOperationException($"EXR source {sourceDescription} ({width}x{height}) is too large to load.");
+			var source = new BackdropAspectRatioConformer.LinearRowSource(new ReadOnlySpan<float>(texels, (int) numFloats), width, height, ExrFloatsPerTexel);
+			if (!TryConformBackdropSource(context, source, sourceDescription, out conformedTexels, out conformedWidth, out conformedHeight)) {
+				GenerateBackdropKtxDataFromTexels(context, texels, width, height, ExrFloatsPerTexel);
+				return;
+			}
+		}
+		finally {
+			_ = FreeDecodedExr(texels);
+		}
+
+		GenerateBackdropKtxDataFromTexels(context, conformedTexels, conformedWidth, conformedHeight);
+	}
+
+	static bool TryConformBackdropSource<TSource>(BackdropLoadContext context, TSource source, string sourceDescription, out NativeHeapMemory<float> conformedTexels, out int conformedWidth, out int conformedHeight) where TSource : BackdropAspectRatioConformer.IRowSource, allows ref struct {
+		if (BackdropAspectRatioConformer.IsSupportedBackdropShape(source.Width, source.Height)) {
+			conformedTexels = default;
+			conformedWidth = 0;
+			conformedHeight = 0;
+			return false;
+		}
 
 		if (context.AspectRatioCorrection == BackdropAspectRatioCorrection.Throw) {
-			throw new InvalidOperationException($"HDR file '{hdrOrExrFilePath}' has an unsupported aspect ratio ({width}x{height}). Backdrop textures must be " +
+			throw new InvalidOperationException($"Image {sourceDescription} has an unsupported aspect ratio ({source.Width}x{source.Height}). Backdrop textures must be " +
 												$"2:1 equirectangular images, or 4:3/3:4 cross cubemaps whose longer side is a power of two. Pass a " +
 												$"{nameof(BackdropAspectRatioCorrection)} value other than {nameof(BackdropAspectRatioCorrection.Throw)} to have " +
 												$"the image converted automatically.");
 		}
-		return true;
-	}
 
-	static void WriteAspectRatioCorrectedHdr(BackdropLoadContext context, string sourceFilePath, string intermediateDirectoryPath, string intermediateFilePath) {
 		try {
-			Directory.CreateDirectory(intermediateDirectoryPath);
-			using var sourceData = LocalFileSystemUtils.ReadFileIntoPooledMemory(context.HeapPool, sourceFilePath, "HDR file");
-			using var destination = new FileStream(intermediateFilePath, FileMode.CreateNew, FileAccess.Write, FileShare.None, bufferSize: 1 << 20);
-			RadianceHdrConformer.WriteConformed(context.HeapPool, sourceData.Span, context.AspectRatioCorrection, destination);
+			conformedTexels = BackdropAspectRatioConformer.Conform(context.HeapPool, source, context.AspectRatioCorrection, out conformedWidth, out conformedHeight);
+			return true;
 		}
 		catch (Exception e) {
-			throw new InvalidOperationException($"Could not convert HDR file '{sourceFilePath}' to a 2:1 aspect ratio " +
+			throw new InvalidOperationException($"Could not convert image {sourceDescription} to a 2:1 aspect ratio " +
 												$"({nameof(BackdropAspectRatioCorrection)}.{context.AspectRatioCorrection}).", e);
 		}
 	}
 
-	static void RunHdrPreprocessorExecutable(BackdropLoadContext context, string hdrOrExrFilePath, string destinationDirectoryPath) {
-		var self = context.Self;
-		try {
-			var quality = context.Resolution switch {
-				Quality.VeryLow => "64",
-				Quality.Low => "256",
-				Quality.High => "2048",
-				Quality.VeryHigh => "4096",
-				_ => "512"
-			};
-			var startInfo = new ProcessStartInfo(self._hdrPreprocessorFilePath, "-q -s " + quality + " -f ktx -x \"" + destinationDirectoryPath + "\" \"" + hdrOrExrFilePath + "\"") {
-				UseShellExecute = false,
-				RedirectStandardError = true
-			};
-			var errorOutput = new StringBuilder();
-			using var process = new Process { StartInfo = startInfo };
-			process.ErrorDataReceived += (_, e) => {
-				if (e.Data == null) return;
-				lock (errorOutput) errorOutput.AppendLine(e.Data);
-			};
-			process.Start();
-			process.BeginErrorReadLine();
-
-			if (!process.WaitForExit(self._maxHdrProcessingTime)) {
-				try {
-					process.Kill(entireProcessTree: true);
-				}
-#pragma warning disable CA1031 // "Don't catch & swallow exceptions" -- In this case we don't care if we couldn't kill the process, we're going to throw an exception anyway
-				catch { /* no op */ }
-#pragma warning restore CA1031
-
-				throw new InvalidOperationException($"Aborting HDR preprocessing operation after timeout of {self._maxHdrProcessingTime.ToStringMs()}. " +
-													$"This value can be altered by setting the {nameof(LocalAssetLoaderConfig.MaxHdrProcessingTime)} configuration " +
-													$"value on the {nameof(LocalAssetLoaderConfig)} instance passed in to the factory constructor.");
-			}
-			process.WaitForExit();
-
-			if (!Directory.Exists(destinationDirectoryPath) || Directory.GetFiles(destinationDirectoryPath, HdrPreprocessedSkyboxFileSearch).Length == 0 || Directory.GetFiles(destinationDirectoryPath, HdrPreprocessedIblFileSearch).Length == 0) {
-				string preprocessorOutput;
-				lock (errorOutput) preprocessorOutput = errorOutput.ToString().Trim();
-				throw new InvalidOperationException(preprocessorOutput.Length > 0
-					? $"Error when processing texture. Preprocessor output: {preprocessorOutput}"
-					: "Error when processing texture. Check arguments and file formats.");
+	static void GenerateBackdropKtxDataFromTexels(BackdropLoadContext context, NativeHeapMemory<float> texels, int width, int height) {
+		using (texels) {
+			fixed (float* texelsPtr = texels.Span) {
+				GenerateBackdropKtxDataFromTexels(context, texelsPtr, width, height, BackdropAspectRatioConformer.FloatsPerLinearTexel);
 			}
 		}
+	}
+
+	static void GenerateBackdropKtxDataFromTexels(BackdropLoadContext context, float* texels, int width, int height, int floatsPerTexel) {
+		var outputSize = context.Resolution switch {
+			Quality.VeryLow => 64,
+			Quality.Low => 256,
+			Quality.High => 2048,
+			Quality.VeryHigh => 4096,
+			_ => 512
+		};
+
+		GenerateBackdropKtx(texels, width, height, floatsPerTexel, outputSize, out var skyboxKtx, out var skyboxKtxLength, out var iblKtx, out var iblKtxLength).ThrowIfFailure();
+		try {
+			context.SkyboxFileData = context.HeapPool.BorrowAndCopy(new ReadOnlySpan<byte>(skyboxKtx, skyboxKtxLength));
+			context.IblFileData = context.HeapPool.BorrowAndCopy(new ReadOnlySpan<byte>(iblKtx, iblKtxLength));
+		}
+		finally {
+			_ = FreeGeneratedBackdropKtx(skyboxKtx);
+			_ = FreeGeneratedBackdropKtx(iblKtx);
+		}
+	}
+
+	static void WriteGeneratedKtxFiles(BackdropLoadContext context, string destinationDirectoryPath) {
+		if (context.SkyboxFileData is not { } skyboxFileData || context.IblFileData is not { } iblFileData) {
+			throw new InvalidOperationException("Skybox and/or IBL file data was null (this is a bug in TinyFFR).");
+		}
+
+		try {
+			Directory.CreateDirectory(destinationDirectoryPath);
+			var fileNamePrefix = Path.GetFileNameWithoutExtension(Path.TrimEndingDirectorySeparator(Path.GetFullPath(destinationDirectoryPath)));
+			WriteAllBytes(Path.Combine(destinationDirectoryPath, fileNamePrefix + HdrPreprocessedSkyboxFileSuffix), skyboxFileData.Span);
+			WriteAllBytes(Path.Combine(destinationDirectoryPath, fileNamePrefix + HdrPreprocessedIblFileSuffix), iblFileData.Span);
+		}
 		catch (Exception e) {
-			throw new InvalidOperationException("Can not preprocess HDR textures as there was an issue encountered when running the preprocessor executable.", e);
+			throw new InvalidOperationException($"Could not write preprocessed backdrop texture files to directory '{destinationDirectoryPath}'.", e);
+		}
+
+		static void WriteAllBytes(string filePath, ReadOnlySpan<byte> data) {
+			using var fileHandle = File.OpenHandle(filePath, FileMode.Create, FileAccess.Write);
+			RandomAccess.Write(fileHandle, data, 0L);
 		}
 	}
 
@@ -769,6 +706,34 @@ unsafe partial class LocalAssetLoader : IResourceDirectory<BackdropTexture> {
 	[DllImport(LocalNativeUtils.NativeLibName, EntryPoint = "unload_ibl_file_from_memory")]
 	static extern InteropResult UnloadIblFileFromMemory(
 		UIntPtr textureHandle
+	);
+	[DllImport(LocalNativeUtils.NativeLibName, EntryPoint = "decode_exr")]
+	static extern InteropResult DecodeExr(
+		byte* data,
+		int dataLength,
+		out float* outRgbaTexels,
+		out int outWidth,
+		out int outHeight
+	);
+	[DllImport(LocalNativeUtils.NativeLibName, EntryPoint = "free_decoded_exr")]
+	static extern InteropResult FreeDecodedExr(
+		float* rgbaTexels
+	);
+	[DllImport(LocalNativeUtils.NativeLibName, EntryPoint = "generate_backdrop_ktx")]
+	static extern InteropResult GenerateBackdropKtx(
+		float* texels,
+		int width,
+		int height,
+		int floatsPerTexel,
+		int outputSize,
+		out byte* outSkyboxKtx,
+		out int outSkyboxKtxLength,
+		out byte* outIblKtx,
+		out int outIblKtxLength
+	);
+	[DllImport(LocalNativeUtils.NativeLibName, EntryPoint = "free_generated_backdrop_ktx")]
+	static extern InteropResult FreeGeneratedBackdropKtx(
+		byte* ktxData
 	);
 	#endregion
 	

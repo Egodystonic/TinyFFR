@@ -66,6 +66,9 @@
     <ClInclude Include="tffr\headers\scene\lights\native_impl_lights.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="tffr\headers\assets\native_impl_backdrop_generator.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="tffr\headers\assets\native_impl_asset_loader.h">
       <Filter>Header Files</Filter>
     </ClInclude>
@@ -138,6 +141,12 @@
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="tffr\impl\scene\lights\native_impl_lights.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="tffr\impl\assets\native_impl_backdrop_generator.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="tffr\impl\assets\native_impl_tinyexr.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="tffr\impl\assets\native_impl_asset_loader.cpp">
