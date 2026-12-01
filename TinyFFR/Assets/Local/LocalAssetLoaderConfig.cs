@@ -34,7 +34,7 @@ public sealed record LocalAssetLoaderConfig {
 	/// </summary>
 	public const int DefaultMaxCachedTextMeshesPerFont = 64;
 	/// <summary>
-	/// The default value for <see cref="MaxHdrProcessingTime"/>: 15 minutes.
+	/// No longer used; formerly the default value for <see cref="MaxHdrProcessingTime"/>.
 	/// </summary>
 	[Obsolete("This value is no longer in use.")]
 	public static readonly TimeSpan DefaultMaxHdrProcessingTime = TimeSpan.FromMinutes(15d);
@@ -90,12 +90,9 @@ public sealed record LocalAssetLoaderConfig {
 	} = DefaultMaxCachedTextMeshesPerFont;
 
 	/// <summary>
-	/// How long to allow for converting a high-dynamic-range image in to a backdrop before giving up. Defaults to <see cref="DefaultMaxHdrProcessingTime"/>: 15 minutes.
+	/// No longer used; this value is ignored. High-dynamic-range images are now converted in to backdrops in-process, and the conversion
+	/// can not be aborted part-way through.
 	/// </summary>
-	/// <remarks>
-	/// That conversion is slow (minutes rather than seconds for a large image), which is why the limit is generous. Must be
-	/// positive.
-	/// </remarks>
 	[Obsolete("This value is no longer in use.")]
 	public TimeSpan MaxHdrProcessingTime {
 		get;

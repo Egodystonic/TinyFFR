@@ -77,9 +77,7 @@ using var sunset = factory.AssetLoader.LoadBackdropTexture(
 
 1.	Specifies the resolution of the resultant backdrop. Higher resolutions look sharper but take proportionally longer to create (and use more video memory).
 
-`assetLoader.LoadBackdropTexture()` creates a backdrop texture directly from a high-dynamic-range image in `.hdr` or `.exr` format. To do so, TinyFFR converts the image in to a skybox and image-based lighting texture using a tool (`cmgen`, from [Filament](https://github.com/google/filament)) that's bundled with TinyFFR, run as a separate process on the local machine.
-
-The `backdropTextureResolution` argument sets the size of each face of the backdrop's cubemap:
+`assetLoader.LoadBackdropTexture()` creates a backdrop texture directly from a high-dynamic-range image in `.hdr` or `.exr` format. To do so, TinyFFR converts the image in to a skybox and image-based lighting texture, in-process on the local machine. The `backdropTextureResolution` argument sets the size of each face of the backdrop's cubemap:
 
 | Quality              | Resolution (per cubemap face) |
 | :------------------- | :---------------------------- |
@@ -93,14 +91,6 @@ The `backdropTextureResolution` argument sets the size of each face of the backd
 	Converting a high-dynamic-range image in to a backdrop is **very** slow; it can take minutes for a large image at a high resolution, and it allocates heavily while it runs. It's not something you should do while your application is meant to be responsive.
 	
 	Unless you're only loading backdrops while developing your application, you should preprocess or bake your backdrops ahead of time instead (see below). If you must load from an `.hdr`/`.exr` file at runtime, use the asynchronous version of the method (see [Asynchronous Loading](#asynchronous-loading)).
-
-If a conversion takes longer than 15 minutes it is aborted with an exception. You can change this time limit via the `MaxHdrProcessingTime` property of the `LocalAssetLoaderConfig` supplied when creating your factory:
-
-```csharp
-using var factory = new LocalTinyFfrFactory(
-	assetLoaderConfig: new LocalAssetLoaderConfig { MaxHdrProcessingTime = TimeSpan.FromMinutes(30d) }
-);
-```
 
 ### Image Shapes
 
@@ -118,7 +108,7 @@ Backdrops are best when created from images of certain shapes:
 * *Equirectangular panoramas*, which are exactly twice as wide as they are tall (2:1). This is the shape of almost all downloadable HDR skies.
 * *Cross-shaped cubemaps*, which are 4:3 (horizontal cross) or 3:4 (vertical cross), where the longer side is a power of two (e.g. 4096x3072).
 
-Some `.hdr` images are not either of these shapes. In this case, TinyFFR adjusts these images to a 2:1 panorama before converting them, according to the `aspectRatioCorrection` argument:
+Some images are not either of these shapes. In this case, TinyFFR adjusts these images to a 2:1 panorama before converting them, according to the `aspectRatioCorrection` argument:
 
 | Value                                        | Result                                                                                                                       |
 | :------------------------------------------- | :--------------------------------------------------------------------------------------------------------------------------- |
@@ -128,10 +118,7 @@ Some `.hdr` images are not either of these shapes. In this case, TinyFFR adjusts
 | `BackdropAspectRatioCorrection.PadWithEdgeColor`    | The image is placed, undistorted, in the middle of the panorama, and the rest is filled with the colors found along the image's edges. Beside the image, the fill fades from the color of its right edge to the color of its left edge, so it blends in to the image on both sides; above and below the image it matches the top and bottom edges. |
 | `BackdropAspectRatioCorrection.Throw`        | An exception is thrown instead.                                                                                              |
 
-Images that are already a supported shape are never altered, whichever value you choose. `PreprocessHdrOrExrTextureToBackdropTextureDirectory()` and the asynchronous methods take the same argument.
-
-!!! warning "EXR Images Are Never Adjusted"
-	Only `.hdr` images can be adjusted. An `.exr` image that isn't a supported shape always fails to convert, with an exception that states its dimensions. Convert it to a 2:1 panorama yourself (or save it as an `.hdr` image) first.
+Images that are already a supported shape are never altered, whichever value you choose. `.hdr` and `.exr` images are adjusted in the same way. `PreprocessHdrOrExrTextureToBackdropTextureDirectory()` and the asynchronous methods take the same argument.
 
 ### Preprocessing
 
@@ -161,8 +148,6 @@ using var sunset = factory.AssetLoader.LoadPreprocessedBackdropTexture(
 	@"Assets/Backdrops/sunset_ibl.ktx"
 );
 ```
-
-The `.ktx` files are in the standard format produced by Filament's `cmgen` tool, so they're portable: You can keep them alongside your other source assets, share them between projects, or produce them yourself with `cmgen`.
 
 ### Baking
 

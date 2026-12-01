@@ -4,7 +4,7 @@
 namespace Egodystonic.TinyFFR.Assets.Materials;
 
 /// <summary>
-/// Specifies how a high-dynamic-range <c>.hdr</c> image that is not already a supported shape is adjusted before it is converted in to a <see cref="BackdropTexture"/>.
+/// Specifies how a high-dynamic-range <c>.hdr</c> or <c>.exr</c> image that is not already a supported shape is adjusted before it is converted in to a <see cref="BackdropTexture"/>.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -13,7 +13,7 @@ namespace Egodystonic.TinyFFR.Assets.Materials;
 /// adjusted to a 2:1 panorama according to this setting before being converted.
 /// </para>
 /// <para>
-/// Images that are already a supported shape are never altered. Only <c>.hdr</c> images can be adjusted; <c>.exr</c> images must already be a supported shape.
+/// Images that are already a supported shape are never altered.
 /// </para>
 /// </remarks>
 public enum BackdropAspectRatioCorrection {

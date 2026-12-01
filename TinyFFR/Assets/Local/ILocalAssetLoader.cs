@@ -29,8 +29,8 @@ public interface ILocalAssetLoader : IAssetLoader {
 	/// <param name="hdrOrExrFilePath">The path of the high-dynamic-range image to use. Must name an existing file in a supported format.</param>
 	/// <param name="destinationDirectoryPath">The directory to write the preprocessed files in to. It is created if it does not exist.</param>
 	/// <param name="backdropTextureResolution">How detailed the resulting backdrop should be. Higher resolutions take proportionally longer to prepare.</param>
-	/// <param name="aspectRatioCorrection">How to adjust an <c>.hdr</c> image that is not already a supported shape (a 2:1 equirectangular panorama, or a cross-shaped cubemap) before converting it.
-	/// Defaults to <see cref="BackdropAspectRatioCorrection.Stretch"/>. Has no effect on <c>.exr</c> images, which must already be a supported shape.</param>
+	/// <param name="aspectRatioCorrection">How to adjust an image that is not already a supported shape (a 2:1 equirectangular panorama, or a cross-shaped cubemap) before converting it.
+	/// Defaults to <see cref="BackdropAspectRatioCorrection.Stretch"/>.</param>
 	void PreprocessHdrOrExrTextureToBackdropTextureDirectory(ReadOnlySpan<char> hdrOrExrFilePath, ReadOnlySpan<char> destinationDirectoryPath, Quality backdropTextureResolution = Quality.Standard, BackdropAspectRatioCorrection aspectRatioCorrection = BackdropAspectRatioCorrection.Stretch);
 	/// <inheritdoc cref="PreprocessHdrOrExrTextureToBackdropTextureDirectory(ReadOnlySpan{char}, ReadOnlySpan{char}, Quality, BackdropAspectRatioCorrection)"/>
 	/// <param name="hdrOrExrData">The contents of the high-dynamic-range image to use. Must be in a supported format.</param>
@@ -51,8 +51,8 @@ public interface ILocalAssetLoader : IAssetLoader {
 	/// <param name="hdrOrExrFilePath">The path of the high-dynamic-range image to use. Must name an existing file in a supported format.</param>
 	/// <param name="destinationDirectoryPath">The directory to write the preprocessed files in to. It is created if it does not exist.</param>
 	/// <param name="backdropTextureResolution">How detailed the resulting backdrop should be. Higher resolutions take proportionally longer to prepare.</param>
-	/// <param name="aspectRatioCorrection">How to adjust an <c>.hdr</c> image that is not already a supported shape (a 2:1 equirectangular panorama, or a cross-shaped cubemap) before converting it.
-	/// Defaults to <see cref="BackdropAspectRatioCorrection.Stretch"/>. Has no effect on <c>.exr</c> images, which must already be a supported shape.</param>
+	/// <param name="aspectRatioCorrection">How to adjust an image that is not already a supported shape (a 2:1 equirectangular panorama, or a cross-shaped cubemap) before converting it.
+	/// Defaults to <see cref="BackdropAspectRatioCorrection.Stretch"/>.</param>
 	TinyFfrAsyncOperation PreprocessHdrOrExrTextureToBackdropTextureDirectoryAsync(ReadOnlySpan<char> hdrOrExrFilePath, ReadOnlySpan<char> destinationDirectoryPath, Quality backdropTextureResolution = Quality.Standard, BackdropAspectRatioCorrection aspectRatioCorrection = BackdropAspectRatioCorrection.Stretch);
 	/// <inheritdoc cref="PreprocessHdrOrExrTextureToBackdropTextureDirectoryAsync(ReadOnlySpan{char}, ReadOnlySpan{char}, Quality, BackdropAspectRatioCorrection)"/>
 	/// <param name="hdrOrExrData">The contents of the high-dynamic-range image to use. Must be in a supported format.</param>
@@ -119,8 +119,8 @@ public interface ILocalAssetLoader : IAssetLoader {
 	/// </remarks>
 	/// <param name="hdrOrExrFilePath">The path of the high-dynamic-range image to use. Must name an existing file in a supported format.</param>
 	/// <param name="backdropTextureResolution">How detailed the resulting backdrop should be. Higher resolutions take proportionally longer to prepare.</param>
-	/// <param name="aspectRatioCorrection">How to adjust an <c>.hdr</c> image that is not already a supported shape (a 2:1 equirectangular panorama, or a cross-shaped cubemap) before converting it.
-	/// Defaults to <see cref="BackdropAspectRatioCorrection.Stretch"/>. Has no effect on <c>.exr</c> images, which must already be a supported shape.</param>
+	/// <param name="aspectRatioCorrection">How to adjust an image that is not already a supported shape (a 2:1 equirectangular panorama, or a cross-shaped cubemap) before converting it.
+	/// Defaults to <see cref="BackdropAspectRatioCorrection.Stretch"/>.</param>
 	/// <param name="name">The name to give the backdrop texture. May be left empty.</param>
 	BackdropTexture LoadBackdropTexture(ReadOnlySpan<char> hdrOrExrFilePath, Quality backdropTextureResolution = Quality.Standard, ReadOnlySpan<char> name = default, BackdropAspectRatioCorrection aspectRatioCorrection = BackdropAspectRatioCorrection.Stretch) {
 		return LoadBackdropTexture(hdrOrExrFilePath, new BackdropTextureCreationConfig { Name = name }, backdropTextureResolution, aspectRatioCorrection);
@@ -151,8 +151,8 @@ public interface ILocalAssetLoader : IAssetLoader {
 	/// <param name="hdrOrExrFilePath">The path of the high-dynamic-range image to use. Must name an existing file in a supported format.</param>
 	/// <param name="config">Controls how the backdrop texture is created.</param>
 	/// <param name="backdropTextureResolution">How detailed the resulting backdrop should be. Higher resolutions take proportionally longer to prepare.</param>
-	/// <param name="aspectRatioCorrection">How to adjust an <c>.hdr</c> image that is not already a supported shape (a 2:1 equirectangular panorama, or a cross-shaped cubemap) before converting it.
-	/// Defaults to <see cref="BackdropAspectRatioCorrection.Stretch"/>. Has no effect on <c>.exr</c> images, which must already be a supported shape.</param>
+	/// <param name="aspectRatioCorrection">How to adjust an image that is not already a supported shape (a 2:1 equirectangular panorama, or a cross-shaped cubemap) before converting it.
+	/// Defaults to <see cref="BackdropAspectRatioCorrection.Stretch"/>.</param>
 	BackdropTexture LoadBackdropTexture(ReadOnlySpan<char> hdrOrExrFilePath, in BackdropTextureCreationConfig config, Quality backdropTextureResolution = Quality.Standard, BackdropAspectRatioCorrection aspectRatioCorrection = BackdropAspectRatioCorrection.Stretch);
 	/// <inheritdoc cref="LoadBackdropTexture(ReadOnlySpan{char}, in BackdropTextureCreationConfig, Quality, BackdropAspectRatioCorrection)"/>
 	/// <param name="hdrOrExrData">The contents of the high-dynamic-range image to use. Must be in a supported format.</param>
@@ -181,8 +181,8 @@ public interface ILocalAssetLoader : IAssetLoader {
 	/// </remarks>
 	/// <param name="hdrOrExrFilePath">The path of the high-dynamic-range image to use. Must name an existing file in a supported format.</param>
 	/// <param name="backdropTextureResolution">How detailed the resulting backdrop should be. Higher resolutions take proportionally longer to prepare.</param>
-	/// <param name="aspectRatioCorrection">How to adjust an <c>.hdr</c> image that is not already a supported shape (a 2:1 equirectangular panorama, or a cross-shaped cubemap) before converting it.
-	/// Defaults to <see cref="BackdropAspectRatioCorrection.Stretch"/>. Has no effect on <c>.exr</c> images, which must already be a supported shape.</param>
+	/// <param name="aspectRatioCorrection">How to adjust an image that is not already a supported shape (a 2:1 equirectangular panorama, or a cross-shaped cubemap) before converting it.
+	/// Defaults to <see cref="BackdropAspectRatioCorrection.Stretch"/>.</param>
 	/// <param name="name">The name to give the backdrop texture. May be left empty.</param>
 	TinyFfrAsyncOperation<BackdropTexture> LoadBackdropTextureAsync(ReadOnlySpan<char> hdrOrExrFilePath, Quality backdropTextureResolution = Quality.Standard, ReadOnlySpan<char> name = default, BackdropAspectRatioCorrection aspectRatioCorrection = BackdropAspectRatioCorrection.Stretch) {
 		return LoadBackdropTextureAsync(hdrOrExrFilePath, new BackdropTextureCreationConfig { Name = name }, backdropTextureResolution, aspectRatioCorrection);
@@ -217,8 +217,8 @@ public interface ILocalAssetLoader : IAssetLoader {
 	/// <param name="hdrOrExrFilePath">The path of the high-dynamic-range image to use. Must name an existing file in a supported format.</param>
 	/// <param name="config">Controls how the backdrop texture is created.</param>
 	/// <param name="backdropTextureResolution">How detailed the resulting backdrop should be. Higher resolutions take proportionally longer to prepare.</param>
-	/// <param name="aspectRatioCorrection">How to adjust an <c>.hdr</c> image that is not already a supported shape (a 2:1 equirectangular panorama, or a cross-shaped cubemap) before converting it.
-	/// Defaults to <see cref="BackdropAspectRatioCorrection.Stretch"/>. Has no effect on <c>.exr</c> images, which must already be a supported shape.</param>
+	/// <param name="aspectRatioCorrection">How to adjust an image that is not already a supported shape (a 2:1 equirectangular panorama, or a cross-shaped cubemap) before converting it.
+	/// Defaults to <see cref="BackdropAspectRatioCorrection.Stretch"/>.</param>
 	TinyFfrAsyncOperation<BackdropTexture> LoadBackdropTextureAsync(ReadOnlySpan<char> hdrOrExrFilePath, in BackdropTextureCreationConfig config, Quality backdropTextureResolution = Quality.Standard, BackdropAspectRatioCorrection aspectRatioCorrection = BackdropAspectRatioCorrection.Stretch);
 	/// <inheritdoc cref="LoadBackdropTextureAsync(ReadOnlySpan{char}, in BackdropTextureCreationConfig, Quality, BackdropAspectRatioCorrection)"/>
 	/// <param name="hdrOrExrData">The contents of the high-dynamic-range image to use. Must be in a supported format.</param>

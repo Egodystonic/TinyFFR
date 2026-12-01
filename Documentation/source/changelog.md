@@ -21,6 +21,7 @@ __:simple-github: [Downloads](https://github.com/Egodystonic/TinyFFR/releases/ta
 * TinyFFR now targets .NET 10
 * Vastly improved performance of Avalonia + WPF integration
 * Every asset type can now also be loaded from in-memory data (`ReadOnlySpan<byte>`) as well as from a file path
+* Removed embedded HDR/EXR->KTX executable with built-in solution; added support for image shape conformance to EXR files
 
 ### Bug Fixes
 
