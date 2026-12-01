@@ -51,6 +51,12 @@ target_include_directories(TinyFFR.Native
         ${PROJECT_SOURCE_DIR}/third_party/headers/filament/
 )
 
+if (MSVC)
+	set_source_files_properties(${PROJECT_SOURCE_DIR}/tffr/impl/assets/native_impl_backdrop_generator.cpp PROPERTIES COMPILE_OPTIONS "/fp:fast")
+else()
+	set_source_files_properties(${PROJECT_SOURCE_DIR}/tffr/impl/assets/native_impl_backdrop_generator.cpp PROPERTIES COMPILE_OPTIONS "-ffast-math;-fno-finite-math-only")
+endif()
+
 # build!
 if(WIN32)
 	target_compile_definitions(TinyFFR.Native PRIVATE TFFR_WIN)
@@ -93,6 +99,7 @@ elseif(UNIX AND NOT APPLE)
 			${PROJECT_SOURCE_DIR}/third_party/binaries/filament/$<LOWER_CASE:$<CONFIG>>/libktxreader.a
 			${PROJECT_SOURCE_DIR}/third_party/binaries/filament/$<LOWER_CASE:$<CONFIG>>/libimage.a
 			${PROJECT_SOURCE_DIR}/third_party/binaries/filament/$<LOWER_CASE:$<CONFIG>>/libzstd.a
+			${PROJECT_SOURCE_DIR}/third_party/binaries/filament/$<LOWER_CASE:$<CONFIG>>/libz.a
 	)
 	target_link_options(TinyFFR.Native PRIVATE -Wl,-z,noexecstack)
 elseif(APPLE)
@@ -128,5 +135,6 @@ elseif(APPLE)
 			${PROJECT_SOURCE_DIR}/third_party/binaries/filament/$<LOWER_CASE:$<CONFIG>>/libktxreader.a
 			${PROJECT_SOURCE_DIR}/third_party/binaries/filament/$<LOWER_CASE:$<CONFIG>>/libimage.a
 			${PROJECT_SOURCE_DIR}/third_party/binaries/filament/$<LOWER_CASE:$<CONFIG>>/libzstd.a
+			${PROJECT_SOURCE_DIR}/third_party/binaries/filament/$<LOWER_CASE:$<CONFIG>>/libz.a
 	)
 endif()

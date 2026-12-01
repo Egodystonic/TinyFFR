@@ -19,8 +19,6 @@ namespace Egodystonic.TinyFFR.Assets.Local;
 /// Everything else an asset loader does is on <see cref="IAssetLoader"/>; backdrop creation is here because it depends on this machine's GPU to do the conversion.
 /// </remarks>
 public interface ILocalAssetLoader : IAssetLoader {
-	internal static string HdrExrToKtxWorkspaceDirectoryPath { get; } = Path.Combine(LocalFileSystemUtils.ApplicationDataDirectoryPath, "HdrExrToKtxWorkspace");
-
 	/// <summary>
 	/// Converts a high-dynamic-range image in to a pair of readily-supported <c>.ktx</c> files (a <c>*_skybox.ktx</c> file and a <c>*_ibl.ktx</c> file), and writes them to a directory.
 	/// </summary>

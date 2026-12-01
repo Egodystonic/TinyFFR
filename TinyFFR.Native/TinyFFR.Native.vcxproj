@@ -106,6 +106,7 @@ xcopy /y "$(ProjectDir)third_party\binaries\sdl\$(Configuration)\*.*" "$(Solutio
   </ItemDefinitionGroup>
   <ItemGroup>
     <ClInclude Include="pch.h" />
+    <ClInclude Include="tffr\headers\assets\native_impl_backdrop_generator.h" />
     <ClInclude Include="tffr\headers\assets\native_impl_asset_loader.h" />
     <ClInclude Include="tffr\headers\assets\native_impl_render_assets.h" />
     <ClInclude Include="tffr\headers\assets\native_impl_texture_compression.h" />
@@ -133,6 +134,10 @@ xcopy /y "$(ProjectDir)third_party\binaries\sdl\$(Configuration)\*.*" "$(Solutio
       <PrecompiledHeader Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">Create</PrecompiledHeader>
       <PrecompiledHeader Condition="'$(Configuration)|$(Platform)'=='Release|x64'">Create</PrecompiledHeader>
     </ClCompile>
+    <ClCompile Include="tffr\impl\assets\native_impl_backdrop_generator.cpp">
+      <FloatingPointModel>Fast</FloatingPointModel>
+    </ClCompile>
+    <ClCompile Include="tffr\impl\assets\native_impl_tinyexr.cpp" />
     <ClCompile Include="tffr\impl\assets\native_impl_asset_loader.cpp" />
     <ClCompile Include="tffr\impl\assets\native_impl_render_assets.cpp" />
     <ClCompile Include="tffr\impl\assets\native_impl_texture_compression.cpp" />

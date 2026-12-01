@@ -323,17 +323,80 @@ static class RadianceHdrConformer {
 		destination.Write(header[..bytesWritten]);
 	}
 
-	public static void WriteConformed(IHeapPool heapPool, ReadOnlySpan<byte> file, BackdropAspectRatioCorrection correction, Stream destination) {
-		if (!TryReadHeader(file, out var width, out var height, out var dataOffset, out var isStandardOrientation)) {
+	interface IConformedRowSink {
+		void AcceptRow(int outputRow, ReadOnlySpan<byte> rgbe);
+	}
+
+	readonly struct StreamRowSink(Stream destination) : IConformedRowSink {
+		public void AcceptRow(int outputRow, ReadOnlySpan<byte> rgbe) => destination.Write(rgbe);
+	}
+
+	readonly struct LinearRowSink(NativeHeapMemory<float> destination, int outputWidth) : IConformedRowSink {
+		public void AcceptRow(int outputRow, ReadOnlySpan<byte> rgbe) {
+			var rowLength = outputWidth * FloatsPerDecodedTexel;
+			DecodeRow(rgbe, destination.Span.Slice(outputRow * rowLength, rowLength));
+		}
+	}
+
+	public const int FloatsPerLinearTexel = FloatsPerDecodedTexel;
+
+	static void ReadStandardOrientationHeader(ReadOnlySpan<byte> file, out int width, out int height, out int dataOffset) {
+		if (!TryReadHeader(file, out width, out height, out dataOffset, out var isStandardOrientation)) {
 			throw new InvalidDataException("Could not find the resolution line in the HDR file header.");
 		}
 		if (!isStandardOrientation) {
 			throw new InvalidOperationException("Only Radiance HDR files with the standard '-Y <height> +X <width>' orientation can have their aspect ratio corrected.");
 		}
+	}
 
+	static NativeHeapMemory<float> AllocateLinearTexels(int width, int height) {
+		var numElements = (long) width * height * FloatsPerDecodedTexel;
+		if (numElements > Int32.MaxValue) throw new InvalidOperationException($"HDR image of {width}x{height} texels is too large to decode.");
+		return NativeHeapMemory<float>.Allocate((int) numElements);
+	}
+
+	public static void WriteConformed(IHeapPool heapPool, ReadOnlySpan<byte> file, BackdropAspectRatioCorrection correction, Stream destination) {
+		ReadStandardOrientationHeader(file, out var width, out var height, out var dataOffset);
 		GetConformedDimensions(width, height, correction, out var outputWidth, out var outputHeight);
+		WriteHeader(destination, outputWidth, outputHeight);
+		var sink = new StreamRowSink(destination);
+		GenerateConformedRows(heapPool, file[dataOffset..], width, height, correction, outputWidth, outputHeight, ref sink);
+	}
+
+	public static NativeHeapMemory<float> DecodeConformedToLinear(IHeapPool heapPool, ReadOnlySpan<byte> file, BackdropAspectRatioCorrection correction, out int outputWidth, out int outputHeight) {
+		ReadStandardOrientationHeader(file, out var width, out var height, out var dataOffset);
+		GetConformedDimensions(width, height, correction, out outputWidth, out outputHeight);
+		var result = AllocateLinearTexels(outputWidth, outputHeight);
+		try {
+			var sink = new LinearRowSink(result, outputWidth);
+			GenerateConformedRows(heapPool, file[dataOffset..], width, height, correction, outputWidth, outputHeight, ref sink);
+			return result;
+		}
+		catch {
+			result.Dispose();
+			throw;
+		}
+	}
+
+	public static NativeHeapMemory<float> DecodeToLinear(IHeapPool heapPool, ReadOnlySpan<byte> file, out int width, out int height) {
+		if (!TryReadHeader(file, out width, out height, out var dataOffset, out _)) {
+			throw new InvalidDataException("Could not find the resolution line in the HDR file header.");
+		}
+
 		using var decoded = heapPool.Borrow(checked(width * height * BytesPerTexel));
 		DecodeScanlines(file[dataOffset..], width, height, decoded.Span);
+		var result = AllocateLinearTexels(width, height);
+		var rowLengthBytes = width * BytesPerTexel;
+		var rowLengthFloats = width * FloatsPerDecodedTexel;
+		for (var y = 0; y < height; ++y) {
+			DecodeRow(decoded.Span.Slice(y * rowLengthBytes, rowLengthBytes), result.Span.Slice(y * rowLengthFloats, rowLengthFloats));
+		}
+		return result;
+	}
+
+	static void GenerateConformedRows<TSink>(IHeapPool heapPool, ReadOnlySpan<byte> pixelData, int width, int height, BackdropAspectRatioCorrection correction, int outputWidth, int outputHeight, ref TSink sink) where TSink : struct, IConformedRowSink {
+		using var decoded = heapPool.Borrow(checked(width * height * BytesPerTexel));
+		DecodeScanlines(pixelData, width, height, decoded.Span);
 
 		using var rowScratch = heapPool.Borrow<float>(GetRowScratchLength(width));
 		using var outputRow = heapPool.Borrow(outputWidth * BytesPerTexel);
@@ -351,10 +414,9 @@ static class RadianceHdrConformer {
 		}
 		var padFill = new PadFillRows { SideBandRgbe = sideBand, TopRgbe = topTexel, BottomRgbe = bottomTexel };
 
-		WriteHeader(destination, outputWidth, outputHeight);
 		for (var y = 0; y < outputHeight; ++y) {
 			GenerateConformedRow(decoded.Span, width, height, correction, outputWidth, outputHeight, y, rowScratch.Span, outputRow.Span, padFill);
-			destination.Write(outputRow.Span);
+			sink.AcceptRow(y, outputRow.Span);
 		}
 	}
 }

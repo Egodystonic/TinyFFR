@@ -138,6 +138,29 @@ var additionalHeaderSourceDirs = new Dictionary<string, string[]> {
 	[LibSdl] = []
 };
 
+// Additional header source files that we need to build TinyFFR.Native (not always exported by default)
+var additionalHeaderSourceFiles = new Dictionary<string, (string Source, string Destination)[]> {
+	[LibAssimp] = [],
+	[LibFilament] = [
+		("third_party/tinyexr/tinyexr.h", "tinyexr/tinyexr.h"),
+		("third_party/libz/zlib.h", "zlib/zlib.h"),
+		("third_party/libz/zconf.h", "zlib/zconf.h"),
+		("libs/utils/include/utils/JobSystem.h", "utils/JobSystem.h"),
+		("libs/utils/include/utils/WorkStealingDequeue.h", "utils/WorkStealingDequeue.h"),
+		("libs/utils/include/utils/Condition.h", "utils/Condition.h"),
+		("libs/utils/include/utils/generic/Condition.h", "utils/generic/Condition.h"),
+		("libs/utils/include/utils/architecture.h", "utils/architecture.h")
+	],
+	[LibSdl] = []
+};
+
+// Additional binaries that we want to link against to build TinyFFR.Native
+var additionalBinarySources = new Dictionary<string, (string RelativeDir, string LibName)[]> {
+	[LibAssimp] = [],
+	[LibFilament] = [("third_party/libz/tnt", "z")],
+	[LibSdl] = []
+};
+
 // ===================================================================================================================================
 // Script starts here
 // ===================================================================================================================================
@@ -324,6 +347,18 @@ void CopyLib(string lib, string configuration) {
 
 				CopyDirectory(Path.GetDirectoryName(additionalDirFullPath)!, destinationHeadersDir, Path.GetFileName(additionalDirFullPath), fileData => fileData.RelativeDestination);
 			}
+			foreach (var (additionalFile, relativeDestination) in additionalHeaderSourceFiles[lib]) {
+				var additionalFileFullPath = Path.Combine(GetThirdPartyRepoRootPath(lib), additionalFile);
+				if (!File.Exists(additionalFileFullPath)) {
+					throw new InvalidOperationException($"Additional header source file '{additionalFileFullPath}' for {lib} does not exist.");
+				}
+
+				var destinationFilePath = Path.Combine(destinationHeadersDir, relativeDestination);
+				var destinationFileDir = Path.GetDirectoryName(destinationFilePath);
+				if (destinationFileDir != null) Directory.CreateDirectory(destinationFileDir);
+				Console.WriteLine($"\t{additionalFile}   ->   {relativeDestination}");
+				File.Copy(additionalFileFullPath, destinationFilePath, overwrite: true);
+			}
 		}
 
 		var destinationBinariesDir = GetDestinationBinariesPath(lib, configuration);
@@ -338,6 +373,11 @@ void CopyLib(string lib, string configuration) {
 
 			CopyDirectory(interimInstallDir, destinationBinariesDir, b, installDirTranslations[lib]);
 		}
+		foreach (var (relativeDir, libName) in additionalBinarySources[lib]) {
+			var sourceFile = FindAdditionalBinary(lib, configuration, relativeDir, libName);
+			Console.WriteLine($"\t{relativeDir}/{Path.GetFileName(sourceFile)}   ->   {Path.GetFileName(sourceFile)}");
+			File.Copy(sourceFile, Path.Combine(destinationBinariesDir, Path.GetFileName(sourceFile)), overwrite: true);
+		}
 
 		Console.WriteLine($"Finished {CopyStep} for {lib}:{configuration}.");
 		Console.WriteLine();
@@ -347,6 +387,28 @@ void CopyLib(string lib, string configuration) {
 		Console.WriteLine($"Error occurred during {CopyStep} for {lib}:{configuration}!");
 		throw;
 	}
+}
+
+string FindAdditionalBinary(string lib, string configuration, string relativeDir, string libName) {
+	var candidateBuildTreeRoots = new[] {
+		GetBuildOutputPath(lib, configuration),
+		Path.Combine(GetThirdPartyRepoRootPath(lib), "out", $"cmake-{configuration.ToLowerInvariant()}")
+	};
+	var candidateFileNames = new[] { $"lib{libName}.a", $"{libName}.lib" };
+
+	foreach (var root in candidateBuildTreeRoots) {
+		var dir = Path.Combine(root, relativeDir);
+		if (!Directory.Exists(dir)) continue;
+
+		foreach (var searchDir in new[] { dir, Path.Combine(dir, configuration) }) {
+			foreach (var fileName in candidateFileNames) {
+				var candidate = Path.Combine(searchDir, fileName);
+				if (File.Exists(candidate)) return candidate;
+			}
+		}
+	}
+
+	throw new InvalidOperationException($"Could not find built library '{libName}' under '{relativeDir}' for {lib}:{configuration} (searched {String.Join(", ", candidateBuildTreeRoots)}).");
 }
 
 void CopyDirectory(string interimInstallRootDir, string destinationRootDir, string curSubDir, Func<TargetFileData, string?> relativeFilePathMutator) {

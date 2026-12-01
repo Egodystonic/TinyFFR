@@ -36,6 +36,7 @@ public sealed record LocalAssetLoaderConfig {
 	/// <summary>
 	/// The default value for <see cref="MaxHdrProcessingTime"/>: 15 minutes.
 	/// </summary>
+	[Obsolete("This value is no longer in use.")]
 	public static readonly TimeSpan DefaultMaxHdrProcessingTime = TimeSpan.FromMinutes(15d);
 
 	/// <summary>
@@ -95,6 +96,7 @@ public sealed record LocalAssetLoaderConfig {
 	/// That conversion is slow (minutes rather than seconds for a large image), which is why the limit is generous. Must be
 	/// positive.
 	/// </remarks>
+	[Obsolete("This value is no longer in use.")]
 	public TimeSpan MaxHdrProcessingTime {
 		get;
 		init {
