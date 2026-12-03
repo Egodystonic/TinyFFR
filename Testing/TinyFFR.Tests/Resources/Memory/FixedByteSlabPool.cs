@@ -280,7 +280,7 @@ unsafe class FixedByteSlabPoolTest {
 		Assert.AreEqual(1, CountLiveSlabs(budgetedPool), "Only one 1 MiB small slab fits in a 1 MiB budget.");
 	}
 
-	[Test]
+	[Test, PerformanceTest]
 	public void ShouldNotAllocateManagedMemoryForLargeRentals() {
 		_pool.Return(_pool.Rent(5_000_000));
 		var allocatedBefore = GC.GetAllocatedBytesForCurrentThread();
@@ -290,7 +290,7 @@ unsafe class FixedByteSlabPoolTest {
 		Assert.AreEqual(0L, allocatedDuring);
 	}
 
-	[Test]
+	[Test, PerformanceTest]
 	public void ShouldNotAllocateManagedMemoryOnceSlabRecordsExist() {
 		var warmup = _pool.Rent(500);
 		_pool.Return(warmup);

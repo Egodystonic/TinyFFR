@@ -368,7 +368,7 @@ class SceneObjectTest {
 		Assert.Throws<InvalidOperationException>(() => scene.RemoveRange(scene.ContainedLights));
 	}
 
-	[Test]
+	[Test, PerformanceTest]
 	public void SceneRangeOverloadsShouldNotAllocate() {
 		using var factory = new LocalTinyFfrFactory();
 		using var material = factory.MaterialBuilder.CreateTestMaterial();

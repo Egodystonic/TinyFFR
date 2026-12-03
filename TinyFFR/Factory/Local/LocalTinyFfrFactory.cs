@@ -146,13 +146,6 @@ public sealed class LocalTinyFfrFactory : ILocalTinyFfrFactory, ILocalGpuHolding
 				nameof(factoryConfig)
 			);
 		}
-		Log.Receiver = factoryConfig.Logger;
-
-		ThreadSafetyTracker.SetPrimaryThread(Thread.CurrentThread);
-		LocalFileSystemUtils.EnsureThreadLocalBufferIsAllocated();
-		LocalFileSystemUtils.AttemptToEnsureApplicationDataFolderExists();
-		LocalNativeUtils.InitializeNativeLibIfNecessary(factoryConfig.HeadlessMode);
-
 		windowBuilderConfig ??= new();
 		assetLoaderConfig ??= new();
 		rendererBuilderConfig ??= new();
@@ -160,6 +153,13 @@ public sealed class LocalTinyFfrFactory : ILocalTinyFfrFactory, ILocalGpuHolding
 		assetBakeryConfig ??= new();
 
 		try {
+			Log.Receiver = factoryConfig.Logger;
+
+			ThreadSafetyTracker.SetPrimaryThread(Thread.CurrentThread);
+			LocalFileSystemUtils.EnsureThreadLocalBufferIsAllocated();
+			LocalFileSystemUtils.AttemptToEnsureApplicationDataFolderExists();
+			LocalNativeUtils.InitializeNativeLibIfNecessary(factoryConfig.HeadlessMode);
+
 			OnFactoryBuild(
 				rendererBuilderConfig.EnableVSync,
 				factoryConfig.MemoryUsageRubric switch {

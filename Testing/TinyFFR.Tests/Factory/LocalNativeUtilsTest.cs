@@ -3,7 +3,10 @@
 
 using System;
 using System.Reflection;
+using System.Text;
 using Egodystonic.TinyFFR.Factory.Local;
+using Egodystonic.TinyFFR.Interop;
+using Microsoft.Extensions.Logging;
 
 namespace Egodystonic.TinyFFR.Factory;
 
@@ -64,7 +67,7 @@ class LocalNativeUtilsTest {
 		Assert.AreEqual(0L, pool.CurrentlyLeasedTotalBytes);
 	}
 
-	[Test]
+	[Test, PerformanceTest]
 	public void RenderingCanvasSceneToOutputBufferShouldNotAllocate() {
 		const int WarmupFrameCount = 10;
 		const int MeasuredFrameCount = 100;
@@ -80,5 +83,30 @@ class LocalNativeUtilsTest {
 		renderer.WaitForGpu();
 
 		Assert.AreEqual(0L, allocatedDuring, $"Rendering {MeasuredFrameCount} canvas frames allocated {allocatedDuring} bytes.");
+	}
+
+	sealed class ThrowingLogger : ILogger {
+		public int LogCallCount { get; private set; }
+		public bool IsEnabled(LogLevel logLevel) => true;
+		public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+		public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter) {
+			LogCallCount++;
+			throw new InvalidOperationException("Deliberate logger failure.");
+		}
+	}
+
+	[Test]
+	public unsafe void NativeLogMessagesShouldNotCrashTheProcessWhenTheLoggerThrows() {
+		var logger = new ThrowingLogger();
+		using var factory = new LocalTinyFfrFactory(new LocalTinyFfrFactoryConfig { Logger = logger });
+
+		var utf8Bytes = Encoding.UTF8.GetBytes("Deliberate filament panic test message.\0");
+		InteropResult result;
+		fixed (byte* bufferPtr = utf8Bytes) {
+			result = LocalNativeUtils.InjectFakeFilamentPanic(bufferPtr);
+		}
+
+		Assert.IsFalse(result);
+		Assert.Greater(logger.LogCallCount, 0);
 	}
 }

@@ -55,7 +55,7 @@ static class Log {
 			if (!IsEnabled(logLevel)) return;
 			var writer = logLevel >= LogLevel.Warning ? Console.Error : Console.Out;
 			var message = formatter(state, exception);
-			writer.WriteLine(exception == null ? message : $"{message} => {exception.GetAllMessages()}{System.Environment.NewLine}{exception.StackTrace}");
+			writer.WriteLine(exception == null ? message : $"{message} ({exception.GetAllMessages()}){System.Environment.NewLine}{exception}");
 		}
 
 		public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
