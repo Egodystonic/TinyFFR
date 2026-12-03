@@ -149,8 +149,7 @@ sealed unsafe class CooperativeThreadPool : IJobExecutionFacade, IPrimaryThreadD
 #pragma warning disable CA1031 // "Don't catch/swallow Exception" -- We're logging it, not much else to do
 			catch (Exception e) {
 #pragma warning restore CA1031
-				Console.WriteLine($"{Thread.CurrentThread} failed to execute a primary thread job with unhandled exception '{e}' | {e.GetAllMessages()}.");
-				Console.WriteLine(e.StackTrace);
+				Log.Error($"{Thread.CurrentThread} failed to execute a primary thread job with an unhandled exception.", e);
 			}
 			if (targetExecutionTimeCap is { } maxTime && Stopwatch.GetElapsedTime(startTimestamp) >= maxTime) break;
 		}
@@ -202,7 +201,7 @@ sealed unsafe class CooperativeThreadPool : IJobExecutionFacade, IPrimaryThreadD
 				if (_hasLoggedFailedPost) return;
 				_hasLoggedFailedPost = true;
 			}
-			Console.WriteLine(
+			Log.Warning(
 				$"Could not post primary thread work to the host synchronization context: {e.GetAllMessages()}. " +
 				$"Pending primary thread work will only be executed by an application loop iteration. This message is only shown once."
 			);
@@ -226,7 +225,7 @@ sealed unsafe class CooperativeThreadPool : IJobExecutionFacade, IPrimaryThreadD
 			if (_hasLoggedForeignThreadPump) return;
 			_hasLoggedForeignThreadPump = true;
 		}
-		Console.WriteLine(
+		Log.Warning(
 			$"Host synchronization context did not dispatch a primary thread work pump to the primary thread. " +
 			$"Pending primary thread work will only be executed by an application loop iteration. This message is only shown once."
 		);
@@ -234,7 +233,7 @@ sealed unsafe class CooperativeThreadPool : IJobExecutionFacade, IPrimaryThreadD
 
 	static bool InvokeContinuationOnPrimaryThreadOrDiscard(Action continuation) {
 		if (!ThreadSafetyTracker.CurrentThreadIsPrimary()) {
-			Console.WriteLine(
+			Log.Warning(
 				$"Discarding a primary thread continuation scheduled from {Thread.CurrentThread} after {nameof(CooperativeThreadPool)} disposal: " +
 				$"it can not be invoked on the primary thread."
 			);
@@ -251,8 +250,7 @@ sealed unsafe class CooperativeThreadPool : IJobExecutionFacade, IPrimaryThreadD
 #pragma warning disable CA1031 // "Don't catch/swallow Exception" -- We're logging it, not much else to do
 		catch (Exception e) {
 #pragma warning restore CA1031
-			Console.WriteLine($"Primary thread continuation failed with unhandled exception '{e}' | {e.GetAllMessages()}.");
-			Console.WriteLine(e.StackTrace);
+			Log.Error("Primary thread continuation failed with an unhandled exception.", e);
 		}
 	}
 
@@ -326,8 +324,7 @@ sealed unsafe class CooperativeThreadPool : IJobExecutionFacade, IPrimaryThreadD
 #pragma warning disable CA1031 // "Don't catch/swallow Exception" -- We're logging it, not much else to do
 				catch (Exception e) {
 #pragma warning restore CA1031
-					Console.WriteLine($"{Thread.CurrentThread} failed with unhandled exception '{e}' | {e.GetAllMessages()}.");
-					Console.WriteLine(e.StackTrace);
+					Log.Error($"{Thread.CurrentThread} failed with an unhandled exception.", e);
 				}
 			}
 		}
@@ -364,7 +361,7 @@ sealed unsafe class CooperativeThreadPool : IJobExecutionFacade, IPrimaryThreadD
 			if (remainingTime < TimeSpan.Zero) remainingTime = TimeSpan.Zero;
 
 			if (workerThread.Join(remainingTime)) continue;
-			Console.WriteLine(
+			Log.Warning(
 				$"Could not join all worker thread pool threads before {nameof(ThreadingConfig.MaxShutdownWaitTime)} elapsed. " +
 				$"Resources may be torn down while worker threads are still executing."
 			);

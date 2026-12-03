@@ -138,10 +138,6 @@ public sealed class LocalTinyFfrFactory : ILocalTinyFfrFactory, ILocalGpuHolding
 	public unsafe LocalTinyFfrFactory(LocalTinyFfrFactoryConfig? factoryConfig = null, LocalApplicationLoopBuilderConfig? localLoopBuilderConfig = null, WindowBuilderConfig? windowBuilderConfig = null, LocalAssetLoaderConfig? assetLoaderConfig = null, RendererBuilderConfig? rendererBuilderConfig = null, AssetBakeryConfig? assetBakeryConfig = null) {
 		if (_instance != null) throw new InvalidOperationException($"Only one {nameof(LocalTinyFfrFactory)} may be live at any given time. Dispose the previous instance before creating another one.");
 
-		ThreadSafetyTracker.SetPrimaryThread(Thread.CurrentThread);
-		LocalFileSystemUtils.EnsureThreadLocalBufferIsAllocated();
-		LocalFileSystemUtils.AttemptToEnsureApplicationDataFolderExists();
-
 		factoryConfig ??= new();
 		if (factoryConfig.UploadMemoryBufferStallThresholdBytes < factoryConfig.UploadMemoryBufferFlushThresholdBytes) {
 			throw new ArgumentException(
@@ -150,6 +146,11 @@ public sealed class LocalTinyFfrFactory : ILocalTinyFfrFactory, ILocalGpuHolding
 				nameof(factoryConfig)
 			);
 		}
+		Log.Receiver = factoryConfig.Logger;
+
+		ThreadSafetyTracker.SetPrimaryThread(Thread.CurrentThread);
+		LocalFileSystemUtils.EnsureThreadLocalBufferIsAllocated();
+		LocalFileSystemUtils.AttemptToEnsureApplicationDataFolderExists();
 		LocalNativeUtils.InitializeNativeLibIfNecessary(factoryConfig.HeadlessMode);
 
 		windowBuilderConfig ??= new();
@@ -221,6 +222,7 @@ public sealed class LocalTinyFfrFactory : ILocalTinyFfrFactory, ILocalGpuHolding
 			finally {
 				if (SynchronizationContext.Current is TinyFfrSynchronizationContext) SynchronizationContext.SetSynchronizationContext(null);
 				ThreadSafetyTracker.ClearPrimaryThread();
+				Log.Receiver = null;
 			}
 			throw;
 		}
@@ -294,6 +296,7 @@ public sealed class LocalTinyFfrFactory : ILocalTinyFfrFactory, ILocalGpuHolding
 				}
 				finally {
 					ThreadSafetyTracker.ClearPrimaryThread();
+					Log.Receiver = null;
 				}
 			}
 		}

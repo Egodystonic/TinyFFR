@@ -47,7 +47,7 @@ static unsafe class LocalFileSystemUtils {
 			if (!Directory.Exists(ApplicationDataDirectoryPath)) Directory.CreateDirectory(ApplicationDataDirectoryPath);
 		}
 		catch (Exception e) when (ExceptionIndicatesGeneralIoError(e)) {
-			Console.WriteLine($"Could not ensure existence of data application folder '{ApplicationDataDirectoryPath}': {e}/{e.Message}");
+			Log.Warning($"Could not ensure existence of data application folder '{ApplicationDataDirectoryPath}'.", e);
 		}
 	}
 

@@ -39,18 +39,27 @@ StartExportedFunc(set_buffer_deallocation_delegate, deallocate_asset_buffer_dele
 	EndExportedFunc
 }
 
+static void forward_filament_log(void* level, const char* msg) {
+	native_impl_init::notify_of_log_msg(msg, static_cast<int32_t>(reinterpret_cast<intptr_t>(level)));
+}
+
 void native_impl_init::set_log_notify_delegate(log_notify_delegate logNotifyDelegate) {
 	ThrowIfNull(logNotifyDelegate, "Log notify delegate was null.");
 	log_delegate = logNotifyDelegate;
+	utils::slog.i.setConsumer(&forward_filament_log, reinterpret_cast<void*>(static_cast<intptr_t>(log_level_info)));
+	utils::slog.w.setConsumer(&forward_filament_log, reinterpret_cast<void*>(static_cast<intptr_t>(log_level_warning)));
+	utils::slog.e.setConsumer(&forward_filament_log, reinterpret_cast<void*>(static_cast<intptr_t>(log_level_error)));
+	utils::slog.d.setConsumer(&forward_filament_log, reinterpret_cast<void*>(static_cast<intptr_t>(log_level_debug)));
+	utils::slog.v.setConsumer(&forward_filament_log, reinterpret_cast<void*>(static_cast<intptr_t>(log_level_verbose)));
 }
 StartExportedFunc(set_log_notify_delegate, log_notify_delegate logNotifyDelegate) {
 	native_impl_init::set_log_notify_delegate(logNotifyDelegate);
 	EndExportedFunc
 }
 
-void native_impl_init::notify_of_log_msg(const char* msg) {
+void native_impl_init::notify_of_log_msg(const char* msg, int32_t level) {
 	if (log_delegate == nullptr) return;
-	log_delegate(msg == nullptr ? "" : msg);
+	log_delegate(msg == nullptr ? "" : msg, level);
 }
 
 void native_impl_init::on_factory_build(interop_bool enableVsync, uint32_t commandBufferSizeMb, interop_bool furtherReduceMemoryUsage, int32_t renderingApiIndex, filament::backend::swapchain_recreation_notify_delegate swapchainRecreationHintCallback) {

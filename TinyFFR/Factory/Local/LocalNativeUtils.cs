@@ -43,6 +43,9 @@ static unsafe class LocalNativeUtils {
 	[DllImport(NativeLibName, EntryPoint = "inject_fake_error")]
 	internal static extern InteropResult InjectFakeError(byte* utf8Message);
 
+	[DllImport(NativeLibName, EntryPoint = "inject_fake_filament_panic")]
+	internal static extern InteropResult InjectFakeFilamentPanic(byte* utf8Message);
+
 	public static string GetLastError() {
 		var bufferLength = GetErrorBufferLength();
 		var asSpan = new ReadOnlySpan<byte>(GetErrorBuffer(), bufferLength);
@@ -80,7 +83,7 @@ static unsafe class LocalNativeUtils {
 
 	[DllImport(NativeLibName, EntryPoint = "set_log_notify_delegate")]
 	static extern InteropResult SetLogNotifyDelegate(
-		delegate* unmanaged<byte*, void> logNotifyDelegate
+		delegate* unmanaged<byte*, int, void> logNotifyDelegate
 	);
 
 	[DllImport(NativeLibName, EntryPoint = "flush_pending_uploads")]
@@ -115,8 +118,27 @@ static unsafe class LocalNativeUtils {
 	}
 
 	[UnmanagedCallersOnly]
-	static void HandleLogMessage(byte* message) {
-		Console.WriteLine(message == null ? String.Empty : Marshal.PtrToStringUTF8((IntPtr) message) ?? String.Empty);
+	static void HandleLogMessage(byte* message, int level) {
+		const int NativeLogLevelInfo = 0;
+		const int NativeLogLevelWarning = 1;
+		const int NativeLogLevelError = 2;
+		const int NativeLogLevelDebug = 3;
+		const int NativeLogLevelVerbose = 4;
+		
+		if (message == null) return;
+		
+		var trimmedUtf8Span = MemoryMarshal.CreateReadOnlySpanFromNullTerminated(message);
+		while (trimmedUtf8Span.Length > 0 && (trimmedUtf8Span[^1] == (byte) '\n' || trimmedUtf8Span[^1] == (byte) '\r')) trimmedUtf8Span = trimmedUtf8Span[..^1];
+		var messageText = Encoding.UTF8.GetString(trimmedUtf8Span);
+
+		switch (level) {
+			case NativeLogLevelVerbose: Log.Trace(messageText); break;
+			case NativeLogLevelDebug: Log.Debug(messageText); break;
+			case NativeLogLevelWarning: Log.Warning(messageText); break;
+			case NativeLogLevelError: Log.Error(messageText); break;
+			case NativeLogLevelInfo: Log.Info(messageText); break;
+			default: Log.Warning(messageText); break;
+		}
 	}
 
 	internal static void DisposeTemporaryCpuBufferPoolIfSafe(ILocalGpuHoldingBufferAllocator allocator) {

@@ -2,6 +2,7 @@
 // (c) Egodystonic / TinyFFR 2024
 
 using Egodystonic.TinyFFR.Threading;
+using Microsoft.Extensions.Logging;
 
 namespace Egodystonic.TinyFFR.Factory.Local;
 
@@ -185,4 +186,6 @@ public sealed class LocalTinyFfrFactoryConfig {
 	/// </para>
 	/// </remarks>
 	public bool HeadlessMode { get; init; } = DefaultHeadlessMode;
+
+	public ILogger? Logger { get; init; }
 }

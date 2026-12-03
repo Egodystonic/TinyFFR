@@ -553,7 +553,7 @@ sealed partial class LocalSceneBuilder {
 			var ancestor = newParentData.Dock.DockParent;
 			while (ancestor is { } ancestorHandle) {
 				if (ancestorHandle == instanceHandle) {
-					Console.WriteLine("Dock parent assignment cancelled; would create cyclical dependency graph.");
+					Log.Warning("Dock parent assignment cancelled; would create cyclical dependency graph.");
 					return;
 				}
 				if (!itemMap.TryGetValue(ancestorHandle, out var ancestorData)) break;
