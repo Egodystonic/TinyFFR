@@ -200,7 +200,7 @@ unsafe class ParallelizationProviderTest {
 		Interlocked.Add(ref *context.Destination, sum);
 	}
 
-	[Test]
+	[Test, PerformanceTest]
 	public void ShouldNotAllocateOnTheCallingThreadWhenWarm() {
 		using var pool = new CooperativeThreadPool(new ThreadingConfig { WorkerThreadCount = 4 });
 		long sum = 0;

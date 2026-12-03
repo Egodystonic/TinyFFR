@@ -70,8 +70,7 @@ readonly unsafe struct ThreadJob {
 #pragma warning disable CA1031 // "Don't catch/swallow Exception" -- We're already on the teardown path and must keep draining
 		catch (Exception e) {
 #pragma warning restore CA1031
-			Console.WriteLine($"Could not cleanly cancel job {JobId}: {e.GetAllMessages()}.");
-			Console.WriteLine(e.StackTrace);
+			Log.Error($"Could not cleanly cancel job {JobId}.", e);
 		}
 		finally {
 			completionRegistrar?.NotifyCompletion(JobId);

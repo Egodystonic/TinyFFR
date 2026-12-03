@@ -17,7 +17,7 @@ class FontFileLoadingTest {
 	[TearDown]
 	public void TearDownTest() { }
 
-	[Test]
+	[Test, PerformanceTest]
 	public void LoadingFontFromFileShouldNotAllocateOnceWarm() {
 		using var factory = new LocalTinyFfrFactory();
 		var fontPath = CommonTestAssets.FindAsset("DejaVuSans.ttf");
@@ -30,7 +30,7 @@ class FontFileLoadingTest {
 		Assert.AreEqual(0L, allocatedDuring, $"Loading a font from '{fontPath}' allocated {allocatedDuring} bytes.");
 	}
 
-	[Test]
+	[Test, PerformanceTest]
 	public void LoadingPreprocessedBackdropFromFilesShouldNotAllocateOnceWarm() {
 		using var factory = new LocalTinyFfrFactory();
 		var skyboxPath = CommonTestAssets.FindAsset(KnownTestAsset.MetroSkyKtx);

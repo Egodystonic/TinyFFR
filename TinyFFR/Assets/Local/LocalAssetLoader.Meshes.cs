@@ -227,8 +227,8 @@ unsafe partial class LocalAssetLoader {
 			var skeletalSubMeshIndex = readConfig.SubMeshIndex ?? 0;
 			if (loadSkeletalAnimationData) {
 				if (metadata.SubMeshCount != 1 && readConfig.SubMeshIndex == null) {
-					Console.WriteLine($"Can not load skeletal animation data for {source} as it contains multiple sub-meshes and no {nameof(MeshReadConfig.SubMeshIndex)} was given " +
-									  $"(TinyFFR can not currently amalgamate multi-mesh animations in to a single object; use {nameof(LoadMeshGroup)}(...) instead).");
+					Log.Warning($"Can not load skeletal animation data for {source} as it contains multiple sub-meshes and no {nameof(MeshReadConfig.SubMeshIndex)} was given " +
+									   $"(TinyFFR can not currently amalgamate multi-mesh animations in to a single object; use {nameof(LoadMeshGroup)}(...) instead).");
 					loadSkeletalAnimationData = false;
 				}
 			}
@@ -239,7 +239,7 @@ unsafe partial class LocalAssetLoader {
 						loadSkeletalAnimationData = false;
 						break;
 					case > IMeshBuilder.MaxSkeletalBoneCount:
-						Console.WriteLine($"Can not load skeletal animation data for {source} as its bone count ({boneCount}) is higher than the maximum TinyFFR supports ({IMeshBuilder.MaxSkeletalBoneCount}).");
+						Log.Warning($"Can not load skeletal animation data for {source} as its bone count ({boneCount}) is higher than the maximum TinyFFR supports ({IMeshBuilder.MaxSkeletalBoneCount}).");
 						loadSkeletalAnimationData = false;
 						break;
 				}

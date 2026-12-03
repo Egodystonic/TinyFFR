@@ -66,6 +66,23 @@ unsafe class NativeErrorReportingTest {
 		Assert.IsFalse(lastError.Contains('x', StringComparison.Ordinal), lastError);
 	}
 
+	[Test]
+	public void ShouldReportFilamentPanicAsError() {
+		const string Message = "Deliberate filament panic test message.";
+		LocalNativeUtils.InitializeNativeLibIfNecessary(headlessMode: true);
+
+		var utf8Bytes = Encoding.UTF8.GetBytes(Message + "\0");
+		InteropResult result;
+		fixed (byte* bufferPtr = utf8Bytes) {
+			result = LocalNativeUtils.InjectFakeFilamentPanic(bufferPtr);
+		}
+
+		Assert.IsFalse(result);
+		var lastError = LocalNativeUtils.GetLastError();
+		Assert.IsTrue(lastError.StartsWith("inject_fake_filament_panic", StringComparison.Ordinal), lastError);
+		Assert.IsTrue(lastError.Contains(Message, StringComparison.Ordinal), lastError);
+	}
+
 	[Test, Timeout(60_000)]
 	public void ShouldKeepNativeErrorMessagesPerThread() {
 		const int ThreadCount = 8;

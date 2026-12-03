@@ -103,7 +103,7 @@ class DynamicVertexBufferTest {
 		}
 	}
 
-	[Test]
+	[Test, PerformanceTest]
 	public void ShouldNotAllocateManagedMemoryForLiveBufferMirrors() {
 		const int LiveBufferCount = 16;
 		const int VertexCount = 8_192;

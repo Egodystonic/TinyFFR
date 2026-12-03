@@ -67,3 +67,8 @@ StartExportedFunc(inject_fake_error, const char* msg) {
 	Throw(msg == nullptr ? "<null>" : msg);
 	EndExportedFunc
 }
+
+StartExportedFunc(inject_fake_filament_panic, const char* msg) {
+	FILAMENT_CHECK_PRECONDITION(false) << (msg == nullptr ? "<null>" : msg);
+	EndExportedFunc
+}

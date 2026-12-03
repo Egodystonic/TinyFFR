@@ -331,7 +331,7 @@ unsafe partial class LocalAssetLoader : IResourceDirectory<Model> {
 				GetLoadedAssetMeshSkeletalBoneCount(assetHandle, i, out var boneCount).ThrowIfFailure();
 				var loadSkeletalAnimationData = boneCount > 0 && readConfig.MeshConfig.LoadSkeletalAnimationDataIfPresent;
 				if (loadSkeletalAnimationData && boneCount > IMeshBuilder.MaxSkeletalBoneCount) {
-					Console.WriteLine($"Can not load skeletal animation data for {source} (sub-mesh {i}) as its bone count ({boneCount}) is higher than the maximum TinyFFR supports ({IMeshBuilder.MaxSkeletalBoneCount}).");
+					Log.Warning($"Can not load skeletal animation data for {source} (sub-mesh {i}) as its bone count ({boneCount}) is higher than the maximum TinyFFR supports ({IMeshBuilder.MaxSkeletalBoneCount}).");
 					loadSkeletalAnimationData = false;
 				}
 

@@ -59,7 +59,7 @@ static class OutstandingAsyncOperationRegistry {
 #pragma warning disable CA1031 // "Don't catch/swallow Exception" -- One operation must not prevent the rest being faulted
 			catch (Exception e) {
 #pragma warning restore CA1031
-				Console.WriteLine($"Could not fault outstanding async operation during teardown: {e.GetAllMessages()}.");
+				Log.Error("Could not fault outstanding async operation during teardown.", e);
 			}
 		}
 	}
@@ -70,7 +70,7 @@ static class OutstandingAsyncOperationRegistry {
 		_deferredContinuations.Clear();
 
 		if (!ThreadSafetyTracker.CurrentThreadIsPrimary()) {
-			Console.WriteLine($"Discarding {snapshot.Length} deferred async operation continuation set(s): teardown did not complete on the primary thread.");
+			Log.Warning($"Discarding {snapshot.Length} deferred async operation continuation set(s): teardown did not complete on the primary thread.");
 			return;
 		}
 
@@ -82,8 +82,7 @@ static class OutstandingAsyncOperationRegistry {
 #pragma warning disable CA1031 // "Don't catch/swallow Exception" -- One continuation must not prevent the rest being invoked
 				catch (Exception e) {
 #pragma warning restore CA1031
-					Console.WriteLine($"Deferred {nameof(TinyFfrAsyncOperation)} continuation failed with unhandled exception '{e}' | {e.GetAllMessages()}.");
-					Console.WriteLine(e.StackTrace);
+					Log.Error($"Deferred {nameof(TinyFfrAsyncOperation)} continuation failed with an unhandled exception.", e);
 				}
 			}
 		}
@@ -494,8 +493,7 @@ public readonly unsafe record struct TinyFfrAsyncOperation<T> : ITinyFfrAsyncOpe
 #pragma warning disable CA1031 // "Don't catch/swallow Exception" -- One continuation must not prevent the rest being invoked
 				catch (Exception e) {
 #pragma warning restore CA1031
-					Console.WriteLine($"{nameof(TinyFfrAsyncOperation)} continuation failed with unhandled exception '{e}' | {e.GetAllMessages()}.");
-					Console.WriteLine(e.StackTrace);
+					Log.Error($"{nameof(TinyFfrAsyncOperation)} continuation failed with an unhandled exception.", e);
 				}
 			}
 		}

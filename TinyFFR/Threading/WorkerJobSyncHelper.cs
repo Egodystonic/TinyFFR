@@ -127,12 +127,11 @@ sealed unsafe class WorkerJobSyncHelper<TSelf, TContext, TConfig> : IDisposable 
 			// If there's an error the teardown could have left the context object in a half-torn-down state
 			// which we should just release to the GC rather than putting back in to the pool
 			if (error != null) {
-				Console.WriteLine($"Error in teardown for asynchronous context (of type {typeof(TContext)}): {error.GetAllMessages()}");
-				Console.WriteLine(error.StackTrace);
+				Log.Error($"Error in teardown for asynchronous context (of type {typeof(TContext)}).", error);
 				return;
 			} 
 			if (wrapper == null) {
-				Console.WriteLine($"Error in teardown for asynchronous context (of type {typeof(TContext)}): Null wrapper");
+				Log.Error($"Error in teardown for asynchronous context (of type {typeof(TContext)}): Null wrapper");
 				return;
 			}
 			

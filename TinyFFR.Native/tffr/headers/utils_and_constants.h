@@ -160,7 +160,7 @@ typedef uint8_t interop_bool;
 	{ \
 		char tffrLogMsgBuffer[interop_utils::error_msg_buf_len]; \
 		interop_utils::combine_into(tffrLogMsgBuffer, interop_utils::error_msg_buf_len, __VA_ARGS__); \
-		native_impl_init::notify_of_log_msg(tffrLogMsgBuffer); \
+		native_impl_init::notify_of_log_msg(tffrLogMsgBuffer, log_level_debug); \
 	} \
 
 #else
