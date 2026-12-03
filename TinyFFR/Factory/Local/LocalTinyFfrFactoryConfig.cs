@@ -187,5 +187,25 @@ public sealed class LocalTinyFfrFactoryConfig {
 	/// </remarks>
 	public bool HeadlessMode { get; init; } = DefaultHeadlessMode;
 
+	/// <summary>
+	/// The <see cref="ILogger"/> that TinyFFR will send its log output to while the factory is live.
+	/// Defaults to <see langword="null"/>, meaning TinyFFR will write log output to the console.
+	/// </summary>
+	/// <remarks>
+	/// <para>
+	/// When this property is <see langword="null"/>, warnings and errors are written to the standard error stream and all other messages are written to
+	/// the standard output stream. <see cref="LogLevel.Trace"/> messages are omitted.
+	/// </para>
+	/// <para>
+	/// The logger may be invoked from any thread, including TinyFFR's worker threads and the rendering engine's internal threads, so it must be thread-safe.
+	/// It should also not throw exceptions.
+	/// <see cref="ILogger.IsEnabled"/> is checked before each message is sent, so filtering out levels you are not interested in avoids the cost of
+	/// passing those messages to the logger.
+	/// </para>
+	/// <para>
+	/// The logger is only used while the factory that was created with this config is live. Once that factory is disposed, TinyFFR reverts to
+	/// writing log output to the console.
+	/// </para>
+	/// </remarks>
 	public ILogger? Logger { get; init; }
 }

@@ -33,6 +33,7 @@ static class Log {
 		lock (_staticMutationLock) {
 			receiverLocal = _receiver ?? ConsoleLogger.Instance;
 		}
+		
 		if (receiverLocal.IsEnabled(level)) {
 			receiverLocal.Log(level, default, message, exception, _messageFormatter);
 		}
