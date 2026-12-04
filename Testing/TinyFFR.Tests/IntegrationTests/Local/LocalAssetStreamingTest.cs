@@ -63,7 +63,31 @@ class LocalAssetStreamingTest {
 	IAssetBakery Bakery => _factory.AssetBakery;
 
 	[SetUp]
-	public void SetUpTest() {
+	public void SetUpTest() { }
+
+	[TearDown]
+	public void TearDownTest() => DisposeFactory();
+
+	[Test]
+	public void Execute() {
+		_testDir = TestUtils.SetUpCleanTestDir(nameof(LocalAssetStreamingTest));
+		RunWithFreshFactory(BakedOutputFromDataLoadsMatchesFileLoads);
+		RunWithFreshFactory(ReadApisFromDataMatchFileReads);
+		RunWithFreshFactory(HdrPreprocessingFromDataMatchesFilePreprocessing);
+		RunWithFreshFactory(InvalidDataIsRejected);
+	}
+
+	void RunWithFreshFactory(Action subTest) {
+		CreateFactory();
+		try {
+			subTest();
+		}
+		finally {
+			DisposeFactory();
+		}
+	}
+
+	void CreateFactory() {
 		_factory = new LocalTinyFfrFactory(
 			factoryConfig: new LocalTinyFfrFactoryConfig { HeadlessMode = true },
 			assetBakeryConfig: new AssetBakeryConfig { Enabled = true }
@@ -72,24 +96,23 @@ class LocalAssetStreamingTest {
 		_reclamationScene = _factory.SceneBuilder.CreateScene();
 		_reclamationCamera = _factory.CameraBuilder.CreateCamera();
 		_reclamationRenderer = _factory.RendererBuilder.CreateRenderer(_reclamationScene, _reclamationCamera, _reclamationBuffer);
-		_testDir = TestUtils.SetUpCleanTestDir(nameof(LocalAssetStreamingTest));
 	}
 
-	[TearDown]
-	public void TearDownTest() {
+	void DisposeFactory() {
+		if (_factory is null) return;
 		_reclamationRenderer.Dispose();
 		_reclamationCamera.Dispose();
 		_reclamationScene.Dispose();
 		_reclamationBuffer.Dispose();
 		_factory.Dispose();
+		_factory = null!;
 	}
 
 	void ReclaimGpuResources() {
 		for (var i = 0; i < 3; ++i) _reclamationRenderer.RenderAndWaitForGpu();
 	}
 
-	[Test]
-	public void BakedOutputFromDataLoadsMatchesFileLoads() {
+	void BakedOutputFromDataLoadsMatchesFileLoads() {
 		var failures = new List<string>();
 		var cases = CreateCases();
 
@@ -135,8 +158,7 @@ class LocalAssetStreamingTest {
 		Assert.IsEmpty(failures, $"{failures.Count} failure(s):{System.Environment.NewLine}{String.Join(System.Environment.NewLine, failures)}");
 	}
 
-	[Test]
-	public void ReadApisFromDataMatchFileReads() {
+	void ReadApisFromDataMatchFileReads() {
 		var helmetPath = CommonTestAssets.FindAsset("models/DamagedHelmet.glb");
 		var helmetData = File.ReadAllBytes(helmetPath);
 		Assert.AreEqual(L.ReadMeshMetadata(helmetPath), L.ReadMeshMetadata(helmetData, "glb"));
@@ -201,8 +223,7 @@ class LocalAssetStreamingTest {
 		Assert.IsTrue(fileCombined.AsSpan().SequenceEqual(dataCombined));
 	}
 
-	[Test]
-	public void HdrPreprocessingFromDataMatchesFilePreprocessing() {
+	void HdrPreprocessingFromDataMatchesFilePreprocessing() {
 		var hdrPath = CommonTestAssets.FindAsset(KnownTestAsset.CloudsHdr);
 		var dirs = new[] { "pre/sync/file", "pre/sync/data", "pre/async/file", "pre/async/data" }.Select(d => Path.Combine(_testDir, d)).ToArray();
 		foreach (var d in dirs) Directory.CreateDirectory(d);
@@ -224,8 +245,7 @@ class LocalAssetStreamingTest {
 		Assert.IsEmpty(failures, String.Join(System.Environment.NewLine, failures));
 	}
 
-	[Test]
-	public void InvalidDataIsRejected() {
+	void InvalidDataIsRejected() {
 		var companionDir = Path.Combine(_testDir, "companion_files");
 		Directory.CreateDirectory(companionDir);
 		File.Copy(CommonTestAssets.FindAsset("ELCrate.png"), Path.Combine(companionDir, "ELCrate.png"));
