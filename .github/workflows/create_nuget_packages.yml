@@ -88,9 +88,11 @@ jobs:
 
       - name: Copy Clang/LLVM Runtime to Build Output
         run: | 
-          cp -L "/usr/lib/x86_64-linux-gnu/libc++.so.1" "build_output/Release/"
-          cp -L "/usr/lib/x86_64-linux-gnu/libc++abi.so.1" "build_output/Release/"
-          cp -L "/usr/lib/x86_64-linux-gnu/libunwind.so.1" "build_output/Release/"
+          set -euo pipefail
+          ldd build_output/Release/libTinyFFR.Native.so
+          deps=$(ldd build_output/Release/libTinyFFR.Native.so | awk '$1 ~ /^lib(c\+\+|c\+\+abi|unwind)\.so/ && $3 ~ /^\// {print $1 " " $3}')
+          echo "$deps" | grep -q '^libc++\.so' || { echo "libc++ not found in ldd output"; exit 1; }
+          echo "$deps" | while read -r soname path; do cp -L "$path" "build_output/Release/$soname"; echo "Bundled $soname <- $path"; done
 
       - name: Upload Artifacts
         uses: actions/upload-artifact@v4
@@ -100,9 +102,9 @@ jobs:
             build_output/Release/libassimp.so.?
             build_output/Release/libSDL2-?.?.so.0
             build_output/Release/libTinyFFR.Native.so
-            build_output/Release/libc++.so.1
-            build_output/Release/libc++abi.so.1
-            build_output/Release/libunwind.so.1
+            build_output/Release/libc++.so.*
+            build_output/Release/libc++abi.so.*
+            build_output/Release/libunwind.so.*
 
 
 
