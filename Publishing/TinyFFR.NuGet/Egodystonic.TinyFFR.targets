@@ -3,7 +3,11 @@
 <!-- For future reference: See also "_ConflictPackageFiles" -->
 <Project>
   <Target Name="CopyClangLlvm" AfterTargets="Build">
-    <Copy SourceFiles="$(MSBuildThisFileDirectory)../runtimes/linux-x64/native/libc++.so.1" DestinationFolder="$(OutputPath)runtimes/linux-x64/native/" />
-    <Copy SourceFiles="$(MSBuildThisFileDirectory)../runtimes/linux-x64/native/libc++abi.so.1" DestinationFolder="$(OutputPath)runtimes/linux-x64/native/" />
+    <ItemGroup>
+      <TinyFfrClangLlvmRuntime Include="$(MSBuildThisFileDirectory)../runtimes/linux-x64/native/libc++.so*" />
+      <TinyFfrClangLlvmRuntime Include="$(MSBuildThisFileDirectory)../runtimes/linux-x64/native/libc++abi.so*" />
+      <TinyFfrClangLlvmRuntime Include="$(MSBuildThisFileDirectory)../runtimes/linux-x64/native/libunwind.so*" />
+    </ItemGroup>
+    <Copy SourceFiles="@(TinyFfrClangLlvmRuntime)" DestinationFolder="$(OutputPath)runtimes/linux-x64/native/" />
   </Target>
 </Project>
