@@ -41,7 +41,7 @@ static partial class TestMain {
 		//			Some values depend on others; for example if you set "builder.Context.Factory = null;" no other resources will be created by default.
 		//		You can use context properties to create others.
 		//			For example: "builder.Context.Loop = builder.Context.Factory!.ApplicationLoopBuilder.CreateLoop();" is completely fine.
-
+		builder.Context.Loop = builder.Context.Factory!.ApplicationLoopBuilder.CreateLoop(60);
 	}
 
 	public static void StartTest(TestContext context) {
@@ -52,27 +52,11 @@ static partial class TestMain {
 		//		The Tick function passed to BeginDefaultLoop should return `true` to exit the loop.
 		//		If you pass a CameraController to BeginDefaultLoop, it will be possible to control the camera with keyboard/mouse or gamepad using the default controller input mapping.
 		
-		var load1 = context.Factory.AssetLoader.LoadBackdropTextureAsync(@"/home/ben/Documents/Temp/nebulae/Nebula 21.hdr", backdropTextureResolution: Quality.Standard);
-		var load2 = context.Factory.AssetLoader.LoadBackdropTextureAsync(CommonTestAssets.FindAsset(KnownTestAsset.CloudsHdr), backdropTextureResolution: Quality.Standard);
-		
-		BackdropTexture? one = null;
-		BackdropTexture? two = null;
-		
 		BeginDefaultLoop(Tick, context.Loop, context.CameraController);
 		bool Tick(float deltaTime) {
 			// Write anything you like here to be executed once per frame.
 			
-			if (load1.IsResultAvailable) {
-				one = load1.GetResultAndDisposeOperation();
-				Console.WriteLine("1");
-			}
-			if (load2.IsResultAvailable) {
-				two = load2.GetResultAndDisposeOperation();
-				Console.WriteLine("2");
-			}
 			
-			if (context.Input.KeyboardAndMouse.KeyWasPressedThisIteration(KeyboardOrMouseKey.NumberRow1) && one != null) context.Scene.SetBackdrop(one.Value);
-			if (context.Input.KeyboardAndMouse.KeyWasPressedThisIteration(KeyboardOrMouseKey.NumberRow2) && two != null) context.Scene.SetBackdrop(two.Value);
 			
 			context.Renderer.Render();
 			return context.Input.KeyboardAndMouse.KeyWasPressedThisIteration(KeyboardOrMouseKey.Escape);
