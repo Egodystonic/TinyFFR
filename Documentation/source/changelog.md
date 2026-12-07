@@ -23,11 +23,15 @@ __:simple-github: [Downloads](https://github.com/Egodystonic/TinyFFR/releases/ta
 * Every asset type can now also be loaded from in-memory data (`ReadOnlySpan<byte>`) as well as from a file path
 * Added ability to specify own `ILogger` implementation for logging messages (set `Logger` property of the `LocalTinyFfrFactoryConfig` passed to the factory constructor)
 * Removed embedded HDR/EXR->KTX executable with built-in solution; added support for image shape conformance to EXR files
+* Lowered the default `GpuSynchronizationFrameBufferCount` from 3 to 2, reducing input latency
 
 ### Bug Fixes
 
 * Fixed a concurrency bug that could occasionally cause errant exceptions with async asset loads
 * Fixed a hard crash on Linux when attempting to load a corrupted asset file
+* Fixed periodic freezes (of roughly 130ms, a couple of times per second) when rendering with vsync enabled on some Vulkan drivers (seen with NVIDIA GPUs on Windows)
+* Fixed application loop framerate caps running slow (e.g. `CreateLoop(60)` averaged 56-58 FPS, or around 33 FPS with a minimized window on Windows 11); caps are now held exactly on average
+* Fixed sub-loops and WPF/Avalonia UI loops ticking well below their framerate cap when the cap matched or evenly divided the rate they were polled at
 
 ## <span style="font-size: 1.2em; font-weight: bold;">1.0</span> <span style="font-size: 0.7em; opacity: 0.5;">:material-calendar: Oct 2026</span>
 

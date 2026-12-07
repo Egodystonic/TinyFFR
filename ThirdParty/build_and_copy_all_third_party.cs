@@ -278,6 +278,7 @@ void BuildLib(string lib, string configuration) {
 		Console.WriteLine($"===============================================");
 		Console.WriteLine($"Beginning build for {lib}...");
 		if (OperatingSystem.IsLinux()) Environment.SetEnvironmentVariable("CXXFLAGS", lib == LibAssimp ? null : "-stdlib=libc++");
+		if (OperatingSystem.IsWindows()) Environment.SetEnvironmentVariable("CXXFLAGS", lib == LibFilament ? "/D__EXCEPTIONS" : null);
 		var buildOutputDir = GetBuildOutputPath(lib, configuration);
 		var thirdPartyRepoRootDir = GetThirdPartyRepoRootPath(lib);
 		if (Directory.Exists(buildOutputDir)) Directory.Delete(buildOutputDir, true);

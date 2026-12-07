@@ -568,7 +568,10 @@ sealed partial class LocalRendererBuilder : IRendererBuilder, IRendererImplProvi
 		
 		if (ordering is RenderOrdering.Standalone or RenderOrdering.Last) {
 			FixedByteSlabPool.NudgeLiveInstanceTimers();
-			if (_loadedRenderers[fenceEmittingHandle].EmitFences) LocalFrameSynchronizationManager.EmitFenceAndCycleBuffer(fenceEmittingHandle);
+			if (_loadedRenderers[fenceEmittingHandle].EmitFences) {
+				LocalFrameSynchronizationManager.WaitForGpuToCatchUp(fenceEmittingHandle, targetData.RendererPtr);
+				LocalFrameSynchronizationManager.EmitFenceAndCycleBuffer(fenceEmittingHandle);
+			}
 		}
 	}
 

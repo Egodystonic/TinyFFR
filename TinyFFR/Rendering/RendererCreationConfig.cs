@@ -18,9 +18,9 @@ public readonly ref struct RendererCreationConfig : IConfigStruct<RendererCreati
 	/// </summary>
 	public const bool DefaultAutoUpdateCameraAspectRatio = true;
 	/// <summary>
-	/// The default value of <see cref="GpuSynchronizationFrameBufferCount"/>: <c>3</c>.
+	/// The default value of <see cref="GpuSynchronizationFrameBufferCount"/>: <c>2</c>.
 	/// </summary>
-	public const int DefaultGpuSynchronizationFrameBufferCount = 3;
+	public const int DefaultGpuSynchronizationFrameBufferCount = 2;
 	/// <summary>
 	/// The minimum permitted value of <see cref="GpuSynchronizationFrameBufferCount"/>: <c>-1</c>.
 	/// </summary>
@@ -42,7 +42,7 @@ public readonly ref struct RendererCreationConfig : IConfigStruct<RendererCreati
 	public bool AutoUpdateCameraAspectRatio { get; init; } = DefaultAutoUpdateCameraAspectRatio;
 
 	/// <summary>
-	/// This property controls the balance between throughput (e.g. framerate) and input latency. Defaults to <see cref="DefaultGpuSynchronizationFrameBufferCount"/>.
+	/// This property controls the balance between smooth, high-throughput rendering and input latency. Defaults to <see cref="DefaultGpuSynchronizationFrameBufferCount"/>.
 	/// </summary>
 	/// <remarks>
 	/// <para>
@@ -51,10 +51,10 @@ public readonly ref struct RendererCreationConfig : IConfigStruct<RendererCreati
 	/// </para>
 	/// <para>
 	/// Values between 1 and 5 set a maximum number of frames that can be "queued" or "in progress" before the call to Render() will block the calling thread.
-	/// A higher value generally increases your average throughput/FPS, but can also increase input latency.
+	/// A higher value can smooth out spiky or uneven workloads (where some frames take much longer than others), but increases input latency.
 	/// </para>
 	/// <para>
-	/// A value of 0 completely stops all asynchronous rendering. This means every call to Render() will always block the calling thread until the frame is fully rendered and displayed on the target/Window.
+	/// A value of 0 completely stops all asynchronous rendering. This means every call to Render() will always block the calling thread until the GPU has finished rendering the frame.
 	/// Setting this value can drastically lower average throughput/FPS; a value of at least 1 is recommended in most scenarios; but setting it to 0 can still be desirable in some applications (e.g. competitive
 	/// video games). 
 	/// </para>

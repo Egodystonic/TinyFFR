@@ -333,7 +333,7 @@ class BindableRendererImplProviderTest {
 		Assert.AreEqual(2, MaxFramesInFlightFor(2));
 		Assert.AreEqual(3, MaxFramesInFlightFor(3));
 		Assert.AreEqual(3, MaxFramesInFlightFor(5));
-		Assert.AreEqual(3, ((IBindableRendererGpuFrameSource) CreateRenderer().Implementation).MaxFramesInFlight);
+		Assert.AreEqual(2, ((IBindableRendererGpuFrameSource) CreateRenderer().Implementation).MaxFramesInFlight);
 	}
 
 	[Test]

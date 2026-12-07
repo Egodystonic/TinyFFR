@@ -21,8 +21,10 @@ sealed class LocalApplicationLoopBuilder : ILocalApplicationLoopBuilder, IApplic
 	readonly record struct HandleTrackingData(
 		TimeSpan MaxCpuBusyWaitTime, 
 		TimeSpan FrameInterval, 
-		long PreviousIterationStartTimestamp, 
+		long PreviousIterationScheduledStartTimestamp, 
 		long PreviousIterationReturnTimestamp, 
+		long PreviousIterationPollTimestamp,
+		long SmoothedIterationPollInterval,
 		TimeSpan TotalIteratedTime,
 		TimeSpan CooperativeTaskTimeSinceLastIteration,
 		TimeSpan BaselineIterationInterval,
@@ -40,6 +42,9 @@ sealed class LocalApplicationLoopBuilder : ILocalApplicationLoopBuilder, IApplic
 
 	const string DefaultLoopName = "Unnamed Loop";
 	const double BaselineIterationIntervalSmoothingFactor = 0.1d;
+	const long IterationPollIntervalSmoothingDivisor = 8L;
+	const long MaxIntervalStopwatchTicks = Int64.MaxValue / 4L;
+	static readonly double StopwatchTicksPerTimeSpanTick = (double) Stopwatch.Frequency / TimeSpan.TicksPerSecond;
 	readonly LocalFactoryGlobalObjectGroup _globals;
 	readonly ArrayPoolBackedMap<ResourceHandle<ApplicationLoop>, HandleTrackingData> _handleDataMap = new();
 	readonly ArrayPoolBackedMap<ResourceHandle<ApplicationLoop>, IterationTimingData> _iterationTimingsMap = new();
@@ -74,7 +79,7 @@ sealed class LocalApplicationLoopBuilder : ILocalApplicationLoopBuilder, IApplic
 			}
 		}
 		var shouldIterateInput = (config.IterationShouldPumpSystemEventQueue ?? !existingLoopIteratesInput) && !_globals.InHeadlessEnvironment;
-		_handleDataMap.Add(handle, new(config.MaxCpuBusyWaitTime, config.BaseConfig.FrameInterval, curTime, curTime, TimeSpan.Zero, TimeSpan.Zero, TimeSpan.Zero, shouldIterateInput, false, _defaultCooperativeTaskTimeFractionPerIteration));
+		_handleDataMap.Add(handle, new(config.MaxCpuBusyWaitTime, config.BaseConfig.FrameInterval, curTime, curTime, curTime, 0L, TimeSpan.Zero, TimeSpan.Zero, TimeSpan.Zero, shouldIterateInput, false, _defaultCooperativeTaskTimeFractionPerIteration));
 		_iterationTimingsMap.Add(handle, new(_globals.HeapPool.Borrow<TimeSpan>(_iterationTimingBufferMask + 1), -1, false));
 		_globals.StoreResourceNameOrDefaultIfEmpty(handle.Ident, config.BaseConfig.Name, DefaultLoopName);
 		return new(handle, this);
@@ -94,10 +99,48 @@ sealed class LocalApplicationLoopBuilder : ILocalApplicationLoopBuilder, IApplic
 		_handleDataMap[handle] = _handleDataMap[handle] with { ShouldTranscribeText = enable };
 	}
 
+	internal static long ConvertToStopwatchTicks(TimeSpan duration) {
+		var result = duration.Ticks * StopwatchTicksPerTimeSpanTick;
+		return result < MaxIntervalStopwatchTicks ? (long) result : MaxIntervalStopwatchTicks;
+	}
+	internal static long CalculateIterationScheduledStartTimestamp(long previousIterationScheduledStartTimestamp, long intervalStopwatchTicks, long iterationStartTimestamp) {
+		return Math.Max(previousIterationScheduledStartTimestamp + intervalStopwatchTicks, iterationStartTimestamp - intervalStopwatchTicks);
+	}
+	internal static long CalculateSmoothedIterationPollInterval(long previousSmoothedPollInterval, long intervalStopwatchTicks, long previousPollTimestamp, long currentTimestamp) {
+		var pollInterval = Math.Clamp(currentTimestamp - previousPollTimestamp, 0L, intervalStopwatchTicks);
+		if (previousSmoothedPollInterval <= 0L) return pollInterval;
+		return previousSmoothedPollInterval + (pollInterval - previousSmoothedPollInterval) / IterationPollIntervalSmoothingDivisor;
+	}
+	internal static bool IsPolledIterationDue(long nextIterationScheduledStartTimestamp, long intervalStopwatchTicks, long smoothedPollInterval, long currentTimestamp) {
+		return currentTimestamp + Math.Min(smoothedPollInterval, intervalStopwatchTicks) / 2L >= nextIterationScheduledStartTimestamp;
+	}
+	internal static void WaitUntilTimestamp(long targetTimestamp, TimeSpan maxCpuBusyWaitTime) {
+		while (true) {
+			var remainingTime = Stopwatch.GetElapsedTime(Stopwatch.GetTimestamp(), targetTimestamp);
+			if (remainingTime <= TimeSpan.Zero) return;
+			var sleepMilliseconds = maxCpuBusyWaitTime > TimeSpan.Zero
+				? Math.Floor((remainingTime - maxCpuBusyWaitTime).TotalMilliseconds)
+				: Math.Ceiling(remainingTime.TotalMilliseconds);
+			if (sleepMilliseconds < 1d) break;
+			Thread.Sleep((int) Math.Min(sleepMilliseconds, Int32.MaxValue));
+		}
+		var spinWaiter = new SpinWait();
+		while (Stopwatch.GetTimestamp() < targetTimestamp) spinWaiter.SpinOnce(sleep1Threshold: -1);
+	}
+
+	long GetNextIterationScheduledStartTimestamp(ResourceHandle<ApplicationLoop> handle) {
+		var data = _handleDataMap[handle];
+		return data.PreviousIterationScheduledStartTimestamp + ConvertToStopwatchTicks(data.FrameInterval);
+	}
 	TimeSpan GetWaitTimeUntilNextFrameStart(ResourceHandle<ApplicationLoop> handle) {
-		var timeSinceLastIteration = Stopwatch.GetElapsedTime(_handleDataMap[handle].PreviousIterationStartTimestamp);
-		var result = _handleDataMap[handle].FrameInterval - timeSinceLastIteration;
+		var result = Stopwatch.GetElapsedTime(Stopwatch.GetTimestamp(), GetNextIterationScheduledStartTimestamp(handle));
 		return result > TimeSpan.Zero ? result : TimeSpan.Zero;
+	}
+	void AdvanceIterationSchedule(ResourceHandle<ApplicationLoop> handle) {
+		var data = _handleDataMap[handle];
+		_handleDataMap[handle] = data with {
+			PreviousIterationScheduledStartTimestamp = CalculateIterationScheduledStartTimestamp(data.PreviousIterationScheduledStartTimestamp, ConvertToStopwatchTicks(data.FrameInterval), Stopwatch.GetTimestamp())
+		};
 	}
 	TimeSpan? GetCooperativeTaskBudget(ResourceHandle<ApplicationLoop> handle) {
 		if (_handleDataMap[handle].CooperativeTaskTimeFraction is not { } configuredFraction) return null;
@@ -135,24 +178,13 @@ sealed class LocalApplicationLoopBuilder : ILocalApplicationLoopBuilder, IApplic
 	public TimeSpan IterateOnce(ResourceHandle<ApplicationLoop> handle, bool executePendingPrimaryThreadCooperativeTasks) {
 		ThrowIfThisOrHandleIsDisposed(handle);
 		
-		var waitTime = GetWaitTimeUntilNextFrameStart(handle);
-		var maxCpuBusyWaitTime = _handleDataMap[handle].MaxCpuBusyWaitTime;
-
 		if (executePendingPrimaryThreadCooperativeTasks) {
 			FixedByteSlabPool.NudgeLiveInstanceTimers();
 			ExecuteCooperativeTasksAndRecordElapsedTime(handle);
-			waitTime = GetWaitTimeUntilNextFrameStart(handle);
 		}
 
-		if (waitTime > maxCpuBusyWaitTime) {
-			Thread.Sleep(waitTime - maxCpuBusyWaitTime);
-		}
-		var spinWaiter = new SpinWait();
-		while (GetWaitTimeUntilNextFrameStart(handle) > TimeSpan.Zero) {
-			spinWaiter.SpinOnce();
-		}
-
-		_handleDataMap[handle] = _handleDataMap[handle] with { PreviousIterationStartTimestamp = Stopwatch.GetTimestamp() };
+		WaitUntilTimestamp(GetNextIterationScheduledStartTimestamp(handle), _handleDataMap[handle].MaxCpuBusyWaitTime);
+		AdvanceIterationSchedule(handle);
 		ExecuteIteration(_handleDataMap[handle].ShouldIterateInput, _handleDataMap[handle].ShouldTranscribeText);
 
 		var dt = Stopwatch.GetElapsedTime(_handleDataMap[handle].PreviousIterationReturnTimestamp);
@@ -172,12 +204,19 @@ sealed class LocalApplicationLoopBuilder : ILocalApplicationLoopBuilder, IApplic
 			ExecuteCooperativeTasksAndRecordElapsedTime(handle);
 		}
 
-		if (GetWaitTimeUntilNextFrameStart(handle) > TimeSpan.Zero) {
+		var currentTimestamp = Stopwatch.GetTimestamp();
+		var intervalStopwatchTicks = ConvertToStopwatchTicks(_handleDataMap[handle].FrameInterval);
+		var smoothedPollInterval = CalculateSmoothedIterationPollInterval(_handleDataMap[handle].SmoothedIterationPollInterval, intervalStopwatchTicks, _handleDataMap[handle].PreviousIterationPollTimestamp, currentTimestamp);
+		_handleDataMap[handle] = _handleDataMap[handle] with {
+			PreviousIterationPollTimestamp = currentTimestamp,
+			SmoothedIterationPollInterval = smoothedPollInterval
+		};
+		if (!IsPolledIterationDue(GetNextIterationScheduledStartTimestamp(handle), intervalStopwatchTicks, smoothedPollInterval, currentTimestamp)) {
 			outDeltaTime = default;
 			return false;
 		}
 
-		_handleDataMap[handle] = _handleDataMap[handle] with { PreviousIterationStartTimestamp = Stopwatch.GetTimestamp() };
+		AdvanceIterationSchedule(handle);
 		ExecuteIteration(_handleDataMap[handle].ShouldIterateInput, _handleDataMap[handle].ShouldTranscribeText);
 
 		var dt = Stopwatch.GetElapsedTime(_handleDataMap[handle].PreviousIterationReturnTimestamp);

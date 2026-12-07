@@ -43,7 +43,9 @@ class FrameSkipper {
      *
      * Generally a frame latency of 2 is the best compromise.
      */
-    static constexpr size_t MAX_FRAME_LATENCY = 2;
+    // === Begin TinyFFR Alteration ===
+    static constexpr size_t MAX_FRAME_LATENCY = 6;
+    // === End TinyFFR Alteration ===
 public:
     /*
      * The latency parameter defines how many unfinished frames we want to accept before we start
@@ -76,10 +78,17 @@ public:
     // return remaining number of frame to be skipped
     size_t getFrameToSkipCount() const noexcept;
 
+    // === Begin TinyFFR Alteration ===
+    void setLatency(backend::DriverApi& driver, size_t latency) noexcept;
+    backend::FenceStatus waitForOldestFrame(backend::DriverApi& driver, uint64_t timeout) const noexcept;
+    // === End TinyFFR Alteration ===
+
 private:
     using Container = std::array<backend::Handle<backend::HwFence>, MAX_FRAME_LATENCY>;
     Container mDelayedFences{};
-    uint8_t const mLatency;
+    // === Begin TinyFFR Alteration ===
+    uint8_t mLatency;
+    // === End TinyFFR Alteration ===
     mutable uint16_t mFrameToSkip{};
 };
 

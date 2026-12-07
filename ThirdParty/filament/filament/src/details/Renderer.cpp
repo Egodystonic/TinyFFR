@@ -305,6 +305,41 @@ bool FRenderer::shouldRenderFrame() const noexcept {
     return mFrameSkipper.shouldRenderFrame(driver);
 }
 
+// === Begin TinyFFR Alteration ===
+void FRenderer::setFrameLatency(size_t const latency) noexcept {
+    FEngine& engine = mEngine;
+    FEngine::DriverApi& driver = engine.getDriverApi();
+    mFrameSkipper.setLatency(driver, latency);
+}
+
+bool FRenderer::waitForFrameLatency(uint64_t const timeoutNanoseconds) {
+    FEngine& engine = mEngine;
+    FEngine::DriverApi& driver = engine.getDriverApi();
+
+    FenceStatus status = mFrameSkipper.waitForOldestFrame(driver, 0);
+    if (status != FenceStatus::TIMEOUT_EXPIRED) {
+        return status == FenceStatus::CONDITION_SATISFIED;
+    }
+
+    using namespace std::chrono;
+    constexpr uint64_t sliceNanoseconds = 1'000'000;
+    auto const start = steady_clock::now();
+    while (true) {
+        driver.flush();
+        driver.tick();
+        engine.flush();
+        uint64_t const elapsed = uint64_t(duration_cast<nanoseconds>(steady_clock::now() - start).count());
+        if (elapsed >= timeoutNanoseconds) {
+            return false;
+        }
+        status = mFrameSkipper.waitForOldestFrame(driver, std::min(timeoutNanoseconds - elapsed, sliceNanoseconds));
+        if (status != FenceStatus::TIMEOUT_EXPIRED) {
+            return status == FenceStatus::CONDITION_SATISFIED;
+        }
+    }
+}
+// === End TinyFFR Alteration ===
+
 bool FRenderer::beginFrame(FSwapChain* swapChain, uint64_t vsyncSteadyClockTimeNano) {
     assert_invariant(swapChain);
 

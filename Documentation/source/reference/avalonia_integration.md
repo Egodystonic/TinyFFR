@@ -204,7 +204,7 @@ This function ticks your loop from Avalonia's own frame clock (`TopLevel.Request
 
 :   * `tickCallback` is the `Action<TimeSpan>` that you wish to be invoked on the UI thread/context. The singular argument is a `TimeSpan` indicating the "delta time" since the last 'tick'.
 
-	* `frameRateCapHz` is optional, and sets a maximum number of ticks per second. If left `null` (the default), the loop ticks on every animation frame.(1) Because ticks can only happen on display frames, the rate achieved is always the display's refresh rate divided by a whole number: For example, a cap of `100` on a 144Hz display results in roughly 72 ticks per second.
+	* `frameRateCapHz` is optional, and sets a maximum average number of ticks per second. If left `null` (the default), the loop ticks on every animation frame.(1) Because ticks can only happen on display frames, a cap that divides evenly into the display's refresh rate (e.g. `72` on a 144Hz display) gives evenly spaced ticks, whereas any other cap alternates between gaps of different whole numbers of frames to hold its average: For example, a cap of `100` on a 144Hz display ticks 100 times per second, alternately one and two frames apart.
 		{ .annotate }
 
 		1. 	The display's refresh rate therefore acts as a frame rate cap of its own.

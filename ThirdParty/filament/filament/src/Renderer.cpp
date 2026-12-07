@@ -95,6 +95,16 @@ size_t Renderer::getFrameToSkipCount() const noexcept {
     return downcast(this)->getFrameToSkipCount();
 }
 
+// === Begin TinyFFR Alteration ===
+void Renderer::setFrameLatency(size_t latency) noexcept {
+    downcast(this)->setFrameLatency(latency);
+}
+
+bool Renderer::waitForFrameLatency(uint64_t timeoutNanoseconds) {
+    return downcast(this)->waitForFrameLatency(timeoutNanoseconds);
+}
+// === End TinyFFR Alteration ===
+
 void Renderer::setDisplayInfo(const DisplayInfo& info) noexcept {
     downcast(this)->setDisplayInfo(info);
 }

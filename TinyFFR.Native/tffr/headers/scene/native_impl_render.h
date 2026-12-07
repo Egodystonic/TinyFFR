@@ -80,4 +80,5 @@ public:
 	static void wait_for_fence(FenceHandle fenceHandle);
 	static void stall_for_pending_callbacks();
 	static void collect_gpu_garbage(RendererHandle renderer, SwapChainHandle swapChain);
+	static void wait_for_gpu_frame_latency(RendererHandle renderer, int32_t frameBufferCount);
 };
