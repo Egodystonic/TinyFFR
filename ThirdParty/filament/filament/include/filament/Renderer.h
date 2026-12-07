@@ -676,6 +676,11 @@ public:
      */
     size_t getFrameToSkipCount() const noexcept;
 
+    // === Begin TinyFFR Alteration ===
+    void setFrameLatency(size_t latency) noexcept;
+    bool waitForFrameLatency(uint64_t timeoutNanoseconds);
+    // === End TinyFFR Alteration ===
+
 protected:
     // prevent heap allocation
     ~Renderer() = default;

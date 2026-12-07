@@ -24,6 +24,8 @@
 
 using namespace utils;
 
+static constexpr uint64_t GpuFrameLatencyWaitTimeoutNanoseconds = 1'000'000'000ULL;
+
 static void handle_filament_buffer_ready_callback(void* _, size_t __, BufferIdentity identity) {
 	native_impl_init::deallocation_delegate(identity);
 }
@@ -765,6 +767,18 @@ void native_impl_render::collect_gpu_garbage(RendererHandle renderer, SwapChainH
 }
 StartExportedFunc(collect_gpu_garbage, RendererHandle renderer, SwapChainHandle swapChain) {
 	native_impl_render::collect_gpu_garbage(renderer, swapChain);
+	EndExportedFunc
+}
+
+void native_impl_render::wait_for_gpu_frame_latency(RendererHandle renderer, int32_t frameBufferCount) {
+	ThrowIfNull(renderer, "Renderer was null.");
+	ThrowIfNegative(frameBufferCount, "Frame buffer count was negative.");
+
+	renderer->setFrameLatency(static_cast<size_t>(frameBufferCount) + 1U);
+	renderer->waitForFrameLatency(GpuFrameLatencyWaitTimeoutNanoseconds);
+}
+StartExportedFunc(wait_for_gpu_frame_latency, RendererHandle renderer, int32_t frameBufferCount) {
+	native_impl_render::wait_for_gpu_frame_latency(renderer, frameBufferCount);
 	EndExportedFunc
 }
 

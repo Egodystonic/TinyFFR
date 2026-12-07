@@ -55,12 +55,19 @@ public readonly struct ApplicationLoop : IDisposableResource<ApplicationLoop, IA
 	}
 
 	/// <summary>
-	/// The minimum amount of time this loop will let elapse between the start of one iteration and the start of the next, or <see cref="TimeSpan.Zero"/> for no limit.
+	/// The target amount of time between the start of one iteration of this loop and the start of the next, or <see cref="TimeSpan.Zero"/> for no limit.
 	/// </summary>
 	/// <remarks>
-	/// This is a floor on the iteration interval, not a guarantee of one: if an iteration and the work you do after it together take longer than this, the next
-	/// iteration simply begins late. <see cref="TargetFrameRate"/> expresses the same setting as a frame rate instead (i.e. the reciprocal of this value). Setting
-	/// one necessarily changes the other.
+	/// <para>
+	/// Iterations are scheduled at fixed multiples of this interval, so the loop's average rate matches it exactly. If an iteration begins late (for example because
+	/// the operating system woke the loop late, or because the work you did after the previous iteration overran), the next iteration is scheduled correspondingly
+	/// sooner to make up the difference. At most one interval is made up in this way: after a longer delay the next iteration begins straight away and the loop then
+	/// carries on at its normal rate, rather than running several iterations back-to-back to catch up.
+	/// </para>
+	/// <para>
+	/// This is a cap, not a guarantee: if your work consistently takes longer than this interval, the loop simply runs slower. <see cref="TargetFrameRate"/>
+	/// expresses the same setting as a frame rate instead (i.e. the reciprocal of this value). Setting one necessarily changes the other.
+	/// </para>
 	/// </remarks>
 	/// <exception cref="ArgumentOutOfRangeException">Thrown when set to a negative value.</exception>
 	public TimeSpan TargetIterationInterval {
@@ -78,7 +85,7 @@ public readonly struct ApplicationLoop : IDisposableResource<ApplicationLoop, IA
 	public void SetTargetIterationInterval(TimeSpan newValue) => TargetIterationInterval = newValue;
 
 	/// <summary>
-	/// The maximum number of iterations per second this loop will run at, or <see langword="null"/> for no cap.
+	/// The maximum average number of iterations per second this loop will run at, or <see langword="null"/> for no cap.
 	/// </summary>
 	/// <remarks>
 	/// <para>
@@ -87,8 +94,9 @@ public readonly struct ApplicationLoop : IDisposableResource<ApplicationLoop, IA
 	/// </para>
 	/// <para>
 	/// This is <see cref="TargetIterationInterval"/> expressed as a rate rather than a duration; setting either changes the other. Like that property this is a cap
-	/// and not a guarantee: the loop will not run faster than this, but it can run slower if an iteration takes longer than the cap allows for. The value read back
-	/// is rounded to the nearest whole number of iterations per second, so it may not exactly match a value previously set.
+	/// and not a guarantee: the loop will not run faster than this on average (although an individual iteration can begin early to make up for one that began
+	/// late), but it can run slower if iterations take longer than the cap allows for. The value read back is rounded to the nearest whole number of iterations
+	/// per second, so it may not exactly match a value previously set.
 	/// </para>
 	/// </remarks>
 	/// <exception cref="ArgumentOutOfRangeException">Thrown when set to a value that is zero or negative. Use <see langword="null"/> for no cap.</exception>
@@ -318,9 +326,8 @@ public readonly struct ApplicationLoop : IDisposableResource<ApplicationLoop, IA
 	/// How much longer this loop would wait before beginning its next iteration, or <see cref="TimeSpan.Zero"/> if the next iteration is already due.
 	/// </summary>
 	/// <remarks>
-	/// This is the amount of time <see cref="IterateOnce"/> would spend waiting if called right now, and is equivalently the amount of time for which
-	/// <see cref="TryIterateOnce"/> would keep returning <see langword="false"/>. With no cap set (see <see cref="TargetIterationInterval"/>) this is always
-	/// <see cref="TimeSpan.Zero"/>.
+	/// This is the amount of time <see cref="IterateOnce"/> would spend waiting if called right now. <see cref="TryIterateOnce"/> can return <see langword="true"/>
+	/// slightly before this reaches zero (see its remarks). With no cap set (see <see cref="TargetIterationInterval"/>) this is always <see cref="TimeSpan.Zero"/>.
 	/// </remarks>
 	public TimeSpan TimeUntilNextIteration {
 		[MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -354,9 +361,16 @@ public readonly struct ApplicationLoop : IDisposableResource<ApplicationLoop, IA
 	/// otherwise returns <c>false</c> immediately.
 	/// </summary>
 	/// <remarks>
+	/// <para>
 	/// As with <see cref="IterateOnce"/>, the delta time written to <paramref name="outDeltaTime"/> is the time that has elapsed since the previous iteration
 	/// returned, not the time this call spent iterating. Note that pending asynchronous work is executed on every call, including calls that return
 	/// <see langword="false"/>.
+	/// </para>
+	/// <para>
+	/// When a cap is set (see <see cref="TargetIterationInterval"/>), an iteration counts as due up to half the average time between your calls to this method
+	/// before it is scheduled, and never more than half an interval early. Calling this once per display frame therefore iterates on the frame nearest to each
+	/// scheduled time, rather than slipping a whole frame whenever a frame arrives a fraction of a millisecond early. This does not change the loop's average rate.
+	/// </para>
 	/// </remarks>
 	/// <param name="outDeltaTime">When this method returns <see langword="true"/>, the time elapsed since the previous iteration; otherwise <see cref="TimeSpan.Zero"/>.</param>
 	/// <param name="executePendingPrimaryThreadCooperativeTasks">

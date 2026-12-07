@@ -153,8 +153,10 @@ namespace Egodystonic.TinyFFR.Wpf {
 		/// your scene there, as you would inside a standalone application loop.
 		/// </para>
 		/// <para>
-		/// If <paramref name="frameRateCapHz"/> is set, ticks that arrive before the next one is due are skipped. Because ticks can only happen on composition frames, the
-		/// achieved rate is the refresh rate divided by a whole number: for example a cap of <c>100</c> on a 144Hz display results in roughly 72 ticks per second.
+		/// If <paramref name="frameRateCapHz"/> is set, composition frames that arrive before the next tick is due are skipped, and the cap is held on average. Because
+		/// ticks can only happen on composition frames, a cap that divides evenly into the display's refresh rate gives evenly spaced ticks, whereas any other cap
+		/// alternates between gaps of different whole numbers of frames: for example a cap of <c>100</c> on a 144Hz display ticks 100 times per second, alternately one
+		/// and two frames apart.
 		/// </para>
 		/// <para>
 		/// Dispose the returned object to stop the loop.
@@ -183,8 +185,10 @@ namespace Egodystonic.TinyFFR.Wpf {
 		/// your scene there, as you would inside a standalone application loop.
 		/// </para>
 		/// <para>
-		/// If <paramref name="frameRateCapHz"/> is set, ticks that arrive before the next one is due are skipped. Because ticks can only happen on composition frames, the
-		/// achieved rate is the refresh rate divided by a whole number: for example a cap of <c>100</c> on a 144Hz display results in roughly 72 ticks per second.
+		/// If <paramref name="frameRateCapHz"/> is set, composition frames that arrive before the next tick is due are skipped, and the cap is held on average. Because
+		/// ticks can only happen on composition frames, a cap that divides evenly into the display's refresh rate gives evenly spaced ticks, whereas any other cap
+		/// alternates between gaps of different whole numbers of frames: for example a cap of <c>100</c> on a 144Hz display ticks 100 times per second, alternately one
+		/// and two frames apart.
 		/// </para>
 		/// <para>
 		/// The retriever handed to your callback is fed from WPF's input events rather than from TinyFFR's usual polling, so the same input-handling code you

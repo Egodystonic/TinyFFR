@@ -15,7 +15,7 @@ public readonly ref struct ApplicationLoopCreationConfig : IConfigStruct<Applica
 	internal readonly TimeSpan FrameInterval = TimeSpan.Zero;
 
 	/// <summary>
-	/// The maximum number of iterations per second the new loop should run at. Must be positive, or <see langword="null"/> (the default) for no cap.
+	/// The maximum average number of iterations per second the new loop should run at. Must be positive, or <see langword="null"/> (the default) for no cap.
 	/// </summary>
 	/// <remarks>
 	/// <para>
@@ -24,7 +24,8 @@ public readonly ref struct ApplicationLoopCreationConfig : IConfigStruct<Applica
 	/// </para>
 	/// <para>
 	/// This sets the loop's initial <see cref="ApplicationLoop.TargetFrameRate"/>, which can be changed at any time thereafter. Note that it is a cap and not a
-	/// guarantee: the loop will not run faster than this, but it can run slower if an iteration takes longer than the cap allows for.
+	/// guarantee: the loop will not run faster than this on average, but it can run slower if iterations take longer than the cap allows for. See
+	/// <see cref="ApplicationLoop.TargetIterationInterval"/> for how the cap is held.
 	/// </para>
 	/// </remarks>
 	/// <exception cref="ArgumentOutOfRangeException">Thrown when set to a value that is zero or negative. Use <see langword="null"/> for no cap.</exception>

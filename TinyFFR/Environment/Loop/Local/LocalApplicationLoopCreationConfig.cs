@@ -30,7 +30,9 @@ public readonly ref struct LocalApplicationLoopCreationConfig : IConfigStruct<Lo
 	/// millisecond or more are normal. Busy-waiting (repeatedly checking the clock) is precise but occupies a CPU core for its whole duration. This loop therefore
 	/// does both, sleeping for all but the last stretch of the wait and busy-waiting through that stretch; this value is how long that stretch may be. Raising it
 	/// buys steadier frame pacing at the cost of CPU time (and, on battery-powered devices, power); setting it to <see cref="TimeSpan.Zero"/> disables busy-waiting
-	/// altogether, leaving the loop entirely at the mercy of the operating system's sleep precision.
+	/// altogether, leaving the loop entirely at the mercy of the operating system's sleep precision. Either way the loop's average rate is unaffected, because an
+	/// iteration that starts late is made up for on the next (see <see cref="ApplicationLoop.TargetIterationInterval"/>): this value only governs how evenly
+	/// individual iterations are spaced.
 	/// </remarks>
 	/// <exception cref="ArgumentOutOfRangeException">Thrown when set to a negative value.</exception>
 	public TimeSpan FrameTimingPrecisionBusyWaitTime {

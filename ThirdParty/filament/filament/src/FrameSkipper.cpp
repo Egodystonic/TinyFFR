@@ -92,5 +92,36 @@ size_t FrameSkipper::getFrameToSkipCount() const noexcept {
     return mFrameToSkip;
 }
 
+// === Begin TinyFFR Alteration ===
+void FrameSkipper::setLatency(DriverApi& driver, size_t const latency) noexcept {
+    size_t const newLatency = std::clamp(latency, size_t(1), MAX_FRAME_LATENCY) - 1;
+    size_t const oldLatency = mLatency;
+    if (newLatency == oldLatency) {
+        return;
+    }
+
+    Container realigned{};
+    size_t const retained = std::min(oldLatency, newLatency) + 1;
+    for (size_t i = 0; i < retained; ++i) {
+        realigned[newLatency - i] = std::move(mDelayedFences[oldLatency - i]);
+    }
+    for (auto& fence : mDelayedFences) {
+        if (fence) {
+            driver.destroyFence(std::move(fence));
+        }
+    }
+    mDelayedFences = realigned;
+    mLatency = uint8_t(newLatency);
+}
+
+FenceStatus FrameSkipper::waitForOldestFrame(DriverApi& driver, uint64_t const timeout) const noexcept {
+    auto const& oldest = mDelayedFences.front();
+    if (!oldest) {
+        return FenceStatus::CONDITION_SATISFIED;
+    }
+    return driver.fenceWait(oldest, timeout);
+}
+// === End TinyFFR Alteration ===
+
 
 } // namespace filament

@@ -74,6 +74,12 @@ static unsafe class LocalFrameSynchronizationManager {
 		}
 	}
 
+	public static void WaitForGpuToCatchUp(ResourceHandle<Renderer> renderer, UIntPtr targetRendererHandle) {
+		if (!_rendererMap.TryGetValue(renderer, out var fenceData)) throw new InvalidOperationException($"Renderer '{renderer}' was not registered.");
+
+		WaitForGpuFrameLatency(targetRendererHandle, fenceData.BufferSize).ThrowIfFailure();
+	}
+
 	public static void EmitFenceAndCycleBuffer(ResourceHandle<Renderer> renderer) {
 		if (!_rendererMap.TryGetValue(renderer, out var currentFenceData)) throw new InvalidOperationException($"Renderer '{renderer}' was not registered.");
 
@@ -165,5 +171,8 @@ static unsafe class LocalFrameSynchronizationManager {
 
 	[DllImport(LocalNativeUtils.NativeLibName, EntryPoint = "stall_for_pending_callbacks")]
 	static extern InteropResult StallForPendingCallbacks();
+
+	[DllImport(LocalNativeUtils.NativeLibName, EntryPoint = "wait_for_gpu_frame_latency")]
+	static extern InteropResult WaitForGpuFrameLatency(UIntPtr rendererHandle, int frameBufferCount);
 	#endregion
 }

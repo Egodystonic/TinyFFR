@@ -104,6 +104,11 @@ public:
     // Whether a frame should be rendered or not.
     bool shouldRenderFrame() const noexcept;
 
+    // === Begin TinyFFR Alteration ===
+    void setFrameLatency(size_t latency) noexcept;
+    bool waitForFrameLatency(uint64_t timeoutNanoseconds);
+    // === End TinyFFR Alteration ===
+
     // start a frame
     bool beginFrame(FSwapChain* swapChain, uint64_t vsyncSteadyClockTimeNano);
 

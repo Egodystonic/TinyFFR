@@ -8,7 +8,7 @@ description: Information on how to configure frame rate, vsync, GPU synchronizat
 -   :chestnut:{ : style="margin-right:0.3em" } __In a nutshell...__
 
     * Each frame passes through your application loop, the renderer, the GPU, and finally the display; each stage can make the next wait. :material-arrow-right: [The Frame Pipeline](#the-frame-pipeline)
-    * `GpuSynchronizationFrameBufferCount` controls how many frames can be "in flight" on the GPU at once, trading throughput against input latency. :material-arrow-right: [GPU Synchronization](#gpu-synchronization)
+    * `GpuSynchronizationFrameBufferCount` controls how many frames can be "in flight" on the GPU at once, trading smoothness and throughput against input latency. :material-arrow-right: [GPU Synchronization](#gpu-synchronization)
     * `WaitForGpu()` blocks until every queued frame has been rendered; useful for captures and resource cleanup, but not for every frame. :material-arrow-right: [Waiting for the GPU](#waiting-for-the-gpu)
 
 </div>
@@ -56,9 +56,9 @@ Those waits are what limit your loop's frame rate when no cap is set.
 
 <span class="def-icon">:material-card-bulleted-outline:</span> `ApplicationLoop.TargetFrameRate`
 
-:   The maximum number of iterations per second the loop will run at, or `null` (the default) for no cap. It can also be set when the loop is created, e.g. `factory.ApplicationLoopBuilder.CreateLoop(frameRateCapHz: 60)`.
+:   The maximum average number of iterations per second the loop will run at, or `null` (the default) for no cap. It can also be set when the loop is created, e.g. `factory.ApplicationLoopBuilder.CreateLoop(frameRateCapHz: 60)`.
 
-	This is a cap, not a guarantee. If your frames take longer than the cap allows for, the loop simply runs slower.
+	This is a cap, not a guarantee. If your frames take longer than the cap allows for, the loop simply runs slower. If a single frame starts late, the next one starts correspondingly sooner, so the cap is held exactly on average (see [Application Loops](application_loops.md#controlling-framerate)).
 
 With [vsync](#vsync) enabled (the default), you'll usually want to leave `TargetFrameRate` as `null`: Rendering is then paced by the display's refresh rate, so the loop runs at the display's refresh rate (or below it, if your frames take longer than one refresh).
 
@@ -130,7 +130,7 @@ To prevent this, TinyFFR makes each skipped render wait as though the frame had 
 
 <span class="def-icon">:material-card-bulleted-outline:</span> `RendererCreationConfig.GpuSynchronizationFrameBufferCount`
 
-:   How many frames can be queued or "in flight" on the GPU before `Render()` waits for the oldest one to finish. Defaults to `3`.
+:   How many frames can be queued or "in flight" on the GPU before `Render()` waits for the oldest one to finish. Defaults to `2`.
 
 ```csharp
 using var renderer = factory.RendererBuilder.CreateRenderer(
@@ -143,22 +143,22 @@ using var renderer = factory.RendererBuilder.CreateRenderer(
 
 1.	`Render()` will wait whenever the previous frame is still being rendered.
 
-A higher value lets the CPU get further ahead of the GPU, which smooths over frames that take longer than usual and generally increases throughput. But every queued frame is a frame of input the user hasn't seen yet, so a higher value also increases input latency.
+A higher value lets the CPU get further ahead of the GPU, which can smooth out spiky or uneven workloads (where some frames take much longer than others). But every queued frame is a frame of input the user hasn't seen yet, so a higher value also increases input latency.
 
 | Value | Behaviour | Throughput | Input latency |
 | :---: | :-------- | :--------- | :------------ |
-| `1` to `5` | `Render()` waits only when this many frames are already queued. | Higher with larger values | Higher with larger values |
-| `3` | The default. | Good | Moderate |
+| `1` to `5` | `Render()` waits only when this many frames are already queued. | Larger values can smooth out spiky or uneven workloads | Higher with larger values |
+| `2` | The default. | Good | Moderate |
 | `0` | `Render()` always waits until the frame is fully rendered. The CPU and GPU never work at the same time. | Lowest | Lowest |
 | `-1` | No synchronization at all: `Render()` never waits for the GPU. | See below | See below |
 
-* Values between `1` and `5` set a maximum number of frames that can be "queued" or "in progress" before the call to `Render()` will block the calling thread. A higher value generally increases your average throughput/FPS, but can also increase input latency.
+* Values between `1` and `5` set a maximum number of frames that can be "queued" or "in progress" before the call to `Render()` will block the calling thread. A higher value can smooth out spiky or uneven workloads, but increases input latency.
 
-* A value of `0` completely stops all asynchronous rendering. This means every call to `Render()` will __always__ block the calling thread until the frame is fully rendered and displayed on the target/Window. Setting this value can drastically lower average throughput/FPS; a value of at least `1` is recommended in most scenarios. Some competitive video games may wish to use `0`.
+* A value of `0` completely stops all asynchronous rendering. This means every call to `Render()` will __always__ block the calling thread until the GPU has finished rendering the frame. Setting this value can drastically lower average throughput/FPS; a value of at least `1` is recommended in most scenarios. Some competitive video games may wish to use `0`.
 
 * A value of `-1` disables synchronization entirely. This means `Render()` will __never__ block the calling thread; but over time commands submitted to the GPU may exceed the GPU's capability to keep up, resulting in stuttering or even errors. Setting this value is only recommended when using a multi-renderer setup (set all renderers except your last/"primary" renderer to `-1`).
 
-Defaults to `3`.
+Defaults to `2`.
 
 ??? danger "Setting -1 also disables resource disposal protection"
 	Another reason to never set this value to `-1` for *all* your renderers is that resource disposal is no longer synchronized.
@@ -198,7 +198,7 @@ The defaults suit most applications. If your application needs to respond as qui
 
 	1.	VSync is enabled by default: No tearing, and frames are paced by the display.
 
-	2.	Up to 3 frames in flight (the default).
+	2.	Up to 2 frames in flight (the default).
 
 	3.	No frame rate cap; the display's refresh rate paces the loop.
 
@@ -233,7 +233,7 @@ The defaults suit most applications. If your application needs to respond as qui
 
 	1.	VSync is enabled, preventing tearing.
 
-	2.	The loop never runs more than 30 times per second, so roughly half as many frames are rendered as on a 60Hz display.
+	2.	The loop runs no more than 30 times per second on average, so roughly half as many frames are rendered as on a 60Hz display.
 
 ## Waiting for the GPU
 
