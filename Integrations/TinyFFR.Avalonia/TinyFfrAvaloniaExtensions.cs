@@ -189,7 +189,7 @@ public static class TinyFfrAvaloniaExtensions {
 	/// <para>
 	/// If <paramref name="frameRateCapHz"/> is set, animation frames that arrive before the next tick is due are skipped, and the cap is held on average. Because
 	/// ticks can only happen on display frames, a cap that divides evenly into the display's refresh rate gives evenly spaced ticks, whereas any other cap
-	/// alternates between gaps of different whole numbers of frames: for example a cap of <c>100</c> on a 144Hz display ticks 100 times per second, alternately one
+	/// alternates between gaps of different whole numbers of frames. For example a cap of <c>100</c> on a 144Hz display ticks 100 times per second, alternately one
 	/// and two frames apart.
 	/// </para>
 	/// <para>
@@ -221,7 +221,7 @@ public static class TinyFfrAvaloniaExtensions {
 	/// <para>
 	/// If <paramref name="frameRateCapHz"/> is set, animation frames that arrive before the next tick is due are skipped, and the cap is held on average. Because
 	/// ticks can only happen on display frames, a cap that divides evenly into the display's refresh rate gives evenly spaced ticks, whereas any other cap
-	/// alternates between gaps of different whole numbers of frames: for example a cap of <c>100</c> on a 144Hz display ticks 100 times per second, alternately one
+	/// alternates between gaps of different whole numbers of frames. For example a cap of <c>100</c> on a 144Hz display ticks 100 times per second, alternately one
 	/// and two frames apart.
 	/// </para>
 	/// <para>

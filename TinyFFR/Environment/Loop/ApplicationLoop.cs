@@ -65,7 +65,7 @@ public readonly struct ApplicationLoop : IDisposableResource<ApplicationLoop, IA
 	/// carries on at its normal rate, rather than running several iterations back-to-back to catch up.
 	/// </para>
 	/// <para>
-	/// This is a cap, not a guarantee: if your work consistently takes longer than this interval, the loop simply runs slower. <see cref="TargetFrameRate"/>
+	/// If your work consistently takes longer than this interval, the loop simply runs slower. <see cref="TargetFrameRate"/>
 	/// expresses the same setting as a frame rate instead (i.e. the reciprocal of this value). Setting one necessarily changes the other.
 	/// </para>
 	/// </remarks>
@@ -93,9 +93,9 @@ public readonly struct ApplicationLoop : IDisposableResource<ApplicationLoop, IA
 	/// as <c>null</c> so the render loop follows the target <see cref="Display"/>'s refresh rate.
 	/// </para>
 	/// <para>
-	/// This is <see cref="TargetIterationInterval"/> expressed as a rate rather than a duration; setting either changes the other. Like that property this is a cap
-	/// and not a guarantee: the loop will not run faster than this on average (although an individual iteration can begin early to make up for one that began
-	/// late), but it can run slower if iterations take longer than the cap allows for. The value read back is rounded to the nearest whole number of iterations
+	/// This is <see cref="TargetIterationInterval"/> expressed as a rate rather than a duration; setting either changes the other. The loop will not run faster than this on average
+	/// (although an individual iteration can begin early to make up for one that began late),
+	/// but it can run slower if iterations take longer than the cap allows for. The value read back is rounded to the nearest whole number of iterations
 	/// per second, so it may not exactly match a value previously set.
 	/// </para>
 	/// </remarks>

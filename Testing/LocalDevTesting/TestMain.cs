@@ -41,7 +41,10 @@ static partial class TestMain {
 		//			Some values depend on others; for example if you set "builder.Context.Factory = null;" no other resources will be created by default.
 		//		You can use context properties to create others.
 		//			For example: "builder.Context.Loop = builder.Context.Factory!.ApplicationLoopBuilder.CreateLoop();" is completely fine.
-		builder.Context.Loop = builder.Context.Factory!.ApplicationLoopBuilder.CreateLoop(60);
+		
+		builder.Context.Renderer = builder.Context.Factory!.RendererBuilder.CreateRenderer(builder.Context.Scene!.Value, builder.Context.Camera!.Value, builder.Context.Window!.Value, new RendererCreationConfig {
+			GpuSynchronizationFrameBufferCount = 0
+		});
 	}
 
 	public static void StartTest(TestContext context) {

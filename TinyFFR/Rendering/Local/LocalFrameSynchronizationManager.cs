@@ -74,7 +74,7 @@ static unsafe class LocalFrameSynchronizationManager {
 		}
 	}
 
-	public static void WaitForGpuToCatchUp(ResourceHandle<Renderer> renderer, UIntPtr targetRendererHandle) {
+	public static void StallForGpuBacklogIfNecessary(ResourceHandle<Renderer> renderer, UIntPtr targetRendererHandle) {
 		if (!_rendererMap.TryGetValue(renderer, out var fenceData)) throw new InvalidOperationException($"Renderer '{renderer}' was not registered.");
 
 		WaitForGpuFrameLatency(targetRendererHandle, fenceData.BufferSize).ThrowIfFailure();

@@ -147,10 +147,11 @@ A higher value lets the CPU get further ahead of the GPU, which can smooth out s
 
 | Value | Behaviour | Throughput | Input latency |
 | :---: | :-------- | :--------- | :------------ |
-| `1` to `5` | `Render()` waits only when this many frames are already queued. | Larger values can smooth out spiky or uneven workloads | Higher with larger values |
-| `2` | The default. | Good | Moderate |
-| `0` | `Render()` always waits until the frame is fully rendered. The CPU and GPU never work at the same time. | Lowest | Lowest |
-| `-1` | No synchronization at all: `Render()` never waits for the GPU. | See below | See below |
+| `3` to `5` | `Render()` waits only when this many frames are already queued, meaning the CPU can get quite far ahead of the GPU. Smooths out spiky or uneven workloads, but doesn't increase average framerate. | Best | High |
+| `2` | The default. The CPU can work on up to two frames in advance of the GPU. Input latency is moderate but good enough for most applications. | Best | Moderate |
+| `1` | CPU works on only the very next frame while the GPU works on rendering. More susceptible to frame starvation but in many cases can reduce input latency at minimal cost to framerate. | Good | Low |
+| `0` | `Render()` always waits until the frame is fully rendered. The CPU and GPU never work at the same time. Lowest possible input latency but typically has high impact on framerate. | Lowest | Lowest |
+| `-1` | No synchronization at all: `Render()` never waits for the GPU. Error-prone without external synchronization (see below). | See below | See below |
 
 * Values between `1` and `5` set a maximum number of frames that can be "queued" or "in progress" before the call to `Render()` will block the calling thread. A higher value can smooth out spiky or uneven workloads, but increases input latency.
 

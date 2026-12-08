@@ -83,10 +83,12 @@ By default, `ApplicationLoop`s set an unlimited framerate, resulting in your app
 
 	Setting this to `null` removes the limit entirely (in practice, this means your framerate will be capped by the target display's current refresh rate, known as 'vsync'; this [can also be disabled](render_throughput_and_latency.md#vsync) for a truly-unlimited framerate).
 
-The cap is held *on average*. Iterations are scheduled at fixed intervals, so if one starts a little late (for example because the operating system woke the thread late, or because the previous frame's work overran), the next one starts correspondingly sooner to make up for it. Only up to one interval is made up this way: after a longer delay (e.g. while loading) the next iteration starts straight away and the loop then carries on at its normal rate, rather than running several iterations back-to-back to "catch up".
-
-??? tip "Timing precision and CPU usage"
-	Operating systems can only put a thread to sleep for whole milliseconds (and often wake it later than asked), so `IterateOnce()` sleeps until shortly before the next iteration is due and then busy-waits (spins) for the remainder; by default for up to 1ms per iteration. You can change this with the `FrameTimingPrecisionBusyWaitTime` property of the `LocalApplicationLoopCreationConfig` passed to `CreateLoop()`. Setting it to `TimeSpan.Zero` disables busy-waiting entirely, saving a little CPU time (and power, on battery-powered devices) at the cost of less evenly spaced frames. The average framerate is the same either way.
+??? tip "Timing Precision vs Battery/CPU Usage"
+	Most operating systems are bad at sleeping threads for a specific *precise* amount of time. Therefore, `IterateOnce()` sleeps until shortly *before* the next iteration (frame) is due and then 'spins' the calling thread's CPU core for the remainder (by default for up to 1ms per iteration). This maximises accuracy on frame timing (which then translates to a smoother, less stuttery experience).
+	
+	However, this CPU spinning can consume more power (and drain laptop batteries) faster. Accordingly, setting the `FrameTimingPrecisionBusyWaitTime` property of the `LocalApplicationLoopCreationConfig` passed to `CreateLoop()` to `TimeSpan.Zero` disables busy-waiting entirely, saving a little CPU time (and power, on battery-powered devices) at the cost of less evenly spaced frames. The default is 1 millisecond; values between 0 and 1ms can balance framerate spacing vs power consumption.
+	
+	The average framerate is the same either way- this setting only affects frame pacing / spacing.
 
 ## Total Iterated Time
 
@@ -138,7 +140,7 @@ Some things to note about this pattern:
 * `TryIterateOnce()` never blocks, so the primary loop (and its `IterateOnce()` call) remains in charge of the overall frame pacing. Each sub-loop simply returns `true` whenever its next tick is due, and passes back the delta since *it* last returned `true`.
 * Because each sub-loop is only polled once per primary iteration, it can tick *at most* once per frame. Its framerate cap should therefore be at or below the primary loop's framerate. 
 * For the same reason, a sub-loop's ticks always land on whole frames. A cap that doesn't divide evenly into the primary loop's framerate is held on average by alternating between gaps of different whole numbers of frames (e.g. a cap of `60` polled at 144 FPS ticks alternately two and three frames apart).
-* Sub-loops don't "catch up" on every missed tick: if a frame takes long enough that a sub-loop's interval elapses several times over, the sub-loop ticks once on that frame (with a correspondingly larger delta) and once more on the following frame, then carries on at its normal rate. If you need a strictly fixed timestep (e.g. for a deterministic physics simulation), accumulate the primary loop's delta yourself and step the simulation in a `while` loop instead.
+* Sub-loops don't "catch up" on missed ticks. If a frame takes long enough that a sub-loop's interval elapses several times over, the sub-loop ticks once on that frame (with a correspondingly larger delta) and potentially once more on the following frame, then carries on at its normal rate. If you need a strictly fixed timestep (e.g. for a deterministic physics simulation), accumulate the primary loop's delta yourself and step the simulation in a `while` loop instead.
 * Because the sub-loops are created after the primary loop, they will not pump the system event queue (see below); all input is still gathered by the primary loop.
 
 ???+ tip "Multiple loops and IterationShouldPumpSystemEventQueue"

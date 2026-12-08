@@ -170,6 +170,7 @@ class LocalApplicationLoopBuilderTest {
 			pollTime = nextPollTime;
 		}
 
+		// ReSharper disable once PossibleLossOfFraction Truncation is deliberate
 		Assert.AreEqual(Interval * 4L / 10L, smoothedPollInterval, Interval * 0.05d);
 	}
 

@@ -39,7 +39,8 @@ public sealed record RendererBuilderConfig {
 	/// </summary>
 	/// <remarks>
 	/// Only <see cref="RenderingBackendApi.Metal"/> is supported on MacOS.
-	/// Only <see cref="RenderingBackendApi.OpenGl"/> and <see cref="RenderingBackendApi.Vulkan"/> are supported on Windows and Linux.
+	/// Only <see cref="RenderingBackendApi.OpenGl"/> and <see cref="RenderingBackendApi.Vulkan"/> are supported on Windows.
+	/// Only <see cref="RenderingBackendApi.Vulkan"/> is supported on Linux.
 	/// </remarks>
 	public RenderingBackendApi RenderingApi {
 		get;
@@ -110,6 +111,10 @@ public sealed record RendererBuilderConfig {
 
 		if (RenderingApi == RenderingBackendApi.Metal) {
 			throw new InvalidOperationException($"Rendering API '{nameof(RenderingBackendApi.Metal)}' is only supported on MacOS.");
+		}
+
+		if (OperatingSystem.IsLinux() && RenderingApi == RenderingBackendApi.OpenGl) {
+			throw new InvalidOperationException($"Rendering API '{nameof(RenderingBackendApi.OpenGl)}' is not supported on Linux; only '{nameof(RenderingBackendApi.Vulkan)}' is available.");
 		}
 
 		if (RenderingApi != RenderingBackendApi.SystemRecommended) return RenderingApi;
