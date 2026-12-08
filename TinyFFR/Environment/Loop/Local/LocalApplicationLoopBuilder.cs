@@ -43,8 +43,6 @@ sealed class LocalApplicationLoopBuilder : ILocalApplicationLoopBuilder, IApplic
 	const string DefaultLoopName = "Unnamed Loop";
 	const double BaselineIterationIntervalSmoothingFactor = 0.1d;
 	const long IterationPollIntervalSmoothingDivisor = 8L;
-	const long MaxIntervalStopwatchTicks = Int64.MaxValue / 4L;
-	static readonly double StopwatchTicksPerTimeSpanTick = (double) Stopwatch.Frequency / TimeSpan.TicksPerSecond;
 	readonly LocalFactoryGlobalObjectGroup _globals;
 	readonly ArrayPoolBackedMap<ResourceHandle<ApplicationLoop>, HandleTrackingData> _handleDataMap = new();
 	readonly ArrayPoolBackedMap<ResourceHandle<ApplicationLoop>, IterationTimingData> _iterationTimingsMap = new();
@@ -99,38 +97,9 @@ sealed class LocalApplicationLoopBuilder : ILocalApplicationLoopBuilder, IApplic
 		_handleDataMap[handle] = _handleDataMap[handle] with { ShouldTranscribeText = enable };
 	}
 
-	internal static long ConvertToStopwatchTicks(TimeSpan duration) {
-		var result = duration.Ticks * StopwatchTicksPerTimeSpanTick;
-		return result < MaxIntervalStopwatchTicks ? (long) result : MaxIntervalStopwatchTicks;
-	}
-	internal static long CalculateIterationScheduledStartTimestamp(long previousIterationScheduledStartTimestamp, long intervalStopwatchTicks, long iterationStartTimestamp) {
-		return Math.Max(previousIterationScheduledStartTimestamp + intervalStopwatchTicks, iterationStartTimestamp - intervalStopwatchTicks);
-	}
-	internal static long CalculateSmoothedIterationPollInterval(long previousSmoothedPollInterval, long intervalStopwatchTicks, long previousPollTimestamp, long currentTimestamp) {
-		var pollInterval = Math.Clamp(currentTimestamp - previousPollTimestamp, 0L, intervalStopwatchTicks);
-		if (previousSmoothedPollInterval <= 0L) return pollInterval;
-		return previousSmoothedPollInterval + (pollInterval - previousSmoothedPollInterval) / IterationPollIntervalSmoothingDivisor;
-	}
-	internal static bool IsPolledIterationDue(long nextIterationScheduledStartTimestamp, long intervalStopwatchTicks, long smoothedPollInterval, long currentTimestamp) {
-		return currentTimestamp + Math.Min(smoothedPollInterval, intervalStopwatchTicks) / 2L >= nextIterationScheduledStartTimestamp;
-	}
-	internal static void WaitUntilTimestamp(long targetTimestamp, TimeSpan maxCpuBusyWaitTime) {
-		while (true) {
-			var remainingTime = Stopwatch.GetElapsedTime(Stopwatch.GetTimestamp(), targetTimestamp);
-			if (remainingTime <= TimeSpan.Zero) return;
-			var sleepMilliseconds = maxCpuBusyWaitTime > TimeSpan.Zero
-				? Math.Floor((remainingTime - maxCpuBusyWaitTime).TotalMilliseconds)
-				: Math.Ceiling(remainingTime.TotalMilliseconds);
-			if (sleepMilliseconds < 1d) break;
-			Thread.Sleep((int) Math.Min(sleepMilliseconds, Int32.MaxValue));
-		}
-		var spinWaiter = new SpinWait();
-		while (Stopwatch.GetTimestamp() < targetTimestamp) spinWaiter.SpinOnce(sleep1Threshold: -1);
-	}
-
 	long GetNextIterationScheduledStartTimestamp(ResourceHandle<ApplicationLoop> handle) {
 		var data = _handleDataMap[handle];
-		return data.PreviousIterationScheduledStartTimestamp + ConvertToStopwatchTicks(data.FrameInterval);
+		return data.PreviousIterationScheduledStartTimestamp + data.FrameInterval.ToStopwatchTicks();
 	}
 	TimeSpan GetWaitTimeUntilNextFrameStart(ResourceHandle<ApplicationLoop> handle) {
 		var result = Stopwatch.GetElapsedTime(Stopwatch.GetTimestamp(), GetNextIterationScheduledStartTimestamp(handle));
@@ -138,8 +107,10 @@ sealed class LocalApplicationLoopBuilder : ILocalApplicationLoopBuilder, IApplic
 	}
 	void AdvanceIterationSchedule(ResourceHandle<ApplicationLoop> handle) {
 		var data = _handleDataMap[handle];
+		var intervalStopwatchTicks = data.FrameInterval.ToStopwatchTicks();
+		var iterationStartTimestamp = Stopwatch.GetTimestamp();
 		_handleDataMap[handle] = data with {
-			PreviousIterationScheduledStartTimestamp = CalculateIterationScheduledStartTimestamp(data.PreviousIterationScheduledStartTimestamp, ConvertToStopwatchTicks(data.FrameInterval), Stopwatch.GetTimestamp())
+			PreviousIterationScheduledStartTimestamp = Math.Max(data.PreviousIterationScheduledStartTimestamp + intervalStopwatchTicks, iterationStartTimestamp - intervalStopwatchTicks)
 		};
 	}
 	TimeSpan? GetCooperativeTaskBudget(ResourceHandle<ApplicationLoop> handle) {
@@ -178,6 +149,20 @@ sealed class LocalApplicationLoopBuilder : ILocalApplicationLoopBuilder, IApplic
 	public TimeSpan IterateOnce(ResourceHandle<ApplicationLoop> handle, bool executePendingPrimaryThreadCooperativeTasks) {
 		ThrowIfThisOrHandleIsDisposed(handle);
 		
+		static void WaitUntilTimestamp(long targetTimestamp, TimeSpan maxCpuBusyWaitTime) {
+			while (true) {
+				var remainingTime = Stopwatch.GetElapsedTime(Stopwatch.GetTimestamp(), targetTimestamp);
+				if (remainingTime <= TimeSpan.Zero) return;
+				var sleepMilliseconds = maxCpuBusyWaitTime > TimeSpan.Zero
+					? Math.Floor((remainingTime - maxCpuBusyWaitTime).TotalMilliseconds)
+					: Math.Ceiling(remainingTime.TotalMilliseconds);
+				if (sleepMilliseconds < 1d) break;
+				Thread.Sleep((int) Math.Min(sleepMilliseconds, Int32.MaxValue));
+			}
+			var spinWaiter = new SpinWait();
+			while (Stopwatch.GetTimestamp() < targetTimestamp) spinWaiter.SpinOnce(sleep1Threshold: -1);
+		}
+		
 		if (executePendingPrimaryThreadCooperativeTasks) {
 			FixedByteSlabPool.NudgeLiveInstanceTimers();
 			ExecuteCooperativeTasksAndRecordElapsedTime(handle);
@@ -198,6 +183,14 @@ sealed class LocalApplicationLoopBuilder : ILocalApplicationLoopBuilder, IApplic
 	}
 	public bool TryIterateOnce(ResourceHandle<ApplicationLoop> handle, out TimeSpan outDeltaTime, bool executePendingPrimaryThreadCooperativeTasks) {
 		ThrowIfThisOrHandleIsDisposed(handle);
+		static long CalculateSmoothedIterationPollInterval(long previousSmoothedPollInterval, long intervalStopwatchTicks, long previousPollTimestamp, long currentTimestamp) {
+			var pollInterval = Math.Clamp(currentTimestamp - previousPollTimestamp, 0L, intervalStopwatchTicks);
+			if (previousSmoothedPollInterval <= 0L) return pollInterval;
+			return previousSmoothedPollInterval + (pollInterval - previousSmoothedPollInterval) / IterationPollIntervalSmoothingDivisor;
+		}
+		static bool IsPolledIterationDue(long nextIterationScheduledStartTimestamp, long intervalStopwatchTicks, long smoothedPollInterval, long currentTimestamp) {
+			return currentTimestamp + Math.Min(smoothedPollInterval, intervalStopwatchTicks) / 2L >= nextIterationScheduledStartTimestamp;
+		}
 		
 		if (executePendingPrimaryThreadCooperativeTasks) {
 			FixedByteSlabPool.NudgeLiveInstanceTimers();
@@ -205,8 +198,9 @@ sealed class LocalApplicationLoopBuilder : ILocalApplicationLoopBuilder, IApplic
 		}
 
 		var currentTimestamp = Stopwatch.GetTimestamp();
-		var intervalStopwatchTicks = ConvertToStopwatchTicks(_handleDataMap[handle].FrameInterval);
+		var intervalStopwatchTicks = _handleDataMap[handle].FrameInterval.ToStopwatchTicks();
 		var smoothedPollInterval = CalculateSmoothedIterationPollInterval(_handleDataMap[handle].SmoothedIterationPollInterval, intervalStopwatchTicks, _handleDataMap[handle].PreviousIterationPollTimestamp, currentTimestamp);
+
 		_handleDataMap[handle] = _handleDataMap[handle] with {
 			PreviousIterationPollTimestamp = currentTimestamp,
 			SmoothedIterationPollInterval = smoothedPollInterval
