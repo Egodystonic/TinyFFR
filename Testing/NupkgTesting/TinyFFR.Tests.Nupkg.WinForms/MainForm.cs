@@ -4,7 +4,7 @@ using Egodystonic.TinyFFR.Rendering;
 using Egodystonic.TinyFFR.Testing.ModelViewer;
 using Egodystonic.TinyFFR.WinForms;
 
-namespace TinyFFR.Tests.Integrations.WinForms {
+namespace TinyFFR.Tests.Nupkg.WinForms {
 	public sealed record ResolutionOption(string DisplayName, Size? Value);
 
 	public partial class MainForm : Form {

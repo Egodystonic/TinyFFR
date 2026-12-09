@@ -1,14 +1,12 @@
 ﻿using System;
 
 using Avalonia;
-using Egodystonic.TinyFFR.Testing;
 
-namespace TinyFFR.Tests.Integrations.Avalonia.Desktop;
+namespace TinyFFR.Tests.Nupkg.Avalonia.Desktop;
 
 static class EntryPoint {
     [STAThread]
     public static void Main(string[] args) {
-		CommonTestSupportFunctions.ResolveNativeAssembliesFromBuildOutputDir();
 		BuildAvaloniaApp().StartWithClassicDesktopLifetime(args);
 	}
 

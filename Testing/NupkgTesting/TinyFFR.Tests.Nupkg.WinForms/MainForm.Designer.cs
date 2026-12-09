@@ -1,4 +1,4 @@
-namespace TinyFFR.Tests.Integrations.WinForms {
+namespace TinyFFR.Tests.Nupkg.WinForms {
 	partial class MainForm {
 		/// <summary>
 		///  Required designer variable.

@@ -307,6 +307,16 @@ void BuildLib(string lib, string configuration) {
 			Console.WriteLine();
 		}
 
+		if (OperatingSystem.IsMacOS()) {
+			foreach (var (relativeDir, libName) in additionalBinarySources[lib]) {
+				var sourceFile = FindAdditionalBinary(lib, configuration, relativeDir, libName);
+				var destinationDir = Path.Combine(buildOutputDir, relativeDir);
+				Directory.CreateDirectory(destinationDir);
+				File.Copy(sourceFile, Path.Combine(destinationDir, Path.GetFileName(sourceFile)), overwrite: true);
+				Console.WriteLine($"Preserved {sourceFile} in {destinationDir}");
+			}
+		}
+
 		Console.WriteLine($"Finished {BuildStep} for {lib}:{configuration}.");
 		Console.WriteLine();
 		Console.WriteLine();

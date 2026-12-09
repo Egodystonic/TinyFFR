@@ -14,7 +14,7 @@ using Egodystonic.TinyFFR.Rendering;
 using Egodystonic.TinyFFR.Testing.ModelViewer;
 using Egodystonic.TinyFFR.Wpf;
 
-namespace TinyFFR.Tests.Integrations.Wpf.ViewModels;
+namespace TinyFFR.Tests.Nupkg.Wpf.ViewModels;
 
 public sealed record ResolutionOption(string DisplayName, Size? Value);
 

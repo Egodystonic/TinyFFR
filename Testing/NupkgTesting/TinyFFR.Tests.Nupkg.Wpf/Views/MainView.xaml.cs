@@ -2,9 +2,9 @@
 // (c) Egodystonic / TinyFFR 2026
 
 using System.Windows.Controls;
-using TinyFFR.Tests.Integrations.Wpf.ViewModels;
+using TinyFFR.Tests.Nupkg.Wpf.ViewModels;
 
-namespace TinyFFR.Tests.Integrations.Wpf.Views;
+namespace TinyFFR.Tests.Nupkg.Wpf.Views;
 
 public partial class MainView : UserControl {
 	public MainView() {

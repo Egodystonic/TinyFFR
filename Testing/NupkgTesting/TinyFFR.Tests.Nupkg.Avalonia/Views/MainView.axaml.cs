@@ -1,9 +1,9 @@
 ﻿using System.Diagnostics;
 using Avalonia.Controls;
 using Avalonia.Input;
-using TinyFFR.Tests.Integrations.Avalonia.ViewModels;
+using TinyFFR.Tests.Nupkg.Avalonia.ViewModels;
 
-namespace TinyFFR.Tests.Integrations.Avalonia.Views;
+namespace TinyFFR.Tests.Nupkg.Avalonia.Views;
 
 public partial class MainView : UserControl
 {

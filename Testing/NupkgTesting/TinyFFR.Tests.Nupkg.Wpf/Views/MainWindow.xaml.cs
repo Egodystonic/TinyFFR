@@ -3,9 +3,9 @@
 
 using System.ComponentModel;
 using System.Windows;
-using TinyFFR.Tests.Integrations.Wpf.ViewModels;
+using TinyFFR.Tests.Nupkg.Wpf.ViewModels;
 
-namespace TinyFFR.Tests.Integrations.Wpf.Views;
+namespace TinyFFR.Tests.Nupkg.Wpf.Views;
 
 public partial class MainWindow : Window {
 	public MainWindow() {

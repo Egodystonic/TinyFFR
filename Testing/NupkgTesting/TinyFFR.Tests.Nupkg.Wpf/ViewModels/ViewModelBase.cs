@@ -3,6 +3,6 @@
 
 using CommunityToolkit.Mvvm.ComponentModel;
 
-namespace TinyFFR.Tests.Integrations.Wpf.ViewModels;
+namespace TinyFFR.Tests.Nupkg.Wpf.ViewModels;
 
 public class ViewModelBase : ObservableObject { }

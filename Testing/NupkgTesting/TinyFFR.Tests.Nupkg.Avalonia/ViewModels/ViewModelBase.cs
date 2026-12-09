@@ -1,6 +1,6 @@
 ﻿using CommunityToolkit.Mvvm.ComponentModel;
 
-namespace TinyFFR.Tests.Integrations.Avalonia.ViewModels;
+namespace TinyFFR.Tests.Nupkg.Avalonia.ViewModels;
 
 public class ViewModelBase : ObservableObject
 {

@@ -15,7 +15,7 @@ using Egodystonic.TinyFFR.Environment.Input;
 using Egodystonic.TinyFFR.Rendering;
 using Egodystonic.TinyFFR.Testing.ModelViewer;
 
-namespace TinyFFR.Tests.Integrations.Avalonia.ViewModels;
+namespace TinyFFR.Tests.Nupkg.Avalonia.ViewModels;
 
 public sealed record ResolutionOption(string DisplayName, Size? Value);
 

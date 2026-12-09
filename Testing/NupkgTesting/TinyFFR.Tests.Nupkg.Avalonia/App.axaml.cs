@@ -2,10 +2,10 @@
 using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Markup.Xaml;
 
-using TinyFFR.Tests.Integrations.Avalonia.ViewModels;
-using TinyFFR.Tests.Integrations.Avalonia.Views;
+using TinyFFR.Tests.Nupkg.Avalonia.ViewModels;
+using TinyFFR.Tests.Nupkg.Avalonia.Views;
 
-namespace TinyFFR.Tests.Integrations.Avalonia;
+namespace TinyFFR.Tests.Nupkg.Avalonia;
 
 public partial class App : Application
 {

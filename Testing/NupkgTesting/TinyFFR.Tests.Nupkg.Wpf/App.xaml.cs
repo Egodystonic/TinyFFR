@@ -2,16 +2,13 @@
 // (c) Egodystonic / TinyFFR 2026
 
 using System.Windows;
-using Egodystonic.TinyFFR.Testing;
-using TinyFFR.Tests.Integrations.Wpf.ViewModels;
-using TinyFFR.Tests.Integrations.Wpf.Views;
+using TinyFFR.Tests.Nupkg.Wpf.ViewModels;
+using TinyFFR.Tests.Nupkg.Wpf.Views;
 
-namespace TinyFFR.Tests.Integrations.Wpf;
+namespace TinyFFR.Tests.Nupkg.Wpf;
 
 public partial class App : Application {
 	protected override void OnStartup(StartupEventArgs e) {
-		CommonTestSupportFunctions.ResolveNativeAssembliesFromBuildOutputDir();
-
 		base.OnStartup(e);
 
 		new MainWindow { DataContext = new MainViewModel() }.Show();

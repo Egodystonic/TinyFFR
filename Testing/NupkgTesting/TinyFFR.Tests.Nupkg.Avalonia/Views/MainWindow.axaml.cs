@@ -1,8 +1,8 @@
 using Avalonia.Controls;
 
-using TinyFFR.Tests.Integrations.Avalonia.ViewModels;
+using TinyFFR.Tests.Nupkg.Avalonia.ViewModels;
 
-namespace TinyFFR.Tests.Integrations.Avalonia.Views;
+namespace TinyFFR.Tests.Nupkg.Avalonia.Views;
 
 public partial class MainWindow : Window
 {
