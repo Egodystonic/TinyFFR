@@ -23,6 +23,8 @@
     <HexaImGuiVersion>2.*</HexaImGuiVersion>
     <HexaImGuiDependencyVersion>[2.2.9,3.0.0)</HexaImGuiDependencyVersion>
     <CommunityToolkitVersion>8.*</CommunityToolkitVersion>
+    <LoggingAbstractionsVersion>10.0.0</LoggingAbstractionsVersion>
+    <LoggingAbstractionsDependencyVersion>10.0.0</LoggingAbstractionsDependencyVersion>
   </PropertyGroup>
 
 
