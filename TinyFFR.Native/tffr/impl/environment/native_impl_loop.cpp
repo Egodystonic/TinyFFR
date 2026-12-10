@@ -100,7 +100,7 @@ void push_new_controller(GameControllerHandle handle) {
 
 	native_impl_loop::handle_controller_delegate(handle, controllerName, static_cast<int32_t>(controllerNameLen));
 }
-void append_kbm_event(int32_t numEventsWrittenSoFar, int32_t keyCode, interop_bool keyDown) {
+void append_kbm_event(int32_t numEventsWrittenSoFar, int32_t keyCode, bool keyDown) {
 	if (numEventsWrittenSoFar == native_impl_loop::kbm_event_buffer_length) {
 		if (native_impl_loop::kbm_event_buffer_length > (INT32_MAX / 2) - 1) Throw("Can not expand KBM event buffer any more.");
 		native_impl_loop::kbm_event_buffer = native_impl_loop::kbm_event_buffer_double_delegate();

@@ -4,7 +4,7 @@
 
 #include "sdl/SDL.h"
 
-typedef int32_t DisplayHandle;
+typedef uintptr_t DisplayHandle;
 
 class native_impl_display {
 public:

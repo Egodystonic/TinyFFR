@@ -1,7 +1,10 @@
 #pragma once
 
+#include <type_traits>
+
 #include "interop_utils.h"
 #include "interop_result.h"
+#include "interop_abi.h"
 #include "filament/utils/Panic.h"
 
 #pragma region Alloc/Dealloc
@@ -22,9 +25,19 @@
 
 #pragma region Export and Interop
 
-typedef uint8_t interop_bool;
-#define interop_bool_true ((uint8_t) 255)
-#define interop_bool_false ((uint8_t) 0)
+struct interop_bool {
+	uint8_t value;
+	operator bool() const { return value != 0; }
+	interop_bool& operator=(bool b) { value = b ? 255 : 0; return *this; }
+};
+static_assert(std::is_aggregate_v<interop_bool> && std::is_trivially_copyable_v<interop_bool> && std::is_standard_layout_v<interop_bool> && sizeof(interop_bool) == 1 && alignof(interop_bool) == 1);
+#define interop_bool_true (interop_bool{ 255 })
+#define interop_bool_false (interop_bool{ 0 })
+
+struct interop_result_value {
+	uint8_t value;
+};
+static_assert(std::is_aggregate_v<interop_result_value> && std::is_trivially_copyable_v<interop_result_value> && std::is_standard_layout_v<interop_result_value> && sizeof(interop_result_value) == 1 && alignof(interop_result_value) == 1);
 
 #define PushSafeStructPacking _Pragma("pack(push, 1)")
 #define PopSafeStructPacking _Pragma("pack(pop)")
@@ -33,20 +46,31 @@ typedef uint8_t interop_bool;
 {																							\
 	interop_utils::combine_in_concat_space(func_name, " -> ", msg); \
 	interop_utils::copy_concat_space_to_err_buffer(); \
-	return interop_result::failure_int_val;															\
+	return interop_result_value{ interop_result::failure_int_val };															\
 }
 
 #define MacroStr(s) #s
 
+#ifndef NDEBUG
+#define DescribeExport(funcName)																		\
+	EXPORT_FUNC const interop_abi::function* tffr_abi_##funcName() {									\
+		return &interop_abi::describe_function<decltype(&funcName)>::value;								\
+	}
+#else
+#define DescribeExport(funcName)
+#endif
+
 #ifdef _DEBUG
 
 #define StartExportedFunc(funcName, ...)							\
-	EXPORT_FUNC uint8_t funcName(__VA_ARGS__) {					\
+	EXPORT_FUNC interop_result_value funcName(__VA_ARGS__);					\
+	DescribeExport(funcName)									\
+	EXPORT_FUNC interop_result_value funcName(__VA_ARGS__) {					\
 	static const char* func_name = MacroStr(funcName);			\
 	try															\
 
 #define EndExportedFunc									\
-		return interop_result::success_int_val;			\
+		return interop_result_value{ interop_result::success_int_val };	\
 	}													\
 	catch (utils::Panic& e) {							\
 		ExportFuncFail(e.what());						\
@@ -58,12 +82,14 @@ typedef uint8_t interop_bool;
 #else
 
 #define StartExportedFunc(funcName, ...)							\
-	EXPORT_FUNC uint8_t funcName(__VA_ARGS__) {					\
+	EXPORT_FUNC interop_result_value funcName(__VA_ARGS__);					\
+	DescribeExport(funcName)									\
+	EXPORT_FUNC interop_result_value funcName(__VA_ARGS__) {					\
 	static const char* func_name = MacroStr(funcName);			\
 	try															\
 
 #define EndExportedFunc									\
-		return interop_result::success_int_val;			\
+		return interop_result_value{ interop_result::success_int_val };	\
 	}													\
 	catch (utils::Panic& e) {							\
 		ExportFuncFail(e.what());						\

@@ -58,10 +58,12 @@ void interop_utils::float_str(char* inputArray, size_t inputArrayLen, float val)
 EXPORT_FUNC char* get_err_buffer() {
 	return interop_utils::error_msg_buffer;
 }
+DescribeExport(get_err_buffer)
 
 EXPORT_FUNC int32_t get_err_buffer_length() {
 	return interop_utils::error_msg_buf_len;
 }
+DescribeExport(get_err_buffer_length)
 
 StartExportedFunc(inject_fake_error, const char* msg) {
 	Throw(msg == nullptr ? "<null>" : msg);

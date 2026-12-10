@@ -6,7 +6,7 @@
 using namespace filament;
 using namespace filament::math;
 
-typedef int32_t LightHandle;
+typedef uintptr_t LightHandle;
 
 class native_impl_lights {
 public:

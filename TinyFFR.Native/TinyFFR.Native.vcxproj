@@ -113,6 +113,7 @@ xcopy /y "$(ProjectDir)third_party\binaries\sdl\$(Configuration)\*.*" "$(Solutio
     <ClInclude Include="tffr\headers\environment\native_impl_display.h" />
     <ClInclude Include="tffr\headers\environment\native_impl_loop.h" />
     <ClInclude Include="tffr\headers\environment\native_impl_window.h" />
+    <ClInclude Include="tffr\headers\interop_abi.h" />
     <ClInclude Include="tffr\headers\interop_result.h" />
     <ClInclude Include="tffr\headers\interop_utils.h" />
     <ClInclude Include="tffr\headers\native_impl_file_io.h" />

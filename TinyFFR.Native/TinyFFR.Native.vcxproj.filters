@@ -21,6 +21,9 @@
     <ClInclude Include="tffr\headers\utils_and_constants.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="tffr\headers\interop_abi.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="tffr\headers\interop_result.h">
       <Filter>Header Files</Filter>
     </ClInclude>
