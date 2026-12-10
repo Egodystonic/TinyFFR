@@ -39,4 +39,4 @@ To do this, render in to an `ExportableRenderSurface` instead of a buffer, impor
 
 Because GPU sharing depends on the platform, the GPU, and the framework's rendering mode, it isn't always available. A robust integration uses it where it can and falls back to the CPU approach otherwise (e.g. when `TryCreateExportableRenderSurface()` returns `null`, when the framework can't import the surface's handle type, or when TinyFFR and the framework are using different GPUs). TinyFFR uses this dual/hybrid approach for WPF and Avalonia.
 
-:material-arrow-right: [GPU Render Exporting](gpu_render_exporting.md)
+:material-arrow-right: [Exporting Render Output](exporting_render_output.md)

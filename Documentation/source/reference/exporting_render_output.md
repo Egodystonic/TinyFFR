@@ -1,5 +1,5 @@
 ---
-title: GPU Render Exporting
+title: Exporting Render Output
 description: Information on how to share TinyFFR's rendered frames directly with another graphics API or UI framework on the GPU, without copying them via the CPU.
 ---
 
@@ -9,7 +9,6 @@ description: Information on how to share TinyFFR's rendered frames directly with
 
     * An `ExportableRenderSurface` is a render target whose images can be imported in to another graphics API (e.g. Vulkan, Direct3D, Metal, or a UI framework's compositor) without being copied. :material-arrow-right: [Exportable Render Surfaces](#exportable-render-surfaces)
     * You import the surface's images once, then repeatedly take the latest rendered image, display it, and give it back. :material-arrow-right: [Importing Images](#importing-images), [Taking & Returning Images](#taking-returning-images)
-    * Reading frames back via a `RenderOutputBuffer` is much simpler, and works everywhere; use this API only when you need the extra performance. :material-arrow-right: [Capturing Render Output](capturing_render_output.md)
 
 </div>
 

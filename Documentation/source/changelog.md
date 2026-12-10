@@ -14,7 +14,7 @@ __:simple-github: [Downloads](https://github.com/Egodystonic/TinyFFR/releases/ta
 
 ### Major Features
 
-* Added GPU surface exporting to support third-party integrations not having to use CPU copying for render output :material-chevron-right: [:material-link-box: GPU Render Exporting](/reference/gpu_render_exporting.md)
+* Added GPU surface exporting to support third-party integrations not having to use CPU copying for render output :material-chevron-right: [:material-link-box: Exporting Render Output](/reference/exporting_render_output.md)
 
 ### Improvements
 
