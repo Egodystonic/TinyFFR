@@ -32,6 +32,7 @@ __:simple-github: [Downloads](https://github.com/Egodystonic/TinyFFR/releases/ta
 * Fixed periodic freezes/stuttering when rendering with vsync enabled on Windows
 * Fixed application loop framerate caps running slow (e.g. `CreateLoop(60)` averaged 56-58 FPS; now averages exactly 60)
 * Fixed sub-loops and WPF/Avalonia UI loops ticking well below their framerate cap when the cap matched or evenly divided the rate they were polled at
+* Fixed ABI mismatch on ARM (MacOS) that caused some outputs and screen queries to be upside-down
 
 ## <span style="font-size: 1.2em; font-weight: bold;">1.0</span> <span style="font-size: 0.7em; opacity: 0.5;">:material-calendar: Oct 2026</span>
 
