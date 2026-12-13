@@ -1,0 +1,26 @@
+﻿<Solution>
+  <Configurations>
+    <BuildType Name="Debug" />
+    <BuildType Name="Optimized" />
+    <BuildType Name="Release" />
+  </Configurations>
+  <Folder Name="/Integrations/">
+    <Project Path="Integrations/TinyFFR.Integrations.Common/TinyFFR.Integrations.Common.csproj">
+      <BuildType Solution="Optimized|*" Project="Release" />
+    </Project>
+    <Project Path="Integrations/TinyFFR.Wpf/TinyFFR.Wpf.LibreWPF.csproj">
+      <BuildType Solution="Optimized|*" Project="Release" />
+    </Project>
+  </Folder>
+  <Folder Name="/Testing/">
+    <Project Path="Testing/TestCommon/TestCommon.csproj">
+      <BuildType Solution="Optimized|*" Project="Release" />
+    </Project>
+  </Folder>
+  <Folder Name="/Testing/Integrations/">
+    <Project Path="Testing/Integrations/TinyFFR.Tests.Integrations.Wpf/TinyFFR.Tests.Integrations.Wpf.LibreWPF.csproj">
+      <BuildType Solution="Optimized|*" Project="Release" />
+    </Project>
+  </Folder>
+  <Project Path="TinyFFR/TinyFFR.csproj" />
+</Solution>
