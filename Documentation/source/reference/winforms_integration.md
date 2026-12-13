@@ -101,6 +101,11 @@ sceneView.Compositor = factory.RendererBuilder.CreateBindableCompositor(); // (1
 
 1. Like `CreateBindableRenderer`, this extension method is provided in the `Egodystonic.TinyFFR.WinForms` package under the `Egodystonic.TinyFFR.Rendering` namespace.
 
+??? example "Using ImGui Inside WinForms"
+	It's possible to use ImGui alongside WinForms via `RendererCompositor`s.
+
+	See [ImGui: Integrating with Other UI Frameworks](imgui_integration.md#integrating-with-other-ui-frameworks).
+
 ## Looping
 
 ???+ danger "Primary Thread Safety"

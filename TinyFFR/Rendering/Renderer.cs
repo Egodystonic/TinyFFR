@@ -4,7 +4,7 @@
 using System;
 using Egodystonic.TinyFFR.Assets.Materials;
 using Egodystonic.TinyFFR.Environment.Local;
-using Egodystonic.TinyFFR.Rendering.Local;
+using Egodystonic.TinyFFR.Environment.Input;
 using Egodystonic.TinyFFR.Resources;
 using Egodystonic.TinyFFR.World;
 
@@ -572,7 +572,51 @@ public readonly struct Renderer : IDisposableResource<Renderer, IRendererImplPro
 	[MethodImpl(MethodImplOptions.AggressiveInlining)]
 	public XYPair<int> GetRenderSubAreaPixelOffset(DiagonalOrientation2D coordOrigin = DiagonalOrientation2D.UpLeft) => Implementation.GetTargetViewportOffsetByPixel(_handle, coordOrigin);
 
-	internal bool RendersVerticallyFlipped => Implementation is LocalRendererBuilder localBuilder && localBuilder.GetRendersVerticallyFlipped(_handle);
+	/// <summary>
+	/// Gets the current size of this renderer's whole render target (e.g. its <see cref="TargetWindow"/> or <see cref="TargetBuffer"/>), in pixels.
+	/// </summary>
+	/// <remarks>
+	/// <para>
+	/// This is the size of the entire target, ignoring any render sub-area set with <see cref="SetRenderSubAreaPixels"/> or <see cref="SetRenderSubAreaFraction"/>.
+	/// Use <see cref="GetRenderSubAreaPixelDimensions"/> for the size of the region this renderer actually draws in to.
+	/// </para>
+	/// <para>
+	/// For a window this is the size of its framebuffer, which on displays with scaling enabled is larger than the window's <see cref="Window.LogicalSize"/>.
+	/// For a renderer whose output is shown in a UI framework control (via one of the UI framework integrations), this is the size of the image being
+	/// rendered, which follows the control's size in pixels unless an internal render resolution has been set on the control.
+	/// </para>
+	/// </remarks>
+	/// <returns>The current pixel dimensions of this renderer's render target.</returns>
+	/// <seealso cref="GetRenderTargetLogicalDimensions"/>
+	/// <seealso cref="GetRenderSubAreaPixelDimensions"/>
+	[MethodImpl(MethodImplOptions.AggressiveInlining)]
+	public XYPair<int> GetRenderTargetPixelDimensions() => Implementation.GetTargetDimensionsByPixel(_handle);
+
+	/// <summary>
+	/// Gets the current size of this renderer's whole render target in the operating system's own (logical) units; i.e. the coordinate space that mouse cursor positions are reported in.
+	/// </summary>
+	/// <remarks>
+	/// <para>
+	/// On displays with scaling enabled, this differs from <see cref="GetRenderTargetPixelDimensions"/> by the display's scale factor (for example, a window on a
+	/// display with 200% scaling has logical dimensions half the size of its pixel dimensions). For a window, this is its <see cref="Window.LogicalSize"/>.
+	/// </para>
+	/// <para>
+	/// For a renderer whose output is shown in a UI framework control (via one of the UI framework integrations), this is the control's size in the
+	/// framework's own units (e.g. device-independent pixels), which is the space that the integration reports mouse cursor positions in.
+	/// For targets that aren't shown by the operating system or a UI framework (such as <see cref="RenderOutputBuffer"/>s), this is the same as
+	/// <see cref="GetRenderTargetPixelDimensions"/>.
+	/// </para>
+	/// </remarks>
+	/// <returns>The current logical dimensions of this renderer's render target.</returns>
+	/// <seealso cref="GetRenderTargetPixelDimensions"/>
+	[MethodImpl(MethodImplOptions.AggressiveInlining)]
+	public XYPair<int> GetRenderTargetLogicalDimensions() => Implementation.GetTargetLogicalDimensions(_handle);
+
+	internal bool RendersVerticallyFlipped => Implementation.GetRendersVerticallyFlipped(_handle);
+
+	// It's a bit messy having this here but it does just about make sense. Still- if this ever evolves in to something more it might be worth revisiting.
+	[MethodImpl(MethodImplOptions.AggressiveInlining)]
+	internal void SetRenderTargetCursorStyle(MouseCursorStyle style) => Implementation.SetTargetCursorStyle(_handle, style);
 
 	[MethodImpl(MethodImplOptions.AggressiveInlining)]
 	internal void MarkSubAreaAsHandledDownstream(bool isHandledDownstream) => Implementation.MarkSubAreaAsHandledDownstream(_handle, isHandledDownstream);

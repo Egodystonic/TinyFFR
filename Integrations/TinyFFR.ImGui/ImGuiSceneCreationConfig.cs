@@ -61,6 +61,10 @@ public readonly ref struct ImGuiSceneCreationConfig : IConfigStruct<ImGuiSceneCr
 	/// in to.
 	/// </para>
 	/// <para>
+	/// The <see cref="ImGuiScene.BeginFrame(float, ILatestInputRetriever, Rendering.Renderer)"/> overload takes no application loop, so this
+	/// setting has no effect when using it.
+	/// </para>
+	/// <para>
 	/// Turn this off if your application drives its own text entry from
 	/// <see cref="ILatestKeyboardAndMouseInputRetriever.TranscribedText"/> and therefore needs to own that setting itself. The
 	/// interface will then never write to it, and you must enable transcription yourself or ImGui's text fields will accept

@@ -92,6 +92,11 @@ Compositor = factory.RendererBuilder.CreateBindableCompositor(); // (1)!
 
 1. Like `CreateBindableRenderer`, this extension method is provided in the `Egodystonic.TinyFFR.Avalonia` package under the `Egodystonic.TinyFFR.Rendering` namespace.
 
+??? example "Using ImGui Inside Avalonia"
+	It's possible to use ImGui alongside Avalonia via `RendererCompositor`s.
+
+	See [ImGui: Integrating with Other UI Frameworks](imgui_integration.md#integrating-with-other-ui-frameworks).
+
 ### GPU Shared Frames
 
 Wherever possible, TinyFFR hands each rendered frame to Avalonia directly on the GPU. This avoids copying every frame from the GPU to the CPU and back again (which can cost considerable CPU time, especially at higher resolutions).

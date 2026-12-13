@@ -39,6 +39,7 @@
                 <CheckBox Content="Prefer CPU render buffer" IsChecked="{Binding PreferCpuRenderBuffer}" />
                 <CheckBox Content="Use dispatcher timer loop (instead of animation frames)" IsChecked="{Binding UseDispatcherLoop}" />
                 <CheckBox Content="Overlay enabled" IsChecked="{Binding OverlayEnabled}" IsEnabled="{Binding UseCompositor}" />
+                <CheckBox Content="ImGui overlay enabled" IsChecked="{Binding ImGuiOverlayEnabled}" IsEnabled="{Binding UseCompositor}" />
                 <TextBlock Text="Internal render resolution" />
                 <ComboBox
                     HorizontalAlignment="Stretch"

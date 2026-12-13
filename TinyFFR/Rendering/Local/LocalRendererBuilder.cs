@@ -6,6 +6,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Threading;
 using Egodystonic.TinyFFR.Assets.Materials;
+using Egodystonic.TinyFFR.Environment.Input;
 using Egodystonic.TinyFFR.Environment.Local;
 using Egodystonic.TinyFFR.Factory.Local;
 using Egodystonic.TinyFFR.Interop;
@@ -745,7 +746,7 @@ sealed partial class LocalRendererBuilder : IRendererBuilder, IRendererImplProvi
 
 	internal bool RenderTargetsAreVerticallyFlipped => _renderTargetsAreVerticallyFlipped;
 
-	internal bool GetRendersVerticallyFlipped(ResourceHandle<Renderer> handle) {
+	public bool GetRendersVerticallyFlipped(ResourceHandle<Renderer> handle) {
 		ThrowIfThisOrHandleIsDisposed(handle);
 		var renderTarget = _loadedRenderers[handle].RenderTarget;
 		return renderTarget.IsBuffer && IsRenderVerticallyFlipped(_loadedBuffers[renderTarget.AsBuffer.GetHandleWithoutDisposeCheck()]);
@@ -789,6 +790,22 @@ sealed partial class LocalRendererBuilder : IRendererBuilder, IRendererImplProvi
 			DiagonalOrientation2D.DownRight => new(distanceFromRight, distanceFromBottom),
 			_ => throw new ArgumentOutOfRangeException(nameof(coordOrigin), coordOrigin, $"Coordinate origin must be one of {DiagonalOrientation2D.DownLeft}, {DiagonalOrientation2D.DownRight}, {DiagonalOrientation2D.UpLeft} or {DiagonalOrientation2D.UpRight}.")
 		};
+	}
+
+	public XYPair<int> GetTargetDimensionsByPixel(ResourceHandle<Renderer> handle) {
+		ThrowIfThisOrHandleIsDisposed(handle);
+		return _loadedRenderers[handle].RenderTarget.ViewportDimensions;
+	}
+
+	public XYPair<int> GetTargetLogicalDimensions(ResourceHandle<Renderer> handle) {
+		ThrowIfThisOrHandleIsDisposed(handle);
+		return _loadedRenderers[handle].RenderTarget.LogicalDimensions;
+	}
+
+	public void SetTargetCursorStyle(ResourceHandle<Renderer> handle, MouseCursorStyle style) {
+		ThrowIfThisOrHandleIsDisposed(handle);
+		var renderTarget = _loadedRenderers[handle].RenderTarget;
+		if (renderTarget.IsWindow) renderTarget.AsWindow.CursorStyle = style;
 	}
 
 	public Texture CreateDynamicTexture(ResourceHandle<RenderOutputBuffer> handle) {

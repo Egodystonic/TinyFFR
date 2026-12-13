@@ -9,10 +9,13 @@ using System.Windows;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Egodystonic.TinyFFR;
+using Egodystonic.TinyFFR.DearImGui;
 using Egodystonic.TinyFFR.Environment.Input;
 using Egodystonic.TinyFFR.Rendering;
 using Egodystonic.TinyFFR.Testing.ModelViewer;
+using Egodystonic.TinyFFR.World;
 using Egodystonic.TinyFFR.Wpf;
+using Hexa.NET.ImGui;
 
 namespace TinyFFR.Tests.Nupkg.Wpf.ViewModels;
 
@@ -20,6 +23,10 @@ public sealed record ResolutionOption(string DisplayName, Size? Value);
 
 public partial class MainViewModel : ViewModelBase {
 	ModelViewerScene? _viewer;
+	ImGuiScene? _imgui;
+	Renderer? _imguiRenderer;
+	int _imguiButtonClickCount;
+	string _imguiText = "";
 	IDisposable? _loop;
 	UIElement? _inputSource;
 	bool _startInFlight;
@@ -138,6 +145,9 @@ public partial class MainViewModel : ViewModelBase {
 	public partial bool OverlayEnabled { get; set; } = true;
 
 	[ObservableProperty]
+	public partial bool ImGuiOverlayEnabled { get; set; }
+
+	[ObservableProperty]
 	public partial bool PreferCpuRenderBuffer { get; set; }
 
 	[ObservableProperty]
@@ -210,6 +220,7 @@ public partial class MainViewModel : ViewModelBase {
 			_viewer = viewer;
 			viewer.SetPreferCpuRenderBuffer(PreferCpuRenderBuffer);
 			viewer.SetGpuSynchronizationFrameBufferCount(GpuSynchronizationFrameBufferCount);
+			AttachImGuiOverlay(viewer);
 
 			PushAllSettings();
 
@@ -279,6 +290,8 @@ public partial class MainViewModel : ViewModelBase {
 
 		var viewer = _viewer;
 		_viewer = null;
+		_imgui = null;
+		_imguiRenderer = null;
 
 		_loop?.Dispose();
 		_loop = null;
@@ -313,11 +326,46 @@ public partial class MainViewModel : ViewModelBase {
 		viewer.SetBackdropIntensity(BackdropIntensity);
 		viewer.SetQuality(Quality);
 		viewer.SetOverlayEnabled(OverlayEnabled);
+		viewer.SetUiOverlayEnabled(ImGuiOverlayEnabled);
+	}
+
+	void AttachImGuiOverlay(ModelViewerScene viewer) {
+		var imgui = viewer.Factory.SceneBuilder.CreateImGuiScene(viewer.Factory);
+		var imguiRenderer = viewer.Factory.RendererBuilder.CreateBindableRenderer(
+			imgui.UnderlyingScene,
+			imgui.Camera,
+			viewer.Factory.ResourceAllocator,
+			new BindableRendererCreationConfig { AutoUpdateCameraAspectRatio = false, Quality = new(BuiltInQualityConfiguration.Canvas), Name = "ImGui Overlay" }
+		);
+		viewer.AttachUiOverlay(imguiRenderer, imgui);
+		_imgui = imgui;
+		_imguiRenderer = imguiRenderer;
+	}
+
+	bool DrawImGuiOverlay(ModelViewerScene viewer, TimeSpan deltaTime, ILatestInputRetriever input) {
+		if (_imgui is not { } imgui || _imguiRenderer is not { } imguiRenderer || !viewer.UiOverlayIsVisible) return false;
+
+		imgui.BeginFrame((float) deltaTime.TotalSeconds, input, imguiRenderer);
+		ImGui.ShowDemoWindow();
+		if (ImGui.Begin("TinyFFR WPF host")) {
+			ImGui.Text($"Target pixels: {imguiRenderer.GetRenderTargetPixelDimensions()}");
+			ImGui.Text($"Target logical: {imguiRenderer.GetRenderTargetLogicalDimensions()}");
+			ImGui.Text($"Frame path: {DescribeFramePath()}");
+			ImGui.Text($"Mouse: {input.KeyboardAndMouse.MouseCursorPosition}, WantCaptureMouse: {ImGui.GetIO().WantCaptureMouse}");
+			if (ImGui.Button("Click me")) ++_imguiButtonClickCount;
+			ImGui.SameLine();
+			ImGui.Text($"Clicked {_imguiButtonClickCount} times");
+			ImGui.InputText("Text", ref _imguiText, 256);
+		}
+		ImGui.End();
+		imgui.EndFrame();
+		return ImGui.GetIO().WantCaptureMouse;
 	}
 
 	void TickWithInput(TimeSpan deltaTime, ILatestInputRetriever input) {
 		if (_viewer is not { } viewer) return;
-		viewer.Tick(deltaTime.AsDeltaTime(), input.KeyboardAndMouse);
+		var imguiWantsMouse = DrawImGuiOverlay(viewer, deltaTime, input);
+		viewer.Tick(deltaTime.AsDeltaTime(), input.KeyboardAndMouse, acceptInput: !imguiWantsMouse);
 		if (!Animate) return;
 
 		var frameStartTimestamp = Stopwatch.GetTimestamp();
@@ -433,6 +481,7 @@ public partial class MainViewModel : ViewModelBase {
 	partial void OnBackdropIntensityChanged(float value) => _viewer?.SetBackdropIntensity(value);
 	partial void OnQualityChanged(BuiltInQualityConfiguration value) => _viewer?.SetQuality(value);
 	partial void OnOverlayEnabledChanged(bool value) => _viewer?.SetOverlayEnabled(value);
+	partial void OnImGuiOverlayEnabledChanged(bool value) => _viewer?.SetUiOverlayEnabled(value);
 	partial void OnSelectedResolutionChanged(ResolutionOption? value) => InternalRenderResolution = value?.Value;
 
 	partial void OnSelectedMaxResolutionChanged(ResolutionOption? value) => InternalRenderResolutionMax = value?.Value;

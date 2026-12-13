@@ -2,6 +2,8 @@
 // (c) Egodystonic / TinyFFR 2026
 
 using System;
+using System.Collections.Generic;
+using Egodystonic.TinyFFR.Environment.Input;
 using System.Linq;
 using Egodystonic.TinyFFR.Assets.Materials;
 using Egodystonic.TinyFFR.Resources;
@@ -415,5 +417,88 @@ class BindableRendererCompositorImplProviderTest {
 
 		compositor.Add(CreateBindableRenderer(new BindableRendererCreationConfig { GpuSynchronizationFrameBufferCount = 1 }), RenderCompositionType.Standard);
 		Assert.AreEqual(1, source.MaxFramesInFlight);
+	}
+
+	[Test]
+	public void ShouldReportSharedBufferSizeAndControlSizeForAttachedRenderers() {
+		var compositor = _builder.CreateBindableCompositor();
+		var renderer = CreateBindableRenderer();
+		compositor.Add(renderer, RenderCompositionType.Standard);
+
+		BindableRendererCompositorImplProvider.StartOrContinueHandlingFrames(compositor, (300, 150), (150, 75), NoopFrameHandler);
+		Assert.AreEqual(new XYPair<int>(300, 150), renderer.GetRenderTargetPixelDimensions());
+		Assert.AreEqual(new XYPair<int>(150, 75), renderer.GetRenderTargetLogicalDimensions());
+
+		BindableRendererCompositorImplProvider.StartOrContinueHandlingFrames(compositor, (600, 300), (200, 100), NoopFrameHandler);
+		Assert.AreEqual(new XYPair<int>(600, 300), renderer.GetRenderTargetPixelDimensions());
+		Assert.AreEqual(new XYPair<int>(200, 100), renderer.GetRenderTargetLogicalDimensions());
+	}
+
+	[Test]
+	public void ShouldRouteAttachedRenderersCursorStylesToCompositorHandler() {
+		var compositor = _builder.CreateBindableCompositor();
+		var renderer = CreateBindableRenderer();
+		var received = new List<MouseCursorStyle>();
+		compositor.Add(renderer, RenderCompositionType.Standard);
+
+		BindableRendererCompositorImplProvider.SetCursorStyleHandler(compositor, received.Add);
+		Assert.AreEqual(new[] { MouseCursorStyle.Arrow }, received);
+
+		renderer.SetRenderTargetCursorStyle(MouseCursorStyle.ResizeAll);
+		Assert.AreEqual(new[] { MouseCursorStyle.Arrow, MouseCursorStyle.ResizeAll }, received);
+
+		Assert.Throws<InvalidOperationException>(() => BindableRendererImplProvider.SetCursorStyleHandler(renderer, _ => { }));
+		Assert.DoesNotThrow(() => BindableRendererImplProvider.SetCursorStyleHandler(renderer, null));
+
+		BindableRendererCompositorImplProvider.SetCursorStyleHandler(compositor, null);
+		renderer.SetRenderTargetCursorStyle(MouseCursorStyle.TextInput);
+		Assert.AreEqual(2, received.Count);
+
+		var lateReceived = new List<MouseCursorStyle>();
+		BindableRendererCompositorImplProvider.SetCursorStyleHandler(compositor, lateReceived.Add);
+		Assert.AreEqual(new[] { MouseCursorStyle.TextInput }, lateReceived);
+	}
+
+	[Test]
+	public void ShouldRouteCursorStylesToRenderersOwnHandlerAfterCompositorDisposal() {
+		var compositor = _builder.CreateBindableCompositor();
+		var renderer = CreateBindableRenderer();
+		var compositorReceived = new List<MouseCursorStyle>();
+		var rendererReceived = new List<MouseCursorStyle>();
+		compositor.Add(renderer, RenderCompositionType.Standard);
+		BindableRendererCompositorImplProvider.SetCursorStyleHandler(compositor, compositorReceived.Add);
+
+		compositor.Dispose();
+		BindableRendererImplProvider.SetCursorStyleHandler(renderer, rendererReceived.Add);
+		renderer.SetRenderTargetCursorStyle(MouseCursorStyle.Hand);
+
+		Assert.AreEqual(new[] { MouseCursorStyle.Arrow }, compositorReceived);
+		Assert.AreEqual(new[] { MouseCursorStyle.Arrow, MouseCursorStyle.Hand }, rendererReceived);
+		renderer.Dispose();
+	}
+
+	[Test]
+	public void ShouldIgnoreCursorStylesFromDisabledRenderersAndResetWhenTheRequesterIsDisabled() {
+		var compositor = _builder.CreateBindableCompositor();
+		var sceneRenderer = CreateBindableRenderer();
+		var uiRenderer = CreateBindableRenderer();
+		var received = new List<MouseCursorStyle>();
+		compositor.Add(sceneRenderer, RenderCompositionType.Standard);
+		compositor.Add(uiRenderer, RenderCompositionType.RetainPreviousScenes);
+		BindableRendererCompositorImplProvider.SetCursorStyleHandler(compositor, received.Add);
+
+		uiRenderer.SetRenderTargetCursorStyle(MouseCursorStyle.TextInput);
+		compositor.SetEnabledState(sceneRenderer, false);
+		Assert.AreEqual(new[] { MouseCursorStyle.Arrow, MouseCursorStyle.TextInput }, received);
+
+		compositor.SetEnabledState(uiRenderer, false);
+		Assert.AreEqual(new[] { MouseCursorStyle.Arrow, MouseCursorStyle.TextInput, MouseCursorStyle.Arrow }, received);
+
+		uiRenderer.SetRenderTargetCursorStyle(MouseCursorStyle.Hand);
+		Assert.AreEqual(3, received.Count);
+
+		compositor.SetEnabledState(uiRenderer, true);
+		uiRenderer.SetRenderTargetCursorStyle(MouseCursorStyle.Hand);
+		Assert.AreEqual(new[] { MouseCursorStyle.Arrow, MouseCursorStyle.TextInput, MouseCursorStyle.Arrow, MouseCursorStyle.Hand }, received);
 	}
 }

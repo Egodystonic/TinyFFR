@@ -1,14 +1,21 @@
 using Egodystonic.TinyFFR;
+using Egodystonic.TinyFFR.DearImGui;
 using Egodystonic.TinyFFR.Environment.Input;
 using Egodystonic.TinyFFR.Rendering;
 using Egodystonic.TinyFFR.Testing.ModelViewer;
 using Egodystonic.TinyFFR.WinForms;
+using Egodystonic.TinyFFR.World;
+using Hexa.NET.ImGui;
 
 namespace TinyFFR.Tests.Nupkg.WinForms {
 	public sealed record ResolutionOption(string DisplayName, Size? Value);
 
 	public partial class MainForm : Form {
 		ModelViewerScene? _viewer;
+		ImGuiScene? _imgui;
+		Renderer? _imguiRenderer;
+		int _imguiButtonClickCount;
+		string _imguiText = "";
 		IDisposable? _loop;
 		ModelListEntry? _displayedEntry;
 		bool _uiReady;
@@ -98,8 +105,11 @@ namespace TinyFFR.Tests.Nupkg.WinForms {
 
 		void HandleOverlayEnabledChanged(object? sender, EventArgs e) => _viewer?.SetOverlayEnabled(overlayEnabledCheckBox.Checked);
 
+		void HandleImGuiOverlayEnabledChanged(object? sender, EventArgs e) => _viewer?.SetUiOverlayEnabled(imguiOverlayEnabledCheckBox.Checked);
+
 		void HandleCompositeModeChanged(object? sender, EventArgs e) {
 			overlayEnabledCheckBox.Enabled = compositeModeCheckBox.Checked;
+			imguiOverlayEnabledCheckBox.Enabled = compositeModeCheckBox.Checked;
 			_ = ApplyCompositorAsync(compositeModeCheckBox.Checked);
 		}
 
@@ -156,6 +166,7 @@ namespace TinyFFR.Tests.Nupkg.WinForms {
 
 				var viewer = new ModelViewerScene();
 				_viewer = viewer;
+				AttachImGuiOverlay(viewer);
 
 				PushAllSettings();
 
@@ -237,6 +248,8 @@ namespace TinyFFR.Tests.Nupkg.WinForms {
 
 			var viewer = _viewer;
 			_viewer = null;
+			_imgui = null;
+			_imguiRenderer = null;
 
 			_loop?.Dispose();
 			_loop = null;
@@ -266,6 +279,39 @@ namespace TinyFFR.Tests.Nupkg.WinForms {
 			if (shadingStyleComboBox.SelectedItem is ViewerShadingStyle style) viewer.SetShadingStyle(style);
 			if (qualityComboBox.SelectedItem is BuiltInQualityConfiguration quality) viewer.SetQuality(quality);
 			viewer.SetOverlayEnabled(overlayEnabledCheckBox.Checked);
+			viewer.SetUiOverlayEnabled(imguiOverlayEnabledCheckBox.Checked);
+		}
+
+		void AttachImGuiOverlay(ModelViewerScene viewer) {
+			var imgui = viewer.Factory.SceneBuilder.CreateImGuiScene(viewer.Factory);
+			var imguiRenderer = viewer.Factory.RendererBuilder.CreateBindableRenderer(
+				imgui.UnderlyingScene,
+				imgui.Camera,
+				viewer.Factory.ResourceAllocator,
+				new BindableRendererCreationConfig { AutoUpdateCameraAspectRatio = false, Quality = new(BuiltInQualityConfiguration.Canvas), Name = "ImGui Overlay" }
+			);
+			viewer.AttachUiOverlay(imguiRenderer, imgui);
+			_imgui = imgui;
+			_imguiRenderer = imguiRenderer;
+		}
+
+		bool DrawImGuiOverlay(ModelViewerScene viewer, TimeSpan deltaTime, ILatestInputRetriever input) {
+			if (_imgui is not { } imgui || _imguiRenderer is not { } imguiRenderer || !viewer.UiOverlayIsVisible) return false;
+
+			imgui.BeginFrame((float) deltaTime.TotalSeconds, input, imguiRenderer);
+			ImGui.ShowDemoWindow();
+			if (ImGui.Begin("TinyFFR WinForms host")) {
+				ImGui.Text($"Target pixels: {imguiRenderer.GetRenderTargetPixelDimensions()}");
+				ImGui.Text($"Target logical: {imguiRenderer.GetRenderTargetLogicalDimensions()}");
+				ImGui.Text($"Mouse: {input.KeyboardAndMouse.MouseCursorPosition}, WantCaptureMouse: {ImGui.GetIO().WantCaptureMouse}");
+				if (ImGui.Button("Click me")) ++_imguiButtonClickCount;
+				ImGui.SameLine();
+				ImGui.Text($"Clicked {_imguiButtonClickCount} times");
+				ImGui.InputText("Text", ref _imguiText, 256);
+			}
+			ImGui.End();
+			imgui.EndFrame();
+			return ImGui.GetIO().WantCaptureMouse;
 		}
 
 		async Task ApplyCompositorAsync(bool value) {
@@ -292,7 +338,8 @@ namespace TinyFFR.Tests.Nupkg.WinForms {
 
 		void TickWithInput(TimeSpan deltaTime, ILatestInputRetriever input) {
 			if (_viewer is not { } viewer) return;
-			viewer.Tick(deltaTime.AsDeltaTime(), input.KeyboardAndMouse);
+			var imguiWantsMouse = DrawImGuiOverlay(viewer, deltaTime, input);
+			viewer.Tick(deltaTime.AsDeltaTime(), input.KeyboardAndMouse, acceptInput: !imguiWantsMouse);
 			if (animateCheckBox.Checked) viewer.Render();
 		}
 	}

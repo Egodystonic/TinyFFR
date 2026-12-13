@@ -31,6 +31,7 @@ namespace TinyFFR.Tests.Nupkg.WinForms {
 			renderOnceButton = new Button();
 			compositeModeCheckBox = new CheckBox();
 			overlayEnabledCheckBox = new CheckBox();
+			imguiOverlayEnabledCheckBox = new CheckBox();
 			modelHeaderLabel = new Label();
 			loadProgressLabel = new Label();
 			loadProgressBar = new ProgressBar();
@@ -83,6 +84,7 @@ namespace TinyFFR.Tests.Nupkg.WinForms {
 			controlsPanel.Controls.Add(renderOnceButton);
 			controlsPanel.Controls.Add(compositeModeCheckBox);
 			controlsPanel.Controls.Add(overlayEnabledCheckBox);
+			controlsPanel.Controls.Add(imguiOverlayEnabledCheckBox);
 			controlsPanel.Controls.Add(resolutionLabel);
 			controlsPanel.Controls.Add(resolutionComboBox);
 			controlsPanel.Controls.Add(maxResolutionLabel);
@@ -169,6 +171,16 @@ namespace TinyFFR.Tests.Nupkg.WinForms {
 			overlayEnabledCheckBox.UseVisualStyleBackColor = true;
 			overlayEnabledCheckBox.CheckedChanged += HandleOverlayEnabledChanged;
 			// 
+			// imguiOverlayEnabledCheckBox
+			// 
+			imguiOverlayEnabledCheckBox.AutoSize = true;
+			imguiOverlayEnabledCheckBox.Enabled = false;
+			imguiOverlayEnabledCheckBox.Name = "imguiOverlayEnabledCheckBox";
+			imguiOverlayEnabledCheckBox.TabIndex = 5;
+			imguiOverlayEnabledCheckBox.Text = "ImGui overlay enabled";
+			imguiOverlayEnabledCheckBox.UseVisualStyleBackColor = true;
+			imguiOverlayEnabledCheckBox.CheckedChanged += HandleImGuiOverlayEnabledChanged;
+			// 
 			// resolutionLabel
 			// 
 			resolutionLabel.AutoSize = true;
@@ -182,7 +194,7 @@ namespace TinyFFR.Tests.Nupkg.WinForms {
 			resolutionComboBox.FormattingEnabled = true;
 			resolutionComboBox.Name = "resolutionComboBox";
 			resolutionComboBox.Size = new Size(300, 23);
-			resolutionComboBox.TabIndex = 5;
+			resolutionComboBox.TabIndex = 6;
 			resolutionComboBox.SelectedIndexChanged += HandleResolutionChanged;
 			// 
 			// maxResolutionLabel
@@ -198,7 +210,7 @@ namespace TinyFFR.Tests.Nupkg.WinForms {
 			maxResolutionComboBox.FormattingEnabled = true;
 			maxResolutionComboBox.Name = "maxResolutionComboBox";
 			maxResolutionComboBox.Size = new Size(300, 23);
-			maxResolutionComboBox.TabIndex = 6;
+			maxResolutionComboBox.TabIndex = 7;
 			maxResolutionComboBox.SelectedIndexChanged += HandleMaxResolutionChanged;
 			// 
 			// modelHeaderLabel
@@ -221,7 +233,7 @@ namespace TinyFFR.Tests.Nupkg.WinForms {
 			loadProgressBar.Name = "loadProgressBar";
 			loadProgressBar.Size = new Size(300, 10);
 			loadProgressBar.Style = ProgressBarStyle.Continuous;
-			loadProgressBar.TabIndex = 7;
+			loadProgressBar.TabIndex = 8;
 			// 
 			// modelListBox
 			// 
@@ -229,7 +241,7 @@ namespace TinyFFR.Tests.Nupkg.WinForms {
 			modelListBox.IntegralHeight = false;
 			modelListBox.Name = "modelListBox";
 			modelListBox.Size = new Size(300, 320);
-			modelListBox.TabIndex = 8;
+			modelListBox.TabIndex = 9;
 			modelListBox.SelectedIndexChanged += HandleModelSelectionChanged;
 			// 
 			// transformHeaderLabel
@@ -244,7 +256,7 @@ namespace TinyFFR.Tests.Nupkg.WinForms {
 			// 
 			spinXCheckBox.AutoSize = true;
 			spinXCheckBox.Name = "spinXCheckBox";
-			spinXCheckBox.TabIndex = 9;
+			spinXCheckBox.TabIndex = 10;
 			spinXCheckBox.Text = "Spin X";
 			spinXCheckBox.UseVisualStyleBackColor = true;
 			spinXCheckBox.CheckedChanged += HandleSpinChanged;
@@ -253,7 +265,7 @@ namespace TinyFFR.Tests.Nupkg.WinForms {
 			// 
 			spinYCheckBox.AutoSize = true;
 			spinYCheckBox.Name = "spinYCheckBox";
-			spinYCheckBox.TabIndex = 10;
+			spinYCheckBox.TabIndex = 11;
 			spinYCheckBox.Text = "Spin Y";
 			spinYCheckBox.UseVisualStyleBackColor = true;
 			spinYCheckBox.CheckedChanged += HandleSpinChanged;
@@ -262,7 +274,7 @@ namespace TinyFFR.Tests.Nupkg.WinForms {
 			// 
 			spinZCheckBox.AutoSize = true;
 			spinZCheckBox.Name = "spinZCheckBox";
-			spinZCheckBox.TabIndex = 11;
+			spinZCheckBox.TabIndex = 12;
 			spinZCheckBox.Text = "Spin Z";
 			spinZCheckBox.UseVisualStyleBackColor = true;
 			spinZCheckBox.CheckedChanged += HandleSpinChanged;
@@ -281,7 +293,7 @@ namespace TinyFFR.Tests.Nupkg.WinForms {
 			shadingStyleComboBox.FormattingEnabled = true;
 			shadingStyleComboBox.Name = "shadingStyleComboBox";
 			shadingStyleComboBox.Size = new Size(300, 23);
-			shadingStyleComboBox.TabIndex = 12;
+			shadingStyleComboBox.TabIndex = 13;
 			shadingStyleComboBox.SelectedIndexChanged += HandleShadingStyleChanged;
 			// 
 			// randomColorOpaqueCheckBox
@@ -290,7 +302,7 @@ namespace TinyFFR.Tests.Nupkg.WinForms {
 			randomColorOpaqueCheckBox.Checked = true;
 			randomColorOpaqueCheckBox.CheckState = CheckState.Checked;
 			randomColorOpaqueCheckBox.Name = "randomColorOpaqueCheckBox";
-			randomColorOpaqueCheckBox.TabIndex = 13;
+			randomColorOpaqueCheckBox.TabIndex = 14;
 			randomColorOpaqueCheckBox.Text = "Opaque random colors";
 			randomColorOpaqueCheckBox.UseVisualStyleBackColor = true;
 			// 
@@ -298,7 +310,7 @@ namespace TinyFFR.Tests.Nupkg.WinForms {
 			// 
 			randomizeColorButton.Name = "randomizeColorButton";
 			randomizeColorButton.Size = new Size(300, 28);
-			randomizeColorButton.TabIndex = 14;
+			randomizeColorButton.TabIndex = 15;
 			randomizeColorButton.Text = "Randomize color";
 			randomizeColorButton.UseVisualStyleBackColor = true;
 			randomizeColorButton.Click += HandleRandomizeColorClicked;
@@ -315,7 +327,7 @@ namespace TinyFFR.Tests.Nupkg.WinForms {
 			// 
 			shiftLightHueButton.Name = "shiftLightHueButton";
 			shiftLightHueButton.Size = new Size(300, 28);
-			shiftLightHueButton.TabIndex = 15;
+			shiftLightHueButton.TabIndex = 16;
 			shiftLightHueButton.Text = "Shift light hue";
 			shiftLightHueButton.UseVisualStyleBackColor = true;
 			shiftLightHueButton.Click += HandleShiftLightHueClicked;
@@ -334,7 +346,7 @@ namespace TinyFFR.Tests.Nupkg.WinForms {
 			qualityComboBox.FormattingEnabled = true;
 			qualityComboBox.Name = "qualityComboBox";
 			qualityComboBox.Size = new Size(300, 23);
-			qualityComboBox.TabIndex = 16;
+			qualityComboBox.TabIndex = 17;
 			qualityComboBox.SelectedIndexChanged += HandleQualityChanged;
 			// 
 			// sceneView
@@ -382,6 +394,7 @@ namespace TinyFFR.Tests.Nupkg.WinForms {
 		private Button renderOnceButton;
 		private CheckBox compositeModeCheckBox;
 		private CheckBox overlayEnabledCheckBox;
+		private CheckBox imguiOverlayEnabledCheckBox;
 		private Label modelHeaderLabel;
 		private Label loadProgressLabel;
 		private ProgressBar loadProgressBar;

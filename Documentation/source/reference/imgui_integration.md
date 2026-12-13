@@ -196,3 +196,90 @@ imguiScene.UnregisterTexture(imguiViewportTextureId); // (10)!
 	We pass `null` for the pointer because this texture isn't one of ImGui's own (e.g. its font atlas): it's ours, and it's identified solely by the `ImTextureID` that `RegisterTexture(...)` handed back.
 
 10.	Before `viewportTexture` (or its associated `viewportBuffer`) can be disposed, the ImGui texture must be unregistered. Note that it's the `ImTextureID` that's passed to `UnregisterTexture(...)`, not the `Texture` itself.
+
+## Integrating with Other UI Frameworks
+
+ImGui can also be drawn over a scene hosted inside a UI framework (e.g. [Avalonia](avalonia_integration.md), [WPF](wpf_integration.md), [WinForms](winforms_integration.md) etc). 
+
+There are two major differences in approach:
+
+* There's no `Window` to render to, so the ImGui renderer must be a *bindable* renderer added to a bindable compositor.
+* There's no `ApplicationLoop`, so each frame is started with a `BeginFrame(...)` overload that takes the `ILatestInputRetriever` supplied by the framework integration's loop instead.
+
+#### Example
+
+Set up the ImGui scene + bindable renderer/compositor:
+
+```csharp
+_imguiScene = factory.SceneBuilder.CreateImGuiScene(factory); // (1)!
+
+_imguiRenderer = factory.RendererBuilder.CreateBindableRenderer( // (2)!
+	_imguiScene.UnderlyingScene,
+	_imguiScene.Camera,
+	factory.ResourceAllocator,
+	new BindableRendererCreationConfig {
+		AutoUpdateCameraAspectRatio = false, // (3)!
+		Quality = new(BuiltInQualityConfiguration.Canvas)
+	}
+);
+
+_compositor = factory.RendererBuilder.CreateBindableCompositor(); // (4)!
+_compositor.Add(_sceneRenderer, RenderCompositionType.Standard); // (5)!
+_compositor.Add(_imguiRenderer, RenderCompositionType.RetainPreviousScenes);
+
+sceneView.Compositor = _compositor; // (6)!
+```
+
+1.	Create the ImGui scene as normal.
+
+2.	`CreateBindableRenderer(...)` and `CreateBindableCompositor(...)` are provided by the UI framework integration package (e.g. `Egodystonic.TinyFFR.Avalonia`).
+
+	There is no bindable equivalent of the ImGui package's `CreateRenderer(imguiScene, ...)`, so the ImGui scene's own scene and camera are passed in explicitly here.
+	
+	Using a bindable renderer is necessary to allow ImGui to be shown inside the host framework.
+
+3.	The `ImGuiScene` keeps its camera's aspect ratio matched to the render target itself, so the renderer must leave it alone.
+
+4.	We're using a compositor just like above, except a *bindable* one that lets it be used inside the host UI framework.
+
+5.	`_sceneRenderer` here is typically your 3D scene renderer created elsewhere (also via `CreateBindableRenderer(...)`).
+
+6.	`sceneView` is the `TinyFfrSceneView`.
+
+Then, in a UI loop started with an input source, start each ImGui frame with `BeginFrame(deltaTime, input, renderer)`:
+
+```csharp
+var loopTerminationDisposable = factory.ApplicationLoopBuilder.StartAvaloniaUiLoop( // (1)!
+	sceneView, // (2)!
+	Tick
+);
+
+void Tick(TimeSpan tickIterationTime, ILatestInputRetriever input) {
+	var deltaTime = tickIterationTime.AsDeltaTime();
+
+	_imguiScene.BeginFrame(deltaTime, input, _imguiRenderer); // (3)!
+	ImGui.ShowDemoWindow();
+	var imguiWantsMouse = ImGui.GetIO().WantCaptureMouse; // (4)!
+	_imguiScene.EndFrame();
+
+	if (!imguiWantsMouse) _cameraController.AdjustAllViaDefaultControls(input.KeyboardAndMouse, deltaTime);
+	_cameraController.Progress(deltaTime);
+
+	_compositor.RenderAll();
+}
+```
+
+1.	This example uses Avalonia; WPF and WinForms are identical (just use `StartWpfUiLoop(...)` or `StartWinFormsUiLoop(...)` instead).
+
+2.	The input source should almost always be the scene view itself. 
+
+	The cursor data is sized according to the scene view's logical scaling, so using anything other than the scene view here risks your cursor appearing to "mismatch" or "scale differently" relative to the ImGui display.
+
+3.	This overload reads the drawing area's size from `_imguiRenderer`'s render target (see `GetRenderTargetPixelDimensions()` and `GetRenderTargetLogicalDimensions()` on `Renderer`) and adopts the renderer's sub-area, so [Rendering to a Sub-Area](#rendering-to-a-sub-area) works here too.
+
+4.	ImGui shares the scene view's input with the rest of your code. Here, the camera is only driven when the mouse isn't over an ImGui window.
+
+Some notes:
+
+* `AutoManageTextInputTranscription` (described in the "Text Input &amp; Transcription" box above) has no effect here; the UI framework manages all transcription anyway.
+* Game controllers are not currently supported under UI framework integration, so `EnableGamepadNavigation` has no effect.

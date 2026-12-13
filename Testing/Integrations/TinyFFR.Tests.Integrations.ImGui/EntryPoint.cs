@@ -24,6 +24,7 @@ if (args.Length > 0 && args[0] == "--headless-subarea-check") return HeadlessDpi
 if (args.Length > 0 && args[0] == "--headless-imgui-texture-check") return HeadlessDpiCheck.RunImGuiTextureCheck();
 if (args.Length > 0 && args[0] == "--headless-subarea-compositor-check") return HeadlessDpiCheck.RunSubAreaCompositorCheck();
 if (args.Length > 0 && args[0] == "--headless-text-transcription-check") return HeadlessDpiCheck.RunTextTranscriptionCheck();
+if (args.Length > 0 && args[0] == "--headless-bindable-input-check") return HeadlessDpiCheck.RunBindableInputCheck();
 
 using var factory = new LocalTinyFfrFactory();
 var display = factory.DisplayDiscoverer.Primary!.Value;

@@ -355,8 +355,8 @@ sealed unsafe class LocalMaterialBuilder : IMaterialBuilder, IMaterialImplProvid
 
 	void RegisterInBakery(Material resource, in StandardMaterialCreationConfig config) {
 		static void AddOptionalMapRef(LocalAssetBakery bakery, Material resource, BakedReferenceSlot slot, Texture? map) {
-			if (map is not { } actualMap) return;
-			bakery.AddResourceBakeReference(resource, slot, actualMap);
+			if (map is not { } m) return;
+			bakery.AddResourceBakeReference(resource, slot, m);
 		}
 		
 		if (!_globals.Bakery.Enabled) return;
@@ -378,8 +378,8 @@ sealed unsafe class LocalMaterialBuilder : IMaterialBuilder, IMaterialImplProvid
 
 	void RegisterInBakery(Material resource, in TransmissiveMaterialCreationConfig config) {
 		static void AddOptionalMapRef(LocalAssetBakery bakery, Material resource, BakedReferenceSlot slot, Texture? map) {
-			if (map is not { } actualMap) return;
-			bakery.AddResourceBakeReference(resource, slot, actualMap);
+			if (map is not { } m) return;
+			bakery.AddResourceBakeReference(resource, slot, m);
 		}
 		
 		if (!_globals.Bakery.Enabled) return;
