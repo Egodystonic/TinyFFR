@@ -1,0 +1,23 @@
+<Project Sdk="LibreWPF.Sdk/0.1.0-preview.69">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>$(TffrTargetFramework)-windows</TargetFramework>
+    <AssemblyName>TinyFFR.Tests.Integrations.Wpf</AssemblyName>
+    <RootNamespace>TinyFFR.Tests.Integrations.Wpf</RootNamespace>
+    <LangVersion>preview</LangVersion>
+    <UseWPF>true</UseWPF>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\..\Integrations\TinyFFR.Wpf\TinyFFR.Wpf.LibreWPF.csproj" />
+    <ProjectReference Include="..\..\..\Integrations\TinyFFR.Integrations.Common\TinyFFR.Integrations.Common.csproj" />
+    <ProjectReference Include="..\..\TestCommon\TestCommon.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="CommunityToolkit.Mvvm" Version="$(CommunityToolkitVersion)" />
+  </ItemGroup>
+
+</Project>

@@ -16,6 +16,17 @@
 
 
 
+  <!-- LibreWPF twin projects (*.LibreWPF.csproj) -->
+  <PropertyGroup Condition="$(MSBuildProjectName.Contains('.LibreWPF'))">
+    <BaseIntermediateOutputPath>$(MSBuildProjectDirectory)\obj\librewpf\</BaseIntermediateOutputPath>
+    <MSBuildProjectExtensionsPath>$(BaseIntermediateOutputPath)</MSBuildProjectExtensionsPath>
+    <BaseOutputPath>$(MSBuildProjectDirectory)\bin\librewpf\</BaseOutputPath>
+    <DefaultItemExcludes>$(DefaultItemExcludes);obj/**;bin/**</DefaultItemExcludes>
+    <DefineConstants>$(DefineConstants);LIBREWPF</DefineConstants>
+  </PropertyGroup>
+
+
+
   <!-- External dependency versions -->
   <PropertyGroup>
     <AvaloniaVersion>12.*</AvaloniaVersion>

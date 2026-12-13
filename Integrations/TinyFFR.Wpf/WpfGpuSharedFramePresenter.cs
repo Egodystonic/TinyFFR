@@ -29,7 +29,11 @@ sealed class WpfGpuSharedFramePresenter : IBindableRendererGpuFrameSink {
 	bool _hasFailed;
 	long _displayedFrameCount;
 
+#if LIBREWPF
+	public bool IsUsable => false;
+#else
 	public bool IsUsable => OperatingSystem.IsWindows() && !_hasFailed;
+#endif
 	public bool IsPresenting => _surface != null;
 	public long DisplayedFrameCount => _displayedFrameCount;
 	public string? UnavailableReason { get; private set; }

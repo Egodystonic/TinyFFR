@@ -1,0 +1,33 @@
+<Project Sdk="LibreWPF.Sdk/0.1.0-preview.69">
+
+  <PropertyGroup>
+    <TargetFramework>$(TffrTargetFramework)-windows</TargetFramework>
+    <AssemblyName>TinyFFR.Wpf</AssemblyName>
+    <RootNamespace>$(TffrRootNamespace).Wpf</RootNamespace>
+    <UseWPF>true</UseWPF>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+    <AppendRuntimeIdentifierToOutputPath>false</AppendRuntimeIdentifierToOutputPath>
+    <AssemblyVersion>$(TffrVersion).0</AssemblyVersion>
+    <FileVersion>$(TffrVersion)</FileVersion>
+    <InformationalVersion>$(TffrVersion)$(TffrVersionSuffix)</InformationalVersion>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\TinyFFR\TinyFFR.csproj" />
+
+    <ProjectReference Include="..\TinyFFR.Integrations.Common\TinyFFR.Integrations.Common.csproj">
+      <PrivateAssets>all</PrivateAssets>
+      <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
+    </ProjectReference>
+  </ItemGroup>
+
+  <PropertyGroup Condition="'$(Configuration)'=='Debug'">
+    <GenerateDocumentationFile>False</GenerateDocumentationFile>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="'$(Configuration)'=='Release'">
+    <GenerateDocumentationFile>True</GenerateDocumentationFile>
+  </PropertyGroup>
+
+</Project>
