@@ -54,6 +54,9 @@ public sealed class ModelViewerScene : IDisposable {
 	Renderer? _overlayRenderer;
 	RendererCompositor? _compositor;
 	ScenePrimitive? _pickMarker;
+	Renderer? _uiOverlayRenderer;
+	IDisposable? _uiOverlayOwner;
+	bool _uiOverlayEnabled;
 
 	bool _spinX;
 	bool _spinY;
@@ -71,6 +74,8 @@ public sealed class ModelViewerScene : IDisposable {
 	public Renderer? ActiveRenderer { get; private set; }
 	public RendererCompositor? ActiveCompositor { get; private set; }
 	public ILocalApplicationLoopBuilder ApplicationLoopBuilder => _factory.ApplicationLoopBuilder;
+	public LocalTinyFfrFactory Factory => _factory;
+	public bool UiOverlayIsVisible => _compositor != null && _uiOverlayEnabled && _uiOverlayRenderer != null;
 	public string ResourceListing => _displayed?.ResourceListing ?? "";
 	public bool PreferCpuRenderBuffer => _preferCpuRenderBuffer;
 	public int GpuSynchronizationFrameBufferCount => _gpuSynchronizationFrameBufferCount;
@@ -290,6 +295,10 @@ public sealed class ModelViewerScene : IDisposable {
 		compositor.Add(_mainRenderer, RenderCompositionType.Standard);
 		compositor.Add(_overlayRenderer!.Value, RenderCompositionType.RetainPreviousScenes);
 		if (!_overlayEnabled) compositor.SetEnabledState(_overlayRenderer.Value, false);
+		if (_uiOverlayRenderer is { } uiOverlayRenderer) {
+			compositor.Add(uiOverlayRenderer, RenderCompositionType.RetainPreviousScenes);
+			if (!_uiOverlayEnabled) compositor.SetEnabledState(uiOverlayRenderer, false);
+		}
 		return compositor;
 	}
 
@@ -317,6 +326,20 @@ public sealed class ModelViewerScene : IDisposable {
 	public void SetOverlayEnabled(bool enabled) {
 		_overlayEnabled = enabled;
 		if (_compositor is { } compositor && _overlayRenderer is { } overlayRenderer) compositor.SetEnabledState(overlayRenderer, enabled);
+	}
+
+	public void AttachUiOverlay(Renderer bindableRenderer, IDisposable owner) {
+		if (_uiOverlayRenderer != null) throw new InvalidOperationException("A UI overlay is already attached.");
+		_uiOverlayRenderer = bindableRenderer;
+		_uiOverlayOwner = owner;
+		if (_compositor is not { } compositor) return;
+		compositor.Add(bindableRenderer, RenderCompositionType.RetainPreviousScenes);
+		if (!_uiOverlayEnabled) compositor.SetEnabledState(bindableRenderer, false);
+	}
+
+	public void SetUiOverlayEnabled(bool enabled) {
+		_uiOverlayEnabled = enabled;
+		if (_compositor is { } compositor && _uiOverlayRenderer is { } uiOverlayRenderer) compositor.SetEnabledState(uiOverlayRenderer, enabled);
 	}
 
 	async Task EnsureOverlayResourcesExistAsync() {
@@ -355,13 +378,13 @@ public sealed class ModelViewerScene : IDisposable {
 		});
 	}
 
-	public void Tick(float deltaTime, ILatestKeyboardAndMouseInputRetriever input) {
+	public void Tick(float deltaTime, ILatestKeyboardAndMouseInputRetriever input, bool acceptInput = true) {
 		// AdjustAllViaDefaultControls orbits on any cursor movement; with no cursor-lock equivalent available we gate on the left button instead
-		if (input.KeyIsCurrentlyDown(KeyboardOrMouseKey.MouseLeft)) {
+		if (acceptInput && input.KeyIsCurrentlyDown(KeyboardOrMouseKey.MouseLeft)) {
 			_cameraController.AdjustPitchViaMouseCursor(input, adjustmentPerPixel: InspectorCameraController.DefaultPitchSensitivityMouseCursor * 7f);
 			_cameraController.AdjustYawViaMouseCursor(input, adjustmentPerPixel: InspectorCameraController.DefaultYawSensitivityMouseCursor * 7f);
 		}
-		_cameraController.AdjustDistancePercentageViaMouseWheel(input);
+		if (acceptInput) _cameraController.AdjustDistancePercentageViaMouseWheel(input);
 		_cameraController.Progress(deltaTime);
 
 		_cameraLight.Position = _camera.Position;
@@ -406,6 +429,11 @@ public sealed class ModelViewerScene : IDisposable {
 				_compositor = null;
 				ActiveCompositor = null;
 			}
+
+			_uiOverlayRenderer?.Dispose();
+			_uiOverlayRenderer = null;
+			_uiOverlayOwner?.Dispose();
+			_uiOverlayOwner = null;
 
 			_overlayRenderer?.Dispose();
 			if (_overlayScene is { } overlayScene) {

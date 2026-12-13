@@ -2,6 +2,8 @@
 // (c) Egodystonic / TinyFFR 2026
 
 using System;
+using System.Collections.Generic;
+using Egodystonic.TinyFFR.Environment.Input;
 using Egodystonic.TinyFFR.Assets.Materials;
 using Egodystonic.TinyFFR.Resources;
 using Egodystonic.TinyFFR.World;
@@ -352,5 +354,65 @@ class BindableRendererImplProviderTest {
 		Assert.IsFalse(BindableRendererImplProvider.TryStartOrContinueHandlingGpuFrames(renderer, (100, 50), (100, 50), legacySink));
 		Assert.AreEqual(2, _builder.ExportableRenderSurfaceCreationAttempts);
 		Assert.AreEqual(ExportableRenderSurfaceImageHandleType.D3D11TextureLegacySharedHandle, _builder.LastRequestedExportableRenderSurfaceHandleType);
+	}
+
+	[Test]
+	public void ShouldReportBufferSizeAndControlSizeAsTargetDimensions() {
+		var renderer = CreateRenderer(new BindableRendererCreationConfig { DefaultBufferSize = (320, 160) });
+		Assert.AreEqual(new XYPair<int>(320, 160), renderer.GetRenderTargetPixelDimensions());
+		Assert.AreEqual(new XYPair<int>(320, 160), renderer.GetRenderTargetLogicalDimensions());
+
+		BindableRendererImplProvider.StartOrContinueHandlingFrames(renderer, (200, 100), (100, 50), NoopFrameHandler);
+		Assert.AreEqual(new XYPair<int>(200, 100), renderer.GetRenderTargetPixelDimensions());
+		Assert.AreEqual(new XYPair<int>(100, 50), renderer.GetRenderTargetLogicalDimensions());
+
+		BindableRendererImplProvider.StartOrContinueHandlingFrames(renderer, (400, 250), (160, 100), NoopFrameHandler);
+		Assert.AreEqual(new XYPair<int>(400, 250), renderer.GetRenderTargetPixelDimensions());
+		Assert.AreEqual(new XYPair<int>(160, 100), renderer.GetRenderTargetLogicalDimensions());
+
+		BindableRendererImplProvider.StartOrContinueHandlingFrames(renderer, (400, 250), (0, 0), NoopFrameHandler);
+		Assert.AreEqual(new XYPair<int>(400, 250), renderer.GetRenderTargetLogicalDimensions());
+	}
+
+	[Test]
+	public void ShouldReportActualRenderersVerticalFlip() {
+		var renderer = CreateRenderer();
+		_builder.CreatedRenderers[^1].VerticallyFlipped = true;
+		Assert.AreEqual(true, renderer.RendersVerticallyFlipped);
+
+		BindableRendererImplProvider.StartOrContinueHandlingFrames(renderer, (100, 50), (100, 50), NoopFrameHandler);
+		Assert.AreEqual(false, renderer.RendersVerticallyFlipped);
+	}
+
+	[Test]
+	public void ShouldForwardCursorStylesToHandlerAndReplayLatestOnRegistration() {
+		var renderer = CreateRenderer();
+		var received = new List<MouseCursorStyle>();
+
+		renderer.SetRenderTargetCursorStyle(MouseCursorStyle.TextInput);
+		BindableRendererImplProvider.SetCursorStyleHandler(renderer, received.Add);
+		Assert.AreEqual(new[] { MouseCursorStyle.TextInput }, received);
+
+		renderer.SetRenderTargetCursorStyle(MouseCursorStyle.Hand);
+		renderer.SetRenderTargetCursorStyle(MouseCursorStyle.Hand);
+		Assert.AreEqual(new[] { MouseCursorStyle.TextInput, MouseCursorStyle.Hand, MouseCursorStyle.Hand }, received);
+
+		BindableRendererImplProvider.SetCursorStyleHandler(renderer, null);
+		renderer.SetRenderTargetCursorStyle(MouseCursorStyle.Arrow);
+		Assert.AreEqual(3, received.Count);
+		Assert.AreEqual(0, _builder.CreatedRenderers[^1].CursorStyleCalls.Count);
+	}
+
+	[Test]
+	public void ShouldStopForwardingCursorStylesAfterDisposal() {
+		var renderer = CreateRenderer();
+		var received = new List<MouseCursorStyle>();
+		BindableRendererImplProvider.SetCursorStyleHandler(renderer, received.Add);
+		var impl = (BindableRendererImplProvider) renderer.Implementation;
+		var handle = renderer.Handle;
+		renderer.Dispose();
+
+		impl.SetTargetCursorStyle(handle, MouseCursorStyle.Hand);
+		Assert.AreEqual(new[] { MouseCursorStyle.Arrow }, received);
 	}
 }

@@ -2,6 +2,7 @@
 // (c) Egodystonic / TinyFFR 2025
 
 using Egodystonic.TinyFFR.Assets.Materials;
+using Egodystonic.TinyFFR.Environment.Input;
 using Egodystonic.TinyFFR.Environment.Local;
 using Egodystonic.TinyFFR.Factory;
 using Egodystonic.TinyFFR.Resources;
@@ -41,6 +42,8 @@ sealed class BindableRendererImplProvider : IRendererImplProvider, IBindableRend
 	XYPair<int> _viewportPixelDimensions;
 	Action<XYPair<int>, ReadOnlySpan<TexelRgba32>>? _currentFrameHandler;
 	BindableRendererCompositorImplProvider? _attachedCompositor;
+	MouseCursorStyle _requestedCursorStyle = MouseCursorStyle.Arrow;
+	Action<MouseCursorStyle>? _cursorStyleHandler;
 	bool _isDisposed = false;
 
 	public Renderer BindableRendererInstance => new(_handle, this);
@@ -143,6 +146,13 @@ sealed class BindableRendererImplProvider : IRendererImplProvider, IBindableRend
 		impl.DisposeCurrentOutput();
 		impl.AttachGpuSurface(newSurface, bufferSizePixels, sink);
 		return true;
+	}
+
+	public static void SetCursorStyleHandler(Renderer r, Action<MouseCursorStyle>? handler) {
+		var impl = GetBindableImplementationOrThrow(r);
+		if (handler != null) impl.ThrowIfAttachedToCompositor();
+		impl._cursorStyleHandler = handler;
+		handler?.Invoke(impl._requestedCursorStyle);
 	}
 
 	public static void StopHandlingFrames(Renderer r) {
@@ -314,6 +324,7 @@ sealed class BindableRendererImplProvider : IRendererImplProvider, IBindableRend
 			}
 			_sceneAndCamera.Dispose();
 			BindableRendererCreationConfig.DisposeAllocatedHeapStorage(_serializedConfig);
+			_cursorStyleHandler = null;
 		}
 		finally {
 			_isDisposed = true;
@@ -394,6 +405,28 @@ sealed class BindableRendererImplProvider : IRendererImplProvider, IBindableRend
 	public XYPair<int> GetTargetViewportOffsetByPixel(ResourceHandle<Renderer> handle, DiagonalOrientation2D coordOrigin) {
 		ThrowIfHandleDoesNotBelongToThisInstance(handle);
 		return _actualRenderer.GetRenderSubAreaPixelOffset(coordOrigin);
+	}
+
+	public XYPair<int> GetTargetDimensionsByPixel(ResourceHandle<Renderer> handle) {
+		ThrowIfHandleDoesNotBelongToThisInstance(handle);
+		return _bufferSizePixels;
+	}
+
+	public XYPair<int> GetTargetLogicalDimensions(ResourceHandle<Renderer> handle) {
+		ThrowIfHandleDoesNotBelongToThisInstance(handle);
+		return _cursorCoordinateSpaceSize is { X: > 0, Y: > 0 } ? _cursorCoordinateSpaceSize : _bufferSizePixels;
+	}
+
+	public bool GetRendersVerticallyFlipped(ResourceHandle<Renderer> handle) {
+		ThrowIfHandleDoesNotBelongToThisInstance(handle);
+		return _actualRenderer.RendersVerticallyFlipped;
+	}
+
+	public void SetTargetCursorStyle(ResourceHandle<Renderer> handle, MouseCursorStyle style) {
+		ThrowIfHandleDoesNotBelongToThisInstance(handle);
+		_requestedCursorStyle = style;
+		if (_attachedCompositor != null) _attachedCompositor.OnAttachedRendererCursorStyleRequested(BindableRendererInstance, style);
+		else _cursorStyleHandler?.Invoke(style);
 	}
 
 	public void MarkSubAreaAsHandledDownstream(ResourceHandle<Renderer> handle, bool isHandledDownstream) {

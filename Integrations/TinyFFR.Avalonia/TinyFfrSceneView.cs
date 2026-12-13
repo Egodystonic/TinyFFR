@@ -12,6 +12,7 @@ using Avalonia.Platform;
 using Avalonia.Threading;
 using Egodystonic.TinyFFR.Assets.Materials;
 using Egodystonic.TinyFFR.Environment;
+using Egodystonic.TinyFFR.Environment.Input;
 using Egodystonic.TinyFFR.Rendering;
 using Egodystonic.TinyFFR.World;
 using static Egodystonic.TinyFFR.Rendering.RenderOutputBufferCreationConfig;
@@ -41,7 +42,11 @@ namespace Egodystonic.TinyFFR.Avalonia;
 /// </para>
 /// </remarks>
 public class TinyFfrSceneView : Control {
+	static readonly Cursor?[] _standardCursors = new Cursor?[(int) MouseCursorStyle.Hand + 1];
+	static Cursor? _invisibleCursor;
 	readonly GpuSharedFramePresenter _gpuPresenter;
+	readonly Action<MouseCursorStyle> _cursorStyleHandler;
+	MouseCursorStyle _appliedCursorStyle = MouseCursorStyle.Arrow;
 	WriteableBitmap? _bitmap;
 	TopLevel? _scalingChangeSubscriptionTarget;
 	long _cpuFramesDrawn;
@@ -177,6 +182,37 @@ public class TinyFfrSceneView : Control {
 	public TinyFfrSceneView() {
 		Focusable = true;
 		_gpuPresenter = new GpuSharedFramePresenter(this, IdempotentlyUpdateRendererStateAccordingToControlState);
+		_cursorStyleHandler = ApplyCursorStyle;
+	}
+
+	void ApplyCursorStyle(MouseCursorStyle style) {
+		if (style == _appliedCursorStyle) return;
+		_appliedCursorStyle = style;
+		if (style == MouseCursorStyle.Arrow) {
+			ClearValue(CursorProperty);
+			return;
+		}
+		Cursor = GetStandardCursor(style);
+	}
+
+	static Cursor GetStandardCursor(MouseCursorStyle style) {
+		if (style == MouseCursorStyle.Invisible) return _invisibleCursor ??= new Cursor(StandardCursorType.None);
+		var index = (int) style;
+		if (index < 0 || index >= _standardCursors.Length) index = (int) MouseCursorStyle.Arrow;
+		return _standardCursors[index] ??= new Cursor((MouseCursorStyle) index switch {
+			MouseCursorStyle.TextInput => StandardCursorType.Ibeam,
+			MouseCursorStyle.Wait => StandardCursorType.Wait,
+			MouseCursorStyle.Crosshair => StandardCursorType.Cross,
+			MouseCursorStyle.WaitArrow => StandardCursorType.AppStarting,
+			MouseCursorStyle.ResizeTopLeftBottomRight => StandardCursorType.TopLeftCorner,
+			MouseCursorStyle.ResizeTopRightBottomLeft => StandardCursorType.TopRightCorner,
+			MouseCursorStyle.ResizeHorizontal => StandardCursorType.SizeWestEast,
+			MouseCursorStyle.ResizeVertical => StandardCursorType.SizeNorthSouth,
+			MouseCursorStyle.ResizeAll => StandardCursorType.SizeAll,
+			MouseCursorStyle.NotAllowed => StandardCursorType.No,
+			MouseCursorStyle.Hand => StandardCursorType.Hand,
+			_ => StandardCursorType.Arrow
+		});
 	}
 
 	/// <summary>
@@ -314,12 +350,14 @@ public class TinyFfrSceneView : Control {
 			IdempotentlyUpdateRendererStateAccordingToControlState();
 		}
 		else if (change.Property == RendererProperty) {
+			if (change.OldValue is Renderer previousRenderer) BindableRendererImplProvider.SetCursorStyleHandler(previousRenderer, null);
 			if (change.NewValue == null && change.OldValue is Renderer oldRenderer) {
 				BindableRendererImplProvider.StopHandlingFrames(oldRenderer);
 			}
 			IdempotentlyUpdateRendererStateAccordingToControlState();
 		}
 		else if (change.Property == CompositorProperty) {
+			if (change.OldValue is RendererCompositor previousCompositor) BindableRendererCompositorImplProvider.SetCursorStyleHandler(previousCompositor, null);
 			if (change.NewValue == null && change.OldValue is RendererCompositor oldCompositor) {
 				BindableRendererCompositorImplProvider.StopHandlingFrames(oldCompositor);
 			}
@@ -349,11 +387,14 @@ public class TinyFfrSceneView : Control {
 			_bitmap?.Dispose();
 			_bitmap = null;
 			if (rendererLocal != null) {
+				BindableRendererImplProvider.SetCursorStyleHandler(rendererLocal.Value, null);
 				BindableRendererImplProvider.StopHandlingFrames(rendererLocal.Value);
 			}
 			if (compositorLocal != null) {
+				BindableRendererCompositorImplProvider.SetCursorStyleHandler(compositorLocal.Value, null);
 				BindableRendererCompositorImplProvider.StopHandlingFrames(compositorLocal.Value);
 			}
+			ApplyCursorStyle(MouseCursorStyle.Arrow);
 			InvalidateVisual();
 			return;
 		}
@@ -363,6 +404,7 @@ public class TinyFfrSceneView : Control {
 		}
 
 		if (rendererLocal != null) {
+			BindableRendererImplProvider.SetCursorStyleHandler(rendererLocal.Value, _cursorStyleHandler);
 			if (_gpuPresenter.IsUsable && BindableRendererImplProvider.TryStartOrContinueHandlingGpuFrames(rendererLocal.Value, targetSize, cursorCoordinateSpaceSize, _gpuPresenter)) {
 				if (_bitmap != null) {
 					_bitmap.Dispose();
@@ -374,6 +416,7 @@ public class TinyFfrSceneView : Control {
 			BindableRendererImplProvider.StartOrContinueHandlingFrames(rendererLocal.Value, targetSize, cursorCoordinateSpaceSize, WriteFrame);
 		}
 		else {
+			BindableRendererCompositorImplProvider.SetCursorStyleHandler(compositorLocal!.Value, _cursorStyleHandler);
 			if (_gpuPresenter.IsUsable && BindableRendererCompositorImplProvider.TryStartOrContinueHandlingGpuFrames(compositorLocal!.Value, targetSize, cursorCoordinateSpaceSize, _gpuPresenter)) {
 				if (_bitmap != null) {
 					_bitmap.Dispose();

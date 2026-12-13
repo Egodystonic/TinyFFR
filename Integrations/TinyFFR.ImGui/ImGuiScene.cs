@@ -9,6 +9,7 @@ using Egodystonic.TinyFFR.Assets.Meshes;
 using Egodystonic.TinyFFR.Assets.Meshes.Local;
 using Egodystonic.TinyFFR.DearImGui.Input;
 using Egodystonic.TinyFFR.Environment;
+using Egodystonic.TinyFFR.Environment.Input;
 using Egodystonic.TinyFFR.Environment.Local;
 using Egodystonic.TinyFFR.Factory;
 using Egodystonic.TinyFFR.Rendering;
@@ -157,7 +158,7 @@ public sealed unsafe class ImGuiScene : IDisposable {
 	/// <param name="window">The window being drawn to, whose size and framebuffer dimensions are used for the display size.</param>
 	public void BeginFrame(float deltaTime, ApplicationLoop loop, Window window) {
 		var framebufferSize = ((IRenderTarget) window).ViewportDimensions;
-		BeginFrame(deltaTime, loop, window.LogicalSize, framebufferSize, XYPair<int>.Zero, framebufferSize, window, null);
+		BeginFrame(deltaTime, loop.Input, loop, window.LogicalSize, framebufferSize, XYPair<int>.Zero, framebufferSize, window, null);
 	}
 
 	/// <summary>
@@ -172,7 +173,7 @@ public sealed unsafe class ImGuiScene : IDisposable {
 	/// <param name="renderer">The renderer this interface will be drawn with. Its sub-area is adopted as the region the interface occupies, and the renderer is told that the sub-area is being applied here rather than by it.</param>
 	public void BeginFrame(float deltaTime, ApplicationLoop loop, Window window, Renderer renderer) {
 		AdoptSubAreaFrom(renderer);
-		BeginFrame(deltaTime, loop, window.LogicalSize, ((IRenderTarget) window).ViewportDimensions, renderer.GetRenderSubAreaPixelOffset(), renderer.GetRenderSubAreaPixelDimensions(), window, renderer);
+		BeginFrame(deltaTime, loop.Input, loop, window.LogicalSize, ((IRenderTarget) window).ViewportDimensions, renderer.GetRenderSubAreaPixelOffset(), renderer.GetRenderSubAreaPixelDimensions(), window, renderer);
 	}
 
 	/// <summary>
@@ -185,7 +186,13 @@ public sealed unsafe class ImGuiScene : IDisposable {
 	/// <param name="renderer">The renderer this interface will be drawn with. Its sub-area is adopted as the region the interface occupies, and the renderer is told that the sub-area is being applied here rather than by it.</param>
 	public void BeginFrame(float deltaTime, ApplicationLoop loop, XYPair<int> logicalSize, XYPair<int> framebufferSize, Renderer renderer) {
 		AdoptSubAreaFrom(renderer);
-		BeginFrame(deltaTime, loop, logicalSize, framebufferSize, renderer.GetRenderSubAreaPixelOffset(), renderer.GetRenderSubAreaPixelDimensions(), null, renderer);
+		BeginFrame(deltaTime, loop.Input, loop, logicalSize, framebufferSize, renderer.GetRenderSubAreaPixelOffset(), renderer.GetRenderSubAreaPixelDimensions(), null, renderer);
+	}
+
+	public void BeginFrame(float deltaTime, ILatestInputRetriever input, Renderer renderer) {
+		ArgumentNullException.ThrowIfNull(input);
+		AdoptSubAreaFrom(renderer);
+		BeginFrame(deltaTime, input, null, renderer.GetRenderTargetLogicalDimensions(), renderer.GetRenderTargetPixelDimensions(), renderer.GetRenderSubAreaPixelOffset(), renderer.GetRenderSubAreaPixelDimensions(), null, renderer);
 	}
 
 	// Filament decides what a MaterialInstance scissor rectangle is relative to via
@@ -213,7 +220,7 @@ public sealed unsafe class ImGuiScene : IDisposable {
 	/// <param name="logicalSize">The size of the drawing area in the operating system's own units. Together with <paramref name="framebufferSize"/> this is what tells ImGui the display's scaling factor.</param>
 	/// <param name="framebufferSize">The size of the drawing area in real pixels.</param>
 	public void BeginFrame(float deltaTime, ApplicationLoop loop, XYPair<int> logicalSize, XYPair<int> framebufferSize) {
-		BeginFrame(deltaTime, loop, logicalSize, framebufferSize, XYPair<int>.Zero, framebufferSize, null, null);
+		BeginFrame(deltaTime, loop.Input, loop, logicalSize, framebufferSize, XYPair<int>.Zero, framebufferSize, null, null);
 	}
 
 	/// <summary>
@@ -226,10 +233,10 @@ public sealed unsafe class ImGuiScene : IDisposable {
 	/// <param name="subAreaOffsetFromTopLeft">Where the interface's region begins, in pixels from the top-left of the drawing area.</param>
 	/// <param name="subAreaDimensions">How large the interface's region is, in pixels.</param>
 	public void BeginFrame(float deltaTime, ApplicationLoop loop, XYPair<int> logicalSize, XYPair<int> framebufferSize, XYPair<int> subAreaOffsetFromTopLeft, XYPair<int> subAreaDimensions) {
-		BeginFrame(deltaTime, loop, logicalSize, framebufferSize, subAreaOffsetFromTopLeft, subAreaDimensions, null, null);
+		BeginFrame(deltaTime, loop.Input, loop, logicalSize, framebufferSize, subAreaOffsetFromTopLeft, subAreaDimensions, null, null);
 	}
 
-	void BeginFrame(float deltaTime, ApplicationLoop loop, XYPair<int> logicalSize, XYPair<int> framebufferSize, XYPair<int> subAreaOffset, XYPair<int> subAreaSize, Window? window, Renderer? renderer) {
+	void BeginFrame(float deltaTime, ILatestInputRetriever input, ApplicationLoop? loop, XYPair<int> logicalSize, XYPair<int> framebufferSize, XYPair<int> subAreaOffset, XYPair<int> subAreaSize, Window? window, Renderer? renderer) {
 		ThrowIfDisposed();
 		ImGui.SetCurrentContext(_context);
 
@@ -255,9 +262,9 @@ public sealed unsafe class ImGuiScene : IDisposable {
 		Camera.SetOrthographicHeight(framebufferSize.Y);
 		Camera.SetAspectRatio(framebufferSize.Ratio ?? 1f);
 
-		_inputPump.Pump(io, loop.Input, window, _dpiScale, subAreaOffset);
+		_inputPump.Pump(io, input, window, renderer, _dpiScale, subAreaOffset);
 		ImGui.NewFrame();
-		ApplyTextInputTranscription(io, loop);
+		if (loop is { } l) ApplyTextInputTranscription(io, l);
 	}
 
 	void ApplyTextInputTranscription(ImGuiIOPtr io, ApplicationLoop loop) {

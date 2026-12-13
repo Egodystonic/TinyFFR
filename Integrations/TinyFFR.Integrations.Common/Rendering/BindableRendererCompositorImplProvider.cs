@@ -2,6 +2,7 @@
 // (c) Egodystonic / TinyFFR 2026
 
 using Egodystonic.TinyFFR.Assets.Materials;
+using Egodystonic.TinyFFR.Environment.Input;
 using Egodystonic.TinyFFR.Environment.Local;
 using Egodystonic.TinyFFR.Resources;
 using Egodystonic.TinyFFR.Resources.Memory;
@@ -30,6 +31,9 @@ sealed class BindableRendererCompositorImplProvider : IRendererCompositorImplPro
 	XYPair<int> _sharedBufferSizePixels;
 	XYPair<int> _cursorCoordinateSpaceSize = XYPair<int>.Zero;
 	Action<XYPair<int>, ReadOnlySpan<TexelRgba32>>? _currentFrameHandler;
+	MouseCursorStyle _requestedCursorStyle = MouseCursorStyle.Arrow;
+	Action<MouseCursorStyle>? _cursorStyleHandler;
+	Renderer? _cursorStyleRequester;
 	bool _isDisposed = false;
 
 	public RendererCompositor BindableCompositorInstance => new(_handle, this);
@@ -108,6 +112,27 @@ sealed class BindableRendererCompositorImplProvider : IRendererCompositorImplPro
 		impl.DisposeSharedTargetAndCompositor();
 		impl.CreateCompositorOnSharedSurface(newSurface, bufferSizePixels, sink);
 		return true;
+	}
+
+	public static void SetCursorStyleHandler(RendererCompositor c, Action<MouseCursorStyle>? handler) {
+		var impl = GetBindableImplementationOrThrow(c);
+		impl._cursorStyleHandler = handler;
+		handler?.Invoke(impl._requestedCursorStyle);
+	}
+
+	internal void OnAttachedRendererCursorStyleRequested(Renderer requester, MouseCursorStyle style) {
+		for (var i = 0; i < _addedRenderers.Count; ++i) {
+			if (_addedRenderers[i].BindableRenderer != requester) continue;
+			if (!_addedRenderers[i].IsEnabled) return;
+			_cursorStyleRequester = requester;
+			ApplyRequestedCursorStyle(style);
+			return;
+		}
+	}
+
+	void ApplyRequestedCursorStyle(MouseCursorStyle style) {
+		_requestedCursorStyle = style;
+		_cursorStyleHandler?.Invoke(style);
 	}
 
 	public static void StopHandlingFrames(RendererCompositor c) {
@@ -223,6 +248,10 @@ sealed class BindableRendererCompositorImplProvider : IRendererCompositorImplPro
 			if (_addedRenderers[i].BindableRenderer != renderer) continue;
 			_addedRenderers[i] = _addedRenderers[i] with { IsEnabled = newEnabledState };
 			_actualCompositor.SetEnabledState(BindableRendererImplProvider.GetBindableImplementationOrThrow(renderer).ActualRenderer, newEnabledState);
+			if (!newEnabledState && _cursorStyleRequester == renderer) {
+				_cursorStyleRequester = null;
+				ApplyRequestedCursorStyle(MouseCursorStyle.Arrow);
+			}
 			return;
 		}
 
@@ -364,6 +393,7 @@ sealed class BindableRendererCompositorImplProvider : IRendererCompositorImplPro
 			}
 			DisposeSharedTarget();
 			_addedRenderers.Dispose();
+			_cursorStyleHandler = null;
 		}
 		finally {
 			_isDisposed = true;

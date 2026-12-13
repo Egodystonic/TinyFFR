@@ -570,6 +570,146 @@ static class HeadlessDpiCheck {
 		return failures == 0 ? 0 : 1;
 	}
 
+	public static int RunBindableInputCheck() {
+		Console.WriteLine("ImGui on a bindable compositor driven by UI-sourced input check:");
+		var failures = 0;
+
+		var bufferSize = new XYPair<int>(800, 500);
+		const int RedWindowW = 220;
+		const int RedWindowH = 120;
+
+		using var factory = new LocalTinyFfrFactory();
+
+		using var cubeMesh = factory.MeshBuilder.CreateCuboid(new Cuboid(1f));
+		using var cubeMaterial = factory.MaterialBuilder.CreateTestMaterial();
+		using var cube = factory.ObjectBuilder.CreateModelInstance(cubeMesh, cubeMaterial);
+		using var light = factory.LightBuilder.CreatePointLight(new Location(2f, 2f, -2f));
+		using var backdropScene = factory.SceneBuilder.CreateScene(backdropColor: ColorVect.BlackOpaque);
+		backdropScene.Add(cube);
+		backdropScene.Add(light);
+		using var backdropCamera = factory.CameraBuilder.CreateCamera(initialPosition: new Location(0f, 0f, -3f));
+		using var imgui = factory.SceneBuilder.CreateImGuiScene(factory);
+
+		var compositor = factory.RendererBuilder.CreateBindableCompositor(new BindableRendererCompositorCreationConfig { DefaultBufferSize = bufferSize });
+		var backdropRenderer = factory.RendererBuilder.CreateBindableRenderer(backdropScene, backdropCamera, factory.ResourceAllocator);
+		var imguiRenderer = factory.RendererBuilder.CreateBindableRenderer(
+			imgui.UnderlyingScene,
+			imgui.Camera,
+			factory.ResourceAllocator,
+			new BindableRendererCreationConfig { AutoUpdateCameraAspectRatio = false, Quality = new(BuiltInQualityConfiguration.Canvas) }
+		);
+		compositor.Add(backdropRenderer, RenderCompositionType.Standard);
+		compositor.Add(imguiRenderer, RenderCompositionType.RetainPreviousScenes);
+
+		failures += Expect(imguiRenderer.GetRenderTargetPixelDimensions() == bufferSize, $"target pixel size is the shared buffer size (got {imguiRenderer.GetRenderTargetPixelDimensions()})");
+		failures += Expect(imguiRenderer.GetRenderTargetLogicalDimensions() == bufferSize, $"target logical size falls back to the pixel size before a control binds (got {imguiRenderer.GetRenderTargetLogicalDimensions()})");
+
+		var input = new ScriptedInput();
+		var buttonCentre = XYPair<int>.Zero;
+		var hoveredFrames = 0;
+		var clickCount = 0;
+		var capturedSize = default(XYPair<int>);
+		TexelRgba32[]? captured = null;
+
+		for (var frame = 0; frame < 10; ++frame) {
+			switch (frame) {
+				case 3: input.Step(buttonCentre); break;
+				case 5: input.Step(buttonCentre, new KeyboardOrMouseKeyEvent(KeyboardOrMouseKey.MouseLeft, keyDown: true)); break;
+				case 7: input.Step(buttonCentre, new KeyboardOrMouseKeyEvent(KeyboardOrMouseKey.MouseLeft, keyDown: false)); break;
+				default: input.Step(input.MouseCursorPosition); break;
+			}
+
+			imgui.BeginFrame(1f / 60f, input, imguiRenderer);
+
+			ImGui.PushStyleColor(ImGuiCol.WindowBg, new Vector4(1f, 0f, 0f, 1f));
+			ImGui.SetNextWindowPos(new Vector2(Margin, Margin));
+			ImGui.SetNextWindowSize(new Vector2(RedWindowW, RedWindowH));
+			ImGui.Begin(
+				"bindableinput",
+				ImGuiWindowFlags.NoTitleBar | ImGuiWindowFlags.NoResize | ImGuiWindowFlags.NoMove
+				| ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.NoSavedSettings
+			);
+			ImGui.SetCursorPos(new Vector2(20f, 30f));
+			if (ImGui.Button("Press", new Vector2(120f, 40f))) ++clickCount;
+			if (ImGui.IsItemHovered()) ++hoveredFrames;
+			var centre = (ImGui.GetItemRectMin() + ImGui.GetItemRectMax()) * 0.5f;
+			buttonCentre = new XYPair<int>((int) centre.X, (int) centre.Y);
+			ImGui.End();
+			ImGui.PopStyleColor();
+
+			imgui.EndFrame();
+
+			if (frame == 9) {
+				compositor.TargetBuffer!.Value.ReadNextFrame((size, texels) => {
+					capturedSize = size;
+					captured = texels.ToArray();
+				}, presentFrameTopToBottom: true);
+			}
+			compositor.RenderAll();
+		}
+
+		failures += Expect(hoveredFrames > 0, $"the button saw the scripted cursor ({hoveredFrames} hovered frames)");
+		failures += Expect(clickCount == 1, $"the scripted press and release clicked the button exactly once (got {clickCount})");
+
+		if (captured == null) {
+			Console.WriteLine("  FAIL: no frame was captured.");
+			failures += 1;
+		}
+		else {
+			var windowArea = RedWindowW * RedWindowH;
+			var redAtTop = CountRed(captured, capturedSize, Margin, Margin, RedWindowW, RedWindowH);
+			var redAtMirroredBottom = CountRed(captured, capturedSize, Margin, capturedSize.Y - Margin - RedWindowH, RedWindowW, RedWindowH);
+			failures += Expect(redAtTop > windowArea * 0.6f, $"the window is drawn top-left, not scissored away ({redAtTop}/{windowArea} red px)");
+			failures += Expect(redAtMirroredBottom == 0, $"nothing is drawn at the vertically mirrored position ({redAtMirroredBottom} red px)");
+		}
+
+		compositor.Dispose(disposeContainedRenderers: true);
+
+		Console.WriteLine(failures == 0 ? "RESULT: PASS" : $"RESULT: FAIL ({failures} assertion(s))");
+		return failures == 0 ? 0 : 1;
+	}
+
+	sealed unsafe class ScriptedInput : ILatestInputRetriever, ILatestKeyboardAndMouseInputRetriever {
+		readonly List<KeyboardOrMouseKeyEvent> _keyEvents = new();
+		readonly HashSet<KeyboardOrMouseKey> _heldKeys = new();
+		int _version;
+
+		public XYPair<int> MouseCursorPosition { get; private set; }
+
+		public void Step(XYPair<int> cursorPosition, params ReadOnlySpan<KeyboardOrMouseKeyEvent> keyEvents) {
+			MouseCursorPosition = cursorPosition;
+			_keyEvents.Clear();
+			foreach (var keyEvent in keyEvents) {
+				_keyEvents.Add(keyEvent);
+				if (keyEvent.KeyDown) _heldKeys.Add(keyEvent.Key);
+				else _heldKeys.Remove(keyEvent.Key);
+			}
+			++_version;
+		}
+
+		static int GetKeyEventCount(ILatestKeyboardAndMouseInputRetriever input) => ((ScriptedInput) input)._keyEvents.Count;
+		static int GetVersion(ILatestKeyboardAndMouseInputRetriever input) => ((ScriptedInput) input)._version;
+		static KeyboardOrMouseKeyEvent GetKeyEvent(ILatestKeyboardAndMouseInputRetriever input, int index) => ((ScriptedInput) input)._keyEvents[index];
+
+		public bool UserQuitRequested => false;
+		public ILatestKeyboardAndMouseInputRetriever KeyboardAndMouse => this;
+		public IndirectEnumerable<ILatestInputRetriever, ILatestGameControllerInputRetriever> GameControllers => IndirectEnumerable<ILatestInputRetriever, ILatestGameControllerInputRetriever>.Empty;
+		public ILatestGameControllerInputRetriever GameControllersCombined => throw new NotSupportedException();
+		public IInputClipboard Clipboard => throw new NotSupportedException();
+
+		public IndirectEnumerable<ILatestKeyboardAndMouseInputRetriever, KeyboardOrMouseKeyEvent> NewKeyEvents => new(this, _version, &GetKeyEventCount, &GetVersion, &GetKeyEvent);
+		public IndirectEnumerable<ILatestKeyboardAndMouseInputRetriever, KeyboardOrMouseKey> NewKeyDownEvents => IndirectEnumerable<ILatestKeyboardAndMouseInputRetriever, KeyboardOrMouseKey>.Empty;
+		public IndirectEnumerable<ILatestKeyboardAndMouseInputRetriever, KeyboardOrMouseKey> NewKeyUpEvents => IndirectEnumerable<ILatestKeyboardAndMouseInputRetriever, KeyboardOrMouseKey>.Empty;
+		public IndirectEnumerable<ILatestKeyboardAndMouseInputRetriever, KeyboardOrMouseKey> CurrentlyPressedKeys => IndirectEnumerable<ILatestKeyboardAndMouseInputRetriever, KeyboardOrMouseKey>.Empty;
+		public IndirectEnumerable<ILatestKeyboardAndMouseInputRetriever, MouseClickEvent> NewMouseClicks => IndirectEnumerable<ILatestKeyboardAndMouseInputRetriever, MouseClickEvent>.Empty;
+		public XYPair<int> MouseCursorDelta => XYPair<int>.Zero;
+		public int MouseScrollWheelDelta => 0;
+		public ReadOnlySpan<char> TranscribedText => ReadOnlySpan<char>.Empty;
+		public bool KeyIsCurrentlyDown(KeyboardOrMouseKey key) => _heldKeys.Contains(key);
+		public bool KeyWasPressedThisIteration(KeyboardOrMouseKey key) => _keyEvents.Contains(new KeyboardOrMouseKeyEvent(key, keyDown: true));
+		public bool KeyWasReleasedThisIteration(KeyboardOrMouseKey key) => _keyEvents.Contains(new KeyboardOrMouseKeyEvent(key, keyDown: false));
+	}
+
 	public static unsafe int RunImGuiTextureCheck() {
 		Console.WriteLine("ImGui external texture check:");
 		var failures = 0;

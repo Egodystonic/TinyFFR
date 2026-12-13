@@ -4,6 +4,7 @@
 using Egodystonic.TinyFFR.Assets.Materials;
 using Egodystonic.TinyFFR.Resources;
 using System;
+using Egodystonic.TinyFFR.Environment.Input;
 using Egodystonic.TinyFFR.Environment.Local;
 using Egodystonic.TinyFFR.World;
 
@@ -113,6 +114,10 @@ public interface IRendererImplProvider : IDisposableResourceImplProvider<Rendere
 	/// Invoked via <see cref="Renderer.GetRenderSubAreaPixelOffset"/>.
 	/// </summary>
 	XYPair<int> GetTargetViewportOffsetByPixel(ResourceHandle<Renderer> handle, DiagonalOrientation2D coordOrigin);
+	XYPair<int> GetTargetDimensionsByPixel(ResourceHandle<Renderer> handle);
+	XYPair<int> GetTargetLogicalDimensions(ResourceHandle<Renderer> handle);
+	bool GetRendersVerticallyFlipped(ResourceHandle<Renderer> handle);
+	void SetTargetCursorStyle(ResourceHandle<Renderer> handle, MouseCursorStyle style);
 
 	// Sub-area being handled downstream is required because of a quirk in filament's handling of viewports;
 	// currently really only required by the ImGui integration but may in theory be required by other things

@@ -5,6 +5,7 @@ using System;
 using Egodystonic.TinyFFR.Environment;
 using Egodystonic.TinyFFR.Environment.Input;
 using Egodystonic.TinyFFR.Environment.Local;
+using Egodystonic.TinyFFR.Rendering;
 using Hexa.NET.ImGui;
 
 namespace Egodystonic.TinyFFR.DearImGui.Input;
@@ -24,7 +25,7 @@ sealed class ImGuiInputPump {
 		_triggerDeadzone = triggerDeadzone;
 	}
 
-	public void Pump(ImGuiIOPtr io, ILatestInputRetriever input, Window? window, XYPair<float> dpiScale, XYPair<int> subAreaOffset) {
+	public void Pump(ImGuiIOPtr io, ILatestInputRetriever input, Window? window, Renderer? renderer, XYPair<float> dpiScale, XYPair<int> subAreaOffset) {
 		var kbm = input.KeyboardAndMouse;
 
 		var cursorPos = kbm.MouseCursorPosition;
@@ -57,7 +58,8 @@ sealed class ImGuiInputPump {
 
 		if (_gamepadEnabled) PumpGameControllers(io, input);
 
-		if (window is { } windowActual) ApplyCursor(io, windowActual);
+		if (window is { } w) ApplyCursor(w);
+		else renderer?.SetRenderTargetCursorStyle(ImGuiKeyMap.TranslateCursor(ImGui.GetMouseCursor()));
 	}
 
 	void PumpGameControllers(ImGuiIOPtr io, ILatestInputRetriever input) {
@@ -89,7 +91,7 @@ sealed class ImGuiInputPump {
 
 	static void AddAnalog(ImGuiIOPtr io, ImGuiKey key, float value) => io.AddKeyAnalogEvent(key, value > AnalogPressThreshold, value);
 
-	void ApplyCursor(ImGuiIOPtr io, Window window) {
+	void ApplyCursor(Window window) {
 		var style = ImGuiKeyMap.TranslateCursor(ImGui.GetMouseCursor());
 		if (style == _lastAppliedCursorStyle) return;
 		window.CursorStyle = style;

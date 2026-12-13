@@ -13,6 +13,7 @@ using Egodystonic.TinyFFR.Environment;
 using Egodystonic.TinyFFR.Rendering;
 using Egodystonic.TinyFFR.World;
 using static Egodystonic.TinyFFR.Rendering.RenderOutputBufferCreationConfig;
+using MouseCursorStyle = Egodystonic.TinyFFR.Environment.Input.MouseCursorStyle;
 
 namespace Egodystonic.TinyFFR.Wpf;
 
@@ -40,6 +41,8 @@ namespace Egodystonic.TinyFFR.Wpf;
 /// </remarks>
 public class TinyFfrSceneView : Control {
 	readonly WpfGpuSharedFramePresenter _gpuPresenter;
+	readonly Action<MouseCursorStyle> _cursorStyleHandler;
+	MouseCursorStyle _appliedCursorStyle = MouseCursorStyle.Arrow;
 	WriteableBitmap? _bitmap;
 	long _cpuFramesDrawn;
 
@@ -185,6 +188,31 @@ public class TinyFfrSceneView : Control {
 		Focusable = true;
 		RenderOptions.SetBitmapScalingMode(this, BitmapScalingMode.HighQuality);
 		_gpuPresenter = new WpfGpuSharedFramePresenter(IdempotentlyUpdateRendererStateAccordingToControlState, InvalidateVisual);
+		_cursorStyleHandler = ApplyCursorStyle;
+	}
+
+	void ApplyCursorStyle(MouseCursorStyle style) {
+		if (style == _appliedCursorStyle) return;
+		_appliedCursorStyle = style;
+		if (style == MouseCursorStyle.Arrow) {
+			ClearValue(CursorProperty);
+			return;
+		}
+		Cursor = style switch {
+			MouseCursorStyle.TextInput => Cursors.IBeam,
+			MouseCursorStyle.Wait => Cursors.Wait,
+			MouseCursorStyle.Crosshair => Cursors.Cross,
+			MouseCursorStyle.WaitArrow => Cursors.AppStarting,
+			MouseCursorStyle.ResizeTopLeftBottomRight => Cursors.SizeNWSE,
+			MouseCursorStyle.ResizeTopRightBottomLeft => Cursors.SizeNESW,
+			MouseCursorStyle.ResizeHorizontal => Cursors.SizeWE,
+			MouseCursorStyle.ResizeVertical => Cursors.SizeNS,
+			MouseCursorStyle.ResizeAll => Cursors.SizeAll,
+			MouseCursorStyle.NotAllowed => Cursors.No,
+			MouseCursorStyle.Hand => Cursors.Hand,
+			MouseCursorStyle.Invisible => Cursors.None,
+			_ => Cursors.Arrow
+		};
 	}
 
 	/// <summary>
@@ -320,12 +348,14 @@ public class TinyFfrSceneView : Control {
 			IdempotentlyUpdateRendererStateAccordingToControlState();
 		}
 		else if (e.Property == RendererProperty) {
+			if (e.OldValue is Renderer previousRenderer) BindableRendererImplProvider.SetCursorStyleHandler(previousRenderer, null);
 			if (e.NewValue == null && e.OldValue is Renderer oldRenderer) {
 				BindableRendererImplProvider.StopHandlingFrames(oldRenderer);
 			}
 			IdempotentlyUpdateRendererStateAccordingToControlState();
 		}
 		else if (e.Property == CompositorProperty) {
+			if (e.OldValue is RendererCompositor previousCompositor) BindableRendererCompositorImplProvider.SetCursorStyleHandler(previousCompositor, null);
 			if (e.NewValue == null && e.OldValue is RendererCompositor oldCompositor) {
 				BindableRendererCompositorImplProvider.StopHandlingFrames(oldCompositor);
 			}
@@ -353,11 +383,14 @@ public class TinyFfrSceneView : Control {
 		if (shouldDisableFrameCapture) {
 			_bitmap = null;
 			if (rendererLocal != null) {
+				BindableRendererImplProvider.SetCursorStyleHandler(rendererLocal.Value, null);
 				BindableRendererImplProvider.StopHandlingFrames(rendererLocal.Value);
 			}
 			if (compositorLocal != null) {
+				BindableRendererCompositorImplProvider.SetCursorStyleHandler(compositorLocal.Value, null);
 				BindableRendererCompositorImplProvider.StopHandlingFrames(compositorLocal.Value);
 			}
+			ApplyCursorStyle(MouseCursorStyle.Arrow);
 			InvalidateVisual();
 			return;
 		}
@@ -367,6 +400,7 @@ public class TinyFfrSceneView : Control {
 		}
 
 		if (rendererLocal != null) {
+			BindableRendererImplProvider.SetCursorStyleHandler(rendererLocal.Value, _cursorStyleHandler);
 			if (_gpuPresenter.IsUsable && BindableRendererImplProvider.TryStartOrContinueHandlingGpuFrames(rendererLocal.Value, targetSize, cursorCoordinateSpaceSize, _gpuPresenter)) {
 				DropCpuBitmap();
 				return;
@@ -374,6 +408,7 @@ public class TinyFfrSceneView : Control {
 			BindableRendererImplProvider.StartOrContinueHandlingFrames(rendererLocal.Value, targetSize, cursorCoordinateSpaceSize, WriteFrame);
 		}
 		else {
+			BindableRendererCompositorImplProvider.SetCursorStyleHandler(compositorLocal!.Value, _cursorStyleHandler);
 			if (_gpuPresenter.IsUsable && BindableRendererCompositorImplProvider.TryStartOrContinueHandlingGpuFrames(compositorLocal!.Value, targetSize, cursorCoordinateSpaceSize, _gpuPresenter)) {
 				DropCpuBitmap();
 				return;

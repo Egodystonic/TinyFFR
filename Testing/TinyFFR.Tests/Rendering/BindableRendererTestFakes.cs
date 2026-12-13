@@ -8,6 +8,7 @@ using System.Numerics;
 using Egodystonic.TinyFFR.Assets.Materials;
 using Egodystonic.TinyFFR.Assets.Meshes;
 using Egodystonic.TinyFFR.Assets.Text;
+using Egodystonic.TinyFFR.Environment.Input;
 using Egodystonic.TinyFFR.Environment.Local;
 using Egodystonic.TinyFFR.Factory;
 using Egodystonic.TinyFFR.Resources;
@@ -32,6 +33,9 @@ sealed class FakeRendererImplProvider : IRendererImplProvider {
 	public readonly List<bool> SubAreaGpuViewportSuppressedCalls = new();
 	public XYPair<int> SubAreaDimensions { get; set; } = XYPair<int>.Zero;
 	public XYPair<int> SubAreaOffset { get; set; } = XYPair<int>.Zero;
+	public XYPair<int> TargetDimensions { get; set; } = XYPair<int>.Zero;
+	public bool VerticallyFlipped { get; set; }
+	public readonly List<MouseCursorStyle> CursorStyleCalls = new();
 	public readonly List<bool> FrustumCullingCalls = new();
 	public readonly List<(Orientation2D Anchor, XYPair<float> Offset, XYPair<float> Dimensions)> SubAreaFractionCalls = new();
 	public readonly List<(Orientation2D Anchor, XYPair<int> Offset, XYPair<int> Dimensions)> SubAreaPixelCalls = new();
@@ -74,6 +78,10 @@ sealed class FakeRendererImplProvider : IRendererImplProvider {
 	public XYPair<int> GetTargetViewportDimensionsByPixel(ResourceHandle<Renderer> handle) => SubAreaDimensions;
 	public XYPair<int> GetTargetViewportOffsetByPixel(ResourceHandle<Renderer> handle, DiagonalOrientation2D coordOrigin) => SubAreaOffset;
 	public void MarkSubAreaAsHandledDownstream(ResourceHandle<Renderer> handle, bool isHandledDownstream) => SubAreaGpuViewportSuppressedCalls.Add(isHandledDownstream);
+	public XYPair<int> GetTargetDimensionsByPixel(ResourceHandle<Renderer> handle) => TargetDimensions;
+	public XYPair<int> GetTargetLogicalDimensions(ResourceHandle<Renderer> handle) => TargetDimensions;
+	public bool GetRendersVerticallyFlipped(ResourceHandle<Renderer> handle) => VerticallyFlipped;
+	public void SetTargetCursorStyle(ResourceHandle<Renderer> handle, MouseCursorStyle style) => CursorStyleCalls.Add(style);
 
 	public void CaptureScreenshot(ResourceHandle<Renderer> handle, ReadOnlySpan<char> bitmapFilePath, BitmapSaveConfig? saveConfig, XYPair<int>? captureResolution) => throw new NotSupportedException();
 	public void CaptureScreenshot(ResourceHandle<Renderer> handle, Action<XYPair<int>, ReadOnlySpan<TexelRgba32>> handler, XYPair<int>? captureResolution, bool lowestAddressesRepresentFrameTop) => throw new NotSupportedException();

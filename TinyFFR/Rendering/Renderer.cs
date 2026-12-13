@@ -4,7 +4,7 @@
 using System;
 using Egodystonic.TinyFFR.Assets.Materials;
 using Egodystonic.TinyFFR.Environment.Local;
-using Egodystonic.TinyFFR.Rendering.Local;
+using Egodystonic.TinyFFR.Environment.Input;
 using Egodystonic.TinyFFR.Resources;
 using Egodystonic.TinyFFR.World;
 
@@ -572,7 +572,17 @@ public readonly struct Renderer : IDisposableResource<Renderer, IRendererImplPro
 	[MethodImpl(MethodImplOptions.AggressiveInlining)]
 	public XYPair<int> GetRenderSubAreaPixelOffset(DiagonalOrientation2D coordOrigin = DiagonalOrientation2D.UpLeft) => Implementation.GetTargetViewportOffsetByPixel(_handle, coordOrigin);
 
-	internal bool RendersVerticallyFlipped => Implementation is LocalRendererBuilder localBuilder && localBuilder.GetRendersVerticallyFlipped(_handle);
+	[MethodImpl(MethodImplOptions.AggressiveInlining)]
+	public XYPair<int> GetRenderTargetPixelDimensions() => Implementation.GetTargetDimensionsByPixel(_handle);
+
+	[MethodImpl(MethodImplOptions.AggressiveInlining)]
+	public XYPair<int> GetRenderTargetLogicalDimensions() => Implementation.GetTargetLogicalDimensions(_handle);
+
+	internal bool RendersVerticallyFlipped => Implementation.GetRendersVerticallyFlipped(_handle);
+
+	// It's a bit messy having this here but it does just about make sense. Still- if this ever evolves in to something more it might be worth revisiting.
+	[MethodImpl(MethodImplOptions.AggressiveInlining)]
+	internal void SetRenderTargetCursorStyle(MouseCursorStyle style) => Implementation.SetTargetCursorStyle(_handle, style);
 
 	[MethodImpl(MethodImplOptions.AggressiveInlining)]
 	internal void MarkSubAreaAsHandledDownstream(bool isHandledDownstream) => Implementation.MarkSubAreaAsHandledDownstream(_handle, isHandledDownstream);

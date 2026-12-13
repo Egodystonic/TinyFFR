@@ -5,6 +5,7 @@ using System.ComponentModel;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using static Egodystonic.TinyFFR.Rendering.RenderOutputBufferCreationConfig;
+using MouseCursorStyle = Egodystonic.TinyFFR.Environment.Input.MouseCursorStyle;
 
 namespace Egodystonic.TinyFFR.WinForms;
 
@@ -25,6 +26,8 @@ namespace Egodystonic.TinyFFR.WinForms;
 /// </para>
 /// </remarks>
 public partial class TinyFfrSceneView : UserControl {
+	readonly Action<MouseCursorStyle> _cursorStyleHandler;
+	MouseCursorStyle _appliedCursorStyle = MouseCursorStyle.Arrow;
 	Bitmap? _bitmap;
 	Renderer? _renderer;
 	RendererCompositor? _compositor;
@@ -53,6 +56,7 @@ public partial class TinyFfrSceneView : UserControl {
 			}
 
 
+			if (_renderer is { } previousRenderer) BindableRendererImplProvider.SetCursorStyleHandler(previousRenderer, null);
 			if (value == null && _renderer is { } oldRenderer) {
 				BindableRendererImplProvider.StopHandlingFrames(oldRenderer);
 			}
@@ -84,6 +88,7 @@ public partial class TinyFfrSceneView : UserControl {
 			}
 
 
+			if (_compositor is { } previousCompositor) BindableRendererCompositorImplProvider.SetCursorStyleHandler(previousCompositor, null);
 			if (value == null && _compositor is { } oldCompositor) {
 				BindableRendererCompositorImplProvider.StopHandlingFrames(oldCompositor);
 			}
@@ -174,6 +179,28 @@ public partial class TinyFfrSceneView : UserControl {
 
 		SetStyle(ControlStyles.Selectable, true);
 		TabStop = true;
+		_cursorStyleHandler = ApplyCursorStyle;
+	}
+
+	void ApplyCursorStyle(MouseCursorStyle style) {
+		if (style == _appliedCursorStyle) return;
+		_appliedCursorStyle = style;
+		var cursor = style switch {
+			MouseCursorStyle.TextInput => Cursors.IBeam,
+			MouseCursorStyle.Wait => Cursors.WaitCursor,
+			MouseCursorStyle.Crosshair => Cursors.Cross,
+			MouseCursorStyle.WaitArrow => Cursors.AppStarting,
+			MouseCursorStyle.ResizeTopLeftBottomRight => Cursors.SizeNWSE,
+			MouseCursorStyle.ResizeTopRightBottomLeft => Cursors.SizeNESW,
+			MouseCursorStyle.ResizeHorizontal => Cursors.SizeWE,
+			MouseCursorStyle.ResizeVertical => Cursors.SizeNS,
+			MouseCursorStyle.ResizeAll => Cursors.SizeAll,
+			MouseCursorStyle.NotAllowed => Cursors.No,
+			MouseCursorStyle.Hand => Cursors.Hand,
+			_ => null
+		};
+		if (cursor == null) ResetCursor();
+		else Cursor = cursor;
 	}
 
 	/// <summary>
@@ -319,11 +346,14 @@ public partial class TinyFfrSceneView : UserControl {
 			_bitmap?.Dispose();
 			_bitmap = null;
 			if (rendererLocal != null) {
+				BindableRendererImplProvider.SetCursorStyleHandler(rendererLocal.Value, null);
 				BindableRendererImplProvider.StopHandlingFrames(rendererLocal.Value);
 			}
 			if (compositorLocal != null) {
+				BindableRendererCompositorImplProvider.SetCursorStyleHandler(compositorLocal.Value, null);
 				BindableRendererCompositorImplProvider.StopHandlingFrames(compositorLocal.Value);
 			}
+			ApplyCursorStyle(MouseCursorStyle.Arrow);
 			Invalidate();
 			return;
 		}
@@ -332,8 +362,14 @@ public partial class TinyFfrSceneView : UserControl {
 			throw new InvalidOperationException($"Only one of {nameof(Renderer)} or {nameof(Compositor)} may be set on a {nameof(TinyFfrSceneView)}.");
 		}
 
-		if (rendererLocal != null) BindableRendererImplProvider.StartOrContinueHandlingFrames(rendererLocal.Value, targetSize, cursorCoordinateSpaceSize, WriteFrame);
-		else BindableRendererCompositorImplProvider.StartOrContinueHandlingFrames(compositorLocal!.Value, targetSize, cursorCoordinateSpaceSize, WriteFrame);
+		if (rendererLocal != null) {
+			BindableRendererImplProvider.SetCursorStyleHandler(rendererLocal.Value, _cursorStyleHandler);
+			BindableRendererImplProvider.StartOrContinueHandlingFrames(rendererLocal.Value, targetSize, cursorCoordinateSpaceSize, WriteFrame);
+		}
+		else {
+			BindableRendererCompositorImplProvider.SetCursorStyleHandler(compositorLocal!.Value, _cursorStyleHandler);
+			BindableRendererCompositorImplProvider.StartOrContinueHandlingFrames(compositorLocal!.Value, targetSize, cursorCoordinateSpaceSize, WriteFrame);
+		}
 	}
 }
 
