@@ -15,6 +15,7 @@
 
   <ItemGroup>
     <PackageReference Include="Egodystonic.TinyFFR.Wpf" Version="$(TffrNugetTestingReferenceVersion)" />
+    <PackageReference Include="Egodystonic.TinyFFR.ImGui" Version="$(TffrNugetTestingReferenceVersion)" />
     <PackageReference Include="CommunityToolkit.Mvvm" Version="$(CommunityToolkitVersion)" />
   </ItemGroup>
 

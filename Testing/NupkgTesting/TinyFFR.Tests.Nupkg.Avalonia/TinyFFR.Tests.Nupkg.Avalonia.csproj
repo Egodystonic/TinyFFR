@@ -21,5 +21,6 @@
     <PackageReference Include="CommunityToolkit.Mvvm" Version="$(CommunityToolkitVersion)" />
 
 	  <PackageReference Include="Egodystonic.TinyFFR.Avalonia" Version="$(TffrNugetTestingReferenceVersion)" />
+	  <PackageReference Include="Egodystonic.TinyFFR.ImGui" Version="$(TffrNugetTestingReferenceVersion)" />
   </ItemGroup>
 </Project>
