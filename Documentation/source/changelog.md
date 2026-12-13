@@ -14,7 +14,7 @@ __:simple-github: [Downloads](https://github.com/Egodystonic/TinyFFR/releases/ta
 
 ### Improvements
 
-* Made it possible to use ImGui inside another host UI framework (e.g. Avalonia/WPF/WinForms).
+* Made it possible to use ImGui inside another host UI framework (e.g. Avalonia/WPF/WinForms). [:material-link-box: ImGui: Integrating with Other UI Frameworks](/reference/imgui_integration.md#integrating-with-other-ui-frameworks)
 
 ## <span style="font-size: 1.2em; font-weight: bold;">1.1</span> <span style="font-size: 0.7em; opacity: 0.5;">:material-calendar: Dec 2026</span>
 

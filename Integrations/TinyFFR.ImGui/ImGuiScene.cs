@@ -29,10 +29,15 @@ namespace Egodystonic.TinyFFR.DearImGui;
 /// your scene shows through translucent panels.
 /// </para>
 /// <para>
-/// Each frame, call one of the <c>BeginFrame</c> overloads, make your ImGui calls, then call <see cref="EndFrame"/>. Every
-/// overload takes the <see cref="ApplicationLoop"/> driving your frames, both to read input from and so that the loop's
+/// Each frame, call one of the <c>BeginFrame</c> overloads, make your ImGui calls, then call <see cref="EndFrame"/>. Most
+/// overloads take the <see cref="ApplicationLoop"/> driving your frames, both to read input from and so that the loop's
 /// <see cref="ApplicationLoop.EnableInputTextTranscription"/> can be kept in step with ImGui's text input needs; see
 /// <see cref="ImGuiSceneCreationConfig.AutoManageTextInputTranscription"/>.
+/// </para>
+/// <para>
+/// When TinyFFR is hosted inside another UI framework (such as Avalonia, WPF or WinForms) there is no <see cref="ApplicationLoop"/>.
+/// Render the interface with a bindable renderer instead, and start each frame with
+/// <see cref="BeginFrame(float, ILatestInputRetriever, Renderer)"/>, passing the input retriever provided by the framework's loop.
 /// </para>
 /// </remarks>
 public sealed unsafe class ImGuiScene : IDisposable {
@@ -189,6 +194,23 @@ public sealed unsafe class ImGuiScene : IDisposable {
 		BeginFrame(deltaTime, loop.Input, loop, logicalSize, framebufferSize, renderer.GetRenderSubAreaPixelOffset(), renderer.GetRenderSubAreaPixelDimensions(), null, renderer);
 	}
 
+	/// <summary>
+	/// Starts an ImGui frame sized to the given renderer's render target, reading input from the given input retriever rather than from an <see cref="ApplicationLoop"/>.
+	/// </summary>
+	/// <remarks>
+	/// <para>
+	/// This is the overload to use when TinyFFR is hosted inside another UI framework (such as Avalonia, WPF or WinForms). Pass the input retriever
+	/// your loop callback is given alongside the bindable renderer created for this interface.
+	/// </para>
+	/// <para>
+	/// With no loop to manage, this overload ignores <see cref="ImGuiSceneCreationConfig.AutoManageTextInputTranscription"/>. The UI framework
+	/// integrations always supply transcribed text, so ImGui's text fields work without it; if you use this overload with any other input source,
+	/// make sure that source transcribes text input yourself (e.g. via <see cref="ApplicationLoop.EnableInputTextTranscription"/>).
+	/// </para>
+	/// </remarks>
+	/// <param name="deltaTime">How long has elapsed since the previous frame.</param>
+	/// <param name="input">The input state forwarded to ImGui as its keyboard, mouse and gamepad state.</param>
+	/// <param name="renderer">The renderer this interface will be drawn with. Its target's pixel and logical dimensions are used for the display size, its sub-area is adopted as the region the interface occupies, and the renderer is told that the sub-area is being applied here rather than by it.</param>
 	public void BeginFrame(float deltaTime, ILatestInputRetriever input, Renderer renderer) {
 		ArgumentNullException.ThrowIfNull(input);
 		AdoptSubAreaFrom(renderer);

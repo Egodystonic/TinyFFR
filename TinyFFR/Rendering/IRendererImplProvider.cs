@@ -114,9 +114,25 @@ public interface IRendererImplProvider : IDisposableResourceImplProvider<Rendere
 	/// Invoked via <see cref="Renderer.GetRenderSubAreaPixelOffset"/>.
 	/// </summary>
 	XYPair<int> GetTargetViewportOffsetByPixel(ResourceHandle<Renderer> handle, DiagonalOrientation2D coordOrigin);
+	/// <summary>
+	/// Invoked via <see cref="Renderer.GetRenderTargetPixelDimensions"/>.
+	/// </summary>
 	XYPair<int> GetTargetDimensionsByPixel(ResourceHandle<Renderer> handle);
+	/// <summary>
+	/// Invoked via <see cref="Renderer.GetRenderTargetLogicalDimensions"/>.
+	/// </summary>
 	XYPair<int> GetTargetLogicalDimensions(ResourceHandle<Renderer> handle);
+	/// <summary>
+	/// Invoked internally by integrations that draw in pixel co-ordinates of the render target (such as the ImGui integration); not exposed on any public member.
+	/// Returns <see langword="true"/> if the renderer's image is stored in its target upside down (bottom row first), as some render output buffers are,
+	/// so that pixel regions such as scissor rectangles must be flipped vertically to match.
+	/// </summary>
 	bool GetRendersVerticallyFlipped(ResourceHandle<Renderer> handle);
+	/// <summary>
+	/// Invoked internally by integrations that want to change the mouse cursor (such as the ImGui integration); not exposed on any public member.
+	/// Shows the given <paramref name="style"/> of cursor whilst the mouse is over the render target, where the target has a cursor of its own
+	/// (a window, or a UI framework control showing the renderer's output). Targets without a cursor, such as render output buffers, ignore it.
+	/// </summary>
 	void SetTargetCursorStyle(ResourceHandle<Renderer> handle, MouseCursorStyle style);
 
 	// Sub-area being handled downstream is required because of a quirk in filament's handling of viewports;
