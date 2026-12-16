@@ -36,6 +36,11 @@ static class HeadlessCheck {
 			<Border x:Name="Block" Width="150" Height="200" HorizontalAlignment="Left" Background="#FFFF0000"/>
 		</Grid>
 		""";
+	const string OpacityGroupXaml = $"""
+		<Grid {XamlNamespaces}>
+			<Border Opacity="0.5" Background="#FFFF0000"/>
+		</Grid>
+		""";
 	const string SolidXamlTemplate =$"""<Grid {XamlNamespaces} Background="COLOR"/>""";
 	const string TextBoxXaml = $"""
 		<Grid {XamlNamespaces}>
@@ -102,6 +107,7 @@ static class HeadlessCheck {
 				Run($"{path}: resize recreates the surface", () => CheckResize(factory, preferCpu));
 				Run($"{path}: sub-area", () => CheckSubArea(factory, preferCpu));
 				Run($"{path}: changing content leaves no residue of earlier frames", () => CheckNoResidue(factory, preferCpu));
+				Run($"{path}: opacity groups", () => CheckOpacityGroup(factory, preferCpu));
 			}
 			Run("toggling PreferCpuRenderBuffer at runtime", () => CheckToggle(factory));
 			Run("an OpenGL error left pending by other code does not fail frame target creation", () => CheckPendingGlError(factory));
@@ -279,6 +285,13 @@ static class HeadlessCheck {
 		var pixels = rig.Capture();
 		ExpectColor(Red, Sample(pixels, rig.Size, 0.75f, 0.5f), "moved block is drawn in its new place");
 		ExpectColor(Transparent, Sample(pixels, rig.Size, 0.25f, 0.5f), "block's old place is fully cleared");
+	}
+
+	static void CheckOpacityGroup(LocalTinyFfrFactory factory, bool preferCpu) {
+		using var rig = new OverlayRig(factory, OpacityGroupXaml, preferCpu);
+		var pixels = rig.Capture();
+		ExpectPath(rig.Noesis, preferCpu);
+		ExpectColor(new TexelRgba32(128, 0, 0, 128), Sample(pixels, rig.Size, 0.5f, 0.5f), "element with Opacity 0.5 is drawn as premultiplied half-transparent red");
 	}
 
 	static void CheckToggle(LocalTinyFfrFactory factory) {
