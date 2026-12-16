@@ -13,6 +13,9 @@
     <Project Path="Integrations/TinyFFR.ImGui/TinyFFR.ImGui.csproj" Id="be586331-4c44-4056-86c7-e3fe0965a809">
       <BuildType Solution="Optimized|*" Project="Release" />
     </Project>
+    <Project Path="Integrations/TinyFFR.Noesis/TinyFFR.Noesis.csproj" Id="ba163b54-ce71-4a06-9cfd-c86436c40d48">
+      <BuildType Solution="Optimized|*" Project="Release" />
+    </Project>
     <Project Path="Integrations/TinyFFR.Integrations.Common/TinyFFR.Integrations.Common.csproj" Id="789fc824-141f-4b7a-8959-f389f704e7e1">
       <BuildType Solution="Optimized|*" Project="Release" />
     </Project>
@@ -37,6 +40,12 @@
       <Build Project="false" />
     </Project>
     <Project Path="Publishing/TinyFFR.ImGui.NuGet/TinyFFR.ImGui.NuGet.csproj" Id="33d316d5-6f42-42d9-add1-403bf4701544">
+      <BuildType Project="Release" />
+      <Platform Solution="*|ARM64" Project="ARM64" />
+      <Platform Solution="*|x64" Project="x64" />
+      <Build Project="false" />
+    </Project>
+    <Project Path="Publishing/TinyFFR.Noesis.NuGet/TinyFFR.Noesis.NuGet.csproj" Id="745bd95c-23cc-4f5a-9dbf-a7a91d2fd68b">
       <BuildType Project="Release" />
       <Platform Solution="*|ARM64" Project="ARM64" />
       <Platform Solution="*|x64" Project="x64" />
@@ -101,6 +110,11 @@
       <Platform Solution="*|ARM64" Project="ARM64" />
       <Platform Solution="*|x64" Project="x64" />
     </Project>
+    <Project Path="Testing/Integrations/TinyFFR.Tests.Integrations.Noesis/TinyFFR.Tests.Integrations.Noesis.csproj">
+      <BuildType Solution="Optimized|*" Project="Release" />
+      <Platform Solution="*|ARM64" Project="ARM64" />
+      <Platform Solution="*|x64" Project="x64" />
+    </Project>
     <Project Path="Testing/Integrations/TinyFFR.Tests.Integrations.WinForms/TinyFFR.Tests.Integrations.WinForms.csproj" Id="ca7c90a7-5dc6-4007-8bb3-2126bff1e9d4">
       <BuildType Solution="Optimized|*" Project="Release" />
     </Project>
@@ -120,6 +134,12 @@
   </Project>
   <Project Path="Testing/NupkgTesting/TinyFFR.Tests.Nupkg.Avalonia/TinyFFR.Tests.Nupkg.Avalonia.csproj">
     <BuildType Solution="Optimized|*" Project="Release" />
+    <Build Project="false" />
+  </Project>
+  <Project Path="Testing/NupkgTesting/TinyFFR.Tests.Nupkg.Noesis/TinyFFR.Tests.Nupkg.Noesis.csproj">
+    <BuildType Solution="Optimized|*" Project="Release" />
+    <Platform Solution="*|ARM64" Project="ARM64" />
+    <Platform Solution="*|x64" Project="x64" />
     <Build Project="false" />
   </Project>
   <Project Path="Testing/NupkgTesting/TinyFFR.Tests.Nupkg.TinyFFR/TinyFFR.Tests.Nupkg.TinyFFR.csproj">

@@ -1,0 +1,26 @@
+﻿<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <LangVersion>preview</LangVersion>
+    <Platforms>x64;ARM64</Platforms>
+    <RootNamespace>TinyFFR.Tests.Nupkg.NoesisGui</RootNamespace>
+    <RestoreAdditionalProjectSources>../local_packages/</RestoreAdditionalProjectSources>
+    <DefineConstants>$(DefineConstants);TFFR_TESTCOMMON_INCLUDE_MODEL_VIEWER</DefineConstants>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="..\..\TestCommon\**\*.cs" Exclude="..\..\TestCommon\obj\**" Link="TestCommonRef\%(RecursiveDir)%(Filename)%(Extension)" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="Xaml\*.xaml" LogicalName="Xaml.%(Filename)%(Extension)" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="CommunityToolkit.Mvvm" Version="$(CommunityToolkitVersion)" />
+    <PackageReference Include="Egodystonic.TinyFFR.Noesis" Version="$(TffrNugetTestingReferenceVersion)" />
+    <PackageReference Include="Egodystonic.TinyFFR.ImGui" Version="$(TffrNugetTestingReferenceVersion)" />
+  </ItemGroup>
+
+</Project>

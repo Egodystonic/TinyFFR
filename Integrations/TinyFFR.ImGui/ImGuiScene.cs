@@ -51,6 +51,7 @@ public sealed unsafe class ImGuiScene : IDisposable {
 	readonly LocalMeshBuilder _meshBuilder;
 	readonly ImGuiContextPtr _context;
 	readonly ImGuiInputPump _inputPump;
+	readonly ImGuiClipboardBridge _clipboardBridge = new();
 	readonly Dictionary<int, Texture> _textures = new();
 	readonly Dictionary<int, Texture> _userTextures = new();
 	readonly List<DynamicVertexBuffer> _meshPool = new();
@@ -143,6 +144,7 @@ public sealed unsafe class ImGuiScene : IDisposable {
 
 		_context = ImGui.CreateContext();
 		ImGui.SetCurrentContext(_context);
+		_clipboardBridge.Install(ImGui.GetPlatformIO());
 		var io = ImGui.GetIO();
 		io.BackendFlags |= ImGuiBackendFlags.RendererHasTextures | ImGuiBackendFlags.HasMouseCursors;
 		if (config.EnableDocking) io.ConfigFlags |= ImGuiConfigFlags.DockingEnable;
@@ -161,9 +163,9 @@ public sealed unsafe class ImGuiScene : IDisposable {
 	/// <param name="deltaTime">How long has elapsed since the previous frame.</param>
 	/// <param name="loop">The application loop whose input state is forwarded to ImGui as its keyboard, mouse and gamepad state, and whose text transcription setting is managed for you unless <see cref="ImGuiSceneCreationConfig.AutoManageTextInputTranscription"/> was disabled.</param>
 	/// <param name="window">The window being drawn to, whose size and framebuffer dimensions are used for the display size.</param>
-	public void BeginFrame(float deltaTime, ApplicationLoop loop, Window window) {
+	public void BeginFrame(float deltaTime, ApplicationLoop loop, Window window, bool acceptMouseInput = true, bool acceptKeyboardInput = true) {
 		var framebufferSize = ((IRenderTarget) window).ViewportDimensions;
-		BeginFrame(deltaTime, loop.Input, loop, window.LogicalSize, framebufferSize, XYPair<int>.Zero, framebufferSize, window, null);
+		BeginFrame(deltaTime, loop.Input, loop, window.LogicalSize, framebufferSize, XYPair<int>.Zero, framebufferSize, window, null, acceptMouseInput, acceptKeyboardInput);
 	}
 
 	/// <summary>
@@ -176,9 +178,9 @@ public sealed unsafe class ImGuiScene : IDisposable {
 	/// <param name="loop">The application loop whose input state is forwarded to ImGui as its keyboard, mouse and gamepad state, and whose text transcription setting is managed for you unless <see cref="ImGuiSceneCreationConfig.AutoManageTextInputTranscription"/> was disabled.</param>
 	/// <param name="window">The window being drawn to, whose size and framebuffer dimensions are used for the display size.</param>
 	/// <param name="renderer">The renderer this interface will be drawn with. Its sub-area is adopted as the region the interface occupies, and the renderer is told that the sub-area is being applied here rather than by it.</param>
-	public void BeginFrame(float deltaTime, ApplicationLoop loop, Window window, Renderer renderer) {
+	public void BeginFrame(float deltaTime, ApplicationLoop loop, Window window, Renderer renderer, bool acceptMouseInput = true, bool acceptKeyboardInput = true) {
 		AdoptSubAreaFrom(renderer);
-		BeginFrame(deltaTime, loop.Input, loop, window.LogicalSize, ((IRenderTarget) window).ViewportDimensions, renderer.GetRenderSubAreaPixelOffset(), renderer.GetRenderSubAreaPixelDimensions(), window, renderer);
+		BeginFrame(deltaTime, loop.Input, loop, window.LogicalSize, ((IRenderTarget) window).ViewportDimensions, renderer.GetRenderSubAreaPixelOffset(), renderer.GetRenderSubAreaPixelDimensions(), window, renderer, acceptMouseInput, acceptKeyboardInput);
 	}
 
 	/// <summary>
@@ -189,9 +191,9 @@ public sealed unsafe class ImGuiScene : IDisposable {
 	/// <param name="logicalSize">The size of the drawing area in the operating system's own units. Together with <paramref name="framebufferSize"/> this is what tells ImGui the display's scaling factor.</param>
 	/// <param name="framebufferSize">The size of the drawing area in real pixels.</param>
 	/// <param name="renderer">The renderer this interface will be drawn with. Its sub-area is adopted as the region the interface occupies, and the renderer is told that the sub-area is being applied here rather than by it.</param>
-	public void BeginFrame(float deltaTime, ApplicationLoop loop, XYPair<int> logicalSize, XYPair<int> framebufferSize, Renderer renderer) {
+	public void BeginFrame(float deltaTime, ApplicationLoop loop, XYPair<int> logicalSize, XYPair<int> framebufferSize, Renderer renderer, bool acceptMouseInput = true, bool acceptKeyboardInput = true) {
 		AdoptSubAreaFrom(renderer);
-		BeginFrame(deltaTime, loop.Input, loop, logicalSize, framebufferSize, renderer.GetRenderSubAreaPixelOffset(), renderer.GetRenderSubAreaPixelDimensions(), null, renderer);
+		BeginFrame(deltaTime, loop.Input, loop, logicalSize, framebufferSize, renderer.GetRenderSubAreaPixelOffset(), renderer.GetRenderSubAreaPixelDimensions(), null, renderer, acceptMouseInput, acceptKeyboardInput);
 	}
 
 	/// <summary>
@@ -211,10 +213,10 @@ public sealed unsafe class ImGuiScene : IDisposable {
 	/// <param name="deltaTime">How long has elapsed since the previous frame.</param>
 	/// <param name="input">The input state forwarded to ImGui as its keyboard, mouse and gamepad state.</param>
 	/// <param name="renderer">The renderer this interface will be drawn with. Its target's pixel and logical dimensions are used for the display size, its sub-area is adopted as the region the interface occupies, and the renderer is told that the sub-area is being applied here rather than by it.</param>
-	public void BeginFrame(float deltaTime, ILatestInputRetriever input, Renderer renderer) {
+	public void BeginFrame(float deltaTime, ILatestInputRetriever input, Renderer renderer, bool acceptMouseInput = true, bool acceptKeyboardInput = true) {
 		ArgumentNullException.ThrowIfNull(input);
 		AdoptSubAreaFrom(renderer);
-		BeginFrame(deltaTime, input, null, renderer.GetRenderTargetLogicalDimensions(), renderer.GetRenderTargetPixelDimensions(), renderer.GetRenderSubAreaPixelOffset(), renderer.GetRenderSubAreaPixelDimensions(), null, renderer);
+		BeginFrame(deltaTime, input, null, renderer.GetRenderTargetLogicalDimensions(), renderer.GetRenderTargetPixelDimensions(), renderer.GetRenderSubAreaPixelOffset(), renderer.GetRenderSubAreaPixelDimensions(), null, renderer, acceptMouseInput, acceptKeyboardInput);
 	}
 
 	// Filament decides what a MaterialInstance scissor rectangle is relative to via
@@ -241,8 +243,8 @@ public sealed unsafe class ImGuiScene : IDisposable {
 	/// <param name="loop">The application loop whose input state is forwarded to ImGui as its keyboard, mouse and gamepad state, and whose text transcription setting is managed for you unless <see cref="ImGuiSceneCreationConfig.AutoManageTextInputTranscription"/> was disabled.</param>
 	/// <param name="logicalSize">The size of the drawing area in the operating system's own units. Together with <paramref name="framebufferSize"/> this is what tells ImGui the display's scaling factor.</param>
 	/// <param name="framebufferSize">The size of the drawing area in real pixels.</param>
-	public void BeginFrame(float deltaTime, ApplicationLoop loop, XYPair<int> logicalSize, XYPair<int> framebufferSize) {
-		BeginFrame(deltaTime, loop.Input, loop, logicalSize, framebufferSize, XYPair<int>.Zero, framebufferSize, null, null);
+	public void BeginFrame(float deltaTime, ApplicationLoop loop, XYPair<int> logicalSize, XYPair<int> framebufferSize, bool acceptMouseInput = true, bool acceptKeyboardInput = true) {
+		BeginFrame(deltaTime, loop.Input, loop, logicalSize, framebufferSize, XYPair<int>.Zero, framebufferSize, null, null, acceptMouseInput, acceptKeyboardInput);
 	}
 
 	/// <summary>
@@ -254,13 +256,14 @@ public sealed unsafe class ImGuiScene : IDisposable {
 	/// <param name="framebufferSize">The size of the drawing area in real pixels.</param>
 	/// <param name="subAreaOffsetFromTopLeft">Where the interface's region begins, in pixels from the top-left of the drawing area.</param>
 	/// <param name="subAreaDimensions">How large the interface's region is, in pixels.</param>
-	public void BeginFrame(float deltaTime, ApplicationLoop loop, XYPair<int> logicalSize, XYPair<int> framebufferSize, XYPair<int> subAreaOffsetFromTopLeft, XYPair<int> subAreaDimensions) {
-		BeginFrame(deltaTime, loop.Input, loop, logicalSize, framebufferSize, subAreaOffsetFromTopLeft, subAreaDimensions, null, null);
+	public void BeginFrame(float deltaTime, ApplicationLoop loop, XYPair<int> logicalSize, XYPair<int> framebufferSize, XYPair<int> subAreaOffsetFromTopLeft, XYPair<int> subAreaDimensions, bool acceptMouseInput = true, bool acceptKeyboardInput = true) {
+		BeginFrame(deltaTime, loop.Input, loop, logicalSize, framebufferSize, subAreaOffsetFromTopLeft, subAreaDimensions, null, null, acceptMouseInput, acceptKeyboardInput);
 	}
 
-	void BeginFrame(float deltaTime, ILatestInputRetriever input, ApplicationLoop? loop, XYPair<int> logicalSize, XYPair<int> framebufferSize, XYPair<int> subAreaOffset, XYPair<int> subAreaSize, Window? window, Renderer? renderer) {
+	void BeginFrame(float deltaTime, ILatestInputRetriever input, ApplicationLoop? loop, XYPair<int> logicalSize, XYPair<int> framebufferSize, XYPair<int> subAreaOffset, XYPair<int> subAreaSize, Window? window, Renderer? renderer, bool acceptMouseInput, bool acceptKeyboardInput) {
 		ThrowIfDisposed();
 		ImGui.SetCurrentContext(_context);
+		_clipboardBridge.Source = input;
 
 		_lastFrameRendersVerticallyFlipped = window == null && (renderer?.RendersVerticallyFlipped ?? (_factory.RendererBuilder is LocalRendererBuilder localRendererBuilder && localRendererBuilder.RenderTargetsAreVerticallyFlipped));
 
@@ -284,7 +287,7 @@ public sealed unsafe class ImGuiScene : IDisposable {
 		Camera.SetOrthographicHeight(framebufferSize.Y);
 		Camera.SetAspectRatio(framebufferSize.Ratio ?? 1f);
 
-		_inputPump.Pump(io, input, window, renderer, _dpiScale, subAreaOffset);
+		_inputPump.Pump(io, input, window, renderer, _dpiScale, subAreaOffset, acceptMouseInput, acceptKeyboardInput);
 		ImGui.NewFrame();
 		if (loop is { } l) ApplyTextInputTranscription(io, l);
 	}
@@ -633,6 +636,7 @@ public sealed unsafe class ImGuiScene : IDisposable {
 			Camera.Dispose();
 			UnderlyingScene.Dispose();
 			if (!_context.IsNull) ImGui.DestroyContext(_context);
+			_clipboardBridge.Dispose();
 		}
 		finally {
 			_isDisposed = true;

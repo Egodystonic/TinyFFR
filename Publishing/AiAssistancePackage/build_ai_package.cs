@@ -9,7 +9,7 @@ using System.Text.RegularExpressions;
 using System.Xml.Linq;
 
 const string PackageDirName = "tinyffr";
-string[] assemblyNames = ["TinyFFR", "TinyFFR.Integrations.Common", "TinyFFR.Avalonia", "TinyFFR.ImGui", "TinyFFR.Wpf", "TinyFFR.WinForms"];
+string[] assemblyNames = ["TinyFFR", "TinyFFR.Integrations.Common", "TinyFFR.Avalonia", "TinyFFR.ImGui", "TinyFFR.Noesis", "TinyFFR.Wpf", "TinyFFR.WinForms"];
 var exampleFileExtensions = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { ".cs", ".csproj", ".axaml", ".md" };
 
 var repoRoot = Path.GetFullPath(args.Length > 0 ? args[0] : "../..");
