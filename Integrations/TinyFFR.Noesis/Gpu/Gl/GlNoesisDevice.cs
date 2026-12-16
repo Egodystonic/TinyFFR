@@ -221,6 +221,7 @@ sealed unsafe class GlSharedFrameTarget : INoesisSharedFrameTarget {
 		_readySemaphores = new uint[count];
 		_releasedSemaphores = new uint[count];
 		_framebuffers = new GlFramebuffer[count];
+		Gl.ClearPendingErrors();
 		try {
 			for (var i = 0; i < count; ++i) ImportImage(i);
 		}
@@ -306,6 +307,7 @@ sealed unsafe class GlCpuFrameTarget : INoesisCpuFrameTarget {
 
 	public GlCpuFrameTarget(XYPair<int> dimensions) {
 		_dimensions = dimensions;
+		Gl.ClearPendingErrors();
 		uint texture;
 		Gl.GenTextures(1, &texture);
 		_texture = texture;

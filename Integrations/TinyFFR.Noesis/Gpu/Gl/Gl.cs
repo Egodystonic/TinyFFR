@@ -31,6 +31,7 @@ static unsafe class Gl {
 	public const uint GL_HANDLE_TYPE_OPAQUE_FD_EXT = 0x9586;
 	public const uint GL_LAYOUT_TRANSFER_SRC_EXT = 0x9592;
 	public const int GL_TRUE = 1;
+	const int MaxPendingErrorFlags = 16;
 
 	public static delegate* unmanaged<uint, uint, byte*> GetStringi;
 	public static delegate* unmanaged<uint, int*, void> GetIntegerv;
@@ -150,6 +151,12 @@ static unsafe class Gl {
 			if (String.Equals(ext, name, StringComparison.Ordinal)) return true;
 		}
 		return false;
+	}
+
+	public static void ClearPendingErrors() {
+		for (var i = 0; i < MaxPendingErrorFlags; ++i) {
+			if (GetError() == 0) return;
+		}
 	}
 
 	public static void ThrowIfError(string operation) {

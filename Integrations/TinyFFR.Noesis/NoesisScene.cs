@@ -19,6 +19,8 @@ public sealed class NoesisScene : IDisposable {
 	readonly ITinyFfrFactory _factory;
 	readonly CanvasScene _canvas;
 	readonly INoesisGpuDevice _device;
+	readonly Noesis.Renderer _noesisRenderer;
+	readonly Noesis.FrameworkElement? _content;
 	readonly NoesisInputPump _inputPump;
 	readonly string _name;
 	readonly bool _manageCursor;
@@ -35,6 +37,7 @@ public sealed class NoesisScene : IDisposable {
 	float _viewScale;
 	double _totalSeconds;
 	bool _renderTreeDirty = true;
+	bool _hitTestInvalidated = true;
 	bool _preferCpuRenderBuffer;
 	bool _wantsTextInput;
 	string? _runtimeGpuFailureReason;
@@ -73,6 +76,8 @@ public sealed class NoesisScene : IDisposable {
 
 		_factory = factory;
 		View = view;
+		_noesisRenderer = view.Renderer;
+		_content = view.Content;
 		_name = config.Name.IsEmpty ? DefaultName : config.Name.ToString();
 		_manageCursor = config.ManageCursor;
 		_manageClipboard = config.ManageClipboard;
@@ -99,12 +104,12 @@ public sealed class NoesisScene : IDisposable {
 		try {
 			canvas = factory.SceneBuilder.CreateCanvasScene(_name);
 			_device.MakeCurrent();
-			View.Renderer.Init(_device.RenderDevice);
+			_noesisRenderer.Init(_device.RenderDevice);
 			rendererInitialized = true;
 			View.Activate();
 		}
 		catch {
-			if (rendererInitialized) View.Renderer.Shutdown();
+			if (rendererInitialized) _noesisRenderer.Shutdown();
 			canvas?.Dispose();
 			_device.Dispose();
 			throw;
@@ -141,22 +146,28 @@ public sealed class NoesisScene : IDisposable {
 			View.SetSize(areaSize.X, areaSize.Y);
 			_viewSize = areaSize;
 			_renderTreeDirty = true;
+			_hitTestInvalidated = true;
 		}
 		if (scale != _viewScale) {
 			View.SetScale(scale);
 			_viewScale = scale;
 			_renderTreeDirty = true;
+			_hitTestInvalidated = true;
 		}
 		EnsureFrameSlot(areaSize);
 
 		if (input != null) {
 			if (_manageClipboard) NoesisGlobalCallbacks.ClipboardSource = input;
-			_inputPump.Pump(View, input.KeyboardAndMouse, scale, areaOffset, areaSize, acceptMouseInput, acceptKeyboardInput, _totalSeconds);
+			_inputPump.Pump(View, _content, input.KeyboardAndMouse, scale, areaOffset, areaSize, acceptMouseInput, acceptKeyboardInput, _hitTestInvalidated, _totalSeconds);
+			_hitTestInvalidated = false;
 		}
 
 		_totalSeconds += Math.Max(0f, deltaTime);
 		View.Update(_totalSeconds);
-		if (View.Renderer.UpdateRenderTree()) _renderTreeDirty = true;
+		if (_noesisRenderer.UpdateRenderTree()) {
+			_renderTreeDirty = true;
+			_hitTestInvalidated = true;
+		}
 		RenderIfNeeded();
 
 		ApplyCursorStyle(renderer, input != null && acceptMouseInput && _inputPump.IsCursorInsideArea);
@@ -217,7 +228,7 @@ public sealed class NoesisScene : IDisposable {
 	void RenderIfNeeded() {
 		var slot = _pending ?? _current;
 		if (slot == null || (!_renderTreeDirty && slot.HasPresented)) return;
-		if (!slot.TryRender(View.Renderer)) return;
+		if (!slot.TryRender(_noesisRenderer)) return;
 		_renderTreeDirty = false;
 		if (ReferenceEquals(slot, _pending)) PromotePendingSlot();
 	}
@@ -260,7 +271,7 @@ public sealed class NoesisScene : IDisposable {
 			_pending = null;
 			_current?.Dispose();
 			_current = null;
-			View.Renderer.Shutdown();
+			_noesisRenderer.Shutdown();
 			_device.Dispose();
 			_canvas.Dispose();
 		}

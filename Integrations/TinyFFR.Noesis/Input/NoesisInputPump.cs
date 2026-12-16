@@ -32,40 +32,43 @@ sealed class NoesisInputPump {
 		_keyRepeatIntervalSeconds = keyRepeatInterval.TotalSeconds;
 	}
 
-	public void Pump(Noesis.View view, ILatestKeyboardAndMouseInputRetriever input, float scale, XYPair<int> areaOffset, XYPair<int> areaSize, bool acceptMouseInput, bool acceptKeyboardInput, double nowSeconds) {
-		if (acceptMouseInput) PumpMouse(view, input, scale, areaOffset, areaSize);
-		else ReleaseMouse(view, input);
+	public void Pump(Noesis.View view, Noesis.FrameworkElement? content, ILatestKeyboardAndMouseInputRetriever input, float scale, XYPair<int> areaOffset, XYPair<int> areaSize, bool acceptMouseInput, bool acceptKeyboardInput, bool uiChanged, double nowSeconds) {
+		if (acceptMouseInput) PumpMouse(view, content, input, scale, areaOffset, areaSize, uiChanged);
+		else ReleaseMouse(view, content, input);
 		if (acceptKeyboardInput) PumpKeyboard(view, input, nowSeconds);
 		else ReleaseKeyboard(view);
 	}
 
-	void PumpMouse(Noesis.View view, ILatestKeyboardAndMouseInputRetriever input, float scale, XYPair<int> areaOffset, XYPair<int> areaSize) {
+	void PumpMouse(Noesis.View view, Noesis.FrameworkElement? content, ILatestKeyboardAndMouseInputRetriever input, float scale, XYPair<int> areaOffset, XYPair<int> areaSize, bool uiChanged) {
 		_mouseWasAccepted = true;
 		var cursor = input.MouseCursorPosition;
 		var position = new XYPair<int>((int) MathF.Floor(cursor.X * scale) - areaOffset.X, (int) MathF.Floor(cursor.Y * scale) - areaOffset.Y);
 		var inside = position.X >= 0 && position.Y >= 0 && position.X < areaSize.X && position.Y < areaSize.Y;
 		IsCursorInsideArea = inside;
+		var hoverMayHaveChanged = uiChanged;
 		if (position != _lastMousePosition) {
 			view.MouseMove(position.X, position.Y);
 			_lastMousePosition = position;
+			hoverMayHaveChanged = true;
 		}
 
 		foreach (var keyEvent in input.NewKeyEvents) {
 			if (!NoesisKeyMap.TryTranslateMouseButton(keyEvent.Key, out var button)) continue;
+			hoverMayHaveChanged = true;
 			var bit = 1 << (int) button;
 			if (keyEvent.KeyDown) {
 				if (!inside) {
 					_foreignHeldMouseButtons |= bit;
-					ClearKeyboardFocus(view);
+					ClearKeyboardFocus(content);
 					continue;
 				}
-				var pressedOnUi = HitTest(view, position, scale);
+				var pressedOnUi = HitTest(content, position, scale);
 				var handled = view.MouseButtonDown(position.X, position.Y, button);
 				_heldMouseButtons |= bit;
 				if (handled) _handledHeldMouseButtons |= bit;
 				if (!pressedOnUi) {
 					if (!handled) _foreignHeldMouseButtons |= bit;
-					ClearKeyboardFocus(view);
+					ClearKeyboardFocus(content);
 				}
 			}
 			else {
@@ -86,17 +89,16 @@ sealed class NoesisInputPump {
 			if (input.MouseScrollWheelDelta != 0) view.MouseWheel(position.X, position.Y, -input.MouseScrollWheelDelta * 120);
 		}
 
-		IsMouseOverUi = inside && HitTest(view, position, scale);
+		if (hoverMayHaveChanged) IsMouseOverUi = inside && HitTest(content, position, scale);
 	}
 
-	static bool HitTest(Noesis.View view, XYPair<int> position, float scale) {
-		var content = view.Content;
+	static bool HitTest(Noesis.FrameworkElement? content, XYPair<int> position, float scale) {
 		if (content == null) return false;
 		var inverseScale = scale > 0f ? 1f / scale : 1f;
 		return Noesis.VisualTreeHelper.HitTest(content, new Noesis.Point(position.X * inverseScale, position.Y * inverseScale)).VisualHit != null;
 	}
 
-	void ReleaseMouse(Noesis.View view, ILatestKeyboardAndMouseInputRetriever input) {
+	void ReleaseMouse(Noesis.View view, Noesis.FrameworkElement? content, ILatestKeyboardAndMouseInputRetriever input) {
 		IsMouseOverUi = false;
 		IsCursorInsideArea = false;
 		if (_mouseWasAccepted) {
@@ -117,7 +119,7 @@ sealed class NoesisInputPump {
 			var bit = 1 << (int) button;
 			if (keyEvent.KeyDown) {
 				_foreignHeldMouseButtons |= bit;
-				ClearKeyboardFocus(view);
+				ClearKeyboardFocus(content);
 			}
 			else {
 				_foreignHeldMouseButtons &= ~bit;
@@ -125,7 +127,7 @@ sealed class NoesisInputPump {
 		}
 	}
 
-	static void ClearKeyboardFocus(Noesis.View view) => view.Content?.Keyboard?.ClearFocus();
+	static void ClearKeyboardFocus(Noesis.FrameworkElement? content) => content?.Keyboard?.ClearFocus();
 
 	void PumpKeyboard(Noesis.View view, ILatestKeyboardAndMouseInputRetriever input, double nowSeconds) {
 		foreach (var keyEvent in input.NewKeyEvents) {

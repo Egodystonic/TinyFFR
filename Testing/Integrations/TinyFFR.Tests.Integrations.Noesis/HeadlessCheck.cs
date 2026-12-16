@@ -68,6 +68,22 @@ static class HeadlessCheck {
 			</Border>
 		</Grid>
 		""";
+	const string SlidingBlockXaml = $"""
+		<Grid {XamlNamespaces}>
+			<Border x:Name="Block" Width="80" Height="80" HorizontalAlignment="Left" VerticalAlignment="Top" Background="#FFFF0000">
+				<Border.RenderTransform><TranslateTransform/></Border.RenderTransform>
+				<Border.Triggers>
+					<EventTrigger RoutedEvent="FrameworkElement.Loaded">
+						<BeginStoryboard>
+							<Storyboard RepeatBehavior="Forever">
+								<DoubleAnimation Storyboard.TargetName="Block" Storyboard.TargetProperty="(UIElement.RenderTransform).(TranslateTransform.X)" From="0" To="240" Duration="0:0:1"/>
+							</Storyboard>
+						</BeginStoryboard>
+					</EventTrigger>
+				</Border.Triggers>
+			</Border>
+		</Grid>
+		""";
 	static readonly TexelRgba32 Red = new(255, 0, 0, 255);
 	static readonly TexelRgba32 TranslucentGreen = new(0, 128, 0, 128);
 	static readonly TexelRgba32 Transparent = new(0, 0, 0, 0);
@@ -88,11 +104,13 @@ static class HeadlessCheck {
 				Run($"{path}: changing content leaves no residue of earlier frames", () => CheckNoResidue(factory, preferCpu));
 			}
 			Run("toggling PreferCpuRenderBuffer at runtime", () => CheckToggle(factory));
+			Run("an OpenGL error left pending by other code does not fail frame target creation", () => CheckPendingGlError(factory));
 			Run("two simultaneous scenes", () => CheckTwoScenes(factory));
 			Run("text input focus tracking", () => CheckTextInputFocus(factory));
 			Run("repeated create/dispose", () => CheckLifecycle(factory));
 			Run("ImGui composited beneath Noesis", () => CheckImGuiBeneathNoesis(factory));
 			Run("input arbitration and shared clipboard with ImGui beneath Noesis", () => CheckInputArbitration(factory));
+			Run("steady-state frames allocate no managed memory", () => CheckSteadyStateAllocation(factory));
 		}
 		Console.WriteLine(_failures == 0 ? "NOESIS HEADLESS CHECK: ALL PASSED" : $"NOESIS HEADLESS CHECK: {_failures} FAILURE(S)");
 		return _failures == 0 ? 0 : 1;
@@ -143,10 +161,10 @@ static class HeadlessCheck {
 		public Renderer Renderer { get; }
 		public XYPair<int> Size { get; }
 
-		public OverlayRig(LocalTinyFfrFactory factory, string xaml, bool preferCpu, XYPair<int>? size = null, bool manageClipboard = false) {
+		public OverlayRig(LocalTinyFfrFactory factory, string xaml, bool preferCpu, XYPair<int>? size = null, bool manageClipboard = false, bool manageCursor = false) {
 			Size = size ?? new(Width, Height);
 			View = NoesisTestSetup.CreateView(xaml);
-			Noesis = factory.SceneBuilder.CreateNoesisScene(factory, View, new NoesisSceneCreationConfig { PreferCpuRenderBuffer = preferCpu, ManageCursor = false, ManageClipboard = manageClipboard });
+			Noesis = factory.SceneBuilder.CreateNoesisScene(factory, View, new NoesisSceneCreationConfig { PreferCpuRenderBuffer = preferCpu, ManageCursor = manageCursor, ManageClipboard = manageClipboard });
 			Buffer = factory.RendererBuilder.CreateRenderOutputBuffer(Size);
 			Renderer = factory.RendererBuilder.CreateRenderer(Noesis, Buffer);
 		}
@@ -274,6 +292,40 @@ static class HeadlessCheck {
 		var gpuPixels = rig.Capture();
 		Expect(rig.Noesis.IsUsingGpuSharedFrames == gpuAvailable, "switches back to GPU-shared frames where available", rig.Noesis.GpuSharedFramesUnavailableReason ?? "");
 		ExpectBands(gpuPixels, rig.Size, "after switching back: ");
+	}
+
+	static unsafe void CheckPendingGlError(LocalTinyFfrFactory factory) {
+		const uint GlFramebufferTarget = 0x8D40;
+		const uint GlInvalidOperation = 0x502;
+		const uint NeverGeneratedFramebuffer = 0x7FFFFFF0;
+		if (!OperatingSystem.IsLinux()) {
+			Console.WriteLine("  [SKIP] only the OpenGL producer has pending errors");
+			return;
+		}
+		var egl = System.Runtime.InteropServices.NativeLibrary.Load("libEGL.so.1");
+		var getProcAddress = (delegate* unmanaged<byte*, nint>) System.Runtime.InteropServices.NativeLibrary.GetExport(egl, "eglGetProcAddress");
+		delegate* unmanaged<uint, uint, void> bindFramebuffer;
+		delegate* unmanaged<uint> getError;
+		fixed (byte* name = "glBindFramebuffer\0"u8) bindFramebuffer = (delegate* unmanaged<uint, uint, void>) getProcAddress(name);
+		fixed (byte* name = "glGetError\0"u8) getError = (delegate* unmanaged<uint>) getProcAddress(name);
+
+		using var rig = new OverlayRig(factory, BandsXaml, preferCpu: false);
+		_ = rig.Capture();
+		bindFramebuffer(GlFramebufferTarget, NeverGeneratedFramebuffer);
+		var raised = getError();
+		Expect(raised == GlInvalidOperation, "binding a never-generated framebuffer raises GL_INVALID_OPERATION", $"got 0x{raised:X}");
+
+		bindFramebuffer(GlFramebufferTarget, NeverGeneratedFramebuffer);
+		rig.Noesis.PreferCpuRenderBuffer = true;
+		var cpuPixels = rig.Capture();
+		Expect(!rig.Noesis.IsUsingGpuSharedFrames, "switches to CPU-copied frames with an error pending");
+		ExpectBands(cpuPixels, rig.Size, "CPU-copied: ");
+
+		bindFramebuffer(GlFramebufferTarget, NeverGeneratedFramebuffer);
+		rig.Noesis.PreferCpuRenderBuffer = false;
+		var gpuPixels = rig.Capture();
+		Expect(rig.Noesis.IsUsingGpuSharedFrames, "switches back to GPU-shared frames with an error pending", rig.Noesis.GpuSharedFramesUnavailableReason ?? "");
+		ExpectBands(gpuPixels, rig.Size, "GPU-shared: ");
 	}
 
 	static void CheckTwoScenes(LocalTinyFfrFactory factory) {
@@ -463,6 +515,86 @@ static class HeadlessCheck {
 			Expect(imguiText == "cdxy" && noesisBox.Text == "cdxy", "Ctrl+V in ImGui pastes what Noesis copied", $"Noesis \"{noesisBox.Text}\", ImGui \"{imguiText}\"");
 		}
 		compositor.Dispose();
+	}
+
+	static void ExpectNoAllocation(string description, Action<int> frame, Action? beforeEachAttempt = null) {
+		const int WarmUpFrames = 60;
+		const int MeasuredFrames = 120;
+		const int Attempts = 5;
+		var frameIndex = 0;
+		for (var i = 0; i < WarmUpFrames; ++i) frame(frameIndex++);
+		var fewestBytes = Int64.MaxValue;
+		for (var attempt = 0; attempt < Attempts && fewestBytes != 0; ++attempt) {
+			beforeEachAttempt?.Invoke();
+			var collectionsBefore = GC.CollectionCount(0);
+			var bytesBefore = GC.GetAllocatedBytesForCurrentThread();
+			for (var i = 0; i < MeasuredFrames; ++i) frame(frameIndex++);
+			var bytes = GC.GetAllocatedBytesForCurrentThread() - bytesBefore;
+			if (GC.CollectionCount(0) != collectionsBefore) continue;
+			fewestBytes = Math.Min(fewestBytes, bytes);
+		}
+		var noGcFreeAttempt = fewestBytes == Int64.MaxValue;
+		var detail = noGcFreeAttempt ? "a garbage collection interrupted every attempt" : $"{fewestBytes} B over {MeasuredFrames} frames, {fewestBytes / (double) MeasuredFrames:0.##} B per frame";
+		Expect(fewestBytes == 0, $"{description}: 0 B per frame", detail);
+	}
+
+	static void CollectEverything() {
+		GC.Collect();
+		GC.WaitForPendingFinalizers();
+		GC.Collect();
+	}
+
+	static void CheckSteadyStateAllocation(LocalTinyFfrFactory factory) {
+		const float DeltaTime = 1f / 60f;
+		foreach (var preferCpu in new[] { false, true }) {
+			var path = preferCpu ? "CPU-copied" : "GPU-shared";
+			using (var rig = new OverlayRig(factory, BandsXaml, preferCpu)) {
+				ExpectNoAllocation($"{path}: static UI", _ => rig.RenderOnce());
+			}
+			using (var rig = new OverlayRig(factory, SlidingBlockXaml, preferCpu)) {
+				var first = rig.Capture();
+				for (var i = 0; i < 20; ++i) rig.RenderOnce();
+				var second = rig.Capture();
+				var framesDiffer = !System.Runtime.InteropServices.MemoryMarshal.AsBytes(first.AsSpan()).SequenceEqual(System.Runtime.InteropServices.MemoryMarshal.AsBytes(second.AsSpan()));
+				Expect(framesDiffer, $"{path}: the animation produces new frames");
+				ExpectNoAllocation($"{path}: animated UI re-rendered every frame", _ => rig.RenderOnce());
+			}
+		}
+
+		using (var rig = new OverlayRig(factory, LeftPanelTextBoxXaml, preferCpu: false, manageCursor: true)) {
+			var input = new ScriptedInput();
+			ExpectNoAllocation("cursor sweeping over UI and empty space", i => {
+				input.Step(new((i * 7) % Width, 120), "");
+				rig.Noesis.Update(DeltaTime, input, rig.Renderer);
+				rig.Renderer.Render();
+			});
+		}
+
+		using (var rig = new OverlayRig(factory, LeftPanelTextBoxXaml, preferCpu: false, manageCursor: true)) {
+			var input = new ScriptedInput();
+			var overBox = new XYPair<int>(80, 120);
+			ExpectNoAllocation("still cursor over UI straight after a full garbage collection", _ => {
+				input.Step(overBox, "");
+				rig.Noesis.Update(DeltaTime, input, rig.Renderer);
+				rig.Renderer.Render();
+			}, CollectEverything);
+			Expect(rig.Noesis.WantsMouseInput, "the still cursor is still reported as over the UI");
+		}
+
+		using (var rig = new OverlayRig(factory, TextBoxXaml, preferCpu: false)) {
+			var input = new ScriptedInput();
+			var box = (global::Noesis.TextBox) rig.View.Content.FindName("Box");
+			box.Focus();
+			var center = new XYPair<int>(Width / 2, Height / 2);
+			input.Step(center, "", new KeyboardOrMouseKeyEvent(KeyboardOrMouseKey.ArrowRight, keyDown: true));
+			rig.Noesis.Update(DeltaTime, input, rig.Renderer);
+			ExpectNoAllocation("typing with a key held down (synthesised repeat)", _ => {
+				input.Step(center, "a");
+				rig.Noesis.Update(DeltaTime, input, rig.Renderer);
+				rig.Renderer.Render();
+			});
+			Expect(box.Text.Length > 0, "the typed text reached the TextBox", $"\"{box.Text}\"");
+		}
 	}
 
 	sealed unsafe class ScriptedInput : ILatestInputRetriever, ILatestKeyboardAndMouseInputRetriever, IInputClipboard {
