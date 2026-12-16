@@ -1,6 +1,6 @@
 #include "pch.h"
 #include "scene/native_impl_importable_surface.h"
-#include "scene/native_impl_exportable_surface_vulkan.h"
+#include "scene/native_impl_vulkan_platform.h"
 
 #if defined(TFFR_LINUX) || defined(TFFR_WIN)
 #include "native_impl_init.h"
