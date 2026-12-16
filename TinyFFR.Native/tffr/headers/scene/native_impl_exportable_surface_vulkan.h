@@ -40,6 +40,15 @@ struct exportable_image_slot {
 	uint64_t keyedMutexKey = 0;
 	exportable_image_state state = exportable_image_state::free;
 	bool hasBeenUsed = false;
+	bool dedicatedAllocation = false;
+};
+
+struct tffr_imported_vk_image : public filament::backend::Platform::ExternalImage {
+	VkImage image = VK_NULL_HANDLE;
+	VkDeviceMemory memory = VK_NULL_HANDLE;
+	VkFormat format = VK_FORMAT_UNDEFINED;
+	uint32_t width = 0;
+	uint32_t height = 0;
 };
 
 struct exportable_surface_descriptor {
@@ -107,6 +116,7 @@ public:
 
 	uint32_t supportedHandleTypeMask = 0;
 	uint8_t deviceUuid[EXPORTABLE_SURFACE_DEVICE_UUID_LENGTH] = {};
+	uint8_t driverUuid[EXPORTABLE_SURFACE_DEVICE_UUID_LENGTH] = {};
 	uint8_t deviceLuid[EXPORTABLE_SURFACE_DEVICE_LUID_LENGTH] = {};
 	bool deviceLuidValid = false;
 
@@ -124,6 +134,8 @@ public:
 	bool isProtected(SwapChainPtr handle) override;
 	VkResult recreate(SwapChainPtr handle) override;
 	void destroy(SwapChainPtr handle) override;
+	ExternalImageMetadata extractExternalImageMetadata(ExternalImageHandleRef image) const override;
+	ImageData createVkImageFromExternal(ExternalImageHandleRef image) const override;
 
 	void register_descriptor(exportable_surface_descriptor* descriptor);
 	void unregister_descriptor(exportable_surface_descriptor* descriptor);
@@ -133,6 +145,8 @@ public:
 
 	uint32_t find_memory_type(uint32_t typeBits, VkMemoryPropertyFlags flags);
 	VkSemaphore create_semaphore(VkExternalSemaphoreHandleTypeFlags exportHandleTypes);
+	void create_shareable_image(VkFormat format, uint32_t width, uint32_t height, exportable_image_slot& slot);
+	void destroy_shareable_image(exportable_image_slot& slot);
 
 private:
 	std::mutex descriptorRegistryMutex;
@@ -153,6 +167,9 @@ private:
 
 	uint32_t evaluate_os_supported_handle_types(VkPhysicalDevice physicalDevice);
 	void create_shared_image(exportable_surface_descriptor const* descriptor, exportable_image_slot& slot);
+#if defined(TFFR_WIN)
+	void create_d3d11_backed_image(int32_t handleType, VkFormat format, uint32_t width, uint32_t height, exportable_image_slot& slot);
+#endif
 	void release_shared_image_os_resources(exportable_image_slot& slot);
 	void const* build_submit_extension_chain(exportable_submission const& submission, exportable_submit_extension_storage& storage);
 };

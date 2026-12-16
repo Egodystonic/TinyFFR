@@ -102,4 +102,8 @@ public interface IWindowImplProvider : IDisposableResourceImplProvider<Window> {
 	/// Invoked via <see cref="Window.CursorStyle"/>.
 	/// </summary>
 	void SetCursorStyle(ResourceHandle<Window> handle, MouseCursorStyle newStyle);
+
+	void SetEventHandler(ResourceHandle<Window> handle, Action<Window, WindowEvent> handler);
+	unsafe void SetEventHandler(ResourceHandle<Window> handle, delegate* managed<Window, WindowEvent, void> handler);
+	void ClearEventHandler(ResourceHandle<Window> handle);
 }

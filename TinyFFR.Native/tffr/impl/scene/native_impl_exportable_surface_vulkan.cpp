@@ -141,6 +141,7 @@ void tffr_vulkan_platform::evaluate_export_support() {
 	VkPhysicalDeviceProperties2 deviceProperties { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &idProperties };
 	vkGetPhysicalDeviceProperties2(physicalDevice, &deviceProperties);
 	std::memcpy(deviceUuid, idProperties.deviceUUID, EXPORTABLE_SURFACE_DEVICE_UUID_LENGTH);
+	std::memcpy(driverUuid, idProperties.driverUUID, EXPORTABLE_SURFACE_DEVICE_UUID_LENGTH);
 	if (idProperties.deviceLUIDValid == VK_TRUE) {
 		std::memcpy(deviceLuid, idProperties.deviceLUID, EXPORTABLE_SURFACE_DEVICE_LUID_LENGTH);
 		deviceLuidValid = true;
@@ -218,6 +219,17 @@ void tffr_vulkan_platform::create_local_image(exportable_surface_descriptor cons
 	exportable_check_vk(vkAllocateMemory(device, &allocateInfo, nullptr, &slot.memory), "vkAllocateMemory");
 	exportable_check_vk(vkBindImageMemory(device, slot.image, slot.memory, 0), "vkBindImageMemory");
 	slot.memorySize = requirements.size;
+}
+
+void tffr_vulkan_platform::destroy_shareable_image(exportable_image_slot& slot) {
+	auto device = getDevice();
+	if (slot.image != VK_NULL_HANDLE) vkDestroyImage(device, slot.image, nullptr);
+	if (slot.memory != VK_NULL_HANDLE) vkFreeMemory(device, slot.memory, nullptr);
+	if (slot.readySemaphore != VK_NULL_HANDLE) vkDestroySemaphore(device, slot.readySemaphore, nullptr);
+	if (slot.releasedSemaphore != VK_NULL_HANDLE) vkDestroySemaphore(device, slot.releasedSemaphore, nullptr);
+	if (slot.acquireSemaphore != VK_NULL_HANDLE) vkDestroySemaphore(device, slot.acquireSemaphore, nullptr);
+	release_shared_image_os_resources(slot);
+	slot = {};
 }
 
 VkSemaphore tffr_vulkan_platform::create_semaphore(VkExternalSemaphoreHandleTypeFlags exportHandleTypes) {
@@ -585,6 +597,31 @@ void tffr_vulkan_platform::destroy(SwapChainPtr handle) {
 		return;
 	}
 	destroy_exportable_swap_chain(swapChain);
+}
+
+filament::backend::VulkanPlatform::ExternalImageMetadata tffr_vulkan_platform::extractExternalImageMetadata(ExternalImageHandleRef image) const {
+	auto imported = static_cast<tffr_imported_vk_image const*>(image.get());
+	ExternalImageMetadata result {};
+	if (imported == nullptr) return result;
+	result.filamentFormat = filament::backend::TextureFormat::RGBA8;
+	result.filamentUsage = filament::backend::TextureUsage::SAMPLEABLE;
+	result.width = imported->width;
+	result.height = imported->height;
+	result.layers = 1;
+	result.samples = VK_SAMPLE_COUNT_1_BIT;
+	result.format = imported->format;
+	result.externalFormat = 0;
+	result.usage = VK_IMAGE_USAGE_SAMPLED_BIT;
+	return result;
+}
+
+filament::backend::VulkanPlatform::ImageData tffr_vulkan_platform::createVkImageFromExternal(ExternalImageHandleRef image) const {
+	auto imported = static_cast<tffr_imported_vk_image const*>(image.get());
+	ImageData result {};
+	if (imported == nullptr) return result;
+	result.internal.image = imported->image;
+	result.internal.memory = imported->memory;
+	return result;
 }
 
 void exportable_surface_backend::get_support(int32_t handleType, interop_bool* outSupported, int32_t* outSyncKind) {

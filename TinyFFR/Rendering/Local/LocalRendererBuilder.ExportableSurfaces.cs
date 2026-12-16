@@ -73,6 +73,10 @@ sealed partial class LocalRendererBuilder {
 		destination[..ExportableRenderSurfaceCapabilities.DeviceUuidLengthBytes].Clear();
 		GetExportableSurfaceDeviceIds(ref destination[0], ref luidSpace[0], out _).ThrowIfFailure();
 	}
+	public void CopyDriverUuid(ResourceHandle<ExportableRenderSurface> handle, Span<byte> destination) {
+		ThrowIfThisOrHandleIsDisposed(handle);
+		CopySharedSurfaceDeviceIds(destination, ExportableRenderSurfaceCapabilities.DriverUuidLengthBytes, DeviceIdKind.DriverUuid);
+	}
 	public bool TryCopyDeviceLuid(ResourceHandle<ExportableRenderSurface> handle, Span<byte> destination) {
 		ThrowIfThisOrHandleIsDisposed(handle);
 		if (destination.Length < ExportableRenderSurfaceCapabilities.DeviceLuidLengthBytes) {
@@ -102,6 +106,7 @@ sealed partial class LocalRendererBuilder {
 	}
 	public void CloseExportedHandle(ResourceHandle<ExportableRenderSurface> handle, ResourceHandle exportedHandle) {
 		ThrowIfThisOrHandleIsDisposed(handle);
+		if (exportedHandle.AsInteger == 0U) return;
 		CloseExportableSurfaceHandle((int) _loadedExportableSurfaces[handle].Capabilities.ImageHandleType, (long) exportedHandle.AsInteger).ThrowIfFailure();
 	}
 	public bool TryTakeLatestPresentedImage(ResourceHandle<ExportableRenderSurface> handle, int generation, out int index, out ulong timelineWaitValue, out ulong timelineSignalValue) {

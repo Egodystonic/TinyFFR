@@ -109,6 +109,7 @@ public sealed class LocalTinyFfrFactory : ILocalTinyFfrFactory, ILocalGpuHolding
 			[typeof(Renderer)] = RendererBuilder,
 			[typeof(RenderOutputBuffer)] = RendererBuilder,
 			[typeof(ExportableRenderSurface)] = RendererBuilder,
+			[typeof(ImportableRenderSurface)] = RendererBuilder,
 			[typeof(RendererCompositor)] = RendererBuilder,
 			[typeof(BackdropTexture)] = AssetLoader,
 			[typeof(Font)] = AssetLoader,

@@ -17,6 +17,7 @@ sealed unsafe class LocalLatestInputRetriever : ILatestInputRetriever, IDisposab
 	static readonly UIntPtr CombinedGameControllerHandle = UIntPtr.Zero;
 	readonly LocalLatestKeyboardAndMouseInputRetriever _kbmState = new();
 	readonly UnmanagedBuffer<RawLocalGameControllerButtonEvent> _controllerEventBuffer = new(InitialEventBufferLength);
+	readonly UnmanagedBuffer<RawLocalWindowEvent> _windowEventBuffer = new(InitialEventBufferLength);
 	readonly ArrayPoolBackedVector<ILatestGameControllerInputRetriever> _detectedControllerStateVector = new();
 	readonly ArrayPoolBackedMap<UIntPtr, LocalLatestGameControllerState> _detectedControllerStateMap = new();
 	readonly LocalLatestGameControllerState _combinedControllerState;
@@ -24,6 +25,8 @@ sealed unsafe class LocalLatestInputRetriever : ILatestInputRetriever, IDisposab
 	bool _isDisposed = false;
 	bool _textInputEnabled = false;
 	int _iterationVersion = 0;
+	delegate*<object, ReadOnlySpan<RawLocalWindowEvent>, void> _windowEventCallback = null;
+	object? _windowEventCallbackState = null;
 
 	public bool UserQuitRequested { get; private set; } = false;
 	public ILatestKeyboardAndMouseInputRetriever KeyboardAndMouse => _kbmState;
@@ -74,6 +77,8 @@ sealed unsafe class LocalLatestInputRetriever : ILatestInputRetriever, IDisposab
 			out var quitRequested
 		).ThrowIfFailure();
 
+		GetIteratedWindowEventCount(out var numWindowEvents).ThrowIfFailure();
+
 		UpdateControllerStates(numControllerEvents);
 		_kbmState.UpdateCurrentlyPressedKeys(numKbmEvents, numClickEvents);
 		_kbmState.UpdateTextInput(numTextInputBytes);
@@ -85,6 +90,23 @@ sealed unsafe class LocalLatestInputRetriever : ILatestInputRetriever, IDisposab
 		_kbmState.Iterate();
 		_combinedControllerState.Iterate();
 		foreach (var controller in _detectedControllerStateMap.Values) controller.Iterate();
+
+		if (_windowEventCallback != null) _windowEventCallback(_windowEventCallbackState!, _windowEventBuffer.AsSpan[..numWindowEvents]);
+	}
+
+	internal void RegisterWindowEventCallback(delegate*<object, ReadOnlySpan<RawLocalWindowEvent>, void> callback, object state) {
+		if (callback == null) throw new ArgumentNullException(nameof(callback));
+		ArgumentNullException.ThrowIfNull(state);
+		ThrowIfThisIsDisposed();
+		if (_windowEventCallback != null) throw new InvalidOperationException("A window event callback is already registered.");
+		_windowEventCallback = callback;
+		_windowEventCallbackState = state;
+	}
+
+	internal void DeregisterWindowEventCallback(object state) {
+		if (!ReferenceEquals(_windowEventCallbackState, state)) return;
+		_windowEventCallback = null;
+		_windowEventCallbackState = null;
 	}
 
 	internal void GetEventBufferPointers(out KeyboardOrMouseKeyEvent* kbmEventBufferPtr, out int kbmEventBufferLen, out RawLocalGameControllerButtonEvent* controllerEventBufferPtr, out int controllerEventBufferLen, out MouseClickEvent* clickEventBufferPtr, out int clickEventBufferLen, out byte* textInputBufferPtr, out int textInputBufferLen) {
@@ -96,6 +118,16 @@ sealed unsafe class LocalLatestInputRetriever : ILatestInputRetriever, IDisposab
 		clickEventBufferLen = _kbmState.ClickBuffer.Length;
 		textInputBufferPtr = _kbmState.TextInputBuffer.AsPointer;
 		textInputBufferLen = _kbmState.TextInputBuffer.Length;
+	}
+
+	internal void GetWindowEventBufferPointer(out RawLocalWindowEvent* windowEventBufferPtr, out int windowEventBufferLen) {
+		windowEventBufferPtr = _windowEventBuffer.BufferPointer;
+		windowEventBufferLen = _windowEventBuffer.Length;
+	}
+
+	internal RawLocalWindowEvent* DoubleWindowEventBufferSize() {
+		_windowEventBuffer.DoubleSize();
+		return _windowEventBuffer.BufferPointer;
 	}
 
 	internal void HandlePotentialNewController(UIntPtr handle, byte* utf8NamePtr, int utf8NameLen) {
@@ -163,6 +195,9 @@ sealed unsafe class LocalLatestInputRetriever : ILatestInputRetriever, IDisposab
 		out InteropBool quitRequested
 	);
 	
+	[DllImport(LocalNativeUtils.NativeLibName, EntryPoint = "get_iterated_window_event_count")]
+	static extern InteropResult GetIteratedWindowEventCount(out int outCount);
+
 	[DllImport(LocalNativeUtils.NativeLibName, EntryPoint = "set_text_input_enabled")]
 	static extern InteropResult SetTextInputEnabled(InteropBool enabled);
 	#endregion
@@ -171,11 +206,14 @@ sealed unsafe class LocalLatestInputRetriever : ILatestInputRetriever, IDisposab
 	public void Dispose() {
 		if (_isDisposed) return;
 		try {
+			_windowEventCallback = null;
+			_windowEventCallbackState = null;
 			_clipboard.Dispose();
-			
+
 			foreach (var kvp in _detectedControllerStateMap) kvp.Value.Dispose();
 
 			_controllerEventBuffer.Dispose();
+			_windowEventBuffer.Dispose();
 			_detectedControllerStateVector.Dispose();
 			_detectedControllerStateMap.Dispose();
 			_combinedControllerState.Dispose();

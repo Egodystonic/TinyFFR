@@ -156,6 +156,13 @@ public readonly struct Window : IDisposableResource<Window, IWindowImplProvider>
 	[MethodImpl(MethodImplOptions.AggressiveInlining)]
 	public void SetCursorStyle(MouseCursorStyle style) => CursorStyle = style;
 
+	[MethodImpl(MethodImplOptions.AggressiveInlining)]
+	public void SetEventHandler(Action<Window, WindowEvent> handler) => Implementation.SetEventHandler(_handle, handler);
+	[MethodImpl(MethodImplOptions.AggressiveInlining)]
+	public unsafe void SetEventHandler(delegate* managed<Window, WindowEvent, void> handler) => Implementation.SetEventHandler(_handle, handler);
+	[MethodImpl(MethodImplOptions.AggressiveInlining)]
+	public void ClearEventHandler() => Implementation.ClearEventHandler(_handle);
+
 	/// <summary>
 	/// Sets the icon shown for this window by the operating system (e.g. in the title bar and taskbar).
 	/// </summary>

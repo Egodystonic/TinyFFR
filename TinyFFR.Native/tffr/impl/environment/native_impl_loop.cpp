@@ -14,6 +14,7 @@ controller_event_buffer_size_double_delegate native_impl_loop::controller_event_
 click_event_buffer_size_double_delegate native_impl_loop::click_event_buffer_double_delegate;
 text_input_buffer_size_double_delegate native_impl_loop::text_input_buffer_double_delegate;
 handle_new_controller_delegate native_impl_loop::handle_controller_delegate;
+window_event_buffer_size_double_delegate native_impl_loop::window_event_buffer_double_delegate;
 KeyboardOrMouseKeyEvent* native_impl_loop::kbm_event_buffer;
 int32_t native_impl_loop::kbm_event_buffer_length;
 RawGameControllerButtonEvent* native_impl_loop::controller_event_buffer;
@@ -22,6 +23,9 @@ MouseClickEvent* native_impl_loop::click_event_buffer;
 int32_t native_impl_loop::click_event_buffer_length;
 uint8_t* native_impl_loop::text_input_buffer;
 int32_t native_impl_loop::text_input_buffer_length;
+RawWindowEvent* native_impl_loop::window_event_buffer;
+int32_t native_impl_loop::window_event_buffer_length;
+int32_t native_impl_loop::iterated_window_event_count;
 
 void native_impl_loop::set_event_poll_delegates(sdl_keycode_filter_translate_delegate keycodeFilterFuncPtr, kbm_event_buffer_size_double_delegate kbmBufferDoubleDelegate, controller_event_buffer_size_double_delegate controllerBufferDoubleDelegate, click_event_buffer_size_double_delegate clickBufferDoubleDelegate, text_input_buffer_size_double_delegate textInputBufferDoubleDelegate, handle_new_controller_delegate handleControllerDelegate) {
 	ThrowIfNull(keycodeFilterFuncPtr, "Keycode filter delegate was null.");
@@ -63,6 +67,29 @@ void native_impl_loop::set_event_poll_buffer_pointers(KeyboardOrMouseKeyEvent* k
 }
 StartExportedFunc(set_event_poll_buffer_pointers, KeyboardOrMouseKeyEvent* kbmEventBuffer, int32_t kbmEventBufferLength, RawGameControllerButtonEvent* controllerEventBuffer, int32_t controllerEventBufferLength, MouseClickEvent* clickEventBuffer, int32_t clickEventBufferLength, uint8_t* textInputBuffer, int32_t textInputBufferLength) {
 	native_impl_loop::set_event_poll_buffer_pointers(kbmEventBuffer, kbmEventBufferLength, controllerEventBuffer, controllerEventBufferLength, clickEventBuffer, clickEventBufferLength, textInputBuffer, textInputBufferLength);
+	EndExportedFunc
+}
+
+void native_impl_loop::set_window_event_poll_buffer(RawWindowEvent* windowEventBuffer, int32_t windowEventBufferLength, window_event_buffer_size_double_delegate windowEventBufferDoubleDelegate) {
+	ThrowIfNull(windowEventBuffer, "Window event buffer was null.");
+	ThrowIfNegative(windowEventBufferLength, "Window event buffer length was negative.");
+	ThrowIfNull(windowEventBufferDoubleDelegate, "Window event buffer double delegate was null.");
+
+	window_event_buffer = windowEventBuffer;
+	window_event_buffer_length = windowEventBufferLength;
+	window_event_buffer_double_delegate = windowEventBufferDoubleDelegate;
+}
+StartExportedFunc(set_window_event_poll_buffer, RawWindowEvent* windowEventBuffer, int32_t windowEventBufferLength, window_event_buffer_size_double_delegate windowEventBufferDoubleDelegate) {
+	native_impl_loop::set_window_event_poll_buffer(windowEventBuffer, windowEventBufferLength, windowEventBufferDoubleDelegate);
+	EndExportedFunc
+}
+
+void native_impl_loop::get_iterated_window_event_count(int32_t* outCount) {
+	ThrowIfNull(outCount, "Count out pointer was null.");
+	*outCount = iterated_window_event_count;
+}
+StartExportedFunc(get_iterated_window_event_count, int32_t* outCount) {
+	native_impl_loop::get_iterated_window_event_count(outCount);
 	EndExportedFunc
 }
 
@@ -142,6 +169,51 @@ void append_click_event(int32_t numEventsWrittenSoFar, int32_t x, int32_t y, int
 	native_impl_loop::click_event_buffer[numEventsWrittenSoFar].EventType = keyCode;
 	native_impl_loop::click_event_buffer[numEventsWrittenSoFar].ClickCount = clickCount;
 }
+int32_t translate_window_event_type(uint8_t sdlWindowEvent) {
+	switch (sdlWindowEvent) {
+		case SDL_WINDOWEVENT_SHOWN: return WINDOW_EVENT_TYPE_SHOWN;
+		case SDL_WINDOWEVENT_HIDDEN: return WINDOW_EVENT_TYPE_HIDDEN;
+		case SDL_WINDOWEVENT_MOVED: return WINDOW_EVENT_TYPE_MOVED;
+		case SDL_WINDOWEVENT_SIZE_CHANGED: return WINDOW_EVENT_TYPE_RESIZED;
+		case SDL_WINDOWEVENT_MINIMIZED: return WINDOW_EVENT_TYPE_MINIMIZED;
+		case SDL_WINDOWEVENT_MAXIMIZED: return WINDOW_EVENT_TYPE_MAXIMIZED;
+		case SDL_WINDOWEVENT_RESTORED: return WINDOW_EVENT_TYPE_RESTORED;
+		case SDL_WINDOWEVENT_ENTER: return WINDOW_EVENT_TYPE_MOUSE_ENTERED;
+		case SDL_WINDOWEVENT_LEAVE: return WINDOW_EVENT_TYPE_MOUSE_LEFT;
+		case SDL_WINDOWEVENT_FOCUS_GAINED: return WINDOW_EVENT_TYPE_FOCUS_GAINED;
+		case SDL_WINDOWEVENT_FOCUS_LOST: return WINDOW_EVENT_TYPE_FOCUS_LOST;
+		case SDL_WINDOWEVENT_CLOSE: return WINDOW_EVENT_TYPE_CLOSE_REQUESTED;
+		case SDL_WINDOWEVENT_DISPLAY_CHANGED: return WINDOW_EVENT_TYPE_DISPLAY_CHANGED;
+		default: return -1;
+	}
+}
+void append_window_event(int32_t* numEventsWrittenSoFar, SDL_WindowEvent const& windowEvent) {
+	if (native_impl_loop::window_event_buffer == nullptr) return;
+	auto eventType = translate_window_event_type(windowEvent.event);
+	if (eventType < 0) return;
+	auto windowHandle = SDL_GetWindowFromID(windowEvent.windowID);
+	if (windowHandle == nullptr) return;
+
+	auto const isCoalescable = eventType == WINDOW_EVENT_TYPE_MOVED || eventType == WINDOW_EVENT_TYPE_RESIZED;
+	if (isCoalescable) {
+		for (auto i = *numEventsWrittenSoFar - 1; i >= 0; --i) {
+			auto const& existing = native_impl_loop::window_event_buffer[i];
+			if (existing.WindowHandle != windowHandle || existing.EventType != eventType) continue;
+			return;
+		}
+	}
+
+	if (*numEventsWrittenSoFar == native_impl_loop::window_event_buffer_length) {
+		if (native_impl_loop::window_event_buffer_length > (INT32_MAX / 2) - 1) Throw("Can not expand window event buffer any more.");
+		native_impl_loop::window_event_buffer = native_impl_loop::window_event_buffer_double_delegate();
+		native_impl_loop::window_event_buffer_length *= 2;
+	}
+
+	native_impl_loop::window_event_buffer[*numEventsWrittenSoFar].WindowHandle = windowHandle;
+	native_impl_loop::window_event_buffer[*numEventsWrittenSoFar].EventType = eventType;
+	native_impl_loop::window_event_buffer[*numEventsWrittenSoFar]._padding = 0;
+	*numEventsWrittenSoFar += 1;
+}
 void append_text_input(int32_t* numBytesWrittenSoFar, const char* utf8Text) {
 	auto textLen = strlen(utf8Text);
 	if (textLen == 0) return;
@@ -179,6 +251,8 @@ void native_impl_loop::iterate_events(int32_t* outNumKbmEventsWritten, int32_t* 
 	int32_t mouseDeltaX = 0;
 	int32_t mouseDeltaY = 0;
 	interop_bool quitRequested = interop_bool_false;
+	int32_t numWindowEventsWritten = 0;
+	native_impl_loop::iterated_window_event_count = 0;
 
 	SDL_Event event;
 	while (SDL_PollEvent(&event)) {
@@ -256,6 +330,7 @@ void native_impl_loop::iterate_events(int32_t* outNumKbmEventsWritten, int32_t* 
 				if (event.window.event == SDL_WINDOWEVENT_CLOSE) {
 					quitRequested = interop_bool_true;
 				}
+				append_window_event(&numWindowEventsWritten, event.window);
 				break;
 			}
 		}
@@ -270,6 +345,7 @@ void native_impl_loop::iterate_events(int32_t* outNumKbmEventsWritten, int32_t* 
 	*outMouseDeltaX = mouseDeltaX;
 	*outMouseDeltaY = mouseDeltaY;
 	*outQuitRequested = quitRequested;
+	native_impl_loop::iterated_window_event_count = numWindowEventsWritten;
 }
 StartExportedFunc(iterate_events, int32_t* outNumKbmEventsWritten, int32_t* outNumControllerEventsWritten, int32_t* outNumClickEventsWritten, int32_t* outNumTextInputBytesWritten, int32_t* outMousePosX, int32_t* outMousePosY, int32_t* outMouseDeltaX, int32_t* outMouseDeltaY, interop_bool* outQuitRequested) {
 	native_impl_loop::iterate_events(

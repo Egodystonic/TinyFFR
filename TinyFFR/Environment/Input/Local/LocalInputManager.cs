@@ -51,6 +51,9 @@ static unsafe class LocalInputManager {
 			textInputBufferLen
 		);
 
+		_liveInstance.GetWindowEventBufferPointer(out var windowEventBufferPtr, out var windowEventBufferLen);
+		SetWindowEventPollBuffer(windowEventBufferPtr, windowEventBufferLen, &ResizeCurrentPollInstanceWindowEventBuffer).ThrowIfFailure();
+
 		_liveInstance.Initialize();
 		return _liveInstance;
 	}
@@ -86,6 +89,18 @@ static unsafe class LocalInputManager {
 		int textInputBufferLen
 	);
 	
+	[DllImport(LocalNativeUtils.NativeLibName, EntryPoint = "set_window_event_poll_buffer")]
+	static extern InteropResult SetWindowEventPollBuffer(
+		RawLocalWindowEvent* windowEventBufferPtr,
+		int windowEventBufferLen,
+		delegate* unmanaged<RawLocalWindowEvent*> doubleWindowEventBufferDelegate
+	);
+
+	[UnmanagedCallersOnly]
+	static RawLocalWindowEvent* ResizeCurrentPollInstanceWindowEventBuffer() {
+		ThrowIfNoLiveInstance();
+		return _liveInstance.DoubleWindowEventBufferSize();
+	}
 	[UnmanagedCallersOnly]
 	static KeyboardOrMouseKeyEvent* ResizeCurrentPollInstanceKbmEventBuffer() {
 		ThrowIfNoLiveInstance();

@@ -53,6 +53,10 @@ uint32_t tffr_vulkan_platform::evaluate_os_supported_handle_types(VkPhysicalDevi
 }
 
 void tffr_vulkan_platform::create_shared_image(exportable_surface_descriptor const* descriptor, exportable_image_slot& slot) {
+	create_shareable_image(descriptor->colorFormat, descriptor->liveWidth, descriptor->liveHeight, slot);
+}
+
+void tffr_vulkan_platform::create_shareable_image(VkFormat format, uint32_t width, uint32_t height, exportable_image_slot& slot) {
 	auto device = getDevice();
 
 	VkExternalMemoryImageCreateInfo externalInfo {
@@ -64,8 +68,8 @@ void tffr_vulkan_platform::create_shared_image(exportable_surface_descriptor con
 		.pNext = &externalInfo,
 		.flags = VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT,
 		.imageType = VK_IMAGE_TYPE_2D,
-		.format = descriptor->colorFormat,
-		.extent = { descriptor->liveWidth, descriptor->liveHeight, 1 },
+		.format = format,
+		.extent = { width, height, 1 },
 		.mipLevels = 1,
 		.arrayLayers = 1,
 		.samples = VK_SAMPLE_COUNT_1_BIT,
@@ -101,6 +105,7 @@ void tffr_vulkan_platform::create_shared_image(exportable_surface_descriptor con
 	exportable_check_vk(vkAllocateMemory(device, &allocateInfo, nullptr, &slot.memory), "vkAllocateMemory");
 	exportable_check_vk(vkBindImageMemory(device, slot.image, slot.memory, 0), "vkBindImageMemory");
 	slot.memorySize = requirements.size;
+	slot.dedicatedAllocation = useDedicatedAllocation;
 
 	slot.readySemaphore = create_semaphore(VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_OPAQUE_FD_BIT);
 	slot.releasedSemaphore = create_semaphore(VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_OPAQUE_FD_BIT);
@@ -152,7 +157,7 @@ VkResult tffr_vulkan_platform::export_image_handles(exportable_surface_descripto
 }
 
 void tffr_vulkan_platform::close_exported_handle(int32_t handleType, int64_t handle) {
-	if (handle >= 0) ::close(static_cast<int>(handle));
+	if (handle > 0) ::close(static_cast<int>(handle));
 }
 
 void tffr_vulkan_platform::release_os_resources() { }

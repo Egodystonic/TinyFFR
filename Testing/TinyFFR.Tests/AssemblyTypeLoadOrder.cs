@@ -32,6 +32,7 @@ sealed class AssemblyTypeLoadOrderAnchor {
 	Display _display;
 	ExportableRenderSurface _exportableRenderSurface;
 	Font _font;
+	ImportableRenderSurface _importableRenderSurface;
 	FontPen _fontPen;
 	FontString _fontString;
 	Light _light;

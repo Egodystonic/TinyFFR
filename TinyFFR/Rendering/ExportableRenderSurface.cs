@@ -208,6 +208,7 @@ public readonly record struct ExportableRenderSurfaceCapabilities(ExportableRend
 	/// The length, in bytes, of a device UUID as written by <see cref="ExportableRenderSurface.CopyDeviceUuid"/>: <c>16</c>.
 	/// </summary>
 	public const int DeviceUuidLengthBytes = 16;
+	public const int DriverUuidLengthBytes = 16;
 	/// <summary>
 	/// The length, in bytes, of an adapter LUID as written by <see cref="ExportableRenderSurface.TryCopyDeviceLuid"/>: <c>8</c>.
 	/// </summary>
@@ -325,6 +326,8 @@ public readonly struct ExportableRenderSurface : IDisposableResource<ExportableR
 	/// <exception cref="ArgumentException">Thrown if <paramref name="destination"/> is too short.</exception>
 	[MethodImpl(MethodImplOptions.AggressiveInlining)]
 	public void CopyDeviceUuid(Span<byte> destination) => Implementation.CopyDeviceUuid(_handle, destination);
+	[MethodImpl(MethodImplOptions.AggressiveInlining)]
+	public void CopyDriverUuid(Span<byte> destination) => Implementation.CopyDriverUuid(_handle, destination);
 	/// <summary>
 	/// Writes the LUID of the graphics adapter that renders to this surface in to <paramref name="destination"/>, if the platform provides one (currently only Windows).
 	/// </summary>

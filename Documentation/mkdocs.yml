@@ -138,7 +138,7 @@ nav:
         - reference/keyboard_and_mouse_input.md
         - reference/gamepad_input.md
         - reference/clipboard_access.md
-    - UI Framework Integration:
+    - Third-Party Integrations:
         - reference/imgui_integration.md
         - reference/avalonia_integration.md
         - reference/wpf_integration.md

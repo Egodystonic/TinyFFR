@@ -106,15 +106,24 @@ uint32_t tffr_vulkan_platform::evaluate_os_supported_handle_types(VkPhysicalDevi
 }
 
 void tffr_vulkan_platform::create_shared_image(exportable_surface_descriptor const* descriptor, exportable_image_slot& slot) {
+	create_d3d11_backed_image(descriptor->handleType, descriptor->colorFormat, descriptor->liveWidth, descriptor->liveHeight, slot);
+}
+
+void tffr_vulkan_platform::create_shareable_image(VkFormat format, uint32_t width, uint32_t height, exportable_image_slot& slot) {
+	create_d3d11_backed_image(EXPORTABLE_SURFACE_HANDLE_TYPE_D3D11_TEXTURE_NT_HANDLE, format, width, height, slot);
+}
+
+void tffr_vulkan_platform::create_d3d11_backed_image(int32_t handleType, VkFormat format, uint32_t width, uint32_t height, exportable_image_slot& slot) {
 	ThrowIfNull(shared_texture_device, "No D3D11 device is available for exportable surface textures.");
-	auto const isNtHandle = descriptor->handleType == EXPORTABLE_SURFACE_HANDLE_TYPE_D3D11_TEXTURE_NT_HANDLE;
+	ThrowIf(format != VK_FORMAT_B8G8R8A8_UNORM && format != VK_FORMAT_R8G8B8A8_UNORM, "Unsupported shared D3D11 texture format.");
+	auto const isNtHandle = handleType == EXPORTABLE_SURFACE_HANDLE_TYPE_D3D11_TEXTURE_NT_HANDLE;
 
 	D3D11_TEXTURE2D_DESC textureDesc {
-		.Width = descriptor->liveWidth,
-		.Height = descriptor->liveHeight,
+		.Width = width,
+		.Height = height,
 		.MipLevels = 1,
 		.ArraySize = 1,
-		.Format = DXGI_FORMAT_B8G8R8A8_UNORM,
+		.Format = format == VK_FORMAT_B8G8R8A8_UNORM ? DXGI_FORMAT_B8G8R8A8_UNORM : DXGI_FORMAT_R8G8B8A8_UNORM,
 		.SampleDesc = { 1, 0 },
 		.Usage = D3D11_USAGE_DEFAULT,
 		.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE,
@@ -139,7 +148,7 @@ void tffr_vulkan_platform::create_shared_image(exportable_surface_descriptor con
 	slot.osSharedHandleOwned = isNtHandle;
 
 	auto device = getDevice();
-	auto const vulkanHandleType = vulkan_handle_type_for(descriptor->handleType);
+	auto const vulkanHandleType = vulkan_handle_type_for(handleType);
 	VkExternalMemoryImageCreateInfo externalInfo {
 		.sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO,
 		.handleTypes = static_cast<VkExternalMemoryHandleTypeFlags>(vulkanHandleType)
@@ -149,8 +158,8 @@ void tffr_vulkan_platform::create_shared_image(exportable_surface_descriptor con
 		.pNext = &externalInfo,
 		.flags = 0,
 		.imageType = VK_IMAGE_TYPE_2D,
-		.format = descriptor->colorFormat,
-		.extent = { descriptor->liveWidth, descriptor->liveHeight, 1 },
+		.format = format,
+		.extent = { width, height, 1 },
 		.mipLevels = 1,
 		.arrayLayers = 1,
 		.samples = VK_SAMPLE_COUNT_1_BIT,
@@ -187,6 +196,7 @@ void tffr_vulkan_platform::create_shared_image(exportable_surface_descriptor con
 	exportable_check_vk(vkAllocateMemory(device, &allocateInfo, nullptr, &slot.memory), "vkAllocateMemory");
 	exportable_check_vk(vkBindImageMemory(device, slot.image, slot.memory, 0), "vkBindImageMemory");
 	slot.memorySize = requirements.size;
+	slot.dedicatedAllocation = true;
 }
 
 void tffr_vulkan_platform::release_shared_image_os_resources(exportable_image_slot& slot) {

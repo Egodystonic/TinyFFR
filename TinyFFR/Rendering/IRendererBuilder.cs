@@ -135,6 +135,14 @@ public interface IRendererBuilder {
 	/// <param name="config">Configuration for the new surface, including its dimensions, requested handle type, and name.</param>
 	public ExportableRenderSurface? TryCreateExportableRenderSurface(in ExportableRenderSurfaceCreationConfig config);
 
+	public ImportableRenderSurface? TryCreateImportableRenderSurface(XYPair<int> dimensions, ReadOnlySpan<char> name = default) {
+		return TryCreateImportableRenderSurface(new ImportableRenderSurfaceCreationConfig {
+			Dimensions = dimensions,
+			Name = name
+		});
+	}
+	public ImportableRenderSurface? TryCreateImportableRenderSurface(in ImportableRenderSurfaceCreationConfig config);
+
 	/// <summary>
 	/// Creates a new <see cref="RendererCompositor"/> that composites renderers in to the given <paramref name="window"/>.
 	/// </summary>

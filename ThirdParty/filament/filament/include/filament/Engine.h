@@ -1074,6 +1074,10 @@ public:
       */
     void flush();
 
+    // === Begin TinyFFR Alteration ===
+    void tffrEnqueueBackendCallback(void (* UTILS_NONNULL callback)(void* UTILS_NULLABLE), void* UTILS_NULLABLE userData) noexcept;
+    // === End TinyFFR Alteration ===
+
     /**
      * Get paused state of rendering thread.
      *

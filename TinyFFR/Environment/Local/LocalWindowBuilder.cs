@@ -7,6 +7,7 @@ using System.Reflection.Metadata;
 using System.Runtime.InteropServices;
 using System.Security;
 using Egodystonic.TinyFFR.Environment.Input;
+using Egodystonic.TinyFFR.Environment.Input.Local;
 using Egodystonic.TinyFFR.Factory.Local;
 using Egodystonic.TinyFFR.Interop;
 using Egodystonic.TinyFFR.Rendering;
@@ -23,8 +24,12 @@ sealed unsafe class LocalWindowBuilder : IWindowBuilder, IWindowImplProvider, IR
 	readonly InteropStringBuffer _iconFilePathBuffer;
 	readonly ArrayPoolBackedVector<ResourceHandle<Window>> _activeWindows = new();
 	readonly ArrayPoolBackedMap<ResourceHandle<Window>, Display> _lastSetDisplayMap = new();
+	readonly ArrayPoolBackedMap<ResourceHandle<Window>, WindowEventHandlerData> _eventHandlers = new();
 	readonly RenderingBackendApi _actualRenderingApi;
 	readonly ReadOnlyMemory<Display> _displaysOrderedByIndex;
+#pragma warning disable CA2213 // Wants us to dispose _latestInputRetriever, but this is taken care of by the LocalInputManager
+	readonly LocalLatestInputRetriever? _latestInputRetriever;
+#pragma warning restore CA2213
 	bool _isDisposed = false;
 	MouseCursorStyle _currentCursorStyle = MouseCursorStyle.Arrow;
 	bool _cursorIsVisible = true;
@@ -38,6 +43,9 @@ sealed unsafe class LocalWindowBuilder : IWindowBuilder, IWindowImplProvider, IR
 		_globals = globals;
 		_windowTitleBuffer = new InteropStringBuffer(config.MaxWindowTitleLength, addOneForNullTerminator: true);
 		_iconFilePathBuffer = new InteropStringBuffer(config.MaxIconFilePathLengthChars, addOneForNullTerminator: true);
+		if (globals.InHeadlessEnvironment) return;
+		_latestInputRetriever = LocalInputManager.IncrementRefCountAndGetRetriever();
+		_latestInputRetriever.RegisterWindowEventCallback(&HandleIteratedWindowEvents, this);
 	}
 
 	public Window CreateWindow(in WindowCreationConfig config) {
@@ -462,6 +470,58 @@ sealed unsafe class LocalWindowBuilder : IWindowBuilder, IWindowImplProvider, IR
 	}
 	#endregion
 
+	#region Events
+	readonly struct WindowEventHandlerData {
+		public delegate*<Window, WindowEvent, void> FunctionPointerHandler { get; }
+		public Action<Window, WindowEvent>? ManagedHandler { get; }
+
+		public WindowEventHandlerData(delegate*<Window, WindowEvent, void> functionPointerHandler, Action<Window, WindowEvent>? managedHandler) {
+			FunctionPointerHandler = functionPointerHandler;
+			ManagedHandler = managedHandler;
+		}
+
+		public void Invoke(Window window, WindowEvent windowEvent) {
+			if (FunctionPointerHandler != null) FunctionPointerHandler(window, windowEvent);
+			else ManagedHandler?.Invoke(window, windowEvent);
+		}
+	}
+
+	public void SetEventHandler(ResourceHandle<Window> handle, Action<Window, WindowEvent> handler) {
+		ArgumentNullException.ThrowIfNull(handler);
+		ThrowIfThisOrHandleIsDisposed(handle);
+		_eventHandlers[handle] = new(null, handler);
+	}
+	public void SetEventHandler(ResourceHandle<Window> handle, delegate*<Window, WindowEvent, void> handler) {
+		if (handler == null) throw new ArgumentNullException(nameof(handler));
+		ThrowIfThisOrHandleIsDisposed(handle);
+		_eventHandlers[handle] = new(handler, null);
+	}
+	public void ClearEventHandler(ResourceHandle<Window> handle) {
+		ThrowIfThisOrHandleIsDisposed(handle);
+		_eventHandlers.Remove(handle);
+	}
+
+	static void HandleIteratedWindowEvents(object self, ReadOnlySpan<RawLocalWindowEvent> rawEvents) => ((LocalWindowBuilder) self).HandleNewWindowEvents(rawEvents);
+
+	internal void HandleNewWindowEvents(ReadOnlySpan<RawLocalWindowEvent> rawEvents) {
+		if (_isDisposed || _eventHandlers.Count == 0) return;
+		for (var i = 0; i < rawEvents.Length; ++i) {
+			var handle = new ResourceHandle<Window>(rawEvents[i].WindowHandle);
+			if (IsDisposed(handle) || !_eventHandlers.TryGetValue(handle, out var handlerData)) continue;
+			var type = (WindowEventType) rawEvents[i].EventType;
+			if (!Enum.IsDefined(type)) continue;
+			handlerData.Invoke(
+				HandleToInstance(handle), 
+				type switch {
+					WindowEventType.Moved => new WindowEvent(GetPosition(handle)),
+					WindowEventType.Resized => new WindowEvent(GetSize(handle), GetLogicalSize(handle), GetViewportDimensions(handle)),
+					_ => new WindowEvent(type)
+				}
+			);
+		}
+	}
+	#endregion
+
 	#region Disposal
 	public void Dispose(ResourceHandle<Window> handle) {
 		if (IsDisposed(handle)) return;
@@ -470,6 +530,7 @@ sealed unsafe class LocalWindowBuilder : IWindowBuilder, IWindowImplProvider, IR
 			DisposeWindow(handle).ThrowIfFailure();
 		}
 		finally {
+			_eventHandlers.Remove(handle);
 			_lastSetDisplayMap.Remove(handle);
 			_activeWindows.Remove(handle);
 		}
@@ -484,8 +545,13 @@ sealed unsafe class LocalWindowBuilder : IWindowBuilder, IWindowImplProvider, IR
 			foreach (var handle in _activeWindows) DisposeWindow(handle).ThrowIfFailure();
 			_activeWindows.Dispose();
 			_lastSetDisplayMap.Dispose();
+			_eventHandlers.Dispose();
 			_iconFilePathBuffer.Dispose();
 			_windowTitleBuffer.Dispose();
+			if (_latestInputRetriever != null) {
+				_latestInputRetriever.DeregisterWindowEventCallback(this);
+				LocalInputManager.DecrementRefCount();
+			}
 		}
 		finally {
 			_isDisposed = true;
