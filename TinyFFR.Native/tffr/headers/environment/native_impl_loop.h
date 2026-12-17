@@ -10,7 +10,8 @@ PushSafeStructPacking
 struct KeyboardOrMouseKeyEvent {
 	int32_t KeyCode;
 	interop_bool KeyDown;
-	uint8_t _padding[3];
+	interop_bool IsRepeat;
+	uint8_t _padding[2];
 };
 PopSafeStructPacking
 static_assert(sizeof(KeyboardOrMouseKeyEvent) == 8);

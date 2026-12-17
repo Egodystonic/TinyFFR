@@ -92,9 +92,6 @@ static class NoesisKeyMap {
 		}
 	}
 
-	public static bool IsRepeatable(NKey key) => key is not (NKey.LeftShift or NKey.RightShift or NKey.LeftCtrl or NKey.RightCtrl
-		or NKey.LeftAlt or NKey.RightAlt or NKey.LWin or NKey.RWin or NKey.CapsLock or NKey.NumLock or NKey.Scroll or NKey.Escape or NKey.None);
-
 	public static MouseCursorStyle TranslateCursor(Noesis.CursorType type) => type switch {
 		Noesis.CursorType.IBeam => MouseCursorStyle.TextInput,
 		Noesis.CursorType.Hand => MouseCursorStyle.Hand,

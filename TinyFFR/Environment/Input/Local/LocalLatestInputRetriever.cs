@@ -37,6 +37,7 @@ sealed unsafe class LocalLatestInputRetriever : ILatestInputRetriever, IDisposab
 	public IInputClipboard Clipboard => _clipboard;
 
 	public LocalLatestInputRetriever() {
+		_kbmState.EventBuffer.AsSpan.Clear();
 		_combinedControllerState = new(CombinedGameControllerHandle);
 		_combinedControllerState.NameBuffer.ConvertFromUtf16(CombinedGameControllerName);
 		_clipboard = new();
@@ -57,7 +58,7 @@ sealed unsafe class LocalLatestInputRetriever : ILatestInputRetriever, IDisposab
 		DetectControllers();
 	}
 
-	public void IterateSystemWideInput(bool transcribeTextInput) {
+	public void IterateSystemWideInput(bool transcribeTextInput, bool includeKeyRepeats) {
 		ThrowIfThisIsDisposed();
 
 		if (transcribeTextInput != _textInputEnabled) {
@@ -80,7 +81,7 @@ sealed unsafe class LocalLatestInputRetriever : ILatestInputRetriever, IDisposab
 		GetIteratedWindowEventCount(out var numWindowEvents).ThrowIfFailure();
 
 		UpdateControllerStates(numControllerEvents);
-		_kbmState.UpdateCurrentlyPressedKeys(numKbmEvents, numClickEvents);
+		_kbmState.UpdateCurrentlyPressedKeys(numKbmEvents, numClickEvents, includeKeyRepeats);
 		_kbmState.UpdateTextInput(numTextInputBytes);
 		_kbmState.MouseCursorPosition = (mousePosX == Int32.MinValue ? _kbmState.MouseCursorPosition.X : mousePosX, mousePosY == Int32.MinValue ? _kbmState.MouseCursorPosition.Y : mousePosY);
 		_kbmState.MouseCursorDelta = (mouseDeltaX, mouseDeltaY);
@@ -144,7 +145,9 @@ sealed unsafe class LocalLatestInputRetriever : ILatestInputRetriever, IDisposab
 	}
 
 	internal KeyboardOrMouseKeyEvent* DoubleKbmEventBufferSize() {
+		var previousLength = _kbmState.EventBuffer.Length;
 		_kbmState.EventBuffer.DoubleSize();
+		_kbmState.EventBuffer.AsSpan[previousLength..].Clear();
 		return _kbmState.EventBuffer.BufferPointer;
 	}
 

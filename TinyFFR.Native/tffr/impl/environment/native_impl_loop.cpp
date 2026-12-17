@@ -127,7 +127,7 @@ void push_new_controller(GameControllerHandle handle) {
 
 	native_impl_loop::handle_controller_delegate(handle, controllerName, static_cast<int32_t>(controllerNameLen));
 }
-void append_kbm_event(int32_t numEventsWrittenSoFar, int32_t keyCode, bool keyDown) {
+void append_kbm_event(int32_t numEventsWrittenSoFar, int32_t keyCode, bool keyDown, bool isRepeat = false) {
 	if (numEventsWrittenSoFar == native_impl_loop::kbm_event_buffer_length) {
 		if (native_impl_loop::kbm_event_buffer_length > (INT32_MAX / 2) - 1) Throw("Can not expand KBM event buffer any more.");
 		native_impl_loop::kbm_event_buffer = native_impl_loop::kbm_event_buffer_double_delegate();
@@ -136,6 +136,7 @@ void append_kbm_event(int32_t numEventsWrittenSoFar, int32_t keyCode, bool keyDo
 
 	native_impl_loop::kbm_event_buffer[numEventsWrittenSoFar].KeyCode = keyCode;
 	native_impl_loop::kbm_event_buffer[numEventsWrittenSoFar].KeyDown = keyDown;
+	native_impl_loop::kbm_event_buffer[numEventsWrittenSoFar].IsRepeat = isRepeat;
 }
 void append_controller_event(int32_t numEventsWrittenSoFar, GameControllerHandle handle, int32_t eventCode, int16_t value) {
 	if (numEventsWrittenSoFar == native_impl_loop::controller_event_buffer_length) {
@@ -276,8 +277,8 @@ void native_impl_loop::iterate_events(int32_t* outNumKbmEventsWritten, int32_t* 
 			case SDL_EventType::SDL_KEYUP: {
 				auto keyEvent = event.key;
 				auto keyVal = keyEvent.keysym.sym;
-				if (!keycode_filter_translate_delegate(&keyVal) || keyEvent.repeat > 0) continue;
-				append_kbm_event(numKbmEventsWritten++, keyVal, keyEvent.type == SDL_EventType::SDL_KEYDOWN);
+				if (!keycode_filter_translate_delegate(&keyVal)) continue;
+				append_kbm_event(numKbmEventsWritten++, keyVal, keyEvent.type == SDL_EventType::SDL_KEYDOWN, keyEvent.repeat > 0);
 				break;
 			}
 		

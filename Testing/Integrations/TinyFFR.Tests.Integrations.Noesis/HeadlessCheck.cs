@@ -122,6 +122,7 @@ static class HeadlessCheck {
 			Run("an OpenGL error left pending by other code does not fail frame target creation", () => CheckPendingGlError(factory));
 			Run("two simultaneous scenes", () => CheckTwoScenes(factory));
 			Run("text input focus tracking", () => CheckTextInputFocus(factory));
+			Run("key repeat events reach a focused TextBox", () => CheckKeyRepeat(factory));
 			Run("repeated create/dispose", () => CheckLifecycle(factory));
 			Run("ImGui composited beneath Noesis", () => CheckImGuiBeneathNoesis(factory));
 			Run("input arbitration and shared clipboard with ImGui beneath Noesis", () => CheckInputArbitration(factory));
@@ -377,6 +378,33 @@ static class HeadlessCheck {
 		Expect(!rig.Noesis.WantsTextInput, "text input no longer wanted after focus is cleared");
 	}
 
+	static void CheckKeyRepeat(LocalTinyFfrFactory factory) {
+		using var rig = new OverlayRig(factory, TextBoxXaml, preferCpu: false);
+		var input = new ScriptedInput();
+		var box = (global::Noesis.TextBox) rig.View.Content.FindName("Box");
+		box.Focus();
+		var center = new XYPair<int>(Width / 2, Height / 2);
+		void Frame(string text = "", params ReadOnlySpan<KeyboardOrMouseKeyEvent> events) {
+			input.Step(center, text, events);
+			rig.Noesis.Update(1f / 60f, input, rig.Renderer);
+		}
+
+		Frame("abcd");
+		Expect(box.Text == "abcd", "typed text reaches the TextBox", $"\"{box.Text}\"");
+		Frame("", new KeyboardOrMouseKeyEvent(KeyboardOrMouseKey.Backspace, keyDown: true));
+		Expect(box.Text == "abc", "the initial Backspace press deletes one character", $"\"{box.Text}\"");
+		Frame("", new KeyboardOrMouseKeyEvent(KeyboardOrMouseKey.Backspace, keyDown: true, isRepeat: true), new KeyboardOrMouseKeyEvent(KeyboardOrMouseKey.Backspace, keyDown: true, isRepeat: true));
+		Expect(box.Text == "a", "each Backspace repeat deletes another character", $"\"{box.Text}\"");
+		Frame();
+		Expect(box.Text == "a", "a held key with no new repeat events deletes nothing more", $"\"{box.Text}\"");
+		Frame("", new KeyboardOrMouseKeyEvent(KeyboardOrMouseKey.Backspace, keyDown: false));
+		Frame("xy");
+		Frame("", new KeyboardOrMouseKeyEvent(KeyboardOrMouseKey.ArrowLeft, keyDown: true));
+		Frame("", new KeyboardOrMouseKeyEvent(KeyboardOrMouseKey.ArrowLeft, keyDown: true, isRepeat: true));
+		Frame("", new KeyboardOrMouseKeyEvent(KeyboardOrMouseKey.ArrowLeft, keyDown: false));
+		Expect(box.CaretIndex == 1, "ArrowLeft repeats move the caret", $"caret at {box.CaretIndex} in \"{box.Text}\"");
+	}
+
 	static void CheckLifecycle(LocalTinyFfrFactory factory) {
 		const int Iterations = 20;
 		var fdDirectory = OperatingSystem.IsLinux() ? "/proc/self/fd" : null;
@@ -609,10 +637,10 @@ static class HeadlessCheck {
 			var box = (global::Noesis.TextBox) rig.View.Content.FindName("Box");
 			box.Focus();
 			var center = new XYPair<int>(Width / 2, Height / 2);
-			input.Step(center, "", new KeyboardOrMouseKeyEvent(KeyboardOrMouseKey.ArrowRight, keyDown: true));
+			input.Step(center, "a", new KeyboardOrMouseKeyEvent(KeyboardOrMouseKey.A, keyDown: true));
 			rig.Noesis.Update(DeltaTime, input, rig.Renderer);
-			ExpectNoAllocation("typing with a key held down (synthesised repeat)", _ => {
-				input.Step(center, "a");
+			ExpectNoAllocation("typing with a key held down (repeat events)", _ => {
+				input.Step(center, "a", new KeyboardOrMouseKeyEvent(KeyboardOrMouseKey.A, keyDown: true, isRepeat: true));
 				rig.Noesis.Update(DeltaTime, input, rig.Renderer);
 				rig.Renderer.Render();
 			});
@@ -699,7 +727,14 @@ static class HeadlessCheck {
 		public int MouseScrollWheelDelta => 0;
 		public ReadOnlySpan<char> TranscribedText => _text;
 		public bool KeyIsCurrentlyDown(KeyboardOrMouseKey key) => _heldKeys.Contains(key);
-		public bool KeyWasPressedThisIteration(KeyboardOrMouseKey key) => _keyEvents.Contains(new KeyboardOrMouseKeyEvent(key, keyDown: true));
-		public bool KeyWasReleasedThisIteration(KeyboardOrMouseKey key) => _keyEvents.Contains(new KeyboardOrMouseKeyEvent(key, keyDown: false));
+		public bool KeyWasPressedThisIteration(KeyboardOrMouseKey key) => HasEvent(key, keyDown: true);
+		public bool KeyWasReleasedThisIteration(KeyboardOrMouseKey key) => HasEvent(key, keyDown: false);
+
+		bool HasEvent(KeyboardOrMouseKey key, bool keyDown) {
+			foreach (var keyEvent in _keyEvents) {
+				if (keyEvent.Key == key && keyEvent.KeyDown == keyDown) return true;
+			}
+			return false;
+		}
 	}
 }

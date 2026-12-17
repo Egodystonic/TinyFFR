@@ -54,6 +54,15 @@ public readonly struct ApplicationLoop : IDisposableResource<ApplicationLoop, IA
 		set => Implementation.SetEnableInputTextTranscription(_handle, value);
 	}
 
+	public InputKeyRepeatMode InputKeyRepeatMode {
+		[MethodImpl(MethodImplOptions.AggressiveInlining)]
+		get => Implementation.GetInputKeyRepeatMode(_handle);
+		[MethodImpl(MethodImplOptions.AggressiveInlining)]
+		set => Implementation.SetInputKeyRepeatMode(_handle, value);
+	}
+	[MethodImpl(MethodImplOptions.AggressiveInlining)]
+	public void SetInputKeyRepeatMode(InputKeyRepeatMode newValue) => InputKeyRepeatMode = newValue;
+
 	/// <summary>
 	/// The target amount of time between the start of one iteration of this loop and the start of the next, or <see cref="TimeSpan.Zero"/> for no limit.
 	/// </summary>

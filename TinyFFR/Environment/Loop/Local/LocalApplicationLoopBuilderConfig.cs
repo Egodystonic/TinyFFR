@@ -2,8 +2,15 @@
 // (c) Egodystonic / TinyFFR 2024
 
 using System;
+using Egodystonic.TinyFFR.Environment.Input;
 
 namespace Egodystonic.TinyFFR.Environment.Local;
+
+public enum InputKeyRepeatMode {
+	WhileTranscribingText,
+	Never,
+	Always
+}
 
 /// <summary>
 /// Configuration for the local <see cref="IApplicationLoopBuilder"/> itself, supplied when the factory is created. Settings that vary per application loop are given to <see cref="IApplicationLoopBuilder.CreateLoop(in ApplicationLoopCreationConfig)"/> instead.
@@ -21,6 +28,7 @@ public sealed record LocalApplicationLoopBuilderConfig {
 	/// The default value for <see cref="TargetPerFrameAsyncCooperativeTaskTimeFraction"/>: <c>0.25</c>.
 	/// </summary>
 	public const float DefaultTargetPerFrameAsyncCooperativeTaskTimeFraction = 0.25f;
+	public const InputKeyRepeatMode DefaultInputKeyRepeatMode = InputKeyRepeatMode.WhileTranscribingText;
 
 	/// <summary>
 	/// The base-2 logarithm of the number of recent iterations whose timings are retained for each application loop's frame rate statistics; i.e. a value of
@@ -103,4 +111,14 @@ public sealed record LocalApplicationLoopBuilderConfig {
 			field = value;
 		}
 	} = DefaultTargetPerFrameAsyncCooperativeTaskTimeFraction;
+
+	public InputKeyRepeatMode InputKeyRepeatMode {
+		get;
+		init {
+			if (!Enum.IsDefined(value)) {
+				throw new ArgumentOutOfRangeException(nameof(InputKeyRepeatMode), value, $"Must be a defined {nameof(Egodystonic.TinyFFR.Environment.Local.InputKeyRepeatMode)} value.");
+			}
+			field = value;
+		}
+	} = DefaultInputKeyRepeatMode;
 }

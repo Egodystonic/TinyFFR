@@ -19,6 +19,7 @@ sealed unsafe class LocalLatestKeyboardAndMouseInputRetriever : ILatestKeyboardA
 	readonly ArrayPoolBackedVector<KeyboardOrMouseKey> _currentlyPressedKeys = new();
 	readonly ArrayPoolBackedVector<KeyboardOrMouseKey> _keyDownEventBuffer = new();
 	readonly ArrayPoolBackedVector<KeyboardOrMouseKey> _keyUpEventBuffer = new();
+	readonly ArrayPoolBackedVector<KeyboardOrMouseKey> _repeatEligibleKeys = new();
 	int _iterationVersion = 0;
 	int _kbmEventBufferCount = 0;
 	int _clickEventBufferCount = 0;
@@ -131,23 +132,43 @@ sealed unsafe class LocalLatestKeyboardAndMouseInputRetriever : ILatestKeyboardA
 		}
 	}
 
-	public void UpdateCurrentlyPressedKeys(int newKbmEventCount, int newClickEventCount) {
+	public void UpdateCurrentlyPressedKeys(int newKbmEventCount, int newClickEventCount, bool includeKeyRepeats) {
 		ThrowIfThisIsDisposed();
-		_kbmEventBufferCount = newKbmEventCount;
 		_clickEventBufferCount = newClickEventCount;
 		_keyDownEventBuffer.Clear();
 		_keyUpEventBuffer.Clear();
-		foreach (var kbmEvent in NewKeyEventsSpan) {
-			if (kbmEvent.KeyDown) {
+		var events = EventBuffer.AsSpan[..newKbmEventCount];
+		var numRetainedEvents = 0;
+		for (var i = 0; i < events.Length; ++i) {
+			var kbmEvent = events[i];
+			if (kbmEvent.IsRepeat) {
+				if (!kbmEvent.KeyDown || !includeKeyRepeats || !_repeatEligibleKeys.Contains(kbmEvent.Key)) continue;
+				_keyDownEventBuffer.Add(kbmEvent.Key);
+			}
+			else if (kbmEvent.KeyDown) {
 				if (!_currentlyPressedKeys.Contains(kbmEvent.Key)) _currentlyPressedKeys.Add(kbmEvent.Key);
+				if (includeKeyRepeats && IsRepeatable(kbmEvent.Key)) {
+					if (!_repeatEligibleKeys.Contains(kbmEvent.Key)) _repeatEligibleKeys.Add(kbmEvent.Key);
+				}
+				else {
+					_repeatEligibleKeys.Remove(kbmEvent.Key);
+				}
 				_keyDownEventBuffer.Add(kbmEvent.Key);
 			}
 			else {
 				_currentlyPressedKeys.Remove(kbmEvent.Key);
+				_repeatEligibleKeys.Remove(kbmEvent.Key);
 				_keyUpEventBuffer.Add(kbmEvent.Key);
 			}
+			events[numRetainedEvents++] = kbmEvent;
 		}
+		_kbmEventBufferCount = numRetainedEvents;
 	}
+
+	static bool IsRepeatable(KeyboardOrMouseKey key) => key.GetCategory() switch {
+		KeyboardOrMouseKeyCategory.Modifier or KeyboardOrMouseKeyCategory.Mouse or KeyboardOrMouseKeyCategory.Other => false,
+		_ => key is not (KeyboardOrMouseKey.CapsLock or KeyboardOrMouseKey.NumLock or KeyboardOrMouseKey.ScrollLock or KeyboardOrMouseKey.Escape)
+	};
 
 	public bool KeyIsCurrentlyDown(KeyboardOrMouseKey key) {
 		ThrowIfThisIsDisposed();
@@ -188,6 +209,7 @@ sealed unsafe class LocalLatestKeyboardAndMouseInputRetriever : ILatestKeyboardA
 			EventBuffer.Dispose();
 			_keyDownEventBuffer.Dispose();
 			_keyUpEventBuffer.Dispose();
+			_repeatEligibleKeys.Dispose();
 			ClickBuffer.Dispose();
 			TextInputBuffer.Dispose();
 			_decodedTextInputBuffer.Dispose();

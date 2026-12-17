@@ -10,10 +10,6 @@ sealed class NoesisInputPump {
 	const int MouseButtonCount = 5;
 	const int OutsideViewCoord = -100_000;
 	readonly bool[] _keyHeld = new bool[NoesisKeyMap.KeyCount];
-	readonly double[] _keyRepeatDueSeconds = new double[NoesisKeyMap.KeyCount];
-	readonly bool _synthesizeKeyRepeat;
-	readonly double _keyRepeatDelaySeconds;
-	readonly double _keyRepeatIntervalSeconds;
 	int _heldKeyCount;
 	int _heldMouseButtons;
 	int _handledHeldMouseButtons;
@@ -26,16 +22,10 @@ sealed class NoesisInputPump {
 	public bool IsCursorInsideArea { get; private set; }
 	public bool WantsMouseInput => _mouseWasAccepted && (_handledHeldMouseButtons != 0 || (IsMouseOverUi && _foreignHeldMouseButtons == 0));
 
-	public NoesisInputPump(bool synthesizeKeyRepeat, TimeSpan keyRepeatDelay, TimeSpan keyRepeatInterval) {
-		_synthesizeKeyRepeat = synthesizeKeyRepeat;
-		_keyRepeatDelaySeconds = keyRepeatDelay.TotalSeconds;
-		_keyRepeatIntervalSeconds = keyRepeatInterval.TotalSeconds;
-	}
-
-	public void Pump(Noesis.View view, Noesis.FrameworkElement? content, ILatestKeyboardAndMouseInputRetriever input, float scale, XYPair<int> areaOffset, XYPair<int> areaSize, bool acceptMouseInput, bool acceptKeyboardInput, bool uiChanged, double nowSeconds) {
+	public void Pump(Noesis.View view, Noesis.FrameworkElement? content, ILatestKeyboardAndMouseInputRetriever input, float scale, XYPair<int> areaOffset, XYPair<int> areaSize, bool acceptMouseInput, bool acceptKeyboardInput, bool uiChanged) {
 		if (acceptMouseInput) PumpMouse(view, content, input, scale, areaOffset, areaSize, uiChanged);
 		else ReleaseMouse(view, content, input);
-		if (acceptKeyboardInput) PumpKeyboard(view, input, nowSeconds);
+		if (acceptKeyboardInput) PumpKeyboard(view, input);
 		else ReleaseKeyboard(view);
 	}
 
@@ -129,7 +119,7 @@ sealed class NoesisInputPump {
 
 	static void ClearKeyboardFocus(Noesis.FrameworkElement? content) => content?.Keyboard?.ClearFocus();
 
-	void PumpKeyboard(Noesis.View view, ILatestKeyboardAndMouseInputRetriever input, double nowSeconds) {
+	void PumpKeyboard(Noesis.View view, ILatestKeyboardAndMouseInputRetriever input) {
 		foreach (var keyEvent in input.NewKeyEvents) {
 			if (NoesisKeyMap.TryTranslateMouseButton(keyEvent.Key, out _)) continue;
 			var key = NoesisKeyMap.Translate(keyEvent.Key);
@@ -139,22 +129,11 @@ sealed class NoesisInputPump {
 				view.KeyDown(key);
 				if (!_keyHeld[index]) ++_heldKeyCount;
 				_keyHeld[index] = true;
-				_keyRepeatDueSeconds[index] = nowSeconds + _keyRepeatDelaySeconds;
 			}
 			else if (_keyHeld[index]) {
 				view.KeyUp(key);
 				_keyHeld[index] = false;
 				--_heldKeyCount;
-			}
-		}
-
-		if (_synthesizeKeyRepeat && _heldKeyCount > 0) {
-			for (var i = 0; i < _keyHeld.Length; ++i) {
-				if (!_keyHeld[i] || nowSeconds < _keyRepeatDueSeconds[i]) continue;
-				var key = (Noesis.Key) i;
-				if (!NoesisKeyMap.IsRepeatable(key)) continue;
-				view.KeyDown(key);
-				_keyRepeatDueSeconds[i] = Math.Max(_keyRepeatDueSeconds[i] + _keyRepeatIntervalSeconds, nowSeconds);
 			}
 		}
 

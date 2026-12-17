@@ -162,7 +162,6 @@ public sealed class NoesisScene : IDisposable {
 	internal NoesisScene(ITinyFfrFactory factory, Noesis.View view, in NoesisSceneCreationConfig config) {
 		ArgumentNullException.ThrowIfNull(factory);
 		ArgumentNullException.ThrowIfNull(view);
-		config.ThrowIfInvalid();
 
 		_factory = factory;
 		View = view;
@@ -173,7 +172,7 @@ public sealed class NoesisScene : IDisposable {
 		_manageClipboard = config.ManageClipboard;
 		_autoManageTextInputTranscription = config.AutoManageTextInputTranscription;
 		_preferCpuRenderBuffer = config.PreferCpuRenderBuffer;
-		_inputPump = new NoesisInputPump(config.SynthesizeKeyRepeat, config.KeyRepeatDelay, config.KeyRepeatInterval);
+		_inputPump = new NoesisInputPump();
 
 		var ids = default(NoesisGpuDeviceIds);
 		if (factory.RendererBuilder.TryCreateImportableRenderSurface(new XYPair<int>(1, 1), _name) is { } probe) {
@@ -299,7 +298,7 @@ public sealed class NoesisScene : IDisposable {
 
 		if (input != null) {
 			if (_manageClipboard) NoesisGlobalCallbacks.ClipboardSource = input;
-			_inputPump.Pump(View, _content, input.KeyboardAndMouse, scale, areaOffset, areaSize, acceptMouseInput, acceptKeyboardInput, _hitTestInvalidated, _totalSeconds);
+			_inputPump.Pump(View, _content, input.KeyboardAndMouse, scale, areaOffset, areaSize, acceptMouseInput, acceptKeyboardInput, _hitTestInvalidated);
 			_hitTestInvalidated = false;
 		}
 

@@ -30,6 +30,7 @@ sealed class LocalApplicationLoopBuilder : ILocalApplicationLoopBuilder, IApplic
 		TimeSpan BaselineIterationInterval,
 		bool ShouldIterateInput,
 		bool ShouldTranscribeText,
+		InputKeyRepeatMode KeyRepeatMode,
 		float? CooperativeTaskTimeFraction
 	);
 	readonly record struct IterationTimingData(
@@ -52,6 +53,7 @@ sealed class LocalApplicationLoopBuilder : ILocalApplicationLoopBuilder, IApplic
 #pragma warning restore CA2213
 	nuint _prevHandleId = 0;
 	readonly float? _defaultCooperativeTaskTimeFractionPerIteration;
+	readonly InputKeyRepeatMode _defaultKeyRepeatMode;
 	bool _isDisposed = false;
 
 	public LocalApplicationLoopBuilder(LocalApplicationLoopBuilderConfig config, LocalFactoryGlobalObjectGroup globals) {
@@ -61,6 +63,7 @@ sealed class LocalApplicationLoopBuilder : ILocalApplicationLoopBuilder, IApplic
 		_latestInputRetriever = globals.InHeadlessEnvironment ? null : LocalInputManager.IncrementRefCountAndGetRetriever();
 		_iterationTimingBufferMask = (1 << config.FrameRateBufferSizeLog2) - 1;
 		_defaultCooperativeTaskTimeFractionPerIteration = config.TargetPerFrameAsyncCooperativeTaskTimeFraction;
+		_defaultKeyRepeatMode = config.InputKeyRepeatMode;
 	}
 
 	public ApplicationLoop CreateLoop(in LocalApplicationLoopCreationConfig config) {
@@ -77,7 +80,7 @@ sealed class LocalApplicationLoopBuilder : ILocalApplicationLoopBuilder, IApplic
 			}
 		}
 		var shouldIterateInput = (config.IterationShouldPumpSystemEventQueue ?? !existingLoopIteratesInput) && !_globals.InHeadlessEnvironment;
-		_handleDataMap.Add(handle, new(config.MaxCpuBusyWaitTime, config.BaseConfig.FrameInterval, curTime, curTime, curTime, 0L, TimeSpan.Zero, TimeSpan.Zero, TimeSpan.Zero, shouldIterateInput, false, _defaultCooperativeTaskTimeFractionPerIteration));
+		_handleDataMap.Add(handle, new(config.MaxCpuBusyWaitTime, config.BaseConfig.FrameInterval, curTime, curTime, curTime, 0L, TimeSpan.Zero, TimeSpan.Zero, TimeSpan.Zero, shouldIterateInput, false, _defaultKeyRepeatMode, _defaultCooperativeTaskTimeFractionPerIteration));
 		_iterationTimingsMap.Add(handle, new(_globals.HeapPool.Borrow<TimeSpan>(_iterationTimingBufferMask + 1), -1, false));
 		_globals.StoreResourceNameOrDefaultIfEmpty(handle.Ident, config.BaseConfig.Name, DefaultLoopName);
 		return new(handle, this);
@@ -95,6 +98,18 @@ sealed class LocalApplicationLoopBuilder : ILocalApplicationLoopBuilder, IApplic
 	public void SetEnableInputTextTranscription(ResourceHandle<ApplicationLoop> handle, bool enable) {
 		ThrowIfThisOrHandleIsDisposed(handle);
 		_handleDataMap[handle] = _handleDataMap[handle] with { ShouldTranscribeText = enable };
+	}
+
+	public InputKeyRepeatMode GetInputKeyRepeatMode(ResourceHandle<ApplicationLoop> handle) {
+		ThrowIfThisOrHandleIsDisposed(handle);
+		return _handleDataMap[handle].KeyRepeatMode;
+	}
+	public void SetInputKeyRepeatMode(ResourceHandle<ApplicationLoop> handle, InputKeyRepeatMode mode) {
+		ThrowIfThisOrHandleIsDisposed(handle);
+		if (!Enum.IsDefined(mode)) {
+			throw new ArgumentOutOfRangeException(nameof(mode), mode, $"Must be a defined {nameof(InputKeyRepeatMode)} value.");
+		}
+		_handleDataMap[handle] = _handleDataMap[handle] with { KeyRepeatMode = mode };
 	}
 
 	long GetNextIterationScheduledStartTimestamp(ResourceHandle<ApplicationLoop> handle) {
@@ -140,10 +155,13 @@ sealed class LocalApplicationLoopBuilder : ILocalApplicationLoopBuilder, IApplic
 			CooperativeTaskTimeSinceLastIteration = TimeSpan.Zero
 		};
 	}
-	void ExecuteIteration(bool shouldIterateInput, bool shouldTranscribeText) {
-		if (shouldIterateInput) {
-			_latestInputRetriever?.IterateSystemWideInput(shouldTranscribeText);
-		}
+	void ExecuteIteration(ResourceHandle<ApplicationLoop> handle) {
+		var data = _handleDataMap[handle];
+		if (!data.ShouldIterateInput) return;
+		_latestInputRetriever?.IterateSystemWideInput(
+			data.ShouldTranscribeText, 
+			data.KeyRepeatMode == InputKeyRepeatMode.Always || (data.ShouldTranscribeText && data.KeyRepeatMode == InputKeyRepeatMode.WhileTranscribingText)
+		);
 	}
 
 	public TimeSpan IterateOnce(ResourceHandle<ApplicationLoop> handle, bool executePendingPrimaryThreadCooperativeTasks) {
@@ -170,7 +188,7 @@ sealed class LocalApplicationLoopBuilder : ILocalApplicationLoopBuilder, IApplic
 
 		WaitUntilTimestamp(GetNextIterationScheduledStartTimestamp(handle), _handleDataMap[handle].MaxCpuBusyWaitTime);
 		AdvanceIterationSchedule(handle);
-		ExecuteIteration(_handleDataMap[handle].ShouldIterateInput, _handleDataMap[handle].ShouldTranscribeText);
+		ExecuteIteration(handle);
 
 		var dt = Stopwatch.GetElapsedTime(_handleDataMap[handle].PreviousIterationReturnTimestamp);
 		_handleDataMap[handle] = _handleDataMap[handle] with {
@@ -211,7 +229,7 @@ sealed class LocalApplicationLoopBuilder : ILocalApplicationLoopBuilder, IApplic
 		}
 
 		AdvanceIterationSchedule(handle);
-		ExecuteIteration(_handleDataMap[handle].ShouldIterateInput, _handleDataMap[handle].ShouldTranscribeText);
+		ExecuteIteration(handle);
 
 		var dt = Stopwatch.GetElapsedTime(_handleDataMap[handle].PreviousIterationReturnTimestamp);
 		_handleDataMap[handle] = _handleDataMap[handle] with {

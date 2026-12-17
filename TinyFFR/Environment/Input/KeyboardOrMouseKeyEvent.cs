@@ -14,6 +14,8 @@ public readonly struct KeyboardOrMouseKeyEvent : IEquatable<KeyboardOrMouseKeyEv
 	readonly KeyboardOrMouseKey _key;
 	[FieldOffset(4)]
 	readonly InteropBool _keyDown;
+	[FieldOffset(5)]
+	readonly InteropBool _isRepeat;
 
 	/// <summary>
 	/// The key this event pertains to.
@@ -23,6 +25,7 @@ public readonly struct KeyboardOrMouseKeyEvent : IEquatable<KeyboardOrMouseKeyEv
 	/// <see langword="true"/> if this event represents <see cref="Key"/> being pressed down; <see langword="false"/> if it represents it being released.
 	/// </summary>
 	public bool KeyDown => _keyDown;
+	public bool IsRepeat => _isRepeat;
 
 	/// <summary>
 	/// Constructs a new <see cref="KeyboardOrMouseKeyEvent"/>.
@@ -34,12 +37,18 @@ public readonly struct KeyboardOrMouseKeyEvent : IEquatable<KeyboardOrMouseKeyEv
 		_keyDown = keyDown;
 	}
 
+	public KeyboardOrMouseKeyEvent(KeyboardOrMouseKey key, bool keyDown, bool isRepeat) {
+		_key = key;
+		_keyDown = keyDown;
+		_isRepeat = isRepeat;
+	}
+
 	/// <inheritdoc/>
-	public bool Equals(KeyboardOrMouseKeyEvent other) => _key == other._key && _keyDown == other._keyDown;
+	public bool Equals(KeyboardOrMouseKeyEvent other) => _key == other._key && _keyDown == other._keyDown && _isRepeat == other._isRepeat;
 	/// <inheritdoc/>
 	public override bool Equals(object? obj) => obj is KeyboardOrMouseKeyEvent other && Equals(other);
 	/// <inheritdoc/>
-	public override int GetHashCode() => HashCode.Combine((int) _key, _keyDown);
+	public override int GetHashCode() => HashCode.Combine((int) _key, _keyDown, _isRepeat);
 	/// <summary>
 	/// <see cref="Equals(KeyboardOrMouseKeyEvent)"/>
 	/// </summary>

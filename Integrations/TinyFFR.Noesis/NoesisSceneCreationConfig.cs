@@ -26,18 +26,6 @@ public readonly ref struct NoesisSceneCreationConfig : IConfigStruct<NoesisScene
 	/// The default value for <see cref="AutoManageTextInputTranscription"/>: <see langword="true"/>.
 	/// </summary>
 	public const bool DefaultAutoManageTextInputTranscription = true;
-	/// <summary>
-	/// The default value for <see cref="SynthesizeKeyRepeat"/>: <see langword="true"/>.
-	/// </summary>
-	public const bool DefaultSynthesizeKeyRepeat = true;
-	/// <summary>
-	/// The default value for <see cref="KeyRepeatDelay"/>: 450 milliseconds.
-	/// </summary>
-	public static readonly TimeSpan DefaultKeyRepeatDelay = TimeSpan.FromMilliseconds(450d);
-	/// <summary>
-	/// The default value for <see cref="KeyRepeatInterval"/>: 33 milliseconds.
-	/// </summary>
-	public static readonly TimeSpan DefaultKeyRepeatInterval = TimeSpan.FromMilliseconds(33d);
 
 	/// <summary>
 	/// Whether to use CPU-copied frames even when GPU-shared frames are available. Defaults to <see langword="false"/>.
@@ -77,22 +65,6 @@ public readonly ref struct NoesisSceneCreationConfig : IConfigStruct<NoesisScene
 	/// </remarks>
 	public bool AutoManageTextInputTranscription { get; init; } = DefaultAutoManageTextInputTranscription;
 	/// <summary>
-	/// Whether held keys are repeated (e.g. holding backspace deletes repeatedly). Defaults to <see langword="true"/>.
-	/// </summary>
-	/// <remarks>
-	/// TinyFFR reports each key press once, so the interface repeats held keys itself (except modifier keys, lock keys, and Escape), after <see cref="KeyRepeatDelay"/>
-	/// and then every <see cref="KeyRepeatInterval"/>. Repeated characters (e.g. from holding a letter key) come from the operating system's text input regardless of this setting.
-	/// </remarks>
-	public bool SynthesizeKeyRepeat { get; init; } = DefaultSynthesizeKeyRepeat;
-	/// <summary>
-	/// How long a key must be held before <see cref="SynthesizeKeyRepeat"/> starts repeating it. Defaults to <see cref="DefaultKeyRepeatDelay"/>. Must not be negative.
-	/// </summary>
-	public TimeSpan KeyRepeatDelay { get; init; } = DefaultKeyRepeatDelay;
-	/// <summary>
-	/// How often <see cref="SynthesizeKeyRepeat"/> repeats a held key once it has started. Defaults to <see cref="DefaultKeyRepeatInterval"/>. Must be positive.
-	/// </summary>
-	public TimeSpan KeyRepeatInterval { get; init; } = DefaultKeyRepeatInterval;
-	/// <summary>
 	/// The name given to the scene and the resources it creates. Defaults to "Noesis UI" if left empty.
 	/// </summary>
 	public ReadOnlySpan<char> Name { get; init; }
@@ -102,24 +74,12 @@ public readonly ref struct NoesisSceneCreationConfig : IConfigStruct<NoesisScene
 	/// </summary>
 	public NoesisSceneCreationConfig() { }
 
-	internal void ThrowIfInvalid() {
-		if (KeyRepeatDelay < TimeSpan.Zero) {
-			throw new ArgumentOutOfRangeException(nameof(KeyRepeatDelay), KeyRepeatDelay, $"{nameof(KeyRepeatDelay)} must not be negative.");
-		}
-		if (KeyRepeatInterval <= TimeSpan.Zero) {
-			throw new ArgumentOutOfRangeException(nameof(KeyRepeatInterval), KeyRepeatInterval, $"{nameof(KeyRepeatInterval)} must be positive.");
-		}
-	}
-
 	/// <inheritdoc cref="IConfigStruct{TSelf}.GetHeapStorageFormattedLength"/>
 	public static int GetHeapStorageFormattedLength(in NoesisSceneCreationConfig src) {
 		return SerializationSizeOfBool()
 			+ SerializationSizeOfBool()
 			+ SerializationSizeOfBool()
 			+ SerializationSizeOfBool()
-			+ SerializationSizeOfBool()
-			+ SerializationSizeOfLong()
-			+ SerializationSizeOfLong()
 			+ SerializationSizeOfString(src.Name);
 	}
 	/// <inheritdoc cref="IConfigStruct{TSelf}.AllocateAndConvertToHeapStorage"/>
@@ -128,9 +88,6 @@ public readonly ref struct NoesisSceneCreationConfig : IConfigStruct<NoesisScene
 		SerializationWriteBool(ref dest, src.ManageCursor);
 		SerializationWriteBool(ref dest, src.ManageClipboard);
 		SerializationWriteBool(ref dest, src.AutoManageTextInputTranscription);
-		SerializationWriteBool(ref dest, src.SynthesizeKeyRepeat);
-		SerializationWriteLong(ref dest, src.KeyRepeatDelay.Ticks);
-		SerializationWriteLong(ref dest, src.KeyRepeatInterval.Ticks);
 		SerializationWriteString(ref dest, src.Name);
 	}
 	/// <inheritdoc/>
@@ -139,18 +96,12 @@ public readonly ref struct NoesisSceneCreationConfig : IConfigStruct<NoesisScene
 		var manageCursor = SerializationReadBool(ref src);
 		var manageClipboard = SerializationReadBool(ref src);
 		var autoManageTextInputTranscription = SerializationReadBool(ref src);
-		var synthesizeKeyRepeat = SerializationReadBool(ref src);
-		var keyRepeatDelay = TimeSpan.FromTicks(SerializationReadLong(ref src));
-		var keyRepeatInterval = TimeSpan.FromTicks(SerializationReadLong(ref src));
 		var name = SerializationReadString(ref src);
 		return new() {
 			PreferCpuRenderBuffer = preferCpuRenderBuffer,
 			ManageCursor = manageCursor,
 			ManageClipboard = manageClipboard,
 			AutoManageTextInputTranscription = autoManageTextInputTranscription,
-			SynthesizeKeyRepeat = synthesizeKeyRepeat,
-			KeyRepeatDelay = keyRepeatDelay,
-			KeyRepeatInterval = keyRepeatInterval,
 			Name = name
 		};
 	}

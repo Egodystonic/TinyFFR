@@ -41,6 +41,7 @@ sealed class ImGuiInputPump {
 		_keyboardWasAccepted = acceptKeyboardInput;
 
 		foreach (var keyEvent in kbm.NewKeyEvents) {
+			if (keyEvent.IsRepeat) continue;
 			var mouseButton = ImGuiKeyMap.TranslateMouseButton(keyEvent.Key);
 			if (mouseButton >= 0) {
 				io.AddMouseButtonEvent(mouseButton, keyEvent.KeyDown);
