@@ -131,20 +131,21 @@ nav:
         - tutorials/equation_plotter.md
         - tutorials/scene_programmer.md
   - Reference:
-    - Windows & Input:
+    - 🪟 Windows & Input:
         - reference/display_discovery.md
         - reference/creating_and_managing_windows.md
         - reference/application_loops.md
         - reference/keyboard_and_mouse_input.md
         - reference/gamepad_input.md
         - reference/clipboard_access.md
-    - UI Framework Integration:
+    - 🧩 Third-Party Integrations:
         - reference/imgui_integration.md
         - reference/avalonia_integration.md
         - reference/wpf_integration.md
+        - reference/noesis_integration.md
         - reference/winforms_integration.md
         - reference/other_frameworks.md
-    - Asset Loading & Creation:
+    - 📦 Asset Loading & Creation:
         - reference/bundled_assets.md
         - Meshes:
             - reference/loading_meshes.md
@@ -174,7 +175,7 @@ nav:
             - reference/resource_directory.md
             - reference/resource_groups.md
             - reference/mocking_resources.md
-    - Scenes & Objects:
+    - 🎥 Scenes & Objects:
         - reference/scenes.md
         - reference/scene_objects.md
         - Lighting & Fog:
@@ -205,12 +206,13 @@ nav:
         - reference/bounding_boxes.md
         - reference/canvas_scenes.md
         - reference/ray_casting_pixel_picking_projecting.md
-    - Rendering:
+    - 🏭 Rendering:
         - reference/render_throughput_and_latency.md
         - reference/compositing.md
         - reference/capturing_render_output.md
         - reference/exporting_render_output.md
-    - Math API:
+        - reference/importing_render_output.md
+    - 📐 Math API:
         - reference/vector_types.md
         - reference/angle_rotation_orientation.md
         - reference/lines.md
@@ -224,7 +226,7 @@ nav:
         - reference/serialization.md
         - reference/trait_interfaces.md
         - reference/math_utility_methods.md
-    - Managing Performance:
+    - 🌡️ Managing Performance:
         - reference/measuring_framerate.md
         - reference/render_quality.md
         - reference/avoiding_gc_stutter.md

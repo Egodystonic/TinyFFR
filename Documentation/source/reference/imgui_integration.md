@@ -199,7 +199,7 @@ imguiScene.UnregisterTexture(imguiViewportTextureId); // (10)!
 
 ## Integrating with Other UI Frameworks
 
-ImGui can also be drawn over a scene hosted inside a UI framework (e.g. [Avalonia](avalonia_integration.md), [WPF](wpf_integration.md), [WinForms](winforms_integration.md) etc). 
+ImGui can also be drawn over a scene hosted inside a UI framework (e.g. [Avalonia](avalonia_integration.md), [WPF](wpf_integration.md), [Noesis](noesis_integration.md), [WinForms](winforms_integration.md) etc). 
 
 There are two major differences in approach:
 
@@ -283,3 +283,4 @@ Some notes:
 
 * `AutoManageTextInputTranscription` (described in the "Text Input &amp; Transcription" box above) has no effect here; the UI framework manages all transcription anyway.
 * Game controllers are not currently supported under UI framework integration, so `EnableGamepadNavigation` has no effect.
+* For Noesis specifically refer also to the notes here: [Noesis Integration: Using Alongside ImGui](noesis_integration.md#using-alongside-imgui).

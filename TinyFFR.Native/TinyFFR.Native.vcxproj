@@ -124,6 +124,8 @@ xcopy /y "$(ProjectDir)third_party\binaries\sdl\$(Configuration)\*.*" "$(Solutio
     <ClInclude Include="tffr\headers\scene\objects\native_impl_objects.h" />
     <ClInclude Include="tffr\headers\scene\native_impl_exportable_surface.h" />
     <ClInclude Include="tffr\headers\scene\native_impl_exportable_surface_vulkan.h" />
+    <ClInclude Include="tffr\headers\scene\native_impl_importable_surface.h" />
+    <ClInclude Include="tffr\headers\scene\native_impl_vulkan_platform.h" />
     <ClInclude Include="tffr\headers\scene\native_impl_render.h" />
     <ClInclude Include="tffr\headers\utils_and_constants.h" />
     <ClInclude Include="third_party\headers\stb\stb_image.h" />
@@ -157,6 +159,13 @@ xcopy /y "$(ProjectDir)third_party\binaries\sdl\$(Configuration)\*.*" "$(Solutio
     <ClCompile Include="tffr\impl\scene\native_impl_exportable_surface_unsupported.cpp" />
     <ClCompile Include="tffr\impl\scene\native_impl_exportable_surface_vulkan.cpp" />
     <ClCompile Include="tffr\impl\scene\native_impl_exportable_surface_windows.cpp" />
+    <ClCompile Include="tffr\impl\scene\native_impl_importable_surface.cpp" />
+    <ClCompile Include="tffr\impl\scene\native_impl_importable_surface_metal.cpp" />
+    <ClCompile Include="tffr\impl\scene\native_impl_importable_surface_unsupported.cpp" />
+    <ClCompile Include="tffr\impl\scene\native_impl_importable_surface_vulkan.cpp" />
+    <ClCompile Include="tffr\impl\scene\native_impl_vulkan_platform.cpp" />
+    <ClCompile Include="tffr\impl\scene\native_impl_vulkan_platform_linux.cpp" />
+    <ClCompile Include="tffr\impl\scene\native_impl_vulkan_platform_windows.cpp" />
     <ClCompile Include="tffr\impl\scene\native_impl_render.cpp" />
     <ClCompile Include="tffr\impl\scene\native_impl_scene.cpp" />
     <ClCompile Include="tffr\impl\scene\objects\native_impl_objects.cpp" />

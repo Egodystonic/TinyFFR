@@ -38,8 +38,6 @@ using var carBundle = factory.AssetLoader.LoadBundledAsset( // (2)!
 
 	(The `DataType` property must be set as it's required, but it's overridden for any texture whose purpose is known; see [Bundled Assets](bundled_assets.md).)
 
-By default, textures are uploaded to the GPU exactly as they are stored in memory: three or four bytes for every texel. *Texture compression* instead encodes the texture in a GPU-native "block compressed" format, where every 4x4 block of texels is stored together in just 8 or 16 bytes.
-
 Compressed textures use a fraction of the video memory of uncompressed ones (typically a quarter of the memory of an uncompressed RGBA texture, or an eighth for `Bc1Srgb`), and are also faster for the GPU to sample. In exchange:
 
 * Compression is *lossy*, meaning a small amount of image detail is lost (though usually not noticeably at the higher quality levels).

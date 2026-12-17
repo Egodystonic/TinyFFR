@@ -232,6 +232,8 @@ sealed class FakeRendererBuilder : IRendererBuilder {
 		throw new NotSupportedException();
 	}
 
+	public ImportableRenderSurface? TryCreateImportableRenderSurface(in ImportableRenderSurfaceCreationConfig config) => throw new NotSupportedException();
+
 	public Renderer CreateRenderer<TRenderTarget>(Scene scene, Camera camera, TRenderTarget renderTarget, in RendererCreationConfig config) where TRenderTarget : IRenderTarget, IResource<TRenderTarget> {
 		var impl = new FakeRendererImplProvider(++_previousHandleId, scene, camera, (RenderOutputBuffer) (object) renderTarget, in config);
 		CreatedRenderers.Add(impl);

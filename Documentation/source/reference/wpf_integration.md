@@ -102,49 +102,6 @@ Compositor = factory.RendererBuilder.CreateBindableCompositor(); // (1)!
 
 	See [ImGui: Integrating with Other UI Frameworks](imgui_integration.md#integrating-with-other-ui-frameworks).
 
-### GPU Shared Frames
-
-Wherever possible, TinyFFR hands each rendered frame to WPF directly on the GPU. This avoids copying every frame from the GPU to the CPU and back again (which can cost considerable CPU time, especially at higher resolutions).
-
-This happens automatically; you don't need to do anything to enable it. When it isn't possible, the scene view falls back to *CPU-copied frames* instead, which work everywhere but cost more per frame.
-
-GPU shared frames are shown via a [`D3DImage`](https://learn.microsoft.com/en-us/dotnet/api/system.windows.interop.d3dimage), which WPF composites with Direct3D 9. TinyFFR shares each frame with it as a Direct3D 11 texture, which requires:
-
-* A GPU and driver that support Direct3D 9Ex and sharing textures between Direct3D 11 and Direct3D 9Ex (true of practically every Windows GPU).
-* TinyFFR and WPF rendering with the same GPU. This can matter on laptops with both an integrated and a dedicated GPU, where TinyFFR and WPF may otherwise end up on different GPUs.
-
-When the scene view falls back to CPU-copied frames without having been asked to, it writes a message explaining why to the console, e.g.:
-
-```
-GPU shared frames are unavailable: <reason>. Falling back to CPU-copied frames.
-```
-
-The following properties can be used to control or inspect this:
-
-<span class="def-icon">:material-card-bulleted-outline:</span> `PreferCpuRenderBuffer`
-
-:   Set this on the `BindableRendererCreationConfig` (or `BindableRendererCompositorCreationConfig`) to always use CPU-copied frames, even where GPU shared frames are available. This can be useful to rule out a driver or interop problem. Defaults to `false`.
-
-	```csharp
-	Renderer = factory.RendererBuilder.CreateBindableRenderer(scene, camera, factory.ResourceAllocator, new BindableRendererCreationConfig {
-		PreferCpuRenderBuffer = true
-	});
-	```
-
-<span class="def-icon">:material-card-bulleted-outline:</span> `TinyFfrSceneView.IsUsingGpuSharedFrames`
-
-:   `true` if the scene view is currently receiving GPU shared frames; `false` if it is receiving CPU-copied frames (or nothing is bound).
-
-<span class="def-icon">:material-card-bulleted-outline:</span> `TinyFfrSceneView.GpuSharedFramesUnavailableReason`
-
-:   A description of why the scene view is not currently using GPU shared frames, or `null` if it is (or if no reason is known, e.g. because `PreferCpuRenderBuffer` was set).
-
-<span class="def-icon">:material-card-bulleted-outline:</span> `TinyFfrSceneView.DisplayedFrameCount`
-
-:   The total number of frames the scene view has displayed so far. Sample it periodically to measure the frame rate actually being displayed, which can be lower than the rate you are rendering at.
-
-The `GpuSynchronizationFrameBufferCount` setting (see [GPU Synchronization](render_throughput_and_latency.md#gpu-synchronization)) on `BindableRendererCreationConfig` also limits how many GPU shared frames can be in flight to WPF at once. Higher values can increase the frame rate slightly at the cost of slightly more latency; lower values improve latency but lower framerate.
-
 ## Looping
 
 ???+ danger "Primary Thread Safety"
@@ -272,3 +229,46 @@ void Tick(TimeSpan tickIterationTime, ILatestInputRetriever input) { // (2)!
 * `MouseCursorPosition` is relative to `inputSource` (`(0, 0)` being its top-left corner) and expressed in that element's own coordinate space. You can pass it straight to `Renderer.CreateRayFromRenderSurface()` and similar methods (see [Ray Casting, Pixel-Picking, Projecting](ray_casting_pixel_picking_projecting.md)): Those methods convert it to the render buffer's pixel space for you, accounting both for the display's scaling factor and for any `InternalRenderResolution` you have set. Pass `disableDpiScalingAdjustment: true` if you are supplying a coordinate that is already in buffer space. For this to line up, `inputSource` must be the scene view itself.
 * Keys and buttons are released automatically when focus or mouse capture is lost, so holding a key and then switching away from your application will not leave that key "stuck" down.
 * Game controllers are not currently supported under UI framework integration. `GameControllers` is always empty and `GameControllersCombined` always reports a neutral state.
+
+## GPU Interop
+
+Wherever possible, TinyFFR hands each rendered frame to WPF directly on the GPU. This avoids copying every frame from the GPU to the CPU and back again (which can cost considerable CPU time, especially at higher resolutions).
+
+This happens automatically; you don't need to do anything to enable it. When it isn't possible, the scene view falls back to *CPU-copied frames* instead, which work everywhere but cost more per frame.
+
+GPU shared frames are shown via a [`D3DImage`](https://learn.microsoft.com/en-us/dotnet/api/system.windows.interop.d3dimage), which WPF composites with Direct3D 9. TinyFFR shares each frame with it as a Direct3D 11 texture, which requires:
+
+* A GPU and driver that support Direct3D 9Ex and sharing textures between Direct3D 11 and Direct3D 9Ex (true of practically every Windows GPU).
+* TinyFFR and WPF rendering with the same GPU. This can matter on laptops with both an integrated and a dedicated GPU, where TinyFFR and WPF may otherwise end up on different GPUs.
+
+When the scene view falls back to CPU-copied frames without having been asked to, it writes a message explaining why to the console, e.g.:
+
+```
+GPU shared frames are unavailable: <reason>. Falling back to CPU-copied frames.
+```
+
+The following properties can be used to control or inspect this:
+
+<span class="def-icon">:material-card-bulleted-outline:</span> `PreferCpuRenderBuffer`
+
+:   Set this on the `BindableRendererCreationConfig` (or `BindableRendererCompositorCreationConfig`) to always use CPU-copied frames, even where GPU shared frames are available. This can be useful to rule out a driver or interop problem. Defaults to `false`.
+
+	```csharp
+	Renderer = factory.RendererBuilder.CreateBindableRenderer(scene, camera, factory.ResourceAllocator, new BindableRendererCreationConfig {
+		PreferCpuRenderBuffer = true
+	});
+	```
+
+<span class="def-icon">:material-card-bulleted-outline:</span> `TinyFfrSceneView.IsUsingGpuSharedFrames`
+
+:   `true` if the scene view is currently receiving GPU shared frames; `false` if it is receiving CPU-copied frames (or nothing is bound).
+
+<span class="def-icon">:material-card-bulleted-outline:</span> `TinyFfrSceneView.GpuSharedFramesUnavailableReason`
+
+:   A description of why the scene view is not currently using GPU shared frames, or `null` if it is (or if no reason is known, e.g. because `PreferCpuRenderBuffer` was set).
+
+<span class="def-icon">:material-card-bulleted-outline:</span> `TinyFfrSceneView.DisplayedFrameCount`
+
+:   The total number of frames the scene view has displayed so far. Sample it periodically to measure the frame rate actually being displayed, which can be lower than the rate you are rendering at.
+
+The `GpuSynchronizationFrameBufferCount` setting (see [GPU Synchronization](render_throughput_and_latency.md#gpu-synchronization)) on `BindableRendererCreationConfig` also limits how many GPU shared frames can be in flight to WPF at once. Higher values can increase the frame rate slightly at the cost of slightly more latency; lower values improve latency but lower framerate.

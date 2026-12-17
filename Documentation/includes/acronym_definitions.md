@@ -1,5 +1,3 @@
-*[FFR]: Fixed Function Renderer
-
 *[ORM]: Occlusion, Roughness, Metallic
 
 *[ARM]: (Ambient) Occlusion, Roughness, Metallic -- same as ORM
@@ -47,10 +45,6 @@
 *[texel]: TEXture ELement -- a single pixel in a texture
 
 *[Texel]: TEXture ELement -- a single pixel in a texture
-
-*[ffr]: Fixed Function Renderer
-
-*[Ffr]: Fixed Function Renderer
 
 *[orm]: Occlusion, Roughness, Metallic
 
@@ -252,34 +246,6 @@
 
 *[IOR]: Index of Refraction; how strongly a transparent material bends light passing through it (e.g. 1.0 for air, around 1.5 for glass)
 
-*[GPU]: Graphics Processing Unit; the hardware (e.g. a graphics card) that renders images
-
-*[Gpu]: Graphics Processing Unit; the hardware (e.g. a graphics card) that renders images
-
-*[gpu]: Graphics Processing Unit; the hardware (e.g. a graphics card) that renders images
-
-*[GPUs]: Graphics Processing Unit; the hardware (e.g. a graphics card) that renders images
-
-*[Gpus]: Graphics Processing Unit; the hardware (e.g. a graphics card) that renders images
-
-*[gpus]: Graphics Processing Unit; the hardware (e.g. a graphics card) that renders images
-
-*[GPUS]: Graphics Processing Unit; the hardware (e.g. a graphics card) that renders images
-
-*[CPU]: Central Processing Unit; the computer's main processor, which runs your application's code
-
-*[Cpu]: Central Processing Unit; the computer's main processor, which runs your application's code
-
-*[cpu]: Central Processing Unit; the computer's main processor, which runs your application's code
-
-*[CPUs]: Central Processing Unit; the computer's main processor, which runs your application's code
-
-*[Cpus]: Central Processing Unit; the computer's main processor, which runs your application's code
-
-*[cpus]: Central Processing Unit; the computer's main processor, which runs your application's code
-
-*[CPUS]: Central Processing Unit; the computer's main processor, which runs your application's code
-
 *[VRAM]: Video RAM; the memory on (or reserved for) the GPU, holding textures, meshes, and render targets
 
 *[Vram]: Video RAM; the memory on (or reserved for) the GPU, holding textures, meshes, and render targets
@@ -456,54 +422,6 @@
 
 *[DEADZONES]: A small range of movement around an analog control's resting position that is ignored, so that slight drift or wobble isn't treated as input
 
-*[API]: Application Programming Interface; the set of types and methods a library offers for code to use
-
-*[Api]: Application Programming Interface; the set of types and methods a library offers for code to use
-
-*[api]: Application Programming Interface; the set of types and methods a library offers for code to use
-
-*[APIs]: Application Programming Interface; the set of types and methods a library offers for code to use
-
-*[Apis]: Application Programming Interface; the set of types and methods a library offers for code to use
-
-*[apis]: Application Programming Interface; the set of types and methods a library offers for code to use
-
-*[APIS]: Application Programming Interface; the set of types and methods a library offers for code to use
-
-*[UI]: User Interface
-
-*[Ui]: User Interface
-
-*[ui]: User Interface
-
-*[UIs]: User Interface
-
-*[Uis]: User Interface
-
-*[uis]: User Interface
-
-*[UIS]: User Interface
-
-*[GUI]: Graphical User Interface
-
-*[Gui]: Graphical User Interface
-
-*[gui]: Graphical User Interface
-
-*[GUIs]: Graphical User Interface
-
-*[Guis]: Graphical User Interface
-
-*[guis]: Graphical User Interface
-
-*[GUIS]: Graphical User Interface
-
-*[OS]: Operating System (e.g. Windows, Linux, or macOS)
-
-*[Os]: Operating System (e.g. Windows, Linux, or macOS)
-
-*[os]: Operating System (e.g. Windows, Linux, or macOS)
-
 *[GC]: Garbage Collector; the part of .NET that automatically frees memory that is no longer in use
 
 *[Gc]: Garbage Collector; the part of .NET that automatically frees memory that is no longer in use
@@ -541,42 +459,6 @@
 *[vulkan]: A modern, cross-platform API for rendering graphics on the GPU
 
 *[VULKAN]: A modern, cross-platform API for rendering graphics on the GPU
-
-*[WPF]: Windows Presentation Foundation; a Windows desktop UI framework for .NET
-
-*[Wpf]: Windows Presentation Foundation; a Windows desktop UI framework for .NET
-
-*[wpf]: Windows Presentation Foundation; a Windows desktop UI framework for .NET
-
-*[WinForms]: Windows Forms; a Windows desktop UI framework for .NET
-
-*[Winforms]: Windows Forms; a Windows desktop UI framework for .NET
-
-*[winforms]: Windows Forms; a Windows desktop UI framework for .NET
-
-*[WINFORMS]: Windows Forms; a Windows desktop UI framework for .NET
-
-*[Avalonia]: Avalonia: A cross-platform desktop UI framework for .NET
-
-*[avalonia]: Avalonia: A cross-platform desktop UI framework for .NET
-
-*[AVALONIA]: Avalonia: A cross-platform desktop UI framework for .NET
-
-*[ImGui]: Dear ImGui; an "immediate mode" UI library, popular for debug interfaces and tools
-
-*[Imgui]: Dear ImGui; an "immediate mode" UI library, popular for debug interfaces and tools
-
-*[imgui]: Dear ImGui; an "immediate mode" UI library, popular for debug interfaces and tools
-
-*[IMGUI]: Dear ImGui; an "immediate mode" UI library, popular for debug interfaces and tools
-
-*[NuGet]: The package manager for .NET, used to add libraries (such as TinyFFR) to a project
-
-*[Nuget]: The package manager for .NET, used to add libraries (such as TinyFFR) to a project
-
-*[nuget]: The package manager for .NET, used to add libraries (such as TinyFFR) to a project
-
-*[NUGET]: The package manager for .NET, used to add libraries (such as TinyFFR) to a project
 
 *[UTF-8]: A text encoding that stores each character as one to four bytes
 
@@ -626,24 +508,6 @@
 
 *[pov]: Point Of View
 
-*[JPEG]: Joint Photographic Experts Group; a common, lossy image file format
-
-*[Jpeg]: Joint Photographic Experts Group; a common, lossy image file format
-
-*[jpeg]: Joint Photographic Experts Group; a common, lossy image file format
-
-*[JPG]: Joint Photographic Experts Group; a common, lossy image file format
-
-*[Jpg]: Joint Photographic Experts Group; a common, lossy image file format
-
-*[jpg]: Joint Photographic Experts Group; a common, lossy image file format
-
-*[PNG]: Portable Network Graphics; a common, lossless image file format
-
-*[Png]: Portable Network Graphics; a common, lossless image file format
-
-*[png]: Portable Network Graphics; a common, lossless image file format
-
 *[GLB]: Binary glTF; a single-file version of the glTF 3D model file format
 
 *[Glb]: Binary glTF; a single-file version of the glTF 3D model file format
@@ -661,9 +525,3 @@
 *[Obj]: Wavefront OBJ; a simple 3D model file format
 
 *[obj]: Wavefront OBJ; a simple 3D model file format
-
-*[XML]: Extensible Markup Language; a text-based data format
-
-*[Xml]: Extensible Markup Language; a text-based data format
-
-*[xml]: Extensible Markup Language; a text-based data format

@@ -55,14 +55,29 @@ static partial class TestMain {
 		//		The Tick function passed to BeginDefaultLoop should return `true` to exit the loop.
 		//		If you pass a CameraController to BeginDefaultLoop, it will be possible to control the camera with keyboard/mouse or gamepad using the default controller input mapping.
 		
+		var factory = context.Factory;
+		
+		
 		BeginDefaultLoop(Tick, context.Loop, context.CameraController);
 		bool Tick(float deltaTime) {
 			// Write anything you like here to be executed once per frame.
 			
-			
+			var factory = context.Factory;
+			var scene = context.Scene;
+			var camera = context.Camera;
+			using var nearbyObjects = factory.ResourceAllocator.BorrowSpan<ModelInstance>(10);
+			scene.QueryProvider.FindIntersections(camera.CreateRayFromNearPlane(), nearbyObjects.Span);
+			foreach (var nearbyObject in nearbyObjects.Span) { 
+			    nearbyObject.MoveBy(Direction.Up * 0.1f);
+			}
 			
 			context.Renderer.Render();
 			return context.Input.KeyboardAndMouse.KeyWasPressedThisIteration(KeyboardOrMouseKey.Escape);
 		}
+	}
+	
+	static async Task Test(ILocalTinyFfrFactory factory) {
+var bricksLoad = factory.AssetLoader.LoadColorMapAsync(@"bricks.png");
+var bricks = await bricksLoad;
 	}
 }

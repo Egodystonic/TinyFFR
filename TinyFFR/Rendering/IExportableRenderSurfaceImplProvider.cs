@@ -27,6 +27,10 @@ public interface IExportableRenderSurfaceImplProvider : IDisposableResourceImplP
 	/// </summary>
 	void CopyDeviceUuid(ResourceHandle<ExportableRenderSurface> handle, Span<byte> destination);
 	/// <summary>
+	/// Invoked via <see cref="ExportableRenderSurface.CopyDriverUuid"/>.
+	/// </summary>
+	void CopyDriverUuid(ResourceHandle<ExportableRenderSurface> handle, Span<byte> destination);
+	/// <summary>
 	/// Invoked via <see cref="ExportableRenderSurface.TryCopyDeviceLuid"/>.
 	/// </summary>
 	bool TryCopyDeviceLuid(ResourceHandle<ExportableRenderSurface> handle, Span<byte> destination);

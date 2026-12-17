@@ -139,6 +139,11 @@ class LocalResourceDependencyTest {
 				AssertDependency(compSurface, compositor);
 			}
 
+			if (factory.RendererBuilder.TryCreateImportableRenderSurface((64, 64)) is { } importSurface) {
+				var importMaterial = factory.MaterialBuilder.CreateStandardMaterial(importSurface.CreateDynamicTexture());
+				AssertDependency(importSurface, importMaterial);
+			}
+
 			var font = factory.AssetLoader.LoadFont();
 			var pen = font.CreatePen(ColorVect.WhiteOpaque);
 			var fontString = font.CreateString("Test");
@@ -164,6 +169,9 @@ class LocalResourceDependencyTest {
 			AssertCheckForDependentsBeforeDisposal(factory.ResourceAllocator, factory.RendererBuilder.CreateRenderOutputBuffer());
 			if (factory.RendererBuilder.TryCreateExportableRenderSurface() is { } dependencyCheckSurface) {
 				AssertCheckForDependentsBeforeDisposal(factory.ResourceAllocator, dependencyCheckSurface);
+			}
+			if (factory.RendererBuilder.TryCreateImportableRenderSurface((64, 64)) is { } importDependencyCheckSurface) {
+				AssertCheckForDependentsBeforeDisposal(factory.ResourceAllocator, importDependencyCheckSurface);
 			}
 			AssertCheckForDependentsBeforeDisposal(factory.ResourceAllocator, factory.AssetLoader.LoadFont());
 			var tempCompWindow = factory.WindowBuilder.CreateWindow(factory.DisplayDiscoverer.Primary!.Value);

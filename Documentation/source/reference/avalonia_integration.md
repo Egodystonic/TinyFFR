@@ -97,74 +97,6 @@ Compositor = factory.RendererBuilder.CreateBindableCompositor(); // (1)!
 
 	See [ImGui: Integrating with Other UI Frameworks](imgui_integration.md#integrating-with-other-ui-frameworks).
 
-### GPU Shared Frames
-
-Wherever possible, TinyFFR hands each rendered frame to Avalonia directly on the GPU. This avoids copying every frame from the GPU to the CPU and back again (which can cost considerable CPU time, especially at higher resolutions).
-
-This happens automatically; you don't need to do anything to enable it. When it isn't possible, the scene view falls back to *CPU-copied frames* instead, which work everywhere but cost more per frame.
-
-| Platform | Requirements |
-| :------- | :----------- |
-| Windows  | Avalonia's default rendering mode (ANGLE, backed by Direct3D 11). Frames are shared as Direct3D 11 textures. |
-| Linux    | Avalonia's default (OpenGL) rendering mode, with GPU drivers that support Vulkan/OpenGL memory sharing. Frames are shared as Vulkan images. |
-| macOS    | Avalonia's Metal rendering mode. Frames are shared as `IOSurface`s. |
-
-On every platform, TinyFFR and Avalonia must also be rendering with the same GPU. This can matter on laptops with both an integrated and a dedicated GPU, where TinyFFR and Avalonia may otherwise end up on different GPUs.
-
-When the scene view falls back to CPU-copied frames without having been asked to, it writes a message explaining why to the console, e.g.:
-
-```
-GPU shared frames are unavailable: <reason>. Falling back to CPU-copied frames.
-```
-
-The following properties can be used to control or inspect this:
-
-<span class="def-icon">:material-card-bulleted-outline:</span> `PreferCpuRenderBuffer`
-
-:   Set this on the `BindableRendererCreationConfig` (or `BindableRendererCompositorCreationConfig`) to always use CPU-copied frames, even where GPU shared frames are available. This can be useful to rule out a driver or interop problem. Defaults to `false`.
-
-	```csharp
-	Renderer = factory.RendererBuilder.CreateBindableRenderer(scene, camera, factory.ResourceAllocator, new BindableRendererCreationConfig {
-		PreferCpuRenderBuffer = true
-	});
-	```
-
-<span class="def-icon">:material-card-bulleted-outline:</span> `TinyFfrSceneView.IsUsingGpuSharedFrames`
-
-:   `true` if the scene view is currently receiving GPU shared frames; `false` if it is receiving CPU-copied frames (or nothing is bound).
-
-<span class="def-icon">:material-card-bulleted-outline:</span> `TinyFfrSceneView.GpuSharedFramesUnavailableReason`
-
-:   A description of why the scene view is not currently using GPU shared frames, or `null` if it is (or if no reason is known, e.g. because `PreferCpuRenderBuffer` was set).
-
-<span class="def-icon">:material-card-bulleted-outline:</span> `TinyFfrSceneView.DisplayedFrameCount`
-
-:   The total number of frames the scene view has displayed so far. Sample it periodically to measure the frame rate actually being displayed, which can be lower than the rate you are rendering at.
-
-The `GpuSynchronizationFrameBufferCount` setting (see [GPU Synchronization](render_throughput_and_latency.md#gpu-synchronization)) on `BindableRendererCreationConfig` also limits how many GPU shared frames can be in flight to Avalonia at once. Higher values can increase the frame rate slightly at the cost of slightly more latency; lower values improve latency but lower framerate.
-
-??? tip "Windows: Low-Latency Composition"
-	On Windows, asking Avalonia to prefer a low-latency DXGI swap chain for presenting its windows can noticeably raise the frame rate achieved with GPU shared frames:
-
-	```csharp
-	public static AppBuilder BuildAvaloniaApp() {
-		return AppBuilder.Configure<App>()
-			.UsePlatformDetect()
-			.With(new Win32PlatformOptions { 
-				CompositionMode = [
-					Win32CompositionMode.LowLatencyDxgiSwapChain, // (1)!
-					Win32CompositionMode.DirectComposition, 
-					Win32CompositionMode.RedirectionSurface
-				] 
-			})
-			.WithInterFont();
-	}
-	```
-
-	1.	Modes are tried in order, so the remaining entries are fallbacks for systems where the low-latency swap chain is not available.
-
-	This setting applies to your whole application, and the low-latency swap chain does not support window transparency effects such as acrylic or mica blur. Only use it if your application does not rely on those.
-
 ## Looping
 
 ???+ danger "Primary Thread Safety"
@@ -290,3 +222,71 @@ void Tick(TimeSpan tickIterationTime, ILatestInputRetriever input) { // (2)!
 * `MouseCursorPosition` is relative to `inputSource` (`(0, 0)` being its top-left corner) and expressed in that element's own coordinate space. You can pass it straight to `Renderer.CreateRayFromRenderSurface()` and similar methods (see [Ray Casting, Pixel-Picking, Projecting](ray_casting_pixel_picking_projecting.md)): Those methods convert it to the render buffer's pixel space for you, accounting both for the display's scaling factor and for any `InternalRenderResolution` you have set. Pass `disableDpiScalingAdjustment: true` if you are supplying a coordinate that is already in buffer space. For this to line up, `inputSource` must be the scene view itself.
 * Keys and buttons are released automatically when focus or pointer capture is lost, so holding a key and then switching away from your application will not leave that key "stuck" down.
 * Game controllers are not currently supported under UI framework integration. `GameControllers` is always empty and `GameControllersCombined` always reports a neutral state.
+
+## GPU Interop
+
+Wherever possible, TinyFFR hands each rendered frame to Avalonia directly on the GPU. This avoids copying every frame from the GPU to the CPU and back again (which can cost considerable CPU time, especially at higher resolutions).
+
+This happens automatically; you don't need to do anything to enable it. When it isn't possible, the scene view falls back to *CPU-copied frames* instead, which work everywhere but cost more per frame.
+
+| Platform | Requirements |
+| :------- | :----------- |
+| Windows  | Avalonia's default rendering mode (ANGLE, backed by Direct3D 11). Frames are shared as Direct3D 11 textures. |
+| Linux    | Avalonia's default (OpenGL) rendering mode, with GPU drivers that support Vulkan/OpenGL memory sharing. Frames are shared as Vulkan images. |
+| macOS    | Avalonia's Metal rendering mode. Frames are shared as `IOSurface`s. |
+
+On every platform, TinyFFR and Avalonia must also be rendering with the same GPU. This can matter on laptops with both an integrated and a dedicated GPU, where TinyFFR and Avalonia may otherwise end up on different GPUs.
+
+When the scene view falls back to CPU-copied frames without having been asked to, it writes a message explaining why to the console, e.g.:
+
+```
+GPU shared frames are unavailable: <reason>. Falling back to CPU-copied frames.
+```
+
+The following properties can be used to control or inspect this:
+
+<span class="def-icon">:material-card-bulleted-outline:</span> `PreferCpuRenderBuffer`
+
+:   Set this on the `BindableRendererCreationConfig` (or `BindableRendererCompositorCreationConfig`) to always use CPU-copied frames, even where GPU shared frames are available. This can be useful to rule out a driver or interop problem. Defaults to `false`.
+
+	```csharp
+	Renderer = factory.RendererBuilder.CreateBindableRenderer(scene, camera, factory.ResourceAllocator, new BindableRendererCreationConfig {
+		PreferCpuRenderBuffer = true
+	});
+	```
+
+<span class="def-icon">:material-card-bulleted-outline:</span> `TinyFfrSceneView.IsUsingGpuSharedFrames`
+
+:   `true` if the scene view is currently receiving GPU shared frames; `false` if it is receiving CPU-copied frames (or nothing is bound).
+
+<span class="def-icon">:material-card-bulleted-outline:</span> `TinyFfrSceneView.GpuSharedFramesUnavailableReason`
+
+:   A description of why the scene view is not currently using GPU shared frames, or `null` if it is (or if no reason is known, e.g. because `PreferCpuRenderBuffer` was set).
+
+<span class="def-icon">:material-card-bulleted-outline:</span> `TinyFfrSceneView.DisplayedFrameCount`
+
+:   The total number of frames the scene view has displayed so far. Sample it periodically to measure the frame rate actually being displayed, which can be lower than the rate you are rendering at.
+
+The `GpuSynchronizationFrameBufferCount` setting (see [GPU Synchronization](render_throughput_and_latency.md#gpu-synchronization)) on `BindableRendererCreationConfig` also limits how many GPU shared frames can be in flight to Avalonia at once. Higher values can increase the frame rate slightly at the cost of slightly more latency; lower values improve latency but lower framerate.
+
+???+ tip "Windows: Low-Latency Composition"
+	On Windows, asking Avalonia to prefer a low-latency DXGI swap chain for presenting its windows can noticeably raise the frame rate achieved with GPU shared frames:
+
+	```csharp
+	public static AppBuilder BuildAvaloniaApp() {
+		return AppBuilder.Configure<App>()
+			.UsePlatformDetect()
+			.With(new Win32PlatformOptions { 
+				CompositionMode = [
+					Win32CompositionMode.LowLatencyDxgiSwapChain, // (1)!
+					Win32CompositionMode.DirectComposition, 
+					Win32CompositionMode.RedirectionSurface
+				] 
+			})
+			.WithInterFont();
+	}
+	```
+
+	1.	Modes are tried in order, so the remaining entries are fallbacks for systems where the low-latency swap chain is not available.
+
+	This setting applies to your whole application, and the low-latency swap chain does not support window transparency effects such as acrylic or mica blur. Only use it if your application does not rely on those.

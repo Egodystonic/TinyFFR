@@ -362,6 +362,12 @@ void Engine::flush() {
     downcast(this)->flush();
 }
 
+// === Begin TinyFFR Alteration ===
+void Engine::tffrEnqueueBackendCallback(void (*callback)(void*), void* userData) noexcept {
+    downcast(this)->getDriverApi().queueCommand([callback, userData]() { callback(userData); });
+}
+// === End TinyFFR Alteration ===
+
 EntityManager& Engine::getEntityManager() noexcept {
     return downcast(this)->getEntityManager();
 }

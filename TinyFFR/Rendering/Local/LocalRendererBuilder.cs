@@ -17,7 +17,7 @@ using Egodystonic.TinyFFR.World;
 
 namespace Egodystonic.TinyFFR.Rendering.Local;
 
-sealed partial class LocalRendererBuilder : IRendererBuilder, IRendererImplProvider, IResourceDirectory<Renderer>, IResourceDirectory<RenderOutputBuffer>, IResourceDirectory<ExportableRenderSurface>, IResourceDirectory<RendererCompositor>, IDisposable, ILocalResourceImplProvider {
+sealed partial class LocalRendererBuilder : IRendererBuilder, IRendererImplProvider, IResourceDirectory<Renderer>, IResourceDirectory<RenderOutputBuffer>, IResourceDirectory<ExportableRenderSurface>, IResourceDirectory<ImportableRenderSurface>, IResourceDirectory<RendererCompositor>, IDisposable, ILocalResourceImplProvider {
 	enum RenderOrdering { Standalone, First, Middle, Last }
 
 	[StructLayout(LayoutKind.Explicit)]
@@ -244,6 +244,8 @@ sealed partial class LocalRendererBuilder : IRendererBuilder, IRendererImplProvi
 		_config = config;
 		_renderOutputBufferImplProvider = new(this);
 		_exportableRenderSurfaceImplProvider = new(this);
+		_importableRenderSurfaceImplProvider = new(this);
+		_importableRenderSurfaceTextureImplProvider = new(this);
 		_rendererCompositorImplProvider = new(this);
 		_textureImplProvider = new(this);
 		AllocateRenderer(out _reclamationRendererHandle).ThrowIfFailure();
@@ -1624,6 +1626,9 @@ sealed partial class LocalRendererBuilder : IRendererBuilder, IRendererImplProvi
 				Dispose(_loadedExportableSurfaces.GetPairAtIndex(0).Key);
 			}
 			CollectGpuGarbageAndForceDisposalQueueDrain();
+			while (_loadedImportableSurfaces.Count > 0) {
+				Dispose(_loadedImportableSurfaces.GetPairAtIndex(0).Key);
+			}
 
 			DisposeRenderer(_reclamationRendererHandle).ThrowIfFailure();
 			DisposeSwapChain(_reclamationSwapChainHandle).ThrowIfFailure();
@@ -1635,6 +1640,7 @@ sealed partial class LocalRendererBuilder : IRendererBuilder, IRendererImplProvi
 			}
 			_loadedBuffers.Dispose();
 			_loadedExportableSurfaces.Dispose();
+			_loadedImportableSurfaces.Dispose();
 			_compositedRendererVectorPool.Dispose();
 		}
 		finally {

@@ -17,7 +17,8 @@ sealed class ImGuiInputPump {
 	readonly float _stickDeadzone;
 	readonly float _triggerDeadzone;
 
-	MouseCursorStyle _lastAppliedCursorStyle = MouseCursorStyle.Arrow;
+	MouseCursorStyle? _lastAppliedCursorStyle = MouseCursorStyle.Arrow;
+	bool _keyboardWasAccepted = true;
 
 	public ImGuiInputPump(bool gamepadEnabled, float stickDeadzone, float triggerDeadzone) {
 		_gamepadEnabled = gamepadEnabled;
@@ -25,18 +26,28 @@ sealed class ImGuiInputPump {
 		_triggerDeadzone = triggerDeadzone;
 	}
 
-	public void Pump(ImGuiIOPtr io, ILatestInputRetriever input, Window? window, Renderer? renderer, XYPair<float> dpiScale, XYPair<int> subAreaOffset) {
+	public void Pump(ImGuiIOPtr io, ILatestInputRetriever input, Window? window, Renderer? renderer, XYPair<float> dpiScale, XYPair<int> subAreaOffset, bool acceptMouseInput, bool acceptKeyboardInput) {
 		var kbm = input.KeyboardAndMouse;
 
-		var cursorPos = kbm.MouseCursorPosition;
-		io.AddMousePosEvent(cursorPos.X * dpiScale.X - subAreaOffset.X, cursorPos.Y * dpiScale.Y - subAreaOffset.Y);
+		if (acceptMouseInput) {
+			var cursorPos = kbm.MouseCursorPosition;
+			io.AddMousePosEvent(cursorPos.X * dpiScale.X - subAreaOffset.X, cursorPos.Y * dpiScale.Y - subAreaOffset.Y);
+		}
+		else {
+			io.AddMousePosEvent(-Single.MaxValue, -Single.MaxValue);
+		}
+
+		if (!acceptKeyboardInput && _keyboardWasAccepted) io.ClearInputKeys();
+		_keyboardWasAccepted = acceptKeyboardInput;
 
 		foreach (var keyEvent in kbm.NewKeyEvents) {
+			if (keyEvent.IsRepeat) continue;
 			var mouseButton = ImGuiKeyMap.TranslateMouseButton(keyEvent.Key);
 			if (mouseButton >= 0) {
 				io.AddMouseButtonEvent(mouseButton, keyEvent.KeyDown);
 				continue;
 			}
+			if (!acceptKeyboardInput) continue;
 
 			var imGuiKey = ImGuiKeyMap.Translate(keyEvent.Key);
 			if (imGuiKey == ImGuiKey.None) continue;
@@ -44,8 +55,21 @@ sealed class ImGuiInputPump {
 		}
 
 		var scrollDelta = kbm.MouseScrollWheelDelta;
-		if (scrollDelta != 0) io.AddMouseWheelEvent(0f, -scrollDelta);
+		if (acceptMouseInput && scrollDelta != 0) io.AddMouseWheelEvent(0f, -scrollDelta);
 
+		if (acceptKeyboardInput) PumpModifiersAndText(io, kbm);
+
+		if (_gamepadEnabled) PumpGameControllers(io, input);
+
+		if (!acceptMouseInput) {
+			_lastAppliedCursorStyle = null;
+			return;
+		}
+		if (window is { } w) ApplyCursor(w);
+		else renderer?.SetRenderTargetCursorStyle(ImGuiKeyMap.TranslateCursor(ImGui.GetMouseCursor()));
+	}
+
+	static void PumpModifiersAndText(ImGuiIOPtr io, ILatestKeyboardAndMouseInputRetriever kbm) {
 		io.AddKeyEvent(ImGuiKey.ModCtrl, kbm.KeyIsCurrentlyDown(KeyboardOrMouseKey.LeftControl) || kbm.KeyIsCurrentlyDown(KeyboardOrMouseKey.RightControl));
 		io.AddKeyEvent(ImGuiKey.ModShift, kbm.KeyIsCurrentlyDown(KeyboardOrMouseKey.LeftShift) || kbm.KeyIsCurrentlyDown(KeyboardOrMouseKey.RightShift));
 		io.AddKeyEvent(ImGuiKey.ModAlt, kbm.KeyIsCurrentlyDown(KeyboardOrMouseKey.LeftAlt) || kbm.KeyIsCurrentlyDown(KeyboardOrMouseKey.RightAlt));
@@ -55,11 +79,6 @@ sealed class ImGuiInputPump {
 		for (var i = 0; i < transcribedText.Length; ++i) {
 			io.AddInputCharacter(transcribedText[i]);
 		}
-
-		if (_gamepadEnabled) PumpGameControllers(io, input);
-
-		if (window is { } w) ApplyCursor(w);
-		else renderer?.SetRenderTargetCursorStyle(ImGuiKeyMap.TranslateCursor(ImGui.GetMouseCursor()));
 	}
 
 	void PumpGameControllers(ImGuiIOPtr io, ILatestInputRetriever input) {

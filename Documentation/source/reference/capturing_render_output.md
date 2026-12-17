@@ -47,10 +47,12 @@ A *render output buffer* (`RenderOutputBuffer`) is an image that TinyFFR can ren
 
 Buffers don't need a window, a display, or even a desktop: In [headless mode](creating_and_managing_windows.md#the-windowbuilder), buffers are the only way to render. Rendering to a buffer is never paced by a display's refresh rate ([vsync](render_throughput_and_latency.md#vsync) only applies to windows).
 
-The [WinForms](winforms_integration.md) integration renders in to buffers behind the scenes, and copies each frame in to its control for you. The [WPF](wpf_integration.md#gpu-shared-frames) and [Avalonia](avalonia_integration.md#gpu-shared-frames) integrations share frames with their UI framework directly on the GPU where possible, and fall back to buffers otherwise.
+The [WinForms](winforms_integration.md) integration renders in to buffers behind the scenes, and copies each frame in to its control for you. The [WPF](wpf_integration.md#gpu-interop) and [Avalonia](avalonia_integration.md#gpu-interop) integrations share frames with their UI framework directly on the GPU where possible, and fall back to buffers otherwise.
 
 ???+ tip "GPU-Based Image Export"
 	Reading frames back on the CPU (as described below) is simple and works everywhere, but costs a GPU-to-CPU copy per frame. If you want to hand frames to another graphics API or UI framework (e.g. Vulkan, Direct3D, Metal, or a compositor) without that copy, see [Exporting Render Output](exporting_render_output.md).
+	
+	If you just want to use the captured output inside TinyFFR (or to save to disc, send across network, etc.), `RenderOutputBuffer`s are the correct choice.
 
 ## Reading Frames
 

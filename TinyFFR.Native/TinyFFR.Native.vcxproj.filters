@@ -63,6 +63,12 @@
     <ClInclude Include="tffr\headers\scene\native_impl_exportable_surface_vulkan.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="tffr\headers\scene\native_impl_importable_surface.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="tffr\headers\scene\native_impl_vulkan_platform.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="tffr\headers\scene\native_impl_render.h">
       <Filter>Header Files</Filter>
     </ClInclude>
@@ -138,6 +144,27 @@
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="tffr\impl\scene\native_impl_exportable_surface_windows.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="tffr\impl\scene\native_impl_importable_surface.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="tffr\impl\scene\native_impl_importable_surface_metal.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="tffr\impl\scene\native_impl_importable_surface_unsupported.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="tffr\impl\scene\native_impl_importable_surface_vulkan.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="tffr\impl\scene\native_impl_vulkan_platform.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="tffr\impl\scene\native_impl_vulkan_platform_linux.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="tffr\impl\scene\native_impl_vulkan_platform_windows.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="tffr\impl\scene\native_impl_render.cpp">

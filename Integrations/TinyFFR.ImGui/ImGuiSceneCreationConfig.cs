@@ -61,7 +61,7 @@ public readonly ref struct ImGuiSceneCreationConfig : IConfigStruct<ImGuiSceneCr
 	/// in to.
 	/// </para>
 	/// <para>
-	/// The <see cref="ImGuiScene.BeginFrame(float, ILatestInputRetriever, Rendering.Renderer)"/> overload takes no application loop, so this
+	/// The <see cref="ImGuiScene.BeginFrame(float, ILatestInputRetriever, Rendering.Renderer, bool, bool)"/> overload takes no application loop, so this
 	/// setting has no effect when using it.
 	/// </para>
 	/// <para>

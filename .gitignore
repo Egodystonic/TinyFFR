@@ -418,6 +418,7 @@ Publishing/TinyFFR.Avalonia.NuGet/build_output/**
 Publishing/TinyFFR.Wpf.NuGet/build_output/**
 Publishing/TinyFFR.WinForms.NuGet/build_output/**
 Publishing/TinyFFR.ImGui.NuGet/build_output/**
+Publishing/TinyFFR.Noesis.NuGet/build_output/**
 Publishing/AiAssistancePackage/build_output/**
 
 # TinyFFR - ignore generated documentation 
@@ -429,6 +430,7 @@ Publishing/TinyFFR.Avalonia.NuGet/prebuilt_binaries/**
 Publishing/TinyFFR.Wpf.NuGet/prebuilt_binaries/**
 Publishing/TinyFFR.WinForms.NuGet/prebuilt_binaries/**
 Publishing/TinyFFR.ImGui.NuGet/prebuilt_binaries/**
+Publishing/TinyFFR.Noesis.NuGet/prebuilt_binaries/**
 
 # TinyFFR - never ignore any file in test assets folder
 !Testing/test_assets/**

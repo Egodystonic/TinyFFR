@@ -82,6 +82,10 @@ class LocalResourceDirectoryTest {
 			supportProbeSurface.Dispose();
 			TestDirectoryRetrieval(n => factory.RendererBuilder.TryCreateExportableRenderSurface(name: n)!.Value);
 		}
+		if (factory.RendererBuilder.TryCreateImportableRenderSurface((64, 64)) is { } importSupportProbeSurface) {
+			importSupportProbeSurface.Dispose();
+			TestDirectoryRetrieval(n => factory.RendererBuilder.TryCreateImportableRenderSurface((64, 64), name: n)!.Value);
+		}
 		var boneIdx = MeshVertexSkeletal.BoneIndexArray.Create(0, 0, 0, 0);
 		var boneWgt = MeshVertexSkeletal.BoneWeightArray.Create(1f, 0f, 0f, 0f);
 		var skeletalVertices = new MeshVertexSkeletal[] {

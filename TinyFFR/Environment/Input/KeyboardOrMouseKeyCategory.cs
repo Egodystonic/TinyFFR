@@ -28,7 +28,7 @@ public enum KeyboardOrMouseKeyCategory {
 	/// </summary>
 	PunctuationAndSymbols,
 	/// <summary>
-	/// Represents control, alt, and shift (left and right) keyboard keys.
+	/// Represents control, alt, shift, and Windows/Command (left and right) keyboard keys.
 	/// </summary>
 	Modifier,
 	/// <summary>

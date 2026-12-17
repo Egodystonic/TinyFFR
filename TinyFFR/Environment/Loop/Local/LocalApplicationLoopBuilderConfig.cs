@@ -2,8 +2,36 @@
 // (c) Egodystonic / TinyFFR 2024
 
 using System;
+using Egodystonic.TinyFFR.Environment.Input;
 
 namespace Egodystonic.TinyFFR.Environment.Local;
+
+/// <summary>
+/// Enumeration of the ways an <see cref="ApplicationLoop"/> can report keys that are held down (see <see cref="ApplicationLoop.InputKeyRepeatMode"/>).
+/// </summary>
+/// <remarks>
+/// <para>
+/// Repeats are produced by the operating system, so the delay before a held key starts repeating and the rate it repeats at thereafter follow the user's own keyboard
+/// settings. Each repeat is reported as a further press-down of the held key.
+/// </para>
+/// <para>
+/// Modifier keys, lock keys, Escape and mouse buttons are never repeated. A key is also only repeated if it was pressed whilst repeats were enabled.
+/// </para>
+/// </remarks>
+public enum InputKeyRepeatMode {
+	/// <summary>
+	/// Keys held down are repeated only whilst <see cref="ApplicationLoop.EnableInputTextTranscription"/> is <see langword="true"/> (i.e. whilst the user is typing). This is the default.
+	/// </summary>
+	WhileTranscribingText,
+	/// <summary>
+	/// Keys held down are never repeated: each press is reported exactly once, however long the key is held.
+	/// </summary>
+	Never,
+	/// <summary>
+	/// Keys held down are always repeated, whether or not text transcription is enabled.
+	/// </summary>
+	Always
+}
 
 /// <summary>
 /// Configuration for the local <see cref="IApplicationLoopBuilder"/> itself, supplied when the factory is created. Settings that vary per application loop are given to <see cref="IApplicationLoopBuilder.CreateLoop(in ApplicationLoopCreationConfig)"/> instead.
@@ -21,6 +49,10 @@ public sealed record LocalApplicationLoopBuilderConfig {
 	/// The default value for <see cref="TargetPerFrameAsyncCooperativeTaskTimeFraction"/>: <c>0.25</c>.
 	/// </summary>
 	public const float DefaultTargetPerFrameAsyncCooperativeTaskTimeFraction = 0.25f;
+	/// <summary>
+	/// The default value for <see cref="InputKeyRepeatMode"/>: <see cref="Egodystonic.TinyFFR.Environment.Local.InputKeyRepeatMode.WhileTranscribingText"/>.
+	/// </summary>
+	public const InputKeyRepeatMode DefaultInputKeyRepeatMode = InputKeyRepeatMode.WhileTranscribingText;
 
 	/// <summary>
 	/// The base-2 logarithm of the number of recent iterations whose timings are retained for each application loop's frame rate statistics; i.e. a value of
@@ -103,4 +135,24 @@ public sealed record LocalApplicationLoopBuilderConfig {
 			field = value;
 		}
 	} = DefaultTargetPerFrameAsyncCooperativeTaskTimeFraction;
+
+	/// <summary>
+	/// The initial value of <see cref="ApplicationLoop.InputKeyRepeatMode"/> for loops created by this builder; i.e. whether keys held down are reported repeatedly.
+	/// Must be a defined <see cref="Egodystonic.TinyFFR.Environment.Local.InputKeyRepeatMode"/> value. Defaults to <see cref="DefaultInputKeyRepeatMode"/>.
+	/// </summary>
+	/// <remarks>
+	/// The default repeats keys only whilst text transcription is enabled, so that text editing keys (such as backspace and the arrow keys) repeat whilst the user is
+	/// typing, but every other key press is reported exactly once however long the key is held. See <see cref="Egodystonic.TinyFFR.Environment.Local.InputKeyRepeatMode"/>
+	/// for details.
+	/// </remarks>
+	/// <exception cref="ArgumentOutOfRangeException">Thrown when set to a value that is not a defined <see cref="Egodystonic.TinyFFR.Environment.Local.InputKeyRepeatMode"/> value.</exception>
+	public InputKeyRepeatMode InputKeyRepeatMode {
+		get;
+		init {
+			if (!Enum.IsDefined(value)) {
+				throw new ArgumentOutOfRangeException(nameof(InputKeyRepeatMode), value, $"Must be a defined {nameof(Egodystonic.TinyFFR.Environment.Local.InputKeyRepeatMode)} value.");
+			}
+			field = value;
+		}
+	} = DefaultInputKeyRepeatMode;
 }

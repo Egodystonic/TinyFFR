@@ -46,6 +46,7 @@ public readonly struct ApplicationLoop : IDisposableResource<ApplicationLoop, IA
 	/// input method (used to type languages whose character set is larger than a keyboard) in to account. That is a different question from which physical keys are
 	/// down, which is what the rest of the input API answers. Whilst transcription is enabled some keystrokes may be reported only as transcribed text and not as
 	/// key events, because the operating system's text input handling can consume them; accordingly, prefer to enable this only while the user is actually typing.
+	/// By default, enabling transcription also makes keys held down repeat (e.g. so that holding backspace keeps deleting); see <see cref="InputKeyRepeatMode"/>.
 	/// </remarks>
 	public bool EnableInputTextTranscription {
 		[MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -53,6 +54,45 @@ public readonly struct ApplicationLoop : IDisposableResource<ApplicationLoop, IA
 		[MethodImpl(MethodImplOptions.AggressiveInlining)]
 		set => Implementation.SetEnableInputTextTranscription(_handle, value);
 	}
+
+	/// <summary>
+	/// Whether keys held down are reported as being pressed-down repeatedly via the operating system's key repeat system (e.g. so that holding backspace keeps deleting text). Initially set by
+	/// <see cref="LocalApplicationLoopBuilderConfig.InputKeyRepeatMode"/>, which defaults to <see cref="Egodystonic.TinyFFR.Environment.Local.InputKeyRepeatMode.WhileTranscribingText"/>.
+	/// </summary>
+	/// <remarks>
+	/// <para>
+	/// Each repeat is reported as a further press of the held key (i.e. it appears in <see cref="ILatestKeyboardAndMouseInputRetriever.NewKeyEvents"/> with
+	/// <see cref="KeyboardOrMouseKeyEvent.IsRepeat"/> set to <see langword="true"/> and in <see cref="ILatestKeyboardAndMouseInputRetriever.NewKeyDownEvents"/>, and makes
+	/// <see cref="ILatestKeyboardAndMouseInputRetriever.KeyWasPressedThisIteration"/> return <see langword="true"/> for that iteration).
+	/// <see cref="ILatestKeyboardAndMouseInputRetriever.CurrentlyPressedKeys"/> is unaffected either way. The delay before a held key starts repeating, and the rate it repeats
+	/// at thereafter, are the user's own operating system keyboard settings.
+	/// </para>
+	/// <para>
+	/// The default value of <see cref="Egodystonic.TinyFFR.Environment.Local.InputKeyRepeatMode.WhileTranscribingText"/> only repeats keys whilst
+	/// <see cref="EnableInputTextTranscription"/> is <see langword="true"/>. This suits most typical applications; text editing keys
+	/// repeat whilst the user is typing, as they do everywhere else on their system, but otherwise every key press is reported exactly once however long the key is
+	/// held (which is usually what you want for game controls).
+	/// </para>
+	/// <para>
+	/// Modifier keys, lock keys, Escape and mouse buttons are never repeated. A key is also only repeated if it was pressed whilst repeats were enabled, so (for
+	/// example) holding down the key that enables text transcription does not then start repeating it. Only the setting of the loop that polls the operating system
+	/// for input has any effect (see <see cref="LocalApplicationLoopCreationConfig.IterationShouldPumpSystemEventQueue"/>).
+	/// </para>
+	/// </remarks>
+	/// <exception cref="ArgumentOutOfRangeException">Thrown when set to a value that is not a defined <see cref="Egodystonic.TinyFFR.Environment.Local.InputKeyRepeatMode"/> value.</exception>
+	public InputKeyRepeatMode InputKeyRepeatMode {
+		[MethodImpl(MethodImplOptions.AggressiveInlining)]
+		get => Implementation.GetInputKeyRepeatMode(_handle);
+		[MethodImpl(MethodImplOptions.AggressiveInlining)]
+		set => Implementation.SetInputKeyRepeatMode(_handle, value);
+	}
+	/// <summary>
+	/// Sets <see cref="InputKeyRepeatMode"/>; provided as a method for use in contexts where a property setter can not be invoked.
+	/// </summary>
+	/// <param name="newValue">The new mode.</param>
+	/// <exception cref="ArgumentOutOfRangeException">Thrown when <paramref name="newValue"/> is not a defined <see cref="Egodystonic.TinyFFR.Environment.Local.InputKeyRepeatMode"/> value.</exception>
+	[MethodImpl(MethodImplOptions.AggressiveInlining)]
+	public void SetInputKeyRepeatMode(InputKeyRepeatMode newValue) => InputKeyRepeatMode = newValue;
 
 	/// <summary>
 	/// The target amount of time between the start of one iteration of this loop and the start of the next, or <see cref="TimeSpan.Zero"/> for no limit.

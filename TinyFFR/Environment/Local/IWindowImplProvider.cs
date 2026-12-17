@@ -102,4 +102,17 @@ public interface IWindowImplProvider : IDisposableResourceImplProvider<Window> {
 	/// Invoked via <see cref="Window.CursorStyle"/>.
 	/// </summary>
 	void SetCursorStyle(ResourceHandle<Window> handle, MouseCursorStyle newStyle);
+
+	/// <summary>
+	/// Invoked via <see cref="Window.SetEventHandler(Action{Window, WindowEvent})"/>.
+	/// </summary>
+	void SetEventHandler(ResourceHandle<Window> handle, Action<Window, WindowEvent> handler);
+	/// <summary>
+	/// Invoked via <see cref="Window"/>'s function-pointer overload of <see cref="Window.SetEventHandler(Action{Window, WindowEvent})">SetEventHandler</see>.
+	/// </summary>
+	unsafe void SetEventHandler(ResourceHandle<Window> handle, delegate* managed<Window, WindowEvent, void> handler);
+	/// <summary>
+	/// Invoked via <see cref="Window.ClearEventHandler"/>.
+	/// </summary>
+	void ClearEventHandler(ResourceHandle<Window> handle);
 }

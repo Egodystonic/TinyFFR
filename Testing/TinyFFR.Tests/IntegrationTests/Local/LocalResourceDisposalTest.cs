@@ -323,6 +323,7 @@ class LocalResourceDisposalTest {
 				v => _ = v.ImageCount,
 				v => _ = v.CurrentImageSet,
 				v => v.CopyDeviceUuid(new byte[ExportableRenderSurfaceCapabilities.DeviceUuidLengthBytes]),
+				v => v.CopyDriverUuid(new byte[ExportableRenderSurfaceCapabilities.DriverUuidLengthBytes]),
 				v => v.TryCopyDeviceLuid(new byte[ExportableRenderSurfaceCapabilities.DeviceLuidLengthBytes]),
 				v => v.CloseExportedHandle(default),
 				v => v.ExtractImage(0, 0),
@@ -330,6 +331,28 @@ class LocalResourceDisposalTest {
 				v => v.ReturnImage(0, 0, false)
 			};
 			AssertUseAfterDisposalThrowsException(exportableSurface, objectIsAlreadyDisposed: false, exportableSurfaceActions);
+		}
+		if (rendererBuilder.TryCreateImportableRenderSurface((64, 64)) is { } importableSurface) {
+			var importableSurfaceActions = new Action<ImportableRenderSurface>[] {
+				v => _ = v.Handle,
+				v => _ = v.GetNameAsNewStringObject(),
+				v => _ = v.GetNameLength(),
+				v => v.CopyName(_nameDestinationBuffer),
+				v => _ = v.Dimensions,
+				v => _ = v.Capabilities,
+				v => _ = v.ImageCount,
+				v => _ = v.ImagesStoreRowsTopToBottom,
+				v => _ = v.CreateDynamicTexture(),
+				v => v.CopyDeviceUuid(new byte[ImportableRenderSurfaceCapabilities.DeviceUuidLengthBytes]),
+				v => v.CopyDriverUuid(new byte[ImportableRenderSurfaceCapabilities.DriverUuidLengthBytes]),
+				v => v.TryCopyDeviceLuid(new byte[ImportableRenderSurfaceCapabilities.DeviceLuidLengthBytes]),
+				v => v.CloseExportedHandle(default),
+				v => v.ExtractImage(0),
+				v => v.TryAcquireNextImage(out _, out bool _),
+				v => v.TryAcquireNextImage(out _, out ulong _, out _),
+				v => v.PresentImage(0, false)
+			};
+			AssertUseAfterDisposalThrowsException(importableSurface, objectIsAlreadyDisposed: false, importableSurfaceActions);
 		}
 		var compositor = rendererBuilder.CreateCompositor(window);
 		var compositorActions = new Action<RendererCompositor>[] {

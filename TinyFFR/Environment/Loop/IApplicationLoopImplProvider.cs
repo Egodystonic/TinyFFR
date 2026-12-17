@@ -2,6 +2,7 @@
 // (c) Egodystonic / TinyFFR 2024
 
 using Egodystonic.TinyFFR.Environment.Input;
+using Egodystonic.TinyFFR.Environment.Local;
 using Egodystonic.TinyFFR.Resources;
 
 namespace Egodystonic.TinyFFR.Environment;
@@ -22,6 +23,14 @@ public interface IApplicationLoopImplProvider : IDisposableResourceImplProvider<
 	/// Invoked via <see cref="ApplicationLoop.EnableInputTextTranscription"/>.
 	/// </summary>
 	void SetEnableInputTextTranscription(ResourceHandle<ApplicationLoop> handle, bool enable);
+	/// <summary>
+	/// Invoked via <see cref="ApplicationLoop.InputKeyRepeatMode"/>.
+	/// </summary>
+	InputKeyRepeatMode GetInputKeyRepeatMode(ResourceHandle<ApplicationLoop> handle);
+	/// <summary>
+	/// Invoked via <see cref="ApplicationLoop.InputKeyRepeatMode"/>.
+	/// </summary>
+	void SetInputKeyRepeatMode(ResourceHandle<ApplicationLoop> handle, InputKeyRepeatMode mode);
 	/// <summary>
 	/// Invoked via <see cref="ApplicationLoop.TargetIterationInterval"/> (and, indirectly, <see cref="ApplicationLoop.TargetFrameRate"/>).
 	/// </summary>

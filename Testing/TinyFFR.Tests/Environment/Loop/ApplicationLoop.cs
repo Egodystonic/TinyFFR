@@ -1,6 +1,7 @@
 // Created on 2026-08-27 by Ben Bowen
 // (c) Egodystonic / TinyFFR 2026
 
+using Egodystonic.TinyFFR.Environment.Local;
 using Egodystonic.TinyFFR.Resources;
 using NSubstitute;
 
@@ -14,11 +15,13 @@ class ApplicationLoopTest {
 	ApplicationLoop _loop;
 	TimeSpan _storedInterval;
 	float? _storedFraction;
+	InputKeyRepeatMode _storedRepeatMode;
 
 	[SetUp]
 	public void SetUpTest() {
 		_storedInterval = TimeSpan.Zero;
 		_storedFraction = null;
+		_storedRepeatMode = InputKeyRepeatMode.Never;
 
 		_impl = Substitute.For<IApplicationLoopImplProvider>();
 		_impl.IsDisposed(Arg.Any<ResourceHandle<ApplicationLoop>>()).Returns(false);
@@ -30,6 +33,10 @@ class ApplicationLoopTest {
 		_impl.When(x => x.SetTargetPerFrameAsyncCooperativeTaskTimeFraction(Arg.Any<ResourceHandle<ApplicationLoop>>(), Arg.Any<float?>()))
 			.Do(callInfo => _storedFraction = callInfo.Arg<float?>());
 		_impl.GetTargetPerFrameAsyncCooperativeTaskTimeFraction(Arg.Any<ResourceHandle<ApplicationLoop>>()).Returns(_ => _storedFraction);
+
+		_impl.When(x => x.SetInputKeyRepeatMode(Arg.Any<ResourceHandle<ApplicationLoop>>(), Arg.Any<InputKeyRepeatMode>()))
+			.Do(callInfo => _storedRepeatMode = callInfo.Arg<InputKeyRepeatMode>());
+		_impl.GetInputKeyRepeatMode(Arg.Any<ResourceHandle<ApplicationLoop>>()).Returns(_ => _storedRepeatMode);
 
 		_loop = new ApplicationLoop(TestHandle, _impl);
 	}
@@ -119,5 +126,17 @@ class ApplicationLoopTest {
 
 		_loop.SetTargetPerFrameAsyncCooperativeTaskTimeFraction(4f);
 		Assert.AreEqual(4f, _loop.TargetPerFrameAsyncCooperativeTaskTimeFraction);
+	}
+
+	[Test]
+	public void ShouldForwardInputKeyRepeatMode() {
+		foreach (var mode in Enum.GetValues<InputKeyRepeatMode>()) {
+			_loop.InputKeyRepeatMode = mode;
+			Assert.AreEqual(mode, _loop.InputKeyRepeatMode);
+		}
+		_impl.Received().SetInputKeyRepeatMode(TestHandle, InputKeyRepeatMode.Always);
+
+		_loop.SetInputKeyRepeatMode(InputKeyRepeatMode.WhileTranscribingText);
+		Assert.AreEqual(InputKeyRepeatMode.WhileTranscribingText, _loop.InputKeyRepeatMode);
 	}
 }

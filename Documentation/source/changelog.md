@@ -12,9 +12,16 @@ hide:
 
 __:simple-github: [Downloads](https://github.com/Egodystonic/TinyFFR/releases/tag/v1.2.0) | [Code](https://github.com/Egodystonic/TinyFFR/tree/v1.2.0)__
 
+### Major Features
+
+* Added Noesis integration :material-chevron-right: [:material-link-box: Noesis Integration](/reference/noesis_integration.md)
+* Added GPU surface importing (the inverse of surface export) :material-chevron-right: [:material-link-box: Importing Render Output](/reference/importing_render_output.md)
+
 ### Improvements
 
-* Made it possible to use ImGui inside another host UI framework (e.g. Avalonia/WPF/WinForms). [:material-link-box: ImGui: Integrating with Other UI Frameworks](/reference/imgui_integration.md#integrating-with-other-ui-frameworks)
+* Added Window event callbacks :material-chevron-right: [:material-link-box: Window Events](/reference/creating_and_managing_windows.md#window-events)
+* Made it possible to use ImGui inside another host UI framework (e.g. Avalonia/WPF/WinForms/Noesis) [:material-link-box: ImGui: Integrating with Other UI Frameworks](/reference/imgui_integration.md#integrating-with-other-ui-frameworks)
+* Added key repeat support (turned on by default when text transcription is enabled)
 
 ## <span style="font-size: 1.2em; font-weight: bold;">1.1</span> <span style="font-size: 0.7em; opacity: 0.5;">:material-calendar: Dec 2026</span>
 

@@ -17,6 +17,10 @@ namespace Egodystonic.TinyFFR.Environment.Input;
 /// for anything continuous (walking whilst a key is held).
 /// </para>
 /// <para>
+/// Keys held down can also be reported as repeated presses (e.g. so that holding backspace keeps deleting text); by default only whilst text transcription is
+/// enabled. See <see cref="ApplicationLoop.InputKeyRepeatMode"/>.
+/// </para>
+/// <para>
 /// Everything here describes the state as of the most recent iteration and is replaced by the next one; input that arrives between iterations is not visible until
 /// the iteration after that. Mouse buttons and the scroll wheel are reported as <see cref="KeyboardOrMouseKey"/> values alongside keyboard keys, so they appear in
 /// all the same collections.
@@ -28,15 +32,17 @@ public interface ILatestKeyboardAndMouseInputRetriever {
 	/// </summary>
 	/// <remarks>
 	/// Where you only care about presses or only about releases, <see cref="NewKeyDownEvents"/> and <see cref="NewKeyUpEvents"/> say the same thing more directly.
-	/// Note that the operating system's key-repeat (the stream of repeated presses produced by holding a key down) is filtered out, so holding a key produces
-	/// exactly one press event; and that a release of a key whose press was never seen is discarded rather than reported.
+	/// Holding a key down produces exactly one press event unless keys are being repeated (see <see cref="ApplicationLoop.InputKeyRepeatMode"/> - by default only
+	/// whilst text transcription is enabled), in which case each repeat is reported as a further press event with <see cref="KeyboardOrMouseKeyEvent.IsRepeat"/> set.
+	/// A release of a key whose press was never seen is discarded rather than reported.
 	/// </remarks>
 	IndirectEnumerable<ILatestKeyboardAndMouseInputRetriever, KeyboardOrMouseKeyEvent> NewKeyEvents { get; }
 	/// <summary>
 	/// Every key that was pressed down in the most recent iteration, in the order they were pressed.
 	/// </summary>
 	/// <remarks>
-	/// A key appears here only on the iteration in which it was first pressed, not on every iteration it remains held for; see <see cref="CurrentlyPressedKeys"/> for the latter.
+	/// A key appears here only on the iteration in which it was first pressed, not on every iteration it remains held for (see <see cref="CurrentlyPressedKeys"/> for
+	/// the latter); unless it is being repeated (see <see cref="ApplicationLoop.InputKeyRepeatMode"/>) in which case it appears again for each repeat.
 	/// </remarks>
 	IndirectEnumerable<ILatestKeyboardAndMouseInputRetriever, KeyboardOrMouseKey> NewKeyDownEvents { get; }
 	/// <summary>
@@ -118,8 +124,8 @@ public interface ILatestKeyboardAndMouseInputRetriever {
 	/// Returns whether <paramref name="key"/> was pressed down during the most recent iteration.
 	/// </summary>
 	/// <remarks>
-	/// This is <see langword="true"/> only on the iteration in which the key was first pressed, and not on subsequent iterations it remains held for; use
-	/// <see cref="KeyIsCurrentlyDown"/> for the latter.
+	/// This is <see langword="true"/> only on the iteration in which the key was first pressed, and not on subsequent iterations it remains held for (use
+	/// <see cref="KeyIsCurrentlyDown"/> for the latter); except for iterations in which the key is repeated (see <see cref="ApplicationLoop.InputKeyRepeatMode"/>).
 	/// </remarks>
 	/// <param name="key">The key to test.</param>
 	bool KeyWasPressedThisIteration(KeyboardOrMouseKey key);

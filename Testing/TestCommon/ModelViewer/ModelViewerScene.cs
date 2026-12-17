@@ -1,7 +1,7 @@
 // Created on 2026-07-31 by Ben Bowen
 // (c) Egodystonic / TinyFFR 2026
 
-#if TFFR_TESTCOMMON_INCLUDE_INTEGRATIONS
+#if TFFR_TESTCOMMON_INCLUDE_INTEGRATIONS || TFFR_TESTCOMMON_INCLUDE_MODEL_VIEWER
 using System;
 using System.Collections.Generic;
 using System.Text;
@@ -32,6 +32,13 @@ public sealed class ModelViewerScene : IDisposable {
 		public required string ResourceListing { get; init; }
 	}
 
+	sealed class UiOverlay {
+		public required Renderer Renderer { get; init; }
+		public required IDisposable? Owner { get; init; }
+		public bool IsEnabled { get; set; }
+	}
+
+	readonly IModelViewerTarget _target;
 	readonly LocalTinyFfrFactory _factory;
 	readonly Camera _camera;
 	readonly InspectorCameraController _cameraController;
@@ -54,8 +61,7 @@ public sealed class ModelViewerScene : IDisposable {
 	Renderer? _overlayRenderer;
 	RendererCompositor? _compositor;
 	ScenePrimitive? _pickMarker;
-	Renderer? _uiOverlayRenderer;
-	IDisposable? _uiOverlayOwner;
+	readonly List<UiOverlay> _uiOverlays = new();
 	bool _uiOverlayEnabled;
 
 	bool _spinX;
@@ -75,13 +81,28 @@ public sealed class ModelViewerScene : IDisposable {
 	public RendererCompositor? ActiveCompositor { get; private set; }
 	public ILocalApplicationLoopBuilder ApplicationLoopBuilder => _factory.ApplicationLoopBuilder;
 	public LocalTinyFfrFactory Factory => _factory;
-	public bool UiOverlayIsVisible => _compositor != null && _uiOverlayEnabled && _uiOverlayRenderer != null;
+	public bool UiOverlayIsVisible {
+		get {
+			if (_compositor == null) return false;
+			foreach (var overlay in _uiOverlays) {
+				if (overlay.IsEnabled) return true;
+			}
+			return false;
+		}
+	}
 	public string ResourceListing => _displayed?.ResourceListing ?? "";
 	public bool PreferCpuRenderBuffer => _preferCpuRenderBuffer;
 	public int GpuSynchronizationFrameBufferCount => _gpuSynchronizationFrameBufferCount;
 
-	public ModelViewerScene() {
-		_factory = new LocalTinyFfrFactory(factoryConfig: new LocalTinyFfrFactoryConfig { HeadlessMode = true });
+#if TFFR_TESTCOMMON_INCLUDE_INTEGRATIONS
+	public ModelViewerScene() : this(new BindableModelViewerTarget()) { }
+#endif
+
+	public ModelViewerScene(LocalTinyFfrFactory factory, Window window) : this(new WindowModelViewerTarget(factory, window)) { }
+
+	ModelViewerScene(IModelViewerTarget target) {
+		_target = target;
+		_factory = target.Factory;
 		_camera = _factory.CameraBuilder.CreateCamera(new Location(0f, 0f, -1f), cameraRange: CameraPlaneConfiguration.CloseRange);
 		_cameraController = _camera.CreateController<InspectorCameraController>();
 		_cameraLight = _factory.LightBuilder.CreateSpotLight(position: _camera.Position, coneDirection: _camera.ViewDirection, highQuality: true, brightness: 0f);
@@ -247,10 +268,7 @@ public sealed class ModelViewerScene : IDisposable {
 	}
 
 	Renderer CreateMainRenderer() {
-		var result = _factory.RendererBuilder.CreateBindableRenderer(_scene, _camera, _factory.ResourceAllocator, new BindableRendererCreationConfig {
-			PreferCpuRenderBuffer = _preferCpuRenderBuffer,
-			GpuSynchronizationFrameBufferCount = _gpuSynchronizationFrameBufferCount
-		});
+		var result = _target.CreateMainRenderer(_scene, _camera, _preferCpuRenderBuffer, _gpuSynchronizationFrameBufferCount);
 		result.SetQuality(_quality);
 		return result;
 	}
@@ -289,16 +307,11 @@ public sealed class ModelViewerScene : IDisposable {
 	}
 
 	RendererCompositor CreateCompositor() {
-		var compositor = _factory.RendererBuilder.CreateBindableCompositor(new BindableRendererCompositorCreationConfig {
-			PreferCpuRenderBuffer = _preferCpuRenderBuffer
-		});
+		var compositor = _target.CreateCompositor(_preferCpuRenderBuffer);
 		compositor.Add(_mainRenderer, RenderCompositionType.Standard);
 		compositor.Add(_overlayRenderer!.Value, RenderCompositionType.RetainPreviousScenes);
 		if (!_overlayEnabled) compositor.SetEnabledState(_overlayRenderer.Value, false);
-		if (_uiOverlayRenderer is { } uiOverlayRenderer) {
-			compositor.Add(uiOverlayRenderer, RenderCompositionType.RetainPreviousScenes);
-			if (!_uiOverlayEnabled) compositor.SetEnabledState(uiOverlayRenderer, false);
-		}
+		foreach (var overlay in _uiOverlays) AddUiOverlayToCompositor(compositor, overlay);
 		return compositor;
 	}
 
@@ -328,18 +341,39 @@ public sealed class ModelViewerScene : IDisposable {
 		if (_compositor is { } compositor && _overlayRenderer is { } overlayRenderer) compositor.SetEnabledState(overlayRenderer, enabled);
 	}
 
-	public void AttachUiOverlay(Renderer bindableRenderer, IDisposable owner) {
-		if (_uiOverlayRenderer != null) throw new InvalidOperationException("A UI overlay is already attached.");
-		_uiOverlayRenderer = bindableRenderer;
-		_uiOverlayOwner = owner;
-		if (_compositor is not { } compositor) return;
-		compositor.Add(bindableRenderer, RenderCompositionType.RetainPreviousScenes);
-		if (!_uiOverlayEnabled) compositor.SetEnabledState(bindableRenderer, false);
+	public void AttachUiOverlay(Renderer renderer, IDisposable? owner, bool? enabled = null) {
+		if (FindUiOverlay(renderer) != null) throw new InvalidOperationException($"{renderer} is already attached as a UI overlay.");
+		var overlay = new UiOverlay { Renderer = renderer, Owner = owner, IsEnabled = enabled ?? _uiOverlayEnabled };
+		_uiOverlays.Add(overlay);
+		if (_compositor is { } compositor) AddUiOverlayToCompositor(compositor, overlay);
 	}
 
 	public void SetUiOverlayEnabled(bool enabled) {
 		_uiOverlayEnabled = enabled;
-		if (_compositor is { } compositor && _uiOverlayRenderer is { } uiOverlayRenderer) compositor.SetEnabledState(uiOverlayRenderer, enabled);
+		foreach (var overlay in _uiOverlays) {
+			overlay.IsEnabled = enabled;
+			if (_compositor is { } compositor) compositor.SetEnabledState(overlay.Renderer, enabled);
+		}
+	}
+
+	public void SetUiOverlayEnabled(Renderer overlayRenderer, bool enabled) {
+		var overlay = FindUiOverlay(overlayRenderer) ?? throw new ArgumentException($"{overlayRenderer} is not attached as a UI overlay.", nameof(overlayRenderer));
+		overlay.IsEnabled = enabled;
+		if (_compositor is { } compositor) compositor.SetEnabledState(overlay.Renderer, enabled);
+	}
+
+	public bool IsUiOverlayVisible(Renderer overlayRenderer) => _compositor != null && FindUiOverlay(overlayRenderer) is { IsEnabled: true };
+
+	UiOverlay? FindUiOverlay(Renderer renderer) {
+		foreach (var overlay in _uiOverlays) {
+			if (overlay.Renderer == renderer) return overlay;
+		}
+		return null;
+	}
+
+	static void AddUiOverlayToCompositor(RendererCompositor compositor, UiOverlay overlay) {
+		compositor.Add(overlay.Renderer, RenderCompositionType.RetainPreviousScenes);
+		if (!overlay.IsEnabled) compositor.SetEnabledState(overlay.Renderer, false);
 	}
 
 	async Task EnsureOverlayResourcesExistAsync() {
@@ -373,9 +407,7 @@ public sealed class ModelViewerScene : IDisposable {
 		_overlayMaterial = overlayMaterial;
 		_overlayInstance = overlayInstance;
 		_overlayLight = overlayLight;
-		_overlayRenderer = _factory.RendererBuilder.CreateBindableRenderer(overlayScene, overlayCamera, _factory.ResourceAllocator, new BindableRendererCreationConfig {
-			GpuSynchronizationFrameBufferCount = -1
-		});
+		_overlayRenderer = _target.CreateOverlayRenderer(overlayScene, overlayCamera);
 	}
 
 	public void Tick(float deltaTime, ILatestKeyboardAndMouseInputRetriever input, bool acceptInput = true) {
@@ -430,10 +462,12 @@ public sealed class ModelViewerScene : IDisposable {
 				ActiveCompositor = null;
 			}
 
-			_uiOverlayRenderer?.Dispose();
-			_uiOverlayRenderer = null;
-			_uiOverlayOwner?.Dispose();
-			_uiOverlayOwner = null;
+			foreach (var overlay in _uiOverlays) {
+				if (overlay.Owner is not { } owner) continue;
+				overlay.Renderer.Dispose();
+				owner.Dispose();
+			}
+			_uiOverlays.Clear();
 
 			_overlayRenderer?.Dispose();
 			if (_overlayScene is { } overlayScene) {
@@ -472,7 +506,7 @@ public sealed class ModelViewerScene : IDisposable {
 			_camera.Dispose();
 		}
 		finally {
-			_factory.Dispose();
+			_target.Dispose();
 		}
 	}
 }
