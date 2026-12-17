@@ -171,11 +171,4 @@ The fastest way to load a backdrop texture is to bake it with the [asset bakery]
 
 ### Asynchronous Loading
 
-```csharp
-using var sunset = await factory.AssetLoader.LoadBackdropTextureAsync(@"Assets/sunset.hdr", Quality.High); // (1)!
-scene.SetBackdrop(sunset);
-```
-
-1.	Converts and loads the backdrop on a background thread. Once it's ready, execution resumes on the primary thread, so the backdrop can be used immediately.
-
 Every method on this page has an asynchronous counterpart (e.g. `LoadBackdropTextureAsync()`, `LoadBakedBackdropTextureAsync()`, `PreprocessHdrOrExrTextureToBackdropTextureDirectoryAsync()`). These are especially worthwhile when converting `.hdr`/`.exr` images, as they let your application keep running (and rendering) while the slow conversion takes place. Asynchronous loading is explained in more detail on the [Async asset loading](asynchronous_loading.md) page.
