@@ -10,6 +10,7 @@ description: Information on how to interact with the mouse and keyboard in TinyF
     * Keyboard & mouse event data can be accessed via the `applicationLoop.Input.KeyboardAndMouse` property. :material-arrow-right: [Reading Input Event Data](#reading-input-event-data)
     * It can also be accessed via the tick callback of a UI framework's loop. :material-arrow-right: [Reading Input Event Data](#reading-input-event-data)
     * The `KeyboardAndMouse` interface provides utility methods (such as `KeyWasPressedThisIteration()`, `KeyIsCurrentlyDown()`, etc). :material-arrow-right: [ILatestKeyboardAndMouseInputRetriever](#ilatestkeyboardandmouseinputretriever)
+    * By default, held keys are repeated (e.g. holding backspace keeps deleting) only whilst text transcription is enabled. This can be changed with `InputKeyRepeatMode`. :material-arrow-right: [Key Repeat](#key-repeat)
 
 </div>
 
@@ -67,10 +68,11 @@ All of the `New[...]` event collections enumerate their events in the order they
 
 :   This returns an enumerable of `KeyboardOrMouseKeyEvent`s that can be used to discover all the new mouse/keyboard events in this loop iteration.
 
-	Each `KeyboardOrMouseKeyEvent` contains two properties:  
+	Each `KeyboardOrMouseKeyEvent` contains three properties:  
 
 	* A `KeyDown` bool indicating whether this event is for a key being pressed (`true`) or released (`false`);
-	* A `Key` which is the `KeyboardOrMouseKey` that is being pressed or released.
+	* A `Key` which is the `KeyboardOrMouseKey` that is being pressed or released;
+	* An `IsRepeat` bool indicating whether this event is a repeated press of a key that is being held down (`true`), rather than the key first being pressed (`false`). See [Key Repeat](#key-repeat).
 
 	If there are no input updates this loop iteration, this iterator will be empty (0 `Count`).
 
@@ -80,7 +82,7 @@ All of the `New[...]` event collections enumerate their events in the order they
 
 	If you only care about keys being pressed, not released, you can use this property to quickly iterate every new key press.
 
-	This property returns exactly the same set of keys as you'd get iterating through `NewKeyEvents` and filtering for events where `KeyDown` is `true`.
+	This property returns exactly the same set of keys as you'd get iterating through `NewKeyEvents` and filtering for events where `KeyDown` is `true`. That includes repeated presses of keys being held down (see [Key Repeat](#key-repeat)).
 
 	If no keys were pressed this loop iteration, this iterator will be empty (0 `Count`).
 
@@ -150,6 +152,8 @@ All of the `New[...]` event collections enumerate their events in the order they
 
 :   This convenience method lets you quickly know whether a specific key was pressed this loop iteration.
 
+	This also returns `true` on iterations in which a held key is repeated (see [Key Repeat](#key-repeat)).
+
 <span class="def-icon">:material-code-block-parentheses:</span> `KeyWasReleasedThisIteration(KeyboardOrMouseKey key)`
 
 :   This convenience method lets you quickly know whether a specific key was released this loop iteration.
@@ -168,6 +172,60 @@ If you want to let the user type text into your application (e.g. a chat box, a 
 Text transcription asks the operating system for the characters the user's keystrokes actually produce, taking in to account their keyboard layout, modifier keys, and any input method editor (used to type languages whose character set is larger than a keyboard).
 
 Whilst transcription is enabled, some keystrokes may be reported *only* as transcribed text and not as key events, because the operating system's text input handling can consume them. Therefore, it is recommended to only enable transcription while the user is actually typing (e.g. while a text field has focus), and disable it again afterwards.
+
+By default, enabling transcription also makes held keys repeat (e.g. so that holding backspace keeps deleting). See [Key Repeat](#key-repeat) below.
+
+### Key Repeat
+
+```csharp
+loop.EnableInputTextTranscription = true;
+// ...
+var kbm = loop.Input.KeyboardAndMouse;
+myText.Append(kbm.TranscribedText);
+if (kbm.KeyWasPressedThisIteration(KeyboardOrMouseKey.Backspace) && myText.Length > 0) { // (1)!
+	myText.Length -= 1;
+}
+```
+
+1.	Whilst transcription is enabled, holding backspace makes this `true` repeatedly (at the pace set by the user's OS key-repeat timing settings), so the text keeps deleting just like it would elsewhere on the user's system.
+
+When the user holds a key down, operating systems usually "repeat" it after a short delay (e.g. holding backspace in a text editor keeps deleting characters). TinyFFR can report these repeats as further presses of the held key. Each repeat:
+
+* Appears in `NewKeyEvents` as a `KeyboardOrMouseKeyEvent` with both `KeyDown` and `IsRepeat` set to `true`;
+* Appears in `NewKeyDownEvents`;
+* Makes `KeyWasPressedThisIteration()` return `true`.
+
+`CurrentlyPressedKeys` and `KeyIsCurrentlyDown()` are unaffected, as the key is simply still being held down. If you need to tell repeats apart from initial presses (e.g. to start an action only on the initial press), check `IsRepeat`.
+
+The delay before a held key starts repeating, and the rate it repeats at thereafter, come from the user's own operating system keyboard settings.
+
+Whether keys are repeated is set by the loop's `InputKeyRepeatMode` property:
+
+* __WhileTranscribingText__ :material-arrow-right: (Default) Keys are repeated only whilst `EnableInputTextTranscription` is `true` (see [Text Input](#text-input) above).
+* __Never__ :material-arrow-right: Keys are never repeated; every key press is reported exactly once, however long the key is held.
+* __Always__ :material-arrow-right: Keys are always repeated, whether or not text transcription is enabled.
+
+```csharp
+loop.InputKeyRepeatMode = InputKeyRepeatMode.Always;
+```
+
+The default suits most applications. Whilst the user is typing, editing keys such as backspace and the arrow keys repeat just like they do everywhere else on their system. The rest of the time, every key press is reported exactly once, which is usually what you want for game controls (e.g. so that holding down a "fire" key doesn't fire repeatedly).
+
+??? info "Changing the Default"
+	Every loop starts with the mode set by `InputKeyRepeatMode` on the `LocalApplicationLoopBuilderConfig` supplied when creating the factory:
+
+	```csharp
+	var factory = new LocalTinyFfrFactory(
+		localLoopBuilderConfig: new LocalApplicationLoopBuilderConfig { 
+			InputKeyRepeatMode = InputKeyRepeatMode.Never
+		}
+	);
+	```
+
+??? abstract "Additional Repeat Rules"
+	Non-'textual' keys are never repeated, whatever the mode (e.g. modifier keys, lock keys, escape, mouse buttons, etc).
+
+	A key is also only repeated if it was *pressed* whilst repeats were enabled. For example, if pressing return starts text entry (by enabling transcription), holding return down won't then make it repeat.
 
 ### KeyboardOrMouseKey Enum
 
@@ -212,7 +270,7 @@ There are some extension methods defined on `KeyboardOrMouseKey` as follows:
 * __NumberRow__ :material-arrow-right: Represents keyboard keys on the top number row (1, 2, 3, 4, 5, 6, 7, 8, 9, 0).
 * __Numpad__ :material-arrow-right: Represents all keyboard keys on the number pad (also known as the keypad), usually to the right of the main keyboard layout.
 * __PunctuationAndSymbols__ :material-arrow-right: Represents all keyboard keys that are symbols or punctuation (including space).
-* __Modifier__ :material-arrow-right: Represents control, alt, and shift (left and right) keyboard keys.
+* __Modifier__ :material-arrow-right: Represents control, alt, shift, and Windows/Command (left and right) keyboard keys.
 * __Function__ :material-arrow-right: Represents the F-row keys, typically located at the top of the keyboard.
 * __Arrow__ :material-arrow-right: Represents the four arrow keyboard keys (left, right, up, down).
 * __EditingAndNavigation__ :material-arrow-right: Represents the six text/page navigation/editing keyboard keys (insert, delete, home, end, page up, page down), usually found above the arrow keys.

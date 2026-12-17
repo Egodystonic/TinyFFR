@@ -7,7 +7,7 @@ using static Egodystonic.TinyFFR.IConfigStruct;
 namespace Egodystonic.TinyFFR.NoesisGui;
 
 /// <summary>
-/// Controls how a <see cref="NoesisScene"/> is created: how its frames reach TinyFFR, which operating system services it manages, and how keyboard input is repeated.
+/// Controls how a <see cref="NoesisScene"/> is created.
 /// </summary>
 public readonly ref struct NoesisSceneCreationConfig : IConfigStruct<NoesisSceneCreationConfig> {
 	/// <summary>
@@ -58,6 +58,8 @@ public readonly ref struct NoesisSceneCreationConfig : IConfigStruct<NoesisScene
 	/// NoesisGUI text controls need the characters a user's keystrokes actually produce rather than raw key codes, which is what
 	/// <see cref="Egodystonic.TinyFFR.Environment.ApplicationLoop.EnableInputTextTranscription"/> supplies. Whilst this is enabled, the <see cref="NoesisScene.Update(float, Egodystonic.TinyFFR.Environment.ApplicationLoop, Egodystonic.TinyFFR.Rendering.Renderer, bool, bool)"/>
 	/// overload switches that setting on whenever a text control has keyboard focus (see <see cref="NoesisScene.WantsTextInput"/>) and off again afterwards.
+	/// With the loop's default <see cref="Egodystonic.TinyFFR.Environment.ApplicationLoop.InputKeyRepeatMode"/>, this also makes keys held down (such as backspace and
+	/// the arrow keys) repeat whilst a text control has focus.
 	/// </para>
 	/// <para>
 	/// Disable this if something else also manages the loop's transcription setting (e.g. an ImGui scene drawn alongside this one), and set it yourself instead.

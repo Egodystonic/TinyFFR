@@ -121,12 +121,6 @@ Adding the NoesisGUI renderer last is what lets it appear "on top" of everything
 
 :   If `true`, `Update(...)` switches the loop's [text transcription](keyboard_and_mouse_input.md) on and off for you (see below). Defaults to `true`.
 
-<span class="def-icon">:material-card-bulleted-outline:</span> `SynthesizeKeyRepeat`
-
-:   If `true`, keys held down are repeated (e.g. so that holding backspace keeps deleting, or holding an arrow key keeps moving the text cursor). Defaults to `true`.
-
-	TinyFFR reports each key press only once, so the scene repeats held keys itself, after `KeyRepeatDelay` (default 450ms) and then once every `KeyRepeatInterval` (default 33ms). Modifier keys, lock keys, and Escape are never repeated. Repeated *characters* (e.g. holding down a letter key) are supplied by the operating system and are unaffected by this setting.
-
 <span class="def-icon">:material-card-bulleted-outline:</span> `PreferCpuRenderBuffer`
 
 :   If `true`, CPU-copied frames are used even where GPU shared frames are available. Defaults to `false`. See [GPU Interop](#gpu-interop).
@@ -173,6 +167,10 @@ while (!loop.Input.UserQuitRequested) {
 	Noesis' text input controls typically require the *characters* a user's keystrokes actually produce rather than raw key codes (e.g. `Shift` + `a` is reported as `A`). TinyFFR does this automatically when [text transcription](keyboard_and_mouse_input.md) is enabled. 
 	
 	By default, `Update(...)` handles this for you. Each frame it switches the loop's `EnableInputTextTranscription` on whenever a text control (e.g. a `TextBox`) has keyboard focus, and off again once none does. This is why `Update(...)` takes the `ApplicationLoop` rather than just its `Input`. 
+
+	Because the loop's default [key repeat](keyboard_and_mouse_input.md#key-repeat) mode repeats held keys whilst transcription is enabled, this also means held keys (e.g. backspace, or the arrow keys) repeat in text controls, just as they do elsewhere on the user's system.
+
+	Elsewhere in the interface, held keys aren't repeated by default (e.g. holding an arrow key in a focused `ListBox` moves the selection only once). If you want them to be, set the loop's `InputKeyRepeatMode` to `InputKeyRepeatMode.Always`. Note that this repeats held keys for the rest of your application too.
 
 ### Input Management
 
@@ -279,6 +277,11 @@ A NoesisGUI interface can also be drawn over a scene hosted inside a UI framewor
 * There's no `ApplicationLoop`, so update the scene each frame with the `Update(deltaTime, input, renderer)` overload, passing the `ILatestInputRetriever` supplied by the framework integration's loop.
 
 `AutoManageTextInputTranscription` has no effect here, as the UI framework manages all transcription anyway.
+
+??? bug "Key repeat not forwarded"
+	Held keys aren't repeated here, as input supplied by a UI framework integration never contains [key repeats](keyboard_and_mouse_input.md#key-repeat). For example, holding backspace in a `TextBox` deletes only one character. 
+	
+	If this limitation is a blocker for you, please raise an issue on github.
 
 ## GPU Interop
 

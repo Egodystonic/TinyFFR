@@ -23,7 +23,13 @@ public interface IApplicationLoopImplProvider : IDisposableResourceImplProvider<
 	/// Invoked via <see cref="ApplicationLoop.EnableInputTextTranscription"/>.
 	/// </summary>
 	void SetEnableInputTextTranscription(ResourceHandle<ApplicationLoop> handle, bool enable);
+	/// <summary>
+	/// Invoked via <see cref="ApplicationLoop.InputKeyRepeatMode"/>.
+	/// </summary>
 	InputKeyRepeatMode GetInputKeyRepeatMode(ResourceHandle<ApplicationLoop> handle);
+	/// <summary>
+	/// Invoked via <see cref="ApplicationLoop.InputKeyRepeatMode"/>.
+	/// </summary>
 	void SetInputKeyRepeatMode(ResourceHandle<ApplicationLoop> handle, InputKeyRepeatMode mode);
 	/// <summary>
 	/// Invoked via <see cref="ApplicationLoop.TargetIterationInterval"/> (and, indirectly, <see cref="ApplicationLoop.TargetFrameRate"/>).

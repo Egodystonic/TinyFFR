@@ -35,7 +35,7 @@ namespace Egodystonic.TinyFFR.World {
 		/// <param name="this">The scene builder to create the underlying scene with.</param>
 		/// <param name="factory">The factory whose builders and allocator the scene uses for its own resources.</param>
 		/// <param name="view">The view to host, as created via <c>Noesis.GUI.CreateView()</c>.</param>
-		/// <param name="config">Controls how the scene's frames reach TinyFFR, which services it manages, and how keyboard input is repeated.</param>
+		/// <param name="config">Controls how the scene's frames reach TinyFFR, and which services it manages.</param>
 		public static NoesisScene CreateNoesisScene(this ISceneBuilder @this, ITinyFfrFactory factory, Noesis.View view, in NoesisSceneCreationConfig config) {
 			ArgumentNullException.ThrowIfNull(@this);
 			ArgumentNullException.ThrowIfNull(factory);
