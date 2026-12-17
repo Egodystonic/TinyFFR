@@ -8,7 +8,7 @@ hide:
   - footer
 ---
 
-## <span style="font-size: 1.2em; font-weight: bold;">1.2</span> <span style="font-size: 0.7em; opacity: 0.5;">:material-calendar: Jan 2027</span>
+## <span style="font-size: 1.2em; font-weight: bold;">1.2</span> <span style="font-size: 0.7em; opacity: 0.5;">:material-calendar: Dec 2026</span>
 
 __:simple-github: [Downloads](https://github.com/Egodystonic/TinyFFR/releases/tag/v1.2.0) | [Code](https://github.com/Egodystonic/TinyFFR/tree/v1.2.0)__
 
