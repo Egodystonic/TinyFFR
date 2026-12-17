@@ -220,7 +220,7 @@ A dynamic texture can be used anywhere a normal texture can: In [materials](crea
 How a dynamic texture should be shown in a 3D scene depends on what's rendered in to its buffer:
 
 * **A view of a 3D scene** (e.g. a camera feed, mirror, or portal): Render it with post-processing disabled (as in the example above), and show it with an ordinary [lighting-ignoring material](lighting_ignoring_materials.md). The buffer then holds the scene's linear colors (not yet tone mapped or encoded for display), and the post-processing of the scene showing it is applied to it exactly once, as if it were part of that scene.
-* **Finished, display-ready pixels** (e.g. a [canvas](canvas_scenes.md) or [NoesisGUI](noesis_integration.md#showing-an-interface-in-world) interface, or a 3D scene rendered *with* post-processing): Show it with a lighting-ignoring material whose `ColorMapEncoding` is set to one of the display-encoded options, which convert the pixels back to linear colors first. See [Display-Encoded Color Maps](lighting_ignoring_materials.md#display-encoded-color-maps).
+* **Finished, display-ready pixels** (e.g. a [canvas](canvas_scenes.md) or [NoesisGUI](noesis_integration.md#showing-an-interface-in-world) interface, a video feed, or a 3D scene rendered *with* post-processing): Show it with a lighting-ignoring material whose `ColorMapEncoding` is set to one of the display-encoded options, which convert the pixels back to linear colors first. See [Display-Encoded Color Maps](lighting_ignoring_materials.md#display-encoded-color-maps).
 
 ```csharp
 using var uiMaterial = factory.MaterialBuilder.CreateLightingIgnoringMaterial(new LightingIgnoringMaterialCreationConfig {
