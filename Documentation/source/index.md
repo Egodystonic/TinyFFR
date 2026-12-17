@@ -54,7 +54,7 @@ Full PBR workflow :material-drag-vertical-variant: Post-processing enabled out-o
 <img src="index_versatile.jpg" alt="" loading="lazy">
 <div>
 <p class="tffr-showcase__card-title">Versatile Rendering</p>
-<p>Built-in support for picture-in-picture, splitscreen, render-to-texture, CPU + GPU readback streaming, screenshot capture, and scene compositing.</p>
+<p>Built-in support for picture-in-picture, splitscreen, render-to-texture, CPU + GPU readback streaming, screenshot capture, scene compositing, and third-party GPU surface import.</p>
 </div>
 </div></div>
 <div class="tffr-showcase__card"><div class="tffr-showcase__card-inner">
@@ -319,14 +319,14 @@ Avalonia, WPF, WinForms &amp; ImGui Integration :material-drag-vertical-variant:
 <img src="index_ui_integrations.jpg" alt="" loading="lazy">
 <div>
 <p class="tffr-showcase__card-title">Avalonia, WPF, WinForms Integrations</p>
-<p>A specialized control for each of Avalonia, WPF, and Windows Forms makes it easy to render 3D realtime scenes inside your existing applications.</p>
+<p>A dedicated NuGet package for each of Avalonia, WPF, and Windows Forms makes it easy to render 3D realtime scenes inside your existing applications.</p>
 </div>
 </div></div>
 <div class="tffr-showcase__card"><div class="tffr-showcase__card-inner">
 <img src="index_imgui.jpg" alt="" loading="lazy">
 <div>
-<p class="tffr-showcase__card-title">ImGui Integration</p>
-<p>Support for Dear ImGui means you can build rich UIs without needing a framework at all.</p>
+<p class="tffr-showcase__card-title">ImGui & Noesis Integration</p>
+<p>Support for Dear ImGui means you can build rich UIs without needing a framework at all. Support for NoesisGUI allows for AAA-level UX with just a few lines of setup.</p>
 </div>
 </div></div>
 <div class="tffr-showcase__card"><div class="tffr-showcase__card-inner">

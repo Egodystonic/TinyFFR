@@ -4,6 +4,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Numerics;
 using Egodystonic.TinyFFR;
 using Egodystonic.TinyFFR.Assets.Materials;
@@ -84,6 +85,14 @@ static class HeadlessCheck {
 			</Border>
 		</Grid>
 		""";
+	const string ThemedButtonXaml = $$$"""
+		<Grid {{{XamlNamespaces}}}>
+			<Grid.Resources>
+				<Style TargetType="Button" BasedOn="{StaticResource {x:Type Button}}"><Setter Property="Margin" Value="20"/></Style>
+			</Grid.Resources>
+			<Button x:Name="Button" Focusable="False"/>
+		</Grid>
+		""";
 	static readonly TexelRgba32 Red = new(255, 0, 0, 255);
 	static readonly TexelRgba32 TranslucentGreen = new(0, 128, 0, 128);
 	static readonly TexelRgba32 Transparent = new(0, 0, 0, 0);
@@ -111,6 +120,7 @@ static class HeadlessCheck {
 			Run("ImGui composited beneath Noesis", () => CheckImGuiBeneathNoesis(factory));
 			Run("input arbitration and shared clipboard with ImGui beneath Noesis", () => CheckInputArbitration(factory));
 			Run("steady-state frames allocate no managed memory", () => CheckSteadyStateAllocation(factory));
+			Run("NoesisTheme variants load and can be switched at runtime", () => CheckThemes(factory));
 		}
 		Console.WriteLine(_failures == 0 ? "NOESIS HEADLESS CHECK: ALL PASSED" : $"NOESIS HEADLESS CHECK: {_failures} FAILURE(S)");
 		return _failures == 0 ? 0 : 1;
@@ -594,6 +604,37 @@ static class HeadlessCheck {
 				rig.Renderer.Render();
 			});
 			Expect(box.Text.Length > 0, "the typed text reached the TextBox", $"\"{box.Text}\"");
+		}
+	}
+
+	static void CheckThemes(LocalTinyFfrFactory factory) {
+		const string DarkTheme = "DarkBlue";
+		const string LightTheme = "LightRed";
+		var themeNames = NoesisTestSetup.ThemeNames;
+		Expect(themeNames.Contains(DarkTheme) && themeNames.Contains(LightTheme), "the theme list includes the dark and light variants", String.Join(", ", themeNames));
+		var errorsBefore = NoesisTestSetup.LoggedErrorCount;
+		try {
+			NoesisTestSetup.UseTheme(DarkTheme);
+			foreach (var themeName in themeNames) NoesisTestSetup.ApplyTheme(themeName);
+			Expect(NoesisTestSetup.LoggedErrorCount == errorsBefore, $"all {themeNames.Count} variants load (with their fonts) without errors", $"{NoesisTestSetup.LoggedErrorCount - errorsBefore} error(s) logged");
+
+			NoesisTestSetup.ApplyTheme(DarkTheme);
+			using var rig = new OverlayRig(factory, ThemedButtonXaml, preferCpu: false);
+			var button = (global::Noesis.Button) rig.View.Content.FindName("Button");
+			var dark = Sample(rig.Capture(), rig.Size, 0.5f, 0.5f);
+			ExpectColor(GetBackground(button), dark, $"a Button renders with the {DarkTheme} background");
+			NoesisTestSetup.ApplyTheme(LightTheme);
+			var light = Sample(rig.Capture(), rig.Size, 0.5f, 0.5f);
+			ExpectColor(GetBackground(button), light, $"switching to {LightTheme} at runtime restyles the existing Button");
+			Expect(!Near(dark, light), "the two themes render the Button differently", $"{dark} vs {light}");
+		}
+		finally {
+			NoesisTestSetup.ClearTheme();
+		}
+
+		static TexelRgba32 GetBackground(global::Noesis.Control control) {
+			var color = ((global::Noesis.SolidColorBrush) control.Background).Color;
+			return new(color.R, color.G, color.B, color.A);
 		}
 	}
 

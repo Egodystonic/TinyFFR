@@ -9,6 +9,7 @@ description: Information on how to create and manage windows with TinyFFR.
 
     * Windows can be built via `factory.WindowBuilder`. :material-arrow-right: [The WindowBuilder](#the-windowbuilder)
     * Each active `Window` can have its size, fullscreen state, icon, and more set. :material-arrow-right: [The Window Type](#the-window-type)
+    * You can be notified when a window is resized, moved, minimized, focused, closed, etc. :material-arrow-right: [Window Events](#window-events)
 
 </div>
 
@@ -81,3 +82,94 @@ Setting a window's `Size` property has a different effect depending on its `Full
 ### Multiple Windows
 
 It is possible to operate multiple windows in one application. You can also operate independent `Scene`s and `Renderer`s (or render the same scene twice from different camera angles, etc).
+
+## Window Events
+
+To be notified when something happens to a window (e.g. the user resizes it, minimizes it, or switches to another application), set an event handler on it:
+
+```csharp
+window.SetEventHandler((w, e) => { // (1)!
+	switch (e.Type) {
+		case WindowEventType.Resized:
+			Console.WriteLine($"Window resized to {e.NewSize}.");
+			break;
+		case WindowEventType.FocusLost:
+			gameIsPaused = true;
+			break;
+		case WindowEventType.FocusGained:
+			gameIsPaused = false;
+			break;
+	}
+});
+```
+
+1.	The handler is passed the `Window` the event happened to (`w`) and a `WindowEvent` describing what happened (`e`).
+
+??? info "When are Events Raised?"
+	Events are always-and-only raised when you invoke your [Application Loop](application_loops.md)'s `IterateOnce()` or `TryIterateOnce()`. They're always raised in the order they occurred.
+
+	Events are guaranteed to be raised on the primary thread (the same thread you invoke the loop's iteration from), so it's safe to touch any of the TinyFFR API from an event handler.
+
+<span class="def-icon">:material-code-block-parentheses:</span> `SetEventHandler(handler)`
+
+:   Sets the function that will be invoked for every event that happens to this window. Each window can have only one handler at a time; setting a new handler replaces the previous one.
+
+	As well as an `Action<Window, WindowEvent>`, this method accepts a function pointer (`delegate* managed<Window, WindowEvent, void>`), which can be used to avoid allocating a delegate (see [Avoiding GC Stutter](avoiding_gc_stutter.md)):
+
+	```csharp
+	unsafe { 
+		window.SetEventHandler(&HandleWindowEvent); 
+	}
+
+	static void HandleWindowEvent(Window window, WindowEvent e) {
+		// ...
+	}
+	```
+
+<span class="def-icon">:material-code-block-parentheses:</span> `ClearEventHandler()`
+
+:   Removes the window's event handler (if it has one). Disposing a window also removes its handler.
+
+### Event Types
+
+The `Type` property of each `WindowEvent` is one of the following `WindowEventType` values:
+
+| Type             | Happens When...                                                   |
+| :--------------- | :---------------------------------------------------------------- |
+| `Shown`          | The window was shown.                                             |
+| `Hidden`         | The window was hidden.                                            |
+| `Moved`          | The window was moved. See `NewPosition` below.                    |
+| `Resized`        | The window's size changed. See `NewSize` etc. below.              |
+| `Minimized`      | The window was minimized.                                         |
+| `Maximized`      | The window was maximized.                                         |
+| `Restored`       | The window was restored from being minimized or maximized.        |
+| `MouseEntered`   | The mouse cursor moved over the window.                           |
+| `MouseLeft`      | The mouse cursor moved off the window.                            |
+| `FocusGained`    | The window gained keyboard focus.                                 |
+| `FocusLost`      | The window lost keyboard focus (e.g. the user switched to another application). |
+| `CloseRequested` | The user asked to close the window (e.g. via its close button).   |
+| `DisplayChanged` | The window moved on to a different `Display`.                     |
+
+`Moved` and `Resized` events also carry the window's new position/size. Only the properties relevant to each event's type are set; all others are `default`:
+
+<span class="def-icon">:material-card-bulleted-outline:</span> `NewPosition`
+
+:   For `Moved` events, the window's new position (as `window.Position` would report it).
+
+<span class="def-icon">:material-card-bulleted-outline:</span> `NewSize` / `NewLogicalSize`
+
+:   For `Resized` events, the window's new size and logical size (as `window.Size` and `window.LogicalSize` would report them).
+
+<span class="def-icon">:material-card-bulleted-outline:</span> `NewViewportDimensions`
+
+:   For `Resized` events, the new size in pixels of the area renderers draw in to.
+
+A window can be moved or resized many times between two iterations of your loop (e.g. whilst the user drags it). Rather than flooding your handler, `Moved` and `Resized` are each delivered at most once per window per iteration, and report the window's position/size as of that iteration.
+
+???+ info "Closing Windows"
+	A `CloseRequested` event does not close the window by itself; dispose the window if you want it to close.
+
+	A close request also sets `loop.Input.UserQuitRequested` to `true` (for the iteration in which it happened)- you may not actually want to interpret this as a quit if the user is only closing a 'sub'/child window.
+
+???+ info "Platform Differences"
+	Which events are reported, and exactly when, is ultimately decided by the operating system. For example, Wayland (on Linux) never reports that a window has been minimized. Make sure your application still behaves sensibly if an event you rely on never arrives.

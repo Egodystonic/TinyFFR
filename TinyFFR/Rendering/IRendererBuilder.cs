@@ -135,12 +135,25 @@ public interface IRendererBuilder {
 	/// <param name="config">Configuration for the new surface, including its dimensions, requested handle type, and name.</param>
 	public ExportableRenderSurface? TryCreateExportableRenderSurface(in ExportableRenderSurfaceCreationConfig config);
 
+	/// <summary>
+	/// Creates a new <see cref="ImportableRenderSurface"/> whose images another graphics API can render in to directly, for display as a TinyFFR <see cref="Egodystonic.TinyFFR.Assets.Materials.Texture"/>,
+	/// if the current platform and device support it.
+	/// </summary>
+	/// <param name="dimensions">The dimensions of the surface's images (<c>X</c> = width, <c>Y</c> = height). These can not be changed later.</param>
+	/// <param name="name">Optional name for this surface.</param>
+	/// <returns>The new surface, or <see langword="null"/> if importable surfaces with the requested handle type are not supported on this platform or device
+	/// (for example because the rendering backend in use can not import images).</returns>
 	public ImportableRenderSurface? TryCreateImportableRenderSurface(XYPair<int> dimensions, ReadOnlySpan<char> name = default) {
 		return TryCreateImportableRenderSurface(new ImportableRenderSurfaceCreationConfig {
 			Dimensions = dimensions,
 			Name = name
 		});
 	}
+	/// <inheritdoc cref="TryCreateImportableRenderSurface(XYPair{int},ReadOnlySpan{char})"/>
+	/// <remarks>
+	/// Unsupported handle types result in a <see langword="null"/> return value rather than an exception. Invalid configurations (e.g. out-of-range dimensions) still throw.
+	/// </remarks>
+	/// <param name="config">Configuration for the new surface, including its dimensions, requested handle type, row order, and name.</param>
 	public ImportableRenderSurface? TryCreateImportableRenderSurface(in ImportableRenderSurfaceCreationConfig config);
 
 	/// <summary>

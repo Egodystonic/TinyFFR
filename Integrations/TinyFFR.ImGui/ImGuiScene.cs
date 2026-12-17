@@ -37,7 +37,7 @@ namespace Egodystonic.TinyFFR.DearImGui;
 /// <para>
 /// When TinyFFR is hosted inside another UI framework (such as Avalonia, WPF or WinForms) there is no <see cref="ApplicationLoop"/>.
 /// Render the interface with a bindable renderer instead, and start each frame with
-/// <see cref="BeginFrame(float, ILatestInputRetriever, Renderer)"/>, passing the input retriever provided by the framework's loop.
+/// <see cref="BeginFrame(float, ILatestInputRetriever, Renderer, bool, bool)"/>, passing the input retriever provided by the framework's loop.
 /// </para>
 /// </remarks>
 public sealed unsafe class ImGuiScene : IDisposable {
@@ -163,6 +163,8 @@ public sealed unsafe class ImGuiScene : IDisposable {
 	/// <param name="deltaTime">How long has elapsed since the previous frame.</param>
 	/// <param name="loop">The application loop whose input state is forwarded to ImGui as its keyboard, mouse and gamepad state, and whose text transcription setting is managed for you unless <see cref="ImGuiSceneCreationConfig.AutoManageTextInputTranscription"/> was disabled.</param>
 	/// <param name="window">The window being drawn to, whose size and framebuffer dimensions are used for the display size.</param>
+	/// <param name="acceptMouseInput">Whether this interface may use the mouse this frame. When <see langword="false"/>, ImGui is told the cursor is outside its display (so nothing is hovered and nothing captures the mouse), scroll wheel movement is not forwarded, and the cursor shape is left alone. Button presses and releases are still forwarded so that a click elsewhere removes focus from ImGui's windows. Pass <see langword="false"/> when another layer drawn above this interface (e.g. a NoesisGUI scene) is using the mouse.</param>
+	/// <param name="acceptKeyboardInput">Whether this interface may use the keyboard this frame. When <see langword="false"/>, key events, modifier keys and transcribed text are not forwarded, and any keys ImGui still considers held are released. Gamepad input is unaffected. Pass <see langword="false"/> when another layer (e.g. a NoesisGUI scene) has keyboard focus.</param>
 	public void BeginFrame(float deltaTime, ApplicationLoop loop, Window window, bool acceptMouseInput = true, bool acceptKeyboardInput = true) {
 		var framebufferSize = ((IRenderTarget) window).ViewportDimensions;
 		BeginFrame(deltaTime, loop.Input, loop, window.LogicalSize, framebufferSize, XYPair<int>.Zero, framebufferSize, window, null, acceptMouseInput, acceptKeyboardInput);
@@ -178,6 +180,8 @@ public sealed unsafe class ImGuiScene : IDisposable {
 	/// <param name="loop">The application loop whose input state is forwarded to ImGui as its keyboard, mouse and gamepad state, and whose text transcription setting is managed for you unless <see cref="ImGuiSceneCreationConfig.AutoManageTextInputTranscription"/> was disabled.</param>
 	/// <param name="window">The window being drawn to, whose size and framebuffer dimensions are used for the display size.</param>
 	/// <param name="renderer">The renderer this interface will be drawn with. Its sub-area is adopted as the region the interface occupies, and the renderer is told that the sub-area is being applied here rather than by it.</param>
+	/// <param name="acceptMouseInput">Whether this interface may use the mouse this frame. When <see langword="false"/>, ImGui is told the cursor is outside its display (so nothing is hovered and nothing captures the mouse), scroll wheel movement is not forwarded, and the cursor shape is left alone. Button presses and releases are still forwarded so that a click elsewhere removes focus from ImGui's windows. Pass <see langword="false"/> when another layer drawn above this interface (e.g. a NoesisGUI scene) is using the mouse.</param>
+	/// <param name="acceptKeyboardInput">Whether this interface may use the keyboard this frame. When <see langword="false"/>, key events, modifier keys and transcribed text are not forwarded, and any keys ImGui still considers held are released. Gamepad input is unaffected. Pass <see langword="false"/> when another layer (e.g. a NoesisGUI scene) has keyboard focus.</param>
 	public void BeginFrame(float deltaTime, ApplicationLoop loop, Window window, Renderer renderer, bool acceptMouseInput = true, bool acceptKeyboardInput = true) {
 		AdoptSubAreaFrom(renderer);
 		BeginFrame(deltaTime, loop.Input, loop, window.LogicalSize, ((IRenderTarget) window).ViewportDimensions, renderer.GetRenderSubAreaPixelOffset(), renderer.GetRenderSubAreaPixelDimensions(), window, renderer, acceptMouseInput, acceptKeyboardInput);
@@ -191,6 +195,8 @@ public sealed unsafe class ImGuiScene : IDisposable {
 	/// <param name="logicalSize">The size of the drawing area in the operating system's own units. Together with <paramref name="framebufferSize"/> this is what tells ImGui the display's scaling factor.</param>
 	/// <param name="framebufferSize">The size of the drawing area in real pixels.</param>
 	/// <param name="renderer">The renderer this interface will be drawn with. Its sub-area is adopted as the region the interface occupies, and the renderer is told that the sub-area is being applied here rather than by it.</param>
+	/// <param name="acceptMouseInput">Whether this interface may use the mouse this frame. When <see langword="false"/>, ImGui is told the cursor is outside its display (so nothing is hovered and nothing captures the mouse), scroll wheel movement is not forwarded, and the cursor shape is left alone. Button presses and releases are still forwarded so that a click elsewhere removes focus from ImGui's windows. Pass <see langword="false"/> when another layer drawn above this interface (e.g. a NoesisGUI scene) is using the mouse.</param>
+	/// <param name="acceptKeyboardInput">Whether this interface may use the keyboard this frame. When <see langword="false"/>, key events, modifier keys and transcribed text are not forwarded, and any keys ImGui still considers held are released. Gamepad input is unaffected. Pass <see langword="false"/> when another layer (e.g. a NoesisGUI scene) has keyboard focus.</param>
 	public void BeginFrame(float deltaTime, ApplicationLoop loop, XYPair<int> logicalSize, XYPair<int> framebufferSize, Renderer renderer, bool acceptMouseInput = true, bool acceptKeyboardInput = true) {
 		AdoptSubAreaFrom(renderer);
 		BeginFrame(deltaTime, loop.Input, loop, logicalSize, framebufferSize, renderer.GetRenderSubAreaPixelOffset(), renderer.GetRenderSubAreaPixelDimensions(), null, renderer, acceptMouseInput, acceptKeyboardInput);
@@ -213,6 +219,8 @@ public sealed unsafe class ImGuiScene : IDisposable {
 	/// <param name="deltaTime">How long has elapsed since the previous frame.</param>
 	/// <param name="input">The input state forwarded to ImGui as its keyboard, mouse and gamepad state.</param>
 	/// <param name="renderer">The renderer this interface will be drawn with. Its target's pixel and logical dimensions are used for the display size, its sub-area is adopted as the region the interface occupies, and the renderer is told that the sub-area is being applied here rather than by it.</param>
+	/// <param name="acceptMouseInput">Whether this interface may use the mouse this frame. When <see langword="false"/>, ImGui is told the cursor is outside its display (so nothing is hovered and nothing captures the mouse), scroll wheel movement is not forwarded, and the cursor shape is left alone. Button presses and releases are still forwarded so that a click elsewhere removes focus from ImGui's windows. Pass <see langword="false"/> when another layer drawn above this interface (e.g. a NoesisGUI scene) is using the mouse.</param>
+	/// <param name="acceptKeyboardInput">Whether this interface may use the keyboard this frame. When <see langword="false"/>, key events, modifier keys and transcribed text are not forwarded, and any keys ImGui still considers held are released. Gamepad input is unaffected. Pass <see langword="false"/> when another layer (e.g. a NoesisGUI scene) has keyboard focus.</param>
 	public void BeginFrame(float deltaTime, ILatestInputRetriever input, Renderer renderer, bool acceptMouseInput = true, bool acceptKeyboardInput = true) {
 		ArgumentNullException.ThrowIfNull(input);
 		AdoptSubAreaFrom(renderer);
@@ -243,6 +251,8 @@ public sealed unsafe class ImGuiScene : IDisposable {
 	/// <param name="loop">The application loop whose input state is forwarded to ImGui as its keyboard, mouse and gamepad state, and whose text transcription setting is managed for you unless <see cref="ImGuiSceneCreationConfig.AutoManageTextInputTranscription"/> was disabled.</param>
 	/// <param name="logicalSize">The size of the drawing area in the operating system's own units. Together with <paramref name="framebufferSize"/> this is what tells ImGui the display's scaling factor.</param>
 	/// <param name="framebufferSize">The size of the drawing area in real pixels.</param>
+	/// <param name="acceptMouseInput">Whether this interface may use the mouse this frame. When <see langword="false"/>, ImGui is told the cursor is outside its display (so nothing is hovered and nothing captures the mouse), scroll wheel movement is not forwarded, and the cursor shape is left alone. Button presses and releases are still forwarded so that a click elsewhere removes focus from ImGui's windows. Pass <see langword="false"/> when another layer drawn above this interface (e.g. a NoesisGUI scene) is using the mouse.</param>
+	/// <param name="acceptKeyboardInput">Whether this interface may use the keyboard this frame. When <see langword="false"/>, key events, modifier keys and transcribed text are not forwarded, and any keys ImGui still considers held are released. Gamepad input is unaffected. Pass <see langword="false"/> when another layer (e.g. a NoesisGUI scene) has keyboard focus.</param>
 	public void BeginFrame(float deltaTime, ApplicationLoop loop, XYPair<int> logicalSize, XYPair<int> framebufferSize, bool acceptMouseInput = true, bool acceptKeyboardInput = true) {
 		BeginFrame(deltaTime, loop.Input, loop, logicalSize, framebufferSize, XYPair<int>.Zero, framebufferSize, null, null, acceptMouseInput, acceptKeyboardInput);
 	}
@@ -256,6 +266,8 @@ public sealed unsafe class ImGuiScene : IDisposable {
 	/// <param name="framebufferSize">The size of the drawing area in real pixels.</param>
 	/// <param name="subAreaOffsetFromTopLeft">Where the interface's region begins, in pixels from the top-left of the drawing area.</param>
 	/// <param name="subAreaDimensions">How large the interface's region is, in pixels.</param>
+	/// <param name="acceptMouseInput">Whether this interface may use the mouse this frame. When <see langword="false"/>, ImGui is told the cursor is outside its display (so nothing is hovered and nothing captures the mouse), scroll wheel movement is not forwarded, and the cursor shape is left alone. Button presses and releases are still forwarded so that a click elsewhere removes focus from ImGui's windows. Pass <see langword="false"/> when another layer drawn above this interface (e.g. a NoesisGUI scene) is using the mouse.</param>
+	/// <param name="acceptKeyboardInput">Whether this interface may use the keyboard this frame. When <see langword="false"/>, key events, modifier keys and transcribed text are not forwarded, and any keys ImGui still considers held are released. Gamepad input is unaffected. Pass <see langword="false"/> when another layer (e.g. a NoesisGUI scene) has keyboard focus.</param>
 	public void BeginFrame(float deltaTime, ApplicationLoop loop, XYPair<int> logicalSize, XYPair<int> framebufferSize, XYPair<int> subAreaOffsetFromTopLeft, XYPair<int> subAreaDimensions, bool acceptMouseInput = true, bool acceptKeyboardInput = true) {
 		BeginFrame(deltaTime, loop.Input, loop, logicalSize, framebufferSize, subAreaOffsetFromTopLeft, subAreaDimensions, null, null, acceptMouseInput, acceptKeyboardInput);
 	}

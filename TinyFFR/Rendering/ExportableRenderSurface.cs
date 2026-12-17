@@ -208,6 +208,9 @@ public readonly record struct ExportableRenderSurfaceCapabilities(ExportableRend
 	/// The length, in bytes, of a device UUID as written by <see cref="ExportableRenderSurface.CopyDeviceUuid"/>: <c>16</c>.
 	/// </summary>
 	public const int DeviceUuidLengthBytes = 16;
+	/// <summary>
+	/// The length, in bytes, of a driver UUID as written by <see cref="ExportableRenderSurface.CopyDriverUuid"/>: <c>16</c>.
+	/// </summary>
 	public const int DriverUuidLengthBytes = 16;
 	/// <summary>
 	/// The length, in bytes, of an adapter LUID as written by <see cref="ExportableRenderSurface.TryCopyDeviceLuid"/>: <c>8</c>.
@@ -326,6 +329,15 @@ public readonly struct ExportableRenderSurface : IDisposableResource<ExportableR
 	/// <exception cref="ArgumentException">Thrown if <paramref name="destination"/> is too short.</exception>
 	[MethodImpl(MethodImplOptions.AggressiveInlining)]
 	public void CopyDeviceUuid(Span<byte> destination) => Implementation.CopyDeviceUuid(_handle, destination);
+	/// <summary>
+	/// Writes the UUID of the GPU driver that renders to this surface in to <paramref name="destination"/>.
+	/// </summary>
+	/// <remarks>
+	/// Consumers can compare this against their own driver's UUID (e.g. Vulkan's <c>VkPhysicalDeviceIDProperties.driverUUID</c>). Sharing memory via opaque file
+	/// descriptors requires both the device and driver UUIDs to match. All zeroes are written when the platform does not provide a UUID.
+	/// </remarks>
+	/// <param name="destination">The span to write to. Must be at least <see cref="ExportableRenderSurfaceCapabilities.DriverUuidLengthBytes"/> long.</param>
+	/// <exception cref="ArgumentException">Thrown if <paramref name="destination"/> is too short.</exception>
 	[MethodImpl(MethodImplOptions.AggressiveInlining)]
 	public void CopyDriverUuid(Span<byte> destination) => Implementation.CopyDriverUuid(_handle, destination);
 	/// <summary>

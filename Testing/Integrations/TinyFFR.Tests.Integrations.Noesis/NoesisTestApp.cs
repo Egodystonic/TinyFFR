@@ -22,6 +22,7 @@ static class NoesisTestApp {
 		using var loop = factory.ApplicationLoopBuilder.CreateLoop();
 
 		var viewModel = new MainViewModel(factory, window, loop);
+		NoesisTestSetup.UseTheme(viewModel.SelectedThemeName);
 		var view = NoesisTestSetup.CreateViewFromResource("MainView.xaml", viewModel);
 		using var noesis = factory.SceneBuilder.CreateNoesisScene(factory, view, new NoesisSceneCreationConfig { AutoManageTextInputTranscription = false, Name = "Noesis Test UI" });
 		using var noesisRenderer = factory.RendererBuilder.CreateRenderer(noesis, window, "Noesis Overlay");
@@ -50,6 +51,7 @@ static class NoesisTestApp {
 	sealed class SmokeScript {
 		const double FirstModelTimeoutSeconds = 90d;
 		const double AllModelsTimeoutSeconds = 180d;
+		const string SmokeLightThemeName = "LightRed";
 		readonly MainViewModel _viewModel;
 		readonly Renderer _noesisRenderer;
 		readonly Stopwatch _stageTimer = Stopwatch.StartNew();
@@ -106,28 +108,35 @@ static class NoesisTestApp {
 					Expect(Math.Abs(noesis.SurfaceDimensions.X - (int) (viewport.X * 0.7f)) <= 2 && noesis.SurfaceDimensions.Y == viewport.Y, "Noesis surface follows the sub-area", noesis.SurfaceDimensions.ToString());
 					CaptureNoesisLayer("noesis_smoke_subarea.bmp");
 					_viewModel.SelectedSubAreaMode = _viewModel.SubAreaModes[0];
-					_viewModel.ImGuiOverlayEnabled = true;
+					_viewModel.SelectedThemeName = SmokeLightThemeName;
 					NextStage();
 					return false;
 				case 4:
+					if (_framesInStage < 10) return false;
+					CaptureNoesisLayer("noesis_smoke_light_theme.bmp");
+					_viewModel.SelectedThemeName = NoesisTestSetup.DefaultThemeName;
+					_viewModel.ImGuiOverlayEnabled = true;
+					NextStage();
+					return false;
+				case 5:
 					if (_viewModel.LoadedModelCount < _viewModel.TotalModelCount && _stageTimer.Elapsed.TotalSeconds < AllModelsTimeoutSeconds) return false;
 					Expect(_viewModel.LoadedModelCount >= _viewModel.TotalModelCount, "every model finished streaming in", _viewModel.LoadProgressText);
 					NextStage();
 					return false;
-				case 5:
+				case 6:
 					if (_stageTimer.Elapsed.TotalSeconds < 3d) return false;
 					Expect(_viewModel.Viewer is { } viewer && _viewModel.ImGuiOverlayEnabled, "ImGui overlay runs alongside Noesis");
 					Console.WriteLine($"  Frame rate with every layer enabled: {_framesInStage / _stageTimer.Elapsed.TotalSeconds:F1} FPS");
 					_viewModel.ToggleRenderingCommand.Execute(null);
 					NextStage();
 					return false;
-				case 6:
+				case 7:
 					if (_framesInStage < 20) return false;
 					Expect(_viewModel.Viewer == null && !_viewModel.IsRendering, "rendering stopped while the overlays keep running");
 					_viewModel.ToggleRenderingCommand.Execute(null);
 					NextStage();
 					return false;
-				case 7:
+				case 8:
 					if (_viewModel.Viewer?.ActiveCompositor == null && _stageTimer.Elapsed.TotalSeconds < 30d) return false;
 					Expect(_viewModel.Viewer?.ActiveCompositor != null, "rendering restarted with the overlays re-attached");
 					Console.WriteLine(Failures == 0 ? "NOESIS SMOKE TEST: ALL PASSED" : $"NOESIS SMOKE TEST: {Failures} FAILURE(S)");

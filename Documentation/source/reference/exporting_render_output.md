@@ -7,20 +7,20 @@ description: Information on how to share TinyFFR's rendered frames directly with
 
 -   :chestnut:{ : style="margin-right:0.3em" } __In a nutshell...__
 
-    * An `ExportableRenderSurface` is a render target whose images can be imported in to another graphics API (e.g. Vulkan, Direct3D, Metal, or a UI framework's compositor) without being copied. :material-arrow-right: [Exportable Render Surfaces](#exportable-render-surfaces)
+    * An `ExportableRenderSurface` is a render target whose images can be imported in to another graphics API (e.g. Vulkan, Direct3D, Metal) without being copied via the CPU. :material-arrow-right: [Exportable Render Surfaces](#exportable-render-surfaces)
     * You import the surface's images once, then repeatedly take the latest rendered image, display it, and give it back. :material-arrow-right: [Importing Images](#importing-images), [Taking & Returning Images](#taking-returning-images)
 
 </div>
 
 ## Exportable Render Surfaces
 
-Usually, getting a rendered frame out of TinyFFR and in to something else (e.g. a UI framework) means [reading it back](capturing_render_output.md#reading-frames) on the CPU, then uploading it again to wherever it is displayed. That round trip costs CPU time, memory bandwidth, and latency on every frame.
+In its easiest implementation, getting a rendered frame out of TinyFFR and in to some other app/lib/framework means [reading it back](capturing_render_output.md#reading-frames) on the CPU, then uploading it again to wherever it is displayed. That round trip costs CPU time, memory bandwidth, and latency on every frame.
 
-An *exportable render surface* (`ExportableRenderSurface`) avoids it: TinyFFR renders in to a small set of GPU images that are *shared* with another graphics API, so a consumer can display or process each frame directly where TinyFFR rendered it.
+An *exportable render surface* (`ExportableRenderSurface`) avoids this. When using one, TinyFFR renders in to a small set of GPU images that are *shared* with another graphics API and retained solely on the GPU, so a consumer can display or process each frame directly where TinyFFR rendered it.
 
-This is how TinyFFR's [Avalonia](avalonia_integration.md#gpu-shared-frames) and [WPF](wpf_integration.md#gpu-shared-frames) integrations display frames, and you only need this page if you're writing a consumer of your own; for example to integrate a UI framework TinyFFR doesn't support (see [Other Frameworks](other_frameworks.md)), to feed a custom compositor or game engine, or to hand frames to a hardware video encoder.
+This is how TinyFFR's [Avalonia](avalonia_integration.md#gpu-interop) and [WPF](wpf_integration.md#gpu-interop) integrations display frames, and you only need this page if you're writing a consumer of your own; for example to integrate a UI framework TinyFFR doesn't support (see [Other Frameworks](other_frameworks.md)), to feed a custom compositor or game engine, or to hand frames to a hardware video encoder.
 
-???+ warning "Native Interop Required"
+???+ warning "Native Interop & Synchronization Required"
 	Exported images are handed over as raw operating-system/graphics-API handles (file descriptors, Direct3D shared handles, `IOSurfaceRef`s, etc.). Importing them requires using that graphics API directly, usually via P/Invoke or a binding library, and getting the synchronization described below right. 
 	
 	If you don't need the performance, render to a [`RenderOutputBuffer`](capturing_render_output.md) instead.
@@ -328,9 +328,3 @@ consumer.Dispose();
 renderer.Dispose();
 surface.Dispose();
 ```
-
-??? info "Reference Implementations"
-	TinyFFR's own integrations are complete, real-world consumers of this API, and may be useful as a reference when writing your own:
-
-	* [`GpuSharedFramePresenter.cs`](https://github.com/Egodystonic/TinyFFR/blob/main/Integrations/TinyFFR.Avalonia/GpuSharedFramePresenter.cs) (Avalonia) imports `VulkanOpaqueFileDescriptor`, `D3D11TextureNtHandle`, and `IOSurfaceRef` images in to Avalonia's compositor, using each one's sync kind.
-	* [`WpfGpuSharedFramePresenter.cs`](https://github.com/Egodystonic/TinyFFR/blob/main/Integrations/TinyFFR.Wpf/WpfGpuSharedFramePresenter.cs) (WPF) opens `D3D11TextureLegacySharedHandle` images in Direct3D 9Ex for display via a `D3DImage`.

@@ -52,6 +52,7 @@ public sealed partial class MainViewModel : ObservableObject {
 	public IReadOnlyList<string> ShadingStyleNames { get; } = Enum.GetNames<ViewerShadingStyle>();
 	public IReadOnlyList<string> BackdropModeNames { get; } = Enum.GetNames<ViewerBackdropMode>();
 	public IReadOnlyList<string> QualityNames { get; } = Enum.GetNames<BuiltInQualityConfiguration>();
+	public IReadOnlyList<string> ThemeNames { get; } = NoesisTestSetup.ThemeNames;
 	public IReadOnlyList<SubAreaMode> SubAreaModes { get; } = new[] {
 		new SubAreaMode("Full window", Orientation2D.None, new(1f, 1f)),
 		new SubAreaMode("Right 70%", Orientation2D.Right, new(0.7f, 1f)),
@@ -82,6 +83,7 @@ public sealed partial class MainViewModel : ObservableObject {
 	[ObservableProperty] public partial bool OverlayEnabled { get; set; } = true;
 	[ObservableProperty] public partial bool ImGuiOverlayEnabled { get; set; }
 	[ObservableProperty] public partial bool NoesisPreferCpuRenderBuffer { get; set; }
+	[ObservableProperty] public partial string SelectedThemeName { get; set; } = NoesisTestSetup.DefaultThemeName;
 	[ObservableProperty] public partial SubAreaMode? SelectedSubAreaMode { get; set; }
 	[ObservableProperty] public partial bool SpinX { get; set; }
 	[ObservableProperty] public partial bool SpinY { get; set; }
@@ -394,6 +396,8 @@ public sealed partial class MainViewModel : ObservableObject {
 	partial void OnNoesisPreferCpuRenderBufferChanged(bool value) {
 		if (_noesis is { } noesis) noesis.PreferCpuRenderBuffer = value;
 	}
+
+	partial void OnSelectedThemeNameChanged(string value) => NoesisTestSetup.ApplyTheme(value);
 
 	partial void OnSelectedSubAreaModeChanged(SubAreaMode? value) {
 		if (value is null || _noesisRenderer is not { } noesisRenderer) return;

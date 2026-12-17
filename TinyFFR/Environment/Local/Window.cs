@@ -156,10 +156,35 @@ public readonly struct Window : IDisposableResource<Window, IWindowImplProvider>
 	[MethodImpl(MethodImplOptions.AggressiveInlining)]
 	public void SetCursorStyle(MouseCursorStyle style) => CursorStyle = style;
 
+	/// <summary>
+	/// Sets the handler that is invoked whenever this window is moved, resized, minimized, focused, closed, etc.; replacing any handler set previously.
+	/// </summary>
+	/// <remarks>
+	/// <para>
+	/// Events are delivered on the primary thread whilst an <see cref="ApplicationLoop"/> iterates (i.e. inside
+	/// <see cref="ApplicationLoop.IterateOnce"/>/<see cref="ApplicationLoop.TryIterateOnce"/>), in the order they occurred.
+	/// <see cref="WindowEventType.Moved"/> and <see cref="WindowEventType.Resized"/> are delivered at most once per window per iteration,
+	/// reporting the window's position/size at the time of delivery.
+	/// </para>
+	/// <para>
+	/// Each window has at most one handler. The handler is removed when the window is disposed, or via <see cref="ClearEventHandler"/>.
+	/// </para>
+	/// <para>
+	/// Creating the delegate passed here may allocate (e.g. for a lambda that captures variables); use the function-pointer overload of
+	/// <c>SetEventHandler</c> to avoid that.
+	/// </para>
+	/// </remarks>
+	/// <param name="handler">The handler to invoke for each event, passed this window and a description of the event.</param>
+	/// <exception cref="ArgumentNullException">Thrown if <paramref name="handler"/> is <see langword="null"/>.</exception>
 	[MethodImpl(MethodImplOptions.AggressiveInlining)]
 	public void SetEventHandler(Action<Window, WindowEvent> handler) => Implementation.SetEventHandler(_handle, handler);
+	/// <inheritdoc cref="SetEventHandler(Action{Window, WindowEvent})"/>
+	/// <param name="handler">A pointer to a static method to invoke for each event, passed this window and a description of the event.</param>
 	[MethodImpl(MethodImplOptions.AggressiveInlining)]
 	public unsafe void SetEventHandler(delegate* managed<Window, WindowEvent, void> handler) => Implementation.SetEventHandler(_handle, handler);
+	/// <summary>
+	/// Removes the handler set via <see cref="SetEventHandler(Action{Window, WindowEvent})"/>, if any.
+	/// </summary>
 	[MethodImpl(MethodImplOptions.AggressiveInlining)]
 	public void ClearEventHandler() => Implementation.ClearEventHandler(_handle);
 

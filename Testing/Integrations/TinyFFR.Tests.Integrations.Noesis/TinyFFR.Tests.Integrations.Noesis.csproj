@@ -15,6 +15,7 @@
 
   <ItemGroup>
     <PackageReference Include="CommunityToolkit.Mvvm" Version="$(CommunityToolkitVersion)" />
+    <PackageReference Include="Noesis.App.Theme" Version="$(NoesisVersion)" />
   </ItemGroup>
 
   <ItemGroup>
