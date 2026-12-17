@@ -127,6 +127,10 @@ static unsafe class D3D11Interop {
 		var viewport = new D3D11Viewport { Width = dimensions.X, Height = dimensions.Y, MaxDepth = 1f };
 		((delegate* unmanaged[Stdcall]<nint, uint, D3D11Viewport*, void>) Slot(context, 44))(context, 1u, &viewport);
 	}
+	public static void RSSetScissorRect(nint context, XYPair<int> dimensions) {
+		var rect = stackalloc int[] { 0, 0, dimensions.X, dimensions.Y };
+		((delegate* unmanaged[Stdcall]<nint, uint, int*, void>) Slot(context, 45))(context, 1u, rect);
+	}
 	public static void CopyResource(nint context, nint destination, nint source) => ((delegate* unmanaged[Stdcall]<nint, nint, nint, void>) Slot(context, 47))(context, destination, source);
 	public static void ClearRenderTargetView(nint context, nint view) {
 		var color = stackalloc float[4];

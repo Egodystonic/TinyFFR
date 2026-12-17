@@ -125,6 +125,7 @@ sealed unsafe class D3D11NoesisDevice : INoesisGpuDevice {
 		renderer.RenderOffscreen();
 		OMSetRenderTargets(context, renderTargetView, depthStencilView);
 		RSSetViewport(context, dimensions);
+		RSSetScissorRect(context, dimensions);
 		ClearRenderTargetView(context, renderTargetView);
 		ClearDepthStencilView(context, depthStencilView);
 		renderer.Render();
