@@ -50,6 +50,7 @@ public sealed class ModelViewerScene : IDisposable {
 
 	BackdropTexture? _backdrop;
 	LoadedModel? _displayed;
+	PositionedCuboid _displayedBounds;
 
 	Camera? _overlayCamera;
 	Scene? _overlayScene;
@@ -91,6 +92,9 @@ public sealed class ModelViewerScene : IDisposable {
 		}
 	}
 	public string ResourceListing => _displayed?.ResourceListing ?? "";
+	public Scene Scene => _scene;
+	public Camera Camera => _camera;
+	public PositionedCuboid? DisplayedModelBounds => _displayed != null ? _displayedBounds : null;
 	public bool PreferCpuRenderBuffer => _preferCpuRenderBuffer;
 	public int GpuSynchronizationFrameBufferCount => _gpuSynchronizationFrameBufferCount;
 
@@ -169,7 +173,8 @@ public sealed class ModelViewerScene : IDisposable {
 		_displayed = model;
 		_scene.Add(model.Instances);
 
-		_cameraController.SetConstraints(model.Resources.Models.CalculateCombinedBoundingBox());
+		_displayedBounds = model.Resources.Models.CalculateCombinedBoundingBox();
+		_cameraController.SetConstraints(_displayedBounds);
 
 		ApplyShadingStyle(ColorVect.RandomOpaque());
 

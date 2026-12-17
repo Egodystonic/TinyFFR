@@ -1,0 +1,179 @@
+<Viewbox
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    Stretch="Uniform">
+    <Viewbox.Resources>
+        <SolidColorBrush x:Key="Rarity" Color="#FFFF9A1F" />
+        <SolidColorBrush x:Key="StatLabel" Color="#FFB4BDC9" />
+        <SolidColorBrush x:Key="Better" Color="#FF3EDC64" />
+        <SolidColorBrush x:Key="Worse" Color="#FFFF4D4D" />
+        <SolidColorBrush x:Key="Divider" Color="#33FFFFFF" />
+        <Style TargetType="TextBlock">
+            <Setter Property="Foreground" Value="#FFEEF1F5" />
+            <Setter Property="FontSize" Value="15" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+        </Style>
+        <Style x:Key="BetterArrow" TargetType="Path">
+            <Setter Property="Data" Value="M0,9 L5.5,0 L11,9 Z" />
+            <Setter Property="Fill" Value="{StaticResource Better}" />
+            <Setter Property="Width" Value="11" />
+            <Setter Property="Height" Value="9" />
+            <Setter Property="Margin" Value="8,0,0,0" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+        </Style>
+        <Style x:Key="WorseArrow" TargetType="Path" BasedOn="{StaticResource BetterArrow}">
+            <Setter Property="Data" Value="M0,0 L11,0 L5.5,9 Z" />
+            <Setter Property="Fill" Value="{StaticResource Worse}" />
+        </Style>
+        <Style x:Key="NoArrow" TargetType="FrameworkElement">
+            <Setter Property="Width" Value="11" />
+            <Setter Property="Margin" Value="8,0,0,0" />
+        </Style>
+    </Viewbox.Resources>
+
+    <Grid Width="400" Height="560">
+        <Grid.Triggers>
+            <EventTrigger RoutedEvent="FrameworkElement.Loaded">
+                <BeginStoryboard>
+                    <Storyboard RepeatBehavior="Forever" AutoReverse="True">
+                        <DoubleAnimation Storyboard.TargetName="Glow" Storyboard.TargetProperty="Opacity" From="0.45" To="0.9" Duration="0:0:1.2" />
+                    </Storyboard>
+                </BeginStoryboard>
+                <BeginStoryboard>
+                    <Storyboard Duration="0:0:3" RepeatBehavior="Forever">
+                        <DoubleAnimation Storyboard.TargetName="ShimmerShift" Storyboard.TargetProperty="X" From="-140" To="420" BeginTime="0:0:0.5" Duration="0:0:1.1" />
+                    </Storyboard>
+                </BeginStoryboard>
+            </EventTrigger>
+        </Grid.Triggers>
+
+        <Border x:Name="Glow" Margin="20" Background="{StaticResource Rarity}" CornerRadius="16" Opacity="0.7">
+            <Border.Effect>
+                <BlurEffect Radius="22" />
+            </Border.Effect>
+        </Border>
+
+        <Border Margin="20" Background="#EB111419" BorderBrush="{StaticResource Rarity}" BorderThickness="2" CornerRadius="16">
+            <Grid>
+                <Grid.Clip>
+                    <RectangleGeometry Rect="0,0,356,516" RadiusX="14" RadiusY="14" />
+                </Grid.Clip>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="34" />
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="*" />
+                    <RowDefinition Height="44" />
+                </Grid.RowDefinitions>
+
+                <Grid Grid.Row="0">
+                    <Grid.Background>
+                        <LinearGradientBrush StartPoint="0,0" EndPoint="1,0">
+                            <GradientStop Offset="0" Color="#FFFFB347" />
+                            <GradientStop Offset="1" Color="#FFE0620B" />
+                        </LinearGradientBrush>
+                    </Grid.Background>
+                    <TextBlock Margin="16,0" FontSize="14" FontWeight="Bold" Foreground="#FF1A1006" Text="LEGENDARY" />
+                    <TextBlock Margin="16,0" HorizontalAlignment="Right" FontSize="14" FontWeight="Bold" Foreground="#FF1A1006" Text="LVL 34" />
+                    <Rectangle Width="90" HorizontalAlignment="Left" IsHitTestVisible="False">
+                        <Rectangle.Fill>
+                            <LinearGradientBrush StartPoint="0,0" EndPoint="1,0.35">
+                                <GradientStop Offset="0" Color="#00FFFFFF" />
+                                <GradientStop Offset="0.5" Color="#A0FFFFFF" />
+                                <GradientStop Offset="1" Color="#00FFFFFF" />
+                            </LinearGradientBrush>
+                        </Rectangle.Fill>
+                        <Rectangle.RenderTransform>
+                            <TranslateTransform x:Name="ShimmerShift" X="-140" />
+                        </Rectangle.RenderTransform>
+                    </Rectangle>
+                </Grid>
+
+                <StackPanel Grid.Row="1" Margin="16,12,16,0">
+                    <TextBlock FontSize="25" FontWeight="Bold" Foreground="{StaticResource Rarity}" Text="Stormcaller's Verdict" TextWrapping="Wrap" />
+                    <TextBlock Margin="0,2,0,0" FontSize="13" Foreground="{StaticResource StatLabel}" Text="Assault Rifle  •  Halvorsen Arms" />
+                </StackPanel>
+
+                <Grid Grid.Row="2" Margin="16,10,16,0">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <TextBlock FontSize="13" FontWeight="Bold" Foreground="{StaticResource StatLabel}" Text="DAMAGE" />
+                    <TextBlock Grid.Column="1">
+                        <Run FontSize="34" FontWeight="Bold" Text="1,284" />
+                        <Run FontSize="20" Foreground="{StaticResource StatLabel}" Text="×3" />
+                    </TextBlock>
+                    <Path Grid.Column="2" Style="{StaticResource BetterArrow}" />
+                </Grid>
+
+                <Rectangle Grid.Row="3" Height="1" Margin="16,8" Fill="{StaticResource Divider}" />
+
+                <StackPanel Grid.Row="4" Margin="16,0">
+                    <StackPanel.Resources>
+                        <Style TargetType="Grid">
+                            <Setter Property="Margin" Value="0,3" />
+                        </Style>
+                    </StackPanel.Resources>
+                    <Grid>
+                        <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                        <TextBlock Foreground="{StaticResource StatLabel}" Text="Accuracy" />
+                        <TextBlock Grid.Column="1" FontWeight="Bold" Text="87.5" />
+                        <Path Grid.Column="2" Style="{StaticResource BetterArrow}" />
+                    </Grid>
+                    <Grid>
+                        <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                        <TextBlock Foreground="{StaticResource StatLabel}" Text="Handling" />
+                        <TextBlock Grid.Column="1" FontWeight="Bold" Text="64" />
+                        <Path Grid.Column="2" Style="{StaticResource WorseArrow}" />
+                    </Grid>
+                    <Grid>
+                        <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                        <TextBlock Foreground="{StaticResource StatLabel}" Text="Reload Time" />
+                        <TextBlock Grid.Column="1" FontWeight="Bold" Text="2.4s" />
+                        <Path Grid.Column="2" Style="{StaticResource BetterArrow}" />
+                    </Grid>
+                    <Grid>
+                        <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                        <TextBlock Foreground="{StaticResource StatLabel}" Text="Fire Rate" />
+                        <TextBlock Grid.Column="1" FontWeight="Bold" Text="9.2" />
+                        <Path Grid.Column="2" Style="{StaticResource BetterArrow}" />
+                    </Grid>
+                    <Grid>
+                        <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                        <TextBlock Foreground="{StaticResource StatLabel}" Text="Magazine Size" />
+                        <TextBlock Grid.Column="1" FontWeight="Bold" Text="36" />
+                        <Border Grid.Column="2" Style="{StaticResource NoArrow}" />
+                    </Grid>
+                </StackPanel>
+
+                <StackPanel Grid.Row="5" Margin="16,4,16,0">
+                    <Rectangle Height="1" Margin="0,4,0,10" Fill="{StaticResource Divider}" />
+                    <StackPanel Orientation="Horizontal">
+                        <Path Width="13" Height="20" VerticalAlignment="Center" Data="M8,0 L0,11.5 L5.5,11.5 L3.5,20 L13,7.5 L7.5,7.5 L10.5,0 Z" Fill="#FF4DB8FF" Stretch="Uniform" />
+                        <TextBlock Margin="8,0,0,0" FontWeight="Bold" Foreground="#FF4DB8FF" Text="Shock" />
+                        <TextBlock Margin="6,0,0,0" Foreground="#FF4DB8FF" Text="× 2.5" />
+                    </StackPanel>
+                    <TextBlock Margin="0,8,0,0" FontSize="14" Text="•  Fires 3 projectiles per shot for 1 ammo." TextWrapping="Wrap" />
+                    <TextBlock Margin="0,3,0,0" FontSize="14" Text="•  18% chance to arc to a nearby target." TextWrapping="Wrap" />
+                    <TextBlock Margin="0,10,0,0" FontSize="14" FontStyle="Italic" Foreground="#FFFF5A4A" Text="Forecast: scattered thunder, heavy casualties." TextWrapping="Wrap" />
+                </StackPanel>
+
+                <Border Grid.Row="6" Background="#FF0A0C0F">
+                    <Grid Margin="16,0">
+                        <TextBlock FontSize="17" FontWeight="Bold" Foreground="#FFFFD66B" Text="$ 48,210" />
+                        <StackPanel HorizontalAlignment="Right" Orientation="Horizontal">
+                            <Border Padding="7,1" VerticalAlignment="Center" BorderBrush="#FFEEF1F5" BorderThickness="1.5" CornerRadius="4">
+                                <TextBlock FontSize="13" FontWeight="Bold" Text="E" />
+                            </Border>
+                            <TextBlock Margin="8,0,0,0" FontSize="14" Text="Pick up" />
+                        </StackPanel>
+                    </Grid>
+                </Border>
+            </Grid>
+        </Border>
+    </Grid>
+</Viewbox>

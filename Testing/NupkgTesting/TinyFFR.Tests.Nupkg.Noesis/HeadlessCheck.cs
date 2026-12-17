@@ -128,6 +128,7 @@ static class HeadlessCheck {
 			Run("input arbitration and shared clipboard with ImGui beneath Noesis", () => CheckInputArbitration(factory));
 			Run("steady-state frames allocate no managed memory", () => CheckSteadyStateAllocation(factory));
 			Run("NoesisTheme variants load and can be switched at runtime", () => CheckThemes(factory));
+			Run("weapon item card shown in-world", () => CheckWeaponCard(factory));
 		}
 		Console.WriteLine(_failures == 0 ? "NOESIS HEADLESS CHECK: ALL PASSED" : $"NOESIS HEADLESS CHECK: {_failures} FAILURE(S)");
 		return _failures == 0 ? 0 : 1;
@@ -677,6 +678,80 @@ static class HeadlessCheck {
 			var color = ((global::Noesis.SolidColorBrush) control.Background).Color;
 			return new(color.R, color.G, color.B, color.A);
 		}
+	}
+
+	static void CheckWeaponCard(LocalTinyFfrFactory factory) {
+		const float FrameSeconds = 1f / 60f;
+		var mainSize = new XYPair<int>(640, 360);
+		var errorsBefore = NoesisTestSetup.LoggedErrorCount;
+		using var card = new WeaponCard(factory);
+		using var weaponColorMap = factory.TextureBuilder.CreateColorMap(new ColorVect(0.35f, 0.36f, 0.4f), includeAlpha: false);
+		using var weaponMaterial = factory.MaterialBuilder.CreateStandardMaterial(new StandardMaterialCreationConfig { ColorMap = weaponColorMap });
+		var weaponBounds = new PositionedCuboid(1f, 0.25f, 0.12f, Location.Origin);
+		using var weaponMesh = factory.MeshBuilder.CreateCuboid(new Cuboid(weaponBounds.Width, weaponBounds.Height, weaponBounds.Depth));
+		using var weapon = factory.ObjectBuilder.CreateModelInstance(weaponMesh, weaponMaterial, initialPosition: weaponBounds.Position);
+		using var light = factory.LightBuilder.CreateDirectionalLight(direction: new Direction(0.4f, -1f, 0.6f));
+		using var scene = factory.SceneBuilder.CreateScene();
+		scene.SetBackdrop(new ColorVect(0.2f, 0.45f, 0.75f));
+		scene.Add(weapon);
+		scene.Add(light);
+		using var camera = factory.CameraBuilder.CreateCamera(new Location(0f, 0f, -1f), cameraRange: CameraPlaneConfiguration.CloseRange);
+		camera.AspectRatio = (float) mainSize.X / mainSize.Y;
+		using (var controller = camera.CreateController<InspectorCameraController>()) {
+			controller.SetConstraints(weaponBounds);
+			for (var i = 0; i < 600; ++i) controller.Progress(FrameSeconds);
+		}
+		using var buffer = factory.RendererBuilder.CreateRenderOutputBuffer(mainSize);
+		using var renderer = factory.RendererBuilder.CreateRenderer(scene, camera, buffer);
+		Expect(NoesisTestSetup.LoggedErrorCount == errorsBefore, "the card's XAML loads without NoesisGUI errors", $"{NoesisTestSetup.LoggedErrorCount - errorsBefore} error(s) logged");
+
+		void Frame() {
+			card.Tick(FrameSeconds);
+			renderer.Render();
+		}
+
+		var without = Capture(buffer, Frame);
+		card.Show(scene, camera, weaponBounds);
+		Expect(card.IsVisible, "the card is visible once shown");
+		for (var i = 0; i < 40; ++i) Frame();
+		var with = Capture(buffer, Frame);
+		var cardPixels = Capture(card.Buffer, () => card.Tick(FrameSeconds));
+		Expect(NoesisTestSetup.LoggedErrorCount == errorsBefore, "rendering the card logs no NoesisGUI errors", $"{NoesisTestSetup.LoggedErrorCount - errorsBefore} error(s) logged");
+
+		var corner = Sample(cardPixels, WeaponCard.BufferDimensions, 0f, 0f);
+		Expect(corner.A <= Tolerance && corner.R <= Tolerance && corner.G <= Tolerance && corner.B <= Tolerance, "outside the card's rounded corners and glow is transparent", corner.ToString());
+		var body = Sample(cardPixels, WeaponCard.BufferDimensions, 0.5f, 0.55f);
+		Expect(body.A >= 0xE0, "the card's body is near-opaque", body.ToString());
+		var header = Sample(cardPixels, WeaponCard.BufferDimensions, 0.5f, 0.07f);
+		Expect(header.A >= 0xFA && header.R >= 200 && header.R - header.B >= 60, "the rarity header is opaque orange", header.ToString());
+
+		var changed = 0;
+		var changedXTotal = 0L;
+		for (var y = 0; y < mainSize.Y; ++y) {
+			for (var x = 0; x < mainSize.X; ++x) {
+				if (Near(without[y * mainSize.X + x], with[y * mainSize.X + x], 24)) continue;
+				++changed;
+				changedXTotal += x;
+			}
+		}
+		var changedFraction = changed / (float) (mainSize.X * mainSize.Y);
+		Expect(changedFraction > 0.05f, "the card appears in the 3D render", $"{changedFraction:P1} of pixels changed");
+		Expect(changed > 0 && changedXTotal / (float) changed > mainSize.X * 0.5f, "the card sits to the right of the model", changed > 0 ? $"changed pixels centred at x={changedXTotal / changed}" : "no pixels changed");
+		Expect(Near(Sample(without, mainSize, 0.02f, 0.98f), Sample(with, mainSize, 0.02f, 0.98f), 8), "the scene away from the card is unaffected");
+		var capturePath = Path.Combine(Path.GetTempPath(), "noesis_headless_weapon_card.bmp");
+		renderer.CaptureScreenshot(capturePath);
+		Console.WriteLine($"  Captured the in-world card to {capturePath}");
+
+		card.Hide();
+		Expect(!card.IsVisible, "the card is hidden again");
+		var hidden = Capture(buffer, Frame);
+		var stillChanged = 0;
+		for (var i = 0; i < hidden.Length; ++i) {
+			if (!Near(without[i], hidden[i], 24)) ++stillChanged;
+		}
+		Expect(stillChanged < hidden.Length / 100, "hiding the card removes it from the 3D render", $"{stillChanged} pixels still differ");
+		scene.Remove(light);
+		scene.Remove(weapon);
 	}
 
 	sealed unsafe class ScriptedInput : ILatestInputRetriever, ILatestKeyboardAndMouseInputRetriever, IInputClipboard {
