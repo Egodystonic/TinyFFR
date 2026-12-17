@@ -278,8 +278,8 @@ A NoesisGUI interface can also be drawn over a scene hosted inside a UI framewor
 
 `AutoManageTextInputTranscription` has no effect here, as the UI framework manages all transcription anyway.
 
-??? bug "Key repeat not forwarded"
-	Held keys aren't repeated here, as input supplied by a UI framework integration never contains [key repeats](keyboard_and_mouse_input.md#key-repeat). For example, holding backspace in a `TextBox` deletes only one character. 
+??? bug "Key repeat not forwarded in Avalonia + WPF"
+	Held keys aren't repeated to Noesis when hosted inside Avalonia or WPF, as input supplied by those UI frameworks never contains [key repeats](keyboard_and_mouse_input.md#key-repeat). For example, holding backspace in a `TextBox` deletes only one character. 
 	
 	If this limitation is a blocker for you, please raise an issue on github.
 
