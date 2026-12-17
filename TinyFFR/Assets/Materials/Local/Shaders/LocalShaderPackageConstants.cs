@@ -315,12 +315,13 @@ static class LocalShaderPackageConstants {
 			AlphaOn
 		}
 
-		readonly ArrayPoolBackedMap<(bool SupportsEffects, AlphaModeVariant AlphaMode), string> _resourceNameMap;
+		readonly ArrayPoolBackedMap<(bool SupportsEffects, AlphaModeVariant AlphaMode, bool DisplayEncoded), string> _resourceNameMap;
 
 		public LightingIgnoringMaterialShaderConstants() {
 			const string ShaderNameStart = ResourceNamespace + "lighting_ignoring";
 			const string ShaderNameStartWithEffects = ShaderNameStart + ShaderWithEffectsSuffix;
 			const string AlphaModeVariantStart = "_alphamode=";
+			const string DisplayEncodedFlag = "_displayencoded";
 			const AlphaModeVariant FirstAlphaMode = AlphaModeVariant.AlphaOff;
 			const AlphaModeVariant LastAlphaMode = AlphaModeVariant.AlphaOn;
 
@@ -329,35 +330,38 @@ static class LocalShaderPackageConstants {
 			Span<char> stringBuildSpace = stackalloc char[1000];
 
 			for (var vAlphaMode = FirstAlphaMode; vAlphaMode <= LastAlphaMode; ++vAlphaMode) {
-				ShaderNameStartWithEffects.CopyTo(stringBuildSpace);
-				var emptySpaceSpan = stringBuildSpace[ShaderNameStartWithEffects.Length..];
+				foreach (var displayEncoded in (ReadOnlySpan<bool>) [false, true]) {
+					ShaderNameStartWithEffects.CopyTo(stringBuildSpace);
+					var emptySpaceSpan = stringBuildSpace[ShaderNameStartWithEffects.Length..];
 
-				Write(ref emptySpaceSpan, AlphaModeVariantStart);
-				Write(
-					ref emptySpaceSpan,
-					vAlphaMode switch {
-						AlphaModeVariant.AlphaOff => "alphaoff",
-						AlphaModeVariant.AlphaOn => "alphaon",
-						_ => throw new ArgumentOutOfRangeException()
-					}
-				);
+					Write(ref emptySpaceSpan, AlphaModeVariantStart);
+					Write(
+						ref emptySpaceSpan,
+						vAlphaMode switch {
+							AlphaModeVariant.AlphaOff => "alphaoff",
+							AlphaModeVariant.AlphaOn => "alphaon",
+							_ => throw new ArgumentOutOfRangeException()
+						}
+					);
+					if (displayEncoded) Write(ref emptySpaceSpan, DisplayEncodedFlag);
 
-				Write(ref emptySpaceSpan, ShaderResourceExtension);
+					Write(ref emptySpaceSpan, ShaderResourceExtension);
 
-				_resourceNameMap.Add(
-					(true, vAlphaMode),
-					new String(stringBuildSpace[..^emptySpaceSpan.Length])
-				);
-				stringBuildSpace[..ShaderNameStart.Length].CopyTo(stringBuildSpace[ShaderWithEffectsSuffix.Length..]);
-				_resourceNameMap.Add(
-					(false, vAlphaMode),
-					new String(stringBuildSpace[ShaderWithEffectsSuffix.Length..^emptySpaceSpan.Length])
-				);
+					_resourceNameMap.Add(
+						(true, vAlphaMode, displayEncoded),
+						new String(stringBuildSpace[..^emptySpaceSpan.Length])
+					);
+					stringBuildSpace[..ShaderNameStart.Length].CopyTo(stringBuildSpace[ShaderWithEffectsSuffix.Length..]);
+					_resourceNameMap.Add(
+						(false, vAlphaMode, displayEncoded),
+						new String(stringBuildSpace[ShaderWithEffectsSuffix.Length..^emptySpaceSpan.Length])
+					);
+				}
 			}
 		}
 
-		public string GetShaderResourceName(bool supportsEffects, AlphaModeVariant alphaMode) {
-			return _resourceNameMap[(supportsEffects, alphaMode)];
+		public string GetShaderResourceName(bool supportsEffects, AlphaModeVariant alphaMode, bool displayEncoded) {
+			return _resourceNameMap[(supportsEffects, alphaMode, displayEncoded)];
 		}
 
 		public bool SupportsShadows { get; } = false;

@@ -60,6 +60,7 @@ unsafe partial class LocalAssetLoader {
 			case MaterialBakingSchema.BakedMaterialKind.LightingIgnoring: {
 				return self._materialBuilder.CreateLightingIgnoringMaterial(new LightingIgnoringMaterialCreationConfig {
 					ColorMap = resolver.ResolveTexture(ownerKind, ownerIndex, BakedReferenceSlot.ColorMap),
+					ColorMapEncoding = assetData.Extract(MaterialBakingSchema.ColorMapEncoding, LightingIgnoringMaterialCreationConfig.DefaultColorMapEncoding),
 					Name = name,
 					EnablePerInstanceEffects = enablePerInstanceEffects
 				});

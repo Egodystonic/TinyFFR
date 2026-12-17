@@ -7,6 +7,12 @@ using static Egodystonic.TinyFFR.IConfigStruct;
 
 namespace Egodystonic.TinyFFR.Assets.Materials;
 
+public enum LightingIgnoringMaterialColorMapEncoding {
+	NotDisplayEncoded,
+	DisplayEncodedWithAlphaBlending,
+	DisplayEncodedWithoutAlphaBlending
+}
+
 /// <summary>
 /// Describes a simple material that shows its colour map exactly as given, unaffected by any light in the scene.
 /// </summary>
@@ -31,11 +37,14 @@ public readonly ref struct LightingIgnoringMaterialCreationConfig : IConfigStruc
 	/// the material builder never requires it.
 	/// </remarks>
 	public static ReadOnlySpan<char> ColorMapParameterString => MaterialCreationConfig.GetOrCreateParameterString(ref _colorMapParameterString, LocalShaderPackageConstants.LightingIgnoringMaterialShader.ParamColorMap);
+	public static readonly LightingIgnoringMaterialColorMapEncoding DefaultColorMapEncoding = LightingIgnoringMaterialColorMapEncoding.NotDisplayEncoded;
 
 	/// <summary>
 	/// The texture supplying the surface's colour. This property is required. Can be three or four channel.
 	/// </summary>
 	public required Texture ColorMap { get; init; }
+
+	public LightingIgnoringMaterialColorMapEncoding ColorMapEncoding { get; init; } = DefaultColorMapEncoding;
 
 	/// <summary>
 	/// The settings common to every kind of material, such as its name.
@@ -78,22 +87,26 @@ public readonly ref struct LightingIgnoringMaterialCreationConfig : IConfigStruc
 	internal void ThrowIfInvalid() {
 		BaseConfig.ThrowIfInvalid();
 		if (ColorMap == default) throw InvalidObjectException.InvalidDefault<Texture>(nameof(ColorMap));
+		if (!Enum.IsDefined(ColorMapEncoding)) throw new ArgumentOutOfRangeException(nameof(ColorMapEncoding), ColorMapEncoding, null);
 	}
 
 	/// <inheritdoc cref="IConfigStruct{TSelf}.GetHeapStorageFormattedLength"/>
 	public static int GetHeapStorageFormattedLength(in LightingIgnoringMaterialCreationConfig src) {
 		return	SerializationSizeOfResource() // ColorMap
+			+	SerializationSizeOfInt() // ColorMapEncoding
 			+	SerializationSizeOfSubConfig(src.BaseConfig); // BaseConfig
 	}
 	/// <inheritdoc cref="IConfigStruct{TSelf}.AllocateAndConvertToHeapStorage"/>
 	public static void AllocateAndConvertToHeapStorage(Span<byte> dest, in LightingIgnoringMaterialCreationConfig src) {
 		SerializationWriteAndAllocateResource(ref dest, src.ColorMap);
+		SerializationWriteInt(ref dest, (int) src.ColorMapEncoding);
 		SerializationWriteSubConfig(ref dest, src.BaseConfig);
 	}
 	/// <inheritdoc />
 	public static LightingIgnoringMaterialCreationConfig ConvertFromAllocatedHeapStorage(ReadOnlySpan<byte> src) {
 		return new LightingIgnoringMaterialCreationConfig {
 			ColorMap = SerializationReadResource<Texture>(ref src),
+			ColorMapEncoding = (LightingIgnoringMaterialColorMapEncoding) SerializationReadInt(ref src),
 			BaseConfig = SerializationReadSubConfig<MaterialCreationConfig>(ref src)
 		};
 	}
