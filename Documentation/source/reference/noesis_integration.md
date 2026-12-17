@@ -203,6 +203,46 @@ window.SetEventHandler((_, e) => {
 });
 ```
 
+## Showing an Interface In-World
+
+An interface can also be rendered in to a [render output buffer](capturing_render_output.md) and shown on a surface in your 3D scene, e.g. as an in-world screen or a diegetic menu:
+
+```csharp
+using var panelBuffer = factory.RendererBuilder.CreateRenderOutputBuffer(new RenderOutputBufferCreationConfig {
+	TextureDimensions = (1024, 768),
+	IncludeDepthBuffer = false // (1)!
+});
+using var panelRenderer = factory.RendererBuilder.CreateRenderer(noesisScene, panelBuffer); // (2)!
+
+using var panelMaterial = factory.MaterialBuilder.CreateLightingIgnoringMaterial(new LightingIgnoringMaterialCreationConfig {
+	ColorMap = panelBuffer.CreateDynamicTexture(), // (3)!
+	ColorMapEncoding = LightingIgnoringMaterialColorMapEncoding.DisplayEncodedWithAlphaBlending // (4)!
+});
+using var panel = factory.ObjectBuilder.CreateQuadInstance(quadMesh, panelMaterial, position: panelPosition, size: (1.6f, 1.2f));
+scene.Add(panel);
+
+// Per-frame:
+noesisScene.Update(deltaTime, panelRenderer); // (5)!
+panelRenderer.Render(); // (6)!
+worldRenderer.Render();
+```
+
+1.	Only the interface is ever rendered in to this buffer, and NoesisGUI scenes never need a [depth buffer](capturing_render_output.md#depth-buffer).
+
+2.	Renders the interface in to the buffer rather than in to a window. The view is sized to match the buffer.
+
+3.	A texture that always shows the latest frame of the interface.
+
+4.	The interface's pixels are finished and display-ready, with premultiplied alpha; see [Display-Encoded Color Maps](lighting_ignoring_materials.md#display-encoded-color-maps). Transparent areas of the interface (e.g. outside rounded corners) show the scene behind the panel. Use `DisplayEncodedWithoutAlphaBlending` instead for an interface that's opaque everywhere.
+
+5.	The overload that passes the interface no input (see below).
+
+6.	Renders the interface in to the buffer before the main scene is rendered, so the panel shows the latest frame.
+
+The panel is part of your 3D scene, so it's affected by the scene's post-processing (e.g. tone mapping and bloom).
+
+TinyFFR doesn't currently map the mouse cursor on to an in-world interface, which is why the example above passes it no input. If you need this, you should explore a manual solution using [Ray Casting](ray_casting_pixel_picking_projecting.md).
+
 ## Using Alongside ImGui
 
 A NoesisGUI interface can be drawn on top of or underneath a [Dear ImGui](imgui_integration.md) interface (e.g. a NoesisGUI game interface with ImGui debugging tools). The two then need to agree on who gets the mouse and keyboard each frame, and who manages text transcription:

@@ -54,9 +54,11 @@ class LocalShaderPackageConstantsTest {
 		>();
 
 		foreach (var option in lightingIgnoringOptions) {
-			var shader = LightingIgnoringMaterialShader.GetShaderResourceName(option.EnableEffects, option.Variant1);
-			Assert.IsFalse(shaderSet.Contains(shader));
-			shaderSet.Add(shader);
+			foreach (var displayEncoded in new[] { false, true }) {
+				var shader = LightingIgnoringMaterialShader.GetShaderResourceName(option.EnableEffects, option.Variant1, displayEncoded);
+				Assert.IsFalse(shaderSet.Contains(shader));
+				shaderSet.Add(shader);
+			}
 		}
 
 		foreach (var option in standardOptions) {

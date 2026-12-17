@@ -23,6 +23,7 @@
                     <Slider IsSnapToTickEnabled="True" Maximum="5" Minimum="0" TickFrequency="1" Value="{Binding GpuSynchronizationFrameBufferCount}" />
                     <CheckBox Content="3D cube overlay" IsChecked="{Binding OverlayEnabled}" />
                     <CheckBox Content="ImGui overlay (drawn beneath Noesis)" IsChecked="{Binding ImGuiOverlayEnabled}" />
+                    <CheckBox Content="In-world weapon item card (press C)" IsChecked="{Binding WeaponCardVisible}" />
 
                     <TextBlock Style="{StaticResource SectionHeader}" Text="Noesis" />
                     <TextBlock Text="Theme (NoesisTheme from the Noesis.App.Theme package)" TextWrapping="Wrap" />

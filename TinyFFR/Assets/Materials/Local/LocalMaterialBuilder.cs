@@ -157,13 +157,16 @@ sealed unsafe class LocalMaterialBuilder : IMaterialBuilder, IMaterialImplProvid
 
 		var shaderConstants = LightingIgnoringMaterialShader;
 
-		var alphaModeVariant = LightingIgnoringMaterialShaderConstants.AlphaModeVariant.AlphaOff;
+		var alphaModeVariant = config.ColorMapEncoding switch {
+			LightingIgnoringMaterialColorMapEncoding.DisplayEncodedWithAlphaBlending => LightingIgnoringMaterialShaderConstants.AlphaModeVariant.AlphaOn,
+			LightingIgnoringMaterialColorMapEncoding.DisplayEncodedWithoutAlphaBlending => LightingIgnoringMaterialShaderConstants.AlphaModeVariant.AlphaOff,
+			_ => config.ColorMap.TexelType == TexelType.Rgba32
+				? LightingIgnoringMaterialShaderConstants.AlphaModeVariant.AlphaOn
+				: LightingIgnoringMaterialShaderConstants.AlphaModeVariant.AlphaOff
+		};
+		var displayEncoded = config.ColorMapEncoding != LightingIgnoringMaterialColorMapEncoding.NotDisplayEncoded;
 
-		if (config.ColorMap.TexelType == TexelType.Rgba32) {
-			alphaModeVariant = LightingIgnoringMaterialShaderConstants.AlphaModeVariant.AlphaOn;
-		}
-
-		var shaderResourceName = shaderConstants.GetShaderResourceName(config.EnablePerInstanceEffects, alphaModeVariant);
+		var shaderResourceName = shaderConstants.GetShaderResourceName(config.EnablePerInstanceEffects, alphaModeVariant, displayEncoded);
 		var result = InstantiateMaterial(shaderResourceName, config.Name, shaderConstants);
 
 		ApplyMaterialParam(result, config.ColorMap, shaderConstants.ParamColorMap);
@@ -337,6 +340,7 @@ sealed unsafe class LocalMaterialBuilder : IMaterialBuilder, IMaterialImplProvid
 		bakery.AddResourceBakeValue(resource, LocalAssetBakery.ResourceNameSectionName, config.Name);
 		bakery.AddResourceBakeValue(resource, MaterialBakingSchema.Kind, MaterialBakingSchema.BakedMaterialKind.LightingIgnoring);
 		bakery.AddResourceBakeValue(resource, MaterialBakingSchema.EnablePerInstanceEffects, config.EnablePerInstanceEffects);
+		bakery.AddResourceBakeValue(resource, MaterialBakingSchema.ColorMapEncoding, config.ColorMapEncoding);
 		bakery.AddResourceBakeReference(resource, BakedReferenceSlot.ColorMap, config.ColorMap);
 		bakery.CompleteResourceBake(resource);
 	}

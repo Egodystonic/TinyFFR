@@ -103,15 +103,18 @@ class MaterialConfigsTest {
 			Name = "Aa Aa",
 			EnablePerInstanceEffects = true,
 			ColorMap = new Texture(111, colorTexImplSub),
+			ColorMapEncoding = LightingIgnoringMaterialColorMapEncoding.DisplayEncodedWithAlphaBlending
 		};
 		var testConfigB = new LightingIgnoringMaterialCreationConfig {
 			Name = "BBBbbb",
 			EnablePerInstanceEffects = false,
 			ColorMap = new Texture(1111, colorTexImplSub),
+			ColorMapEncoding = LightingIgnoringMaterialColorMapEncoding.DisplayEncodedWithoutAlphaBlending
 		};
 
 		void CompareConfigs(LightingIgnoringMaterialCreationConfig expected, LightingIgnoringMaterialCreationConfig actual) {
 			Assert.AreEqual(expected.ColorMap, actual.ColorMap);
+			Assert.AreEqual(expected.ColorMapEncoding, actual.ColorMapEncoding);
 			CompareBaseConfigs(expected.BaseConfig, actual.BaseConfig);
 		}
 
@@ -120,16 +123,19 @@ class MaterialConfigsTest {
 
 		AssertHeapSerializationWithObjects<LightingIgnoringMaterialCreationConfig>()
 			.Resource(testConfigA.ColorMap)
+			.Int((int) LightingIgnoringMaterialColorMapEncoding.DisplayEncodedWithAlphaBlending)
 			.SubConfig(testConfigA.BaseConfig)
 			.For(testConfigA);
 
 		AssertHeapSerializationWithObjects<LightingIgnoringMaterialCreationConfig>()
 			.Resource(testConfigB.ColorMap)
+			.Int((int) LightingIgnoringMaterialColorMapEncoding.DisplayEncodedWithoutAlphaBlending)
 			.SubConfig(testConfigB.BaseConfig)
 			.For(testConfigB);
 
 		AssertPropertiesAccountedFor<LightingIgnoringMaterialCreationConfig>()
 			.Including(nameof(LightingIgnoringMaterialCreationConfig.ColorMap))
+			.Including(nameof(LightingIgnoringMaterialCreationConfig.ColorMapEncoding))
 			.Including(nameof(LightingIgnoringMaterialCreationConfig.Name))
 			.Including(nameof(LightingIgnoringMaterialCreationConfig.BaseConfig))
 			.Including(nameof(LightingIgnoringMaterialCreationConfig.EnablePerInstanceEffects))

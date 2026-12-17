@@ -39,7 +39,7 @@ A *render output buffer* (`RenderOutputBuffer`) is an image that TinyFFR can ren
 
 <span class="def-icon">:material-code-block-parentheses:</span> `factory.RendererBuilder.CreateRenderOutputBuffer(textureDimensions)`
 
-:   Creates a buffer of the given size in pixels. Each dimension must be between `1` and `32,768`; if omitted, the size defaults to 2560x1440. A `RenderOutputBufferCreationConfig` can be passed instead to also give the buffer a name or [choose its row order](#choosing-a-row-order).
+:   Creates a buffer of the given size in pixels. Each dimension must be between `1` and `32,768`; if omitted, the size defaults to 2560x1440. A `RenderOutputBufferCreationConfig` can be passed instead to also give the buffer a name, [choose its row order](#choosing-a-row-order), or [leave out its depth buffer](#depth-buffer).
 
 <span class="def-icon">:material-card-bulleted-outline:</span> `TextureDimensions`
 
@@ -53,6 +53,32 @@ The [WinForms](winforms_integration.md) integration renders in to buffers behind
 	Reading frames back on the CPU (as described below) is simple and works everywhere, but costs a GPU-to-CPU copy per frame. If you want to hand frames to another graphics API or UI framework (e.g. Vulkan, Direct3D, Metal, or a compositor) without that copy, see [Exporting Render Output](exporting_render_output.md).
 	
 	If you just want to use the captured output inside TinyFFR (or to save to disc, send across network, etc.), `RenderOutputBuffer`s are the correct choice.
+
+### Depth Buffer
+
+<span class="def-icon">:material-card-bulleted-outline:</span> `RenderOutputBufferCreationConfig.IncludeDepthBuffer`
+
+:   Whether the buffer has its own depth buffer. Defaults to `true`.
+
+A 3D scene rendered with [post-processing](render_quality.md#post-processing) disabled may be drawn directly in to the buffer, and then needs the buffer's depth buffer to work out which surfaces are in front of which (without one, only the scene's backdrop appears). With post-processing enabled, scenes are always drawn in to an internal buffer first (which has a depth buffer of its own), so the buffer's depth buffer goes unused.
+
+If every renderer that will ever draw in to a buffer is one of the following, you can safely set `IncludeDepthBuffer` to `false`:
+
+* A renderer for a 3D scene with post-processing enabled (the default for 3D scenes);
+* A renderer for a [canvas scene](canvas_scenes.md) whose objects are only images created from textures, and text (images created from a custom material may need the depth buffer);
+* A [NoesisGUI](noesis_integration.md) or [ImGui](imgui_integration.md) scene renderer.
+
+Doing so saves 4 bytes of GPU memory per pixel (around 15 MB for a 2560x1440 buffer), and makes canvas renders in to the buffer slightly cheaper. If in doubt, leave it enabled.
+
+```csharp
+using var uiBuffer = factory.RendererBuilder.CreateRenderOutputBuffer(new RenderOutputBufferCreationConfig {
+	TextureDimensions = (1024, 1024),
+	IncludeDepthBuffer = false // (1)!
+});
+using var uiRenderer = factory.RendererBuilder.CreateRenderer(canvasScene, uiBuffer);
+```
+
+1.	Only `canvasScene` (which contains only images and text) is ever rendered in to this buffer, so it doesn't need a depth buffer.
 
 ## Reading Frames
 
@@ -157,7 +183,9 @@ A second camera renders in to a buffer, whose dynamic texture is shown on a quad
 
 ```csharp
 using var monitorBuffer = factory.RendererBuilder.CreateRenderOutputBuffer((640, 400));
-using var monitorRenderer = factory.RendererBuilder.CreateRenderer(scene, monitorCamera, monitorBuffer); // (1)!
+using var monitorRenderer = factory.RendererBuilder.CreateRenderer(scene, monitorCamera, monitorBuffer, new RendererCreationConfig { // (1)!
+	Quality = new RenderQualityConfig { PostProcessingEnabled = false }
+});
 using var monitorTexture = monitorBuffer.CreateDynamicTexture(); // (2)!
 using var monitorMaterial = factory.MaterialBuilder.CreateLightingIgnoringMaterial(monitorTexture); // (3)!
 using var monitorScreen = factory.ObjectBuilder.CreateQuadInstance(quadMesh, monitorMaterial, position: monitorPosition, size: (1.28f, 0.8f)); // (4)!
@@ -168,7 +196,7 @@ monitorRenderer.Render(); // (5)!
 renderer.Render();
 ```
 
-1.	A second renderer draws the scene from `monitorCamera` in to `monitorBuffer`.
+1.	A second renderer draws the scene from `monitorCamera` in to `monitorBuffer`. Its post-processing is disabled, so that the main renderer's post-processing is applied to the monitor's image only once (see [Color Encoding](#color-encoding) below).
 
 2.	Creates a texture that always shows the latest frame rendered in to `monitorBuffer`.
 
@@ -186,6 +214,31 @@ A dynamic texture can be used anywhere a normal texture can: In [materials](crea
 
 * The buffer owns its texture: Disposing the buffer disposes the texture too (see [Resource Dependencies](resource_dependencies.md)), so the buffer can't be disposed while something is still using the texture.
 * Dynamic textures can't be written to (e.g. with `OverwriteTexels()`); render something different in to the buffer instead.
+
+### Color Encoding
+
+How a dynamic texture should be shown in a 3D scene depends on what's rendered in to its buffer:
+
+* **A view of a 3D scene** (e.g. a camera feed, mirror, or portal): Render it with post-processing disabled (as in the example above), and show it with an ordinary [lighting-ignoring material](lighting_ignoring_materials.md). The buffer then holds the scene's linear colors (not yet tone mapped or encoded for display), and the post-processing of the scene showing it is applied to it exactly once, as if it were part of that scene.
+* **Finished, display-ready pixels** (e.g. a [canvas](canvas_scenes.md) or [NoesisGUI](noesis_integration.md#showing-an-interface-in-world) interface, a video feed, or a 3D scene rendered *with* post-processing): Show it with a lighting-ignoring material whose `ColorMapEncoding` is set to one of the display-encoded options, which convert the pixels back to linear colors first. See [Display-Encoded Color Maps](lighting_ignoring_materials.md#display-encoded-color-maps).
+
+```csharp
+using var uiMaterial = factory.MaterialBuilder.CreateLightingIgnoringMaterial(new LightingIgnoringMaterialCreationConfig {
+	ColorMap = uiBuffer.CreateDynamicTexture(), // (1)!
+	ColorMapEncoding = LightingIgnoringMaterialColorMapEncoding.DisplayEncodedWithAlphaBlending
+});
+```
+
+1.	`uiBuffer` has a canvas scene (an interface with transparent areas) rendered in to it.
+
+Showing display-ready pixels with an ordinary material makes them look washed out (pale and low-contrast), because their colors effectively get encoded for display twice. Showing a post-processing-disabled render with a display-encoded material makes it look too dark and saturated.
+
+Either way, a texture shown in a 3D scene is affected by that scene's post-processing (e.g. tone mapping and bloom) like everything else, so its colors won't exactly match the same image shown directly in a window; much like a real screen filmed by a camera.
+
+??? info "Limitations of Post-Processing-Disabled Renders"
+	A render with post-processing disabled has no anti-aliasing or bloom of its own (these are post-processing effects); the post-processing of the scene showing it still applies, though. Buffers also store 8 bits per color channel, so very bright highlights are clipped, and dark gradients can show some banding.
+
+	Canvas images and [ImGui images](imgui_integration.md#rendering-to-an-imgui-image) show a buffer's pixels as they are, without any post-processing. For those, render the buffer *with* post-processing enabled instead.
 
 ## Screenshots
 

@@ -171,6 +171,7 @@ static class BakedResourceSchemata {
 		public const string BlendOutputAlphaWithScene = "blend_output_alpha_with_scene";
 		public const string RefractionThickness = "refraction_thickness";
 		public const string TransmissiveQuality = "transmissive_quality";
+		public const string ColorMapEncoding = "color_map_encoding";
 	}
 
 	public static class FontBakingSchema {

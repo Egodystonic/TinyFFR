@@ -212,6 +212,8 @@ Bloom costs only a few percent of a frame, regardless of its quality level.
 
 `PostProcessingEnabled` turns off all post-processing at once (tone mapping and color space conversion, anti-aliasing, bloom, depth of field, dithering, and internal resolution scaling). This only saves a tiny amount of frame time (when those quality settings are all already calibrated down) and this setting is not really intended as a framerate recovery control; rather it's intended for [canvas scenes](canvas_scenes.md) and for diagnostics.
 
+It's also the right choice for a 3D scene rendered in to a [render output buffer](capturing_render_output.md#using-a-buffer-as-a-texture) that's then shown inside another scene (e.g. a camera feed, mirror, or portal). With post-processing disabled, the buffer holds the scene's linear colors, and the post-processing of the scene showing it is applied to them exactly once. See [Capturing Render Output: Color Encoding](capturing_render_output.md#color-encoding).
+
 ## Recovering Framerate
 
 Measured from the default `High` preset, these are the changes to try first, roughly ordered by their cost-to-benefit ratio (i.e. how much framerate they recover for how little visual quality they cost):

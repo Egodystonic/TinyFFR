@@ -34,6 +34,7 @@ public sealed partial class MainViewModel : ObservableObject {
 	Renderer? _noesisRenderer;
 	ImGuiScene? _imgui;
 	Renderer? _imguiRenderer;
+	WeaponCard? _weaponCard;
 	RendererCompositor? _standaloneCompositor;
 	ModelViewerScene? _viewer;
 	bool _startInFlight;
@@ -61,6 +62,7 @@ public sealed partial class MainViewModel : ObservableObject {
 
 	public NoesisScene? Noesis => _noesis;
 	public ModelViewerScene? Viewer => _viewer;
+	public WeaponCard? WeaponCard => _weaponCard;
 	public int SurfaceRecreationCount => _surfaceRecreationCount;
 
 	[ObservableProperty] public partial IReadOnlyList<ModelListEntry> CatalogItems { get; set; } = ModelCatalog.Build();
@@ -82,6 +84,7 @@ public sealed partial class MainViewModel : ObservableObject {
 	[ObservableProperty] public partial string GpuSynchronizationLabel { get; set; } = "";
 	[ObservableProperty] public partial bool OverlayEnabled { get; set; } = true;
 	[ObservableProperty] public partial bool ImGuiOverlayEnabled { get; set; }
+	[ObservableProperty] public partial bool WeaponCardVisible { get; set; }
 	[ObservableProperty] public partial bool NoesisPreferCpuRenderBuffer { get; set; }
 	[ObservableProperty] public partial string SelectedThemeName { get; set; } = NoesisTestSetup.DefaultThemeName;
 	[ObservableProperty] public partial SubAreaMode? SelectedSubAreaMode { get; set; }
@@ -107,11 +110,12 @@ public sealed partial class MainViewModel : ObservableObject {
 		UpdateGpuSynchronizationLabel();
 	}
 
-	public void AttachOverlays(NoesisScene noesis, Renderer noesisRenderer, ImGuiScene imgui, Renderer imguiRenderer) {
+	public void AttachOverlays(NoesisScene noesis, Renderer noesisRenderer, ImGuiScene imgui, Renderer imguiRenderer, WeaponCard weaponCard) {
 		_noesis = noesis;
 		_noesisRenderer = noesisRenderer;
 		_imgui = imgui;
 		_imguiRenderer = imguiRenderer;
+		_weaponCard = weaponCard;
 		CreateStandaloneCompositor();
 	}
 
@@ -228,6 +232,7 @@ public sealed partial class MainViewModel : ObservableObject {
 		var viewer = _viewer;
 		if (viewer == null) return;
 		_viewer = null;
+		_weaponCard?.Hide();
 		viewer.Dispose();
 		CreateStandaloneCompositor();
 		IsRendering = false;
@@ -242,6 +247,7 @@ public sealed partial class MainViewModel : ObservableObject {
 	public void Shutdown() {
 		var viewer = _viewer;
 		_viewer = null;
+		_weaponCard?.Hide();
 		viewer?.Dispose();
 		DisposeStandaloneCompositor();
 	}
@@ -299,6 +305,7 @@ public sealed partial class MainViewModel : ObservableObject {
 		}
 
 		var wantsText = imguiWantsText || noesis.WantsTextInput;
+		if (!wantsText && !_imguiWantsKeyboard && kbm.KeyWasPressedThisIteration(KeyboardOrMouseKey.C)) WeaponCardVisible = !WeaponCardVisible;
 		if (_loop.EnableInputTextTranscription != wantsText) _loop.EnableInputTextTranscription = wantsText;
 		if (noesis.SurfaceDimensions != _lastSurfaceDimensions) {
 			_lastSurfaceDimensions = noesis.SurfaceDimensions;
@@ -312,6 +319,7 @@ public sealed partial class MainViewModel : ObservableObject {
 			_advanceOneFrame = false;
 			viewer.Tick(animate ? dt : 0f, kbm, acceptInput: !uiWantsMouse);
 			if (!uiWantsMouse && kbm.KeyWasPressedThisIteration(KeyboardOrMouseKey.MouseRight)) StatusText = viewer.PickAt(kbm.MouseCursorPosition);
+			_weaponCard?.Tick(dt);
 			viewer.Render();
 		}
 		else {
@@ -371,6 +379,20 @@ public sealed partial class MainViewModel : ObservableObject {
 		if (value?.FileName is not { } fileName || ActiveViewer is not { } viewer || !viewer.IsModelLoaded(fileName)) return;
 		StatusText = viewer.DisplayModel(fileName);
 		ResourceListing = viewer.ResourceListing;
+		RefreshWeaponCard();
+	}
+
+	void RefreshWeaponCard() {
+		if (_weaponCard is not { } card) return;
+		if (WeaponCardVisible && ActiveViewer is { DisplayedModelBounds: { } bounds } viewer) card.Show(viewer.Scene, viewer.Camera, bounds);
+		else card.Hide();
+	}
+
+	partial void OnWeaponCardVisibleChanged(bool value) {
+		RefreshWeaponCard();
+		if (!value) StatusText = "Weapon item card hidden.";
+		else if (_weaponCard is { IsVisible: true }) StatusText = "Showing a weapon item card in-world: a NoesisGUI view rendered in to a RenderOutputBuffer, shown on a camera-locked quad beside the model.";
+		else StatusText = "The weapon item card will appear beside the model once one is displayed.";
 	}
 
 	partial void OnGpuSynchronizationFrameBufferCountChanged(float value) {

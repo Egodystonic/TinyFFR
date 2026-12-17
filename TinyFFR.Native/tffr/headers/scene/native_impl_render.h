@@ -72,7 +72,7 @@ public:
 		mat4f* fogTransformMatPtr
 	);
 
-	static void allocate_render_target(int32_t width, int32_t height, TextureHandle* outBuffer, RenderTargetHandle* outRenderTarget);
+	static void allocate_render_target(int32_t width, int32_t height, interop_bool includeDepthBuffer, TextureHandle* outBuffer, RenderTargetHandle* outRenderTarget);
 	static void dispose_render_target_buffer(TextureHandle buffer);
 	static void dispose_render_target(RenderTargetHandle renderTarget);
 

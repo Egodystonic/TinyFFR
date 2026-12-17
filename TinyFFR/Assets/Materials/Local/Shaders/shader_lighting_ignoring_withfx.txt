@@ -33,20 +33,30 @@
 }
 
 fragment {
+#if DisplayEncoded
+	vec4 decodeDisplayEncodedColor(vec4 c) {
+		vec3 straight = clamp(c.rgb / max(c.a, 0.0001), 0.0, 1.0);
+		vec3 linear = mix(straight / 12.92, pow((straight + 0.055) / 1.055, vec3(2.4)), step(vec3(0.04045), straight));
+		return vec4(linear * c.a, c.a);
+	}
+#endif DisplayEncoded
+
 	void material(inout MaterialInputs material) {
 		float3 uv0Extended = float3(getUV0().xy, 1.0);
 		vec2 uv0 = mulMat3x3Float3(materialParams.uv_transform, uv0Extended).xy;
 
 		prepareMaterial(material);
 
+		vec4 startColor = texture(materialParams_color_map, uv0);
+		vec4 endColor = texture(materialParams_color_map_blend, uv0);
+#if DisplayEncoded
+		startColor = decodeDisplayEncodedColor(startColor);
+		endColor = decodeDisplayEncodedColor(endColor);
+#endif DisplayEncoded
 #option AlphaMode
 #variant AlphaOff
-		vec3 startColor = texture(materialParams_color_map, uv0).rgb;
-		vec3 endColor = texture(materialParams_color_map_blend, uv0).rgb;
-		material.postLightingColor = vec4(startColor * (1.0f - materialParams.color_map_blend_distance) + endColor * materialParams.color_map_blend_distance, 1.0);
+		material.postLightingColor = vec4(startColor.rgb * (1.0f - materialParams.color_map_blend_distance) + endColor.rgb * materialParams.color_map_blend_distance, 1.0);
 #variant AlphaOn
-		vec4 startColor = texture(materialParams_color_map, uv0).rgba;
-		vec4 endColor = texture(materialParams_color_map_blend, uv0).rgba;
 		material.postLightingColor.rgba = startColor * (1.0f - materialParams.color_map_blend_distance) + endColor * materialParams.color_map_blend_distance;
 #endoption
 	}

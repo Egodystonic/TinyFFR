@@ -179,6 +179,18 @@ public readonly record struct RenderQualityConfig : IConfigStruct<RenderQualityC
 	/// Whether post-processing effects (such as HDR mapping, SSRO, bloom, etc) are applied at all.
 	/// This also includes colour-space mapping (e.g. the sRGB/linear conversion pipeline).
 	/// </summary>
+	/// <remarks>
+	/// <para>
+	/// With post-processing disabled, the rendered output is linear colour that hasn't been tone mapped or encoded for display.
+	/// This is what's wanted when a 3D scene is rendered in to a <see cref="RenderOutputBuffer"/> to be shown in another scene (e.g. as a camera feed or portal),
+	/// as the post-processing of the scene showing it is then applied to it exactly once.
+	/// See <see cref="RenderOutputBuffer.CreateDynamicTexture"/> for more information.
+	/// </para>
+	/// <para>
+	/// A 3D scene rendered in to a <see cref="RenderOutputBuffer"/> with post-processing disabled needs the buffer to have a depth buffer
+	/// (see <see cref="RenderOutputBufferCreationConfig.IncludeDepthBuffer"/>, enabled by default).
+	/// </para>
+	/// </remarks>
 	public bool PostProcessingEnabled { get; init; } = true;
 	/// <summary>
 	/// The scale factor applied to the resolution frames are internally rendered at, before being upscaled (via FSR)) to the target's actual resolution.

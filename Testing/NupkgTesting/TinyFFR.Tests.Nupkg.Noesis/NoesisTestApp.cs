@@ -28,8 +28,9 @@ static class NoesisTestApp {
 		using var noesisRenderer = factory.RendererBuilder.CreateRenderer(noesis, window, "Noesis Overlay");
 		using var imgui = factory.SceneBuilder.CreateImGuiScene(factory, new ImGuiSceneCreationConfig { AutoManageTextInputTranscription = false });
 		using var imguiRenderer = factory.RendererBuilder.CreateRenderer(imgui, window, "ImGui Overlay");
+		using var weaponCard = new WeaponCard(factory);
 
-		viewModel.AttachOverlays(noesis, noesisRenderer, imgui, imguiRenderer);
+		viewModel.AttachOverlays(noesis, noesisRenderer, imgui, imguiRenderer, weaponCard);
 		window.SetEventHandler((_, e) => viewModel.OnWindowEvent(e));
 		_ = viewModel.StartRenderingAsync();
 
@@ -121,28 +122,51 @@ static class NoesisTestApp {
 				case 5:
 					if (_viewModel.LoadedModelCount < _viewModel.TotalModelCount && _stageTimer.Elapsed.TotalSeconds < AllModelsTimeoutSeconds) return false;
 					Expect(_viewModel.LoadedModelCount >= _viewModel.TotalModelCount, "every model finished streaming in", _viewModel.LoadProgressText);
+					_viewModel.WeaponCardVisible = true;
 					NextStage();
 					return false;
 				case 6:
 					if (_stageTimer.Elapsed.TotalSeconds < 3d) return false;
 					Expect(_viewModel.Viewer is { } viewer && _viewModel.ImGuiOverlayEnabled, "ImGui overlay runs alongside Noesis");
+					Expect(_viewModel.WeaponCard is { IsVisible: true }, "weapon item card is shown in-world");
 					Console.WriteLine($"  Frame rate with every layer enabled: {_framesInStage / _stageTimer.Elapsed.TotalSeconds:F1} FPS");
+					CaptureWeaponCard("noesis_smoke_weapon_card.bmp");
 					_viewModel.ToggleRenderingCommand.Execute(null);
 					NextStage();
 					return false;
 				case 7:
 					if (_framesInStage < 20) return false;
 					Expect(_viewModel.Viewer == null && !_viewModel.IsRendering, "rendering stopped while the overlays keep running");
+					Expect(_viewModel.WeaponCard is { IsVisible: false }, "weapon item card is hidden while rendering is stopped");
 					_viewModel.ToggleRenderingCommand.Execute(null);
 					NextStage();
 					return false;
 				case 8:
 					if (_viewModel.Viewer?.ActiveCompositor == null && _stageTimer.Elapsed.TotalSeconds < 30d) return false;
 					Expect(_viewModel.Viewer?.ActiveCompositor != null, "rendering restarted with the overlays re-attached");
+					NextStage();
+					return false;
+				case 9:
+					if (_viewModel.WeaponCard is { IsVisible: false } && _stageTimer.Elapsed.TotalSeconds < FirstModelTimeoutSeconds) return false;
+					Expect(_viewModel.WeaponCard is { IsVisible: true }, "weapon item card is shown again once the first model is re-displayed");
+					_viewModel.WeaponCardVisible = false;
+					Expect(_viewModel.WeaponCard is { IsVisible: false }, "weapon item card can be hidden again");
 					Console.WriteLine(Failures == 0 ? "NOESIS SMOKE TEST: ALL PASSED" : $"NOESIS SMOKE TEST: {Failures} FAILURE(S)");
 					return true;
 				default:
 					return true;
+			}
+		}
+
+		void CaptureWeaponCard(string fileName) {
+			if (_viewModel.WeaponCard is not { } card) return;
+			var path = Path.Combine(Path.GetTempPath(), fileName);
+			try {
+				card.Renderer.CaptureScreenshot(path);
+				Console.WriteLine($"  Captured the weapon item card to {path}");
+			}
+			catch (Exception e) {
+				Console.WriteLine($"  Could not capture the weapon item card: {e.Message}");
 			}
 		}
 

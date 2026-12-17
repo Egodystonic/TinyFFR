@@ -20,8 +20,14 @@ __:simple-github: [Downloads](https://github.com/Egodystonic/TinyFFR/releases/ta
 ### Improvements
 
 * Added Window event callbacks :material-chevron-right: [:material-link-box: Window Events](/reference/creating_and_managing_windows.md#window-events)
-* Made it possible to use ImGui inside another host UI framework (e.g. Avalonia/WPF/WinForms/Noesis) [:material-link-box: ImGui: Integrating with Other UI Frameworks](/reference/imgui_integration.md#integrating-with-other-ui-frameworks)
-* Added key repeat support (turned on by default when text transcription is enabled)
+* Made it possible to use ImGui inside another host UI framework (e.g. Avalonia/WPF/WinForms/Noesis) :material-chevron-right: [:material-link-box: ImGui: Integrating with Other UI Frameworks](/reference/imgui_integration.md#integrating-with-other-ui-frameworks)
+* Added key repeat support (turned on by default when text transcription is enabled) :material-chevron-right: [:material-link-box: Key Repeat](/reference/keyboard_and_mouse_input.md#key-repeat)
+* Added display-encoding option to lighting-ignoring materials to better facilitate diegetic screens/menus :material-chevron-right: [:material-link-box: Display-Encoded Color Maps](/reference/lighting_ignoring_materials.md#display-encoded-color-maps)
+* Added option to leave out a `RenderOutputBuffer`'s depth buffer :material-chevron-right: [:material-link-box: Depth Buffer](/reference/capturing_render_output.md#depth-buffer)
+
+### Bug Fixes
+
+* Fixed an issue where 3D scenes rendered to a `RenderOutputBuffer` with post-processing disabled on quality levels below *High* would not appear
 
 ## <span style="font-size: 1.2em; font-weight: bold;">1.1</span> <span style="font-size: 0.7em; opacity: 0.5;">:material-calendar: Dec 2026</span>
 

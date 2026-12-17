@@ -548,7 +548,7 @@ StartExportedFunc(
 }
 
 
-void native_impl_render::allocate_render_target(int32_t width, int32_t height, TextureHandle* outBuffer, RenderTargetHandle* outRenderTarget) {
+void native_impl_render::allocate_render_target(int32_t width, int32_t height, interop_bool includeDepthBuffer, TextureHandle* outBuffer, RenderTargetHandle* outRenderTarget) {
 	ThrowIfNull(outBuffer, "Buffer out pointer was null.");
 	ThrowIfNull(outRenderTarget, "Render target out pointer was null.");
 
@@ -562,17 +562,35 @@ void native_impl_render::allocate_render_target(int32_t width, int32_t height, T
 		.build(*filament_engine);
 	ThrowIfNull(*outBuffer, "Could not create buffer tetxure.");
 
-	*outRenderTarget = RenderTarget::Builder()
-		.texture(RenderTarget::AttachmentPoint::COLOR, *outBuffer)
-		.build(*filament_engine);
+	Texture* depthBuffer = nullptr;
+	if (includeDepthBuffer) {
+		depthBuffer = Texture::Builder()
+			.depth(1)
+			.format(Texture::InternalFormat::DEPTH32F)
+			.height(height)
+			.sampler(Texture::Sampler::SAMPLER_2D)
+			.usage(Texture::Usage::DEPTH_ATTACHMENT)
+			.width(width)
+			.build(*filament_engine);
+		if (depthBuffer == nullptr) {
+			filament_engine->destroy(*outBuffer);
+			Throw("Could not create depth buffer texture.");
+		}
+	}
+
+	auto renderTargetBuilder = RenderTarget::Builder();
+	renderTargetBuilder.texture(RenderTarget::AttachmentPoint::COLOR, *outBuffer);
+	if (depthBuffer != nullptr) renderTargetBuilder.texture(RenderTarget::AttachmentPoint::DEPTH, depthBuffer);
+	*outRenderTarget = renderTargetBuilder.build(*filament_engine);
 
 	if (*outRenderTarget == nullptr) {
+		if (depthBuffer != nullptr) filament_engine->destroy(depthBuffer);
 		filament_engine->destroy(*outBuffer);
 		Throw("Could not create render target.");
 	}
 }
-StartExportedFunc(allocate_render_target, int32_t width, int32_t height, TextureHandle* outBuffer, RenderTargetHandle* outRenderTarget) {
-	native_impl_render::allocate_render_target(width, height, outBuffer, outRenderTarget);
+StartExportedFunc(allocate_render_target, int32_t width, int32_t height, interop_bool includeDepthBuffer, TextureHandle* outBuffer, RenderTargetHandle* outRenderTarget) {
+	native_impl_render::allocate_render_target(width, height, includeDepthBuffer, outBuffer, outRenderTarget);
 	EndExportedFunc
 }
 
@@ -587,7 +605,9 @@ StartExportedFunc(dispose_render_target_buffer, TextureHandle buffer) {
 
 void native_impl_render::dispose_render_target(RenderTargetHandle renderTarget) {
 	ThrowIfNull(renderTarget, "Render target was null.");
+	auto const depthBuffer = renderTarget->getTexture(RenderTarget::AttachmentPoint::DEPTH);
 	ThrowIf(!filament_engine->destroy(renderTarget), "Could not destroy render target.");
+	if (depthBuffer != nullptr) ThrowIf(!filament_engine->destroy(depthBuffer), "Could not destroy depth buffer.");
 }
 StartExportedFunc(dispose_render_target, RenderTargetHandle renderTarget) {
 	native_impl_render::dispose_render_target(renderTarget);

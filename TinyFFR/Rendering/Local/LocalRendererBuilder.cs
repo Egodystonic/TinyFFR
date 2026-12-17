@@ -363,6 +363,7 @@ sealed partial class LocalRendererBuilder : IRendererBuilder, IRendererImplProvi
 		AllocateRenderTarget(
 			config.TextureDimensions.X,
 			config.TextureDimensions.Y,
+			config.IncludeDepthBuffer,
 			out var textureHandle,
 			out var renderTargetHandle
 		).ThrowIfFailure();
@@ -926,12 +927,13 @@ sealed partial class LocalRendererBuilder : IRendererBuilder, IRendererImplProvi
 		for (var i = 0; i < frameCount; ++i) renderer.Render();
 	}
 
-	(RenderOutputBuffer Buffer, Renderer Renderer) SetUpScreenshotCapture(ResourceHandle<Renderer> handle, XYPair<int>? captureResolution, RenderQualityConfig? qualityOverride = null) {
+	(RenderOutputBuffer Buffer, Renderer Renderer) SetUpScreenshotCapture(ResourceHandle<Renderer> handle, XYPair<int>? captureResolution, RenderQualityConfig? qualityOverride = null, bool colorOutputIsDiscarded = false) {
 		RefreshViewportBeforeSurfaceQuery(handle);
 		var data = _loadedRenderers[handle];
 		var buffer = CreateRenderOutputBuffer(new() {
 			Name = SnapshotBufferName,
-			TextureDimensions = captureResolution ?? data.Viewport.LastSetViewportSize
+			TextureDimensions = captureResolution ?? data.Viewport.LastSetViewportSize,
+			IncludeDepthBuffer = !colorOutputIsDiscarded
 		});
 		var renderer = CreateRenderer(data.Scene, data.Camera, buffer, new() {
 			AutoUpdateCameraAspectRatio = false,
@@ -1031,7 +1033,7 @@ sealed partial class LocalRendererBuilder : IRendererBuilder, IRendererImplProvi
 		if (viewportCoord.X < 0 || viewportCoord.Y < 0 || viewportCoord.X >= viewportSize.X || viewportCoord.Y >= viewportSize.Y) return default;
 
 		var rendererData = _loadedRenderers[handle];
-		var (buffer, pickRenderer) = SetUpScreenshotCapture(handle, viewportSize, PickRenderQualityConfig);
+		var (buffer, pickRenderer) = SetUpScreenshotCapture(handle, viewportSize, PickRenderQualityConfig, colorOutputIsDiscarded: true);
 		try {
 			var pickRendererHandle = pickRenderer.Handle;
 			var pickRendererData = _loadedRenderers[pickRendererHandle];
@@ -1453,6 +1455,7 @@ sealed partial class LocalRendererBuilder : IRendererBuilder, IRendererImplProvi
 	static extern InteropResult AllocateRenderTarget(
 		int width,
 		int height,
+		InteropBool includeDepthBuffer,
 		out UIntPtr textureHandle,
 		out UIntPtr renderTargetHandle
 	);
