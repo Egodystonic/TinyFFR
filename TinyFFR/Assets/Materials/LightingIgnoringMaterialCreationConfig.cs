@@ -7,9 +7,46 @@ using static Egodystonic.TinyFFR.IConfigStruct;
 
 namespace Egodystonic.TinyFFR.Assets.Materials;
 
+/// <summary>
+/// Describes how the colour stored in a lighting-ignoring material's <see cref="LightingIgnoringMaterialCreationConfig.ColorMap"/> is encoded, and therefore how the material interprets it.
+/// </summary>
+/// <remarks>
+/// <para>
+/// Most colour maps, such as those loaded from image files or created by the texture builder, should use <see cref="NotDisplayEncoded"/> (the default).
+/// </para>
+/// <para>
+/// The display-encoded options are for textures whose texels are already finished, display-ready pixels; i.e. the same values that would be shown directly in a window.
+/// Common examples are the dynamic texture of a <see cref="Rendering.RenderOutputBuffer"/> that a <see cref="World.CanvasScene"/> (or a UI framework scene built on one) is rendered in to,
+/// the dynamic texture of a buffer whose 3D scene is rendered with post-processing enabled (e.g. a camera feed), and (usually) the dynamic texture of an <see cref="Rendering.ImportableRenderSurface"/>.
+/// The material converts these values back to linear colour before showing them, so that the rendering scene's post-processing doesn't encode them a second time.
+/// The scene's post-processing (e.g. tone mapping) is still applied once, so the content looks as it would on a real screen in the scene, rather than exactly as it would in a window.
+/// </para>
+/// </remarks>
 public enum LightingIgnoringMaterialColorMapEncoding {
+	/// <summary>
+	/// The colour map is an ordinary texture, and is sampled as such. The surface blends with the scene behind it if the colour map has an alpha channel, and is opaque otherwise.
+	/// </summary>
+	/// <remarks>
+	/// This is also correct for the dynamic texture of a <see cref="Rendering.RenderOutputBuffer"/> whose 3D scene is rendered with <see cref="Rendering.RenderQualityConfig.PostProcessingEnabled"/>
+	/// set to <see langword="false"/> (e.g. a camera feed or portal). Its colours are then still linear, and the post-processing of the scene showing it is applied to them exactly once.
+	/// </remarks>
 	NotDisplayEncoded,
+	/// <summary>
+	/// The colour map holds display-encoded colour with premultiplied alpha. It is decoded, and then blended with the scene behind it according to its alpha channel.
+	/// </summary>
+	/// <remarks>
+	/// Use this for display-ready content with transparent or translucent areas, such as a user interface with rounded corners.
+	/// If per-instance effects are enabled, the effect blend texture is decoded in the same way.
+	/// </remarks>
 	DisplayEncodedWithAlphaBlending,
+	/// <summary>
+	/// The colour map holds display-encoded colour. It is decoded, and drawn fully opaque; any transparent areas of the content appear black.
+	/// </summary>
+	/// <remarks>
+	/// Use this for display-ready content that is opaque everywhere, such as a video frame or a rendered scene shown on an in-world screen.
+	/// Unlike <see cref="DisplayEncodedWithAlphaBlending"/>, the surface is drawn as an opaque object, so it doesn't need transparency sorting.
+	/// If per-instance effects are enabled, the effect blend texture is decoded in the same way.
+	/// </remarks>
 	DisplayEncodedWithoutAlphaBlending
 }
 
@@ -24,7 +61,10 @@ public enum LightingIgnoringMaterialColorMapEncoding {
 /// </para>
 /// <para>
 /// Only a colour map is supported. Where the colour map has an alpha channel, the surface always blends with the scene rather
-/// than being masked.
+/// than being masked (unless <see cref="ColorMapEncoding"/> is <see cref="LightingIgnoringMaterialColorMapEncoding.DisplayEncodedWithoutAlphaBlending"/>).
+/// </para>
+/// <para>
+/// To show a texture that already holds finished, display-ready pixels (such as a rendered user interface), set <see cref="ColorMapEncoding"/>.
 /// </para>
 /// </remarks>
 public readonly ref struct LightingIgnoringMaterialCreationConfig : IConfigStruct<LightingIgnoringMaterialCreationConfig> {
@@ -37,6 +77,9 @@ public readonly ref struct LightingIgnoringMaterialCreationConfig : IConfigStruc
 	/// the material builder never requires it.
 	/// </remarks>
 	public static ReadOnlySpan<char> ColorMapParameterString => MaterialCreationConfig.GetOrCreateParameterString(ref _colorMapParameterString, LocalShaderPackageConstants.LightingIgnoringMaterialShader.ParamColorMap);
+	/// <summary>
+	/// The default value for <see cref="ColorMapEncoding"/>: <see cref="LightingIgnoringMaterialColorMapEncoding.NotDisplayEncoded"/>.
+	/// </summary>
 	public static readonly LightingIgnoringMaterialColorMapEncoding DefaultColorMapEncoding = LightingIgnoringMaterialColorMapEncoding.NotDisplayEncoded;
 
 	/// <summary>
@@ -44,6 +87,14 @@ public readonly ref struct LightingIgnoringMaterialCreationConfig : IConfigStruc
 	/// </summary>
 	public required Texture ColorMap { get; init; }
 
+	/// <summary>
+	/// How the colour stored in <see cref="ColorMap"/> is encoded, and whether the surface blends with the scene behind it. Defaults to <see cref="DefaultColorMapEncoding"/>.
+	/// </summary>
+	/// <remarks>
+	/// Leave this as <see cref="LightingIgnoringMaterialColorMapEncoding.NotDisplayEncoded"/> for ordinary textures. The display-encoded options are for textures that
+	/// already hold finished, display-ready pixels (such as a rendered user interface); see <see cref="LightingIgnoringMaterialColorMapEncoding"/> for details.
+	/// With either display-encoded option, whether the surface blends with the scene is decided by the option rather than by whether the colour map has an alpha channel.
+	/// </remarks>
 	public LightingIgnoringMaterialColorMapEncoding ColorMapEncoding { get; init; } = DefaultColorMapEncoding;
 
 	/// <summary>

@@ -24,6 +24,10 @@ public readonly ref struct RenderOutputBufferCreationConfig : IConfigStruct<Rend
 	/// The minimum permitted value for either component of <see cref="TextureDimensions"/>: <c>1</c>.
 	/// </summary>
 	public const int MinTextureDimensionXY = 1;
+	/// <summary>
+	/// The default value of <see cref="IncludeDepthBuffer"/>: <see langword="true"/>.
+	/// </summary>
+	public const bool DefaultIncludeDepthBuffer = true;
 
 	/// <summary>
 	/// The pixel dimensions of the new <see cref="RenderOutputBuffer"/>. Defaults to <see cref="DefaultTextureDimensions"/>.
@@ -56,6 +60,23 @@ public readonly ref struct RenderOutputBufferCreationConfig : IConfigStruct<Rend
 	public bool OptimizeForTopToBottomReadback { get; init; } = false;
 
 	/// <summary>
+	/// Whether the new buffer has its own depth buffer. Defaults to <see cref="DefaultIncludeDepthBuffer"/> (<see langword="true"/>).
+	/// </summary>
+	/// <remarks>
+	/// <para>
+	/// A 3D scene rendered in to this buffer with post-processing disabled (see <see cref="RenderQualityConfig.PostProcessingEnabled"/>) may be drawn directly in to it,
+	/// and then needs this depth buffer to work out which surfaces are in front of which; without it, only the scene's backdrop appears.
+	/// A 3D scene rendered with post-processing enabled is always drawn in to an internal intermediate buffer first (which has its own depth buffer), so never uses this one.
+	/// </para>
+	/// <para>
+	/// It is therefore safe to set this to <see langword="false"/> when every renderer that will ever draw in to this buffer is either drawing a 3D scene with post-processing enabled,
+	/// or drawing a <see cref="World.CanvasScene"/> whose objects are only ever images created from textures and text (images created from a custom <see cref="Assets.Materials.Material"/>
+	/// may need it). Doing so saves four bytes of GPU memory per pixel, and makes canvas renders in to the buffer slightly cheaper.
+	/// </para>
+	/// </remarks>
+	public bool IncludeDepthBuffer { get; init; } = DefaultIncludeDepthBuffer;
+
+	/// <summary>
 	/// The name given to the new <see cref="RenderOutputBuffer"/>.
 	/// </summary>
 	public ReadOnlySpan<char> Name { get; init; }
@@ -79,12 +100,14 @@ public readonly ref struct RenderOutputBufferCreationConfig : IConfigStruct<Rend
 	public static int GetHeapStorageFormattedLength(in RenderOutputBufferCreationConfig src) {
 		return	SerializationSizeOf<XYPair<int>>() // TextureDimensions
 			+	SerializationSizeOfBool() // OptimizeForTopToBottomReadback
+			+	SerializationSizeOfBool() // IncludeDepthBuffer
 			+	SerializationSizeOfString(src.Name); // Name
 	}
 	/// <inheritdoc cref="IConfigStruct{TSelf}.AllocateAndConvertToHeapStorage"/>
 	public static void AllocateAndConvertToHeapStorage(Span<byte> dest, in RenderOutputBufferCreationConfig src) {
 		SerializationWrite(ref dest, src.TextureDimensions);
 		SerializationWriteBool(ref dest, src.OptimizeForTopToBottomReadback);
+		SerializationWriteBool(ref dest, src.IncludeDepthBuffer);
 		SerializationWriteString(ref dest, src.Name);
 	}
 	/// <inheritdoc/>
@@ -92,6 +115,7 @@ public readonly ref struct RenderOutputBufferCreationConfig : IConfigStruct<Rend
 		return new() {
 			TextureDimensions = SerializationRead<XYPair<int>>(ref src),
 			OptimizeForTopToBottomReadback = SerializationReadBool(ref src),
+			IncludeDepthBuffer = SerializationReadBool(ref src),
 			Name = SerializationReadString(ref src)
 		};
 	}
