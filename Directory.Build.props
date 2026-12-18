@@ -32,7 +32,7 @@
 
   <!-- Testing properties -->
   <PropertyGroup>
-    <TffrNugetTestingReferenceVersion>1.1.0</TffrNugetTestingReferenceVersion>
+    <TffrNugetTestingReferenceVersion>1.2.0-rc001</TffrNugetTestingReferenceVersion>
   </PropertyGroup>
 
 

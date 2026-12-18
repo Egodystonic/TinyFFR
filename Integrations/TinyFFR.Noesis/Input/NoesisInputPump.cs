@@ -53,7 +53,8 @@ sealed class NoesisInputPump {
 					continue;
 				}
 				var pressedOnUi = HitTest(content, position, scale);
-				var handled = view.MouseButtonDown(position.X, position.Y, button);
+				var uiHadCapture = content?.Mouse?.Captured != null;
+				var handled = view.MouseButtonDown(position.X, position.Y, button) && (pressedOnUi || uiHadCapture);
 				_heldMouseButtons |= bit;
 				if (handled) _handledHeldMouseButtons |= bit;
 				if (!pressedOnUi) {
