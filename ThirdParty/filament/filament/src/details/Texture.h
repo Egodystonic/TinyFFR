@@ -19,13 +19,16 @@
 
 #include "downcast.h"
 
+#include "details/CreationStatus.h"
+
+#include <filament/Texture.h>
+
 #include <backend/DriverApiForward.h>
 #include <backend/DriverEnums.h>
 #include <backend/Handle.h>
 
-#include <filament/Texture.h>
-
 #include <utils/compiler.h>
+#include <utils/Invocable.h>
 
 #include <array>
 #include <cmath>
@@ -45,8 +48,8 @@ public:
     // frees driver resources, object becomes invalid
     void terminate(FEngine& engine);
 
-    backend::Handle<backend::HwTexture> getHwHandle() const noexcept { return mHandle; }
-    backend::Handle<backend::HwTexture> getHwHandleForSampling() const noexcept;
+    backend::Handle<backend::HwTexture> getHwHandle() const;
+    backend::Handle<backend::HwTexture> getHwHandleForSampling() const;
 
     size_t getWidth(size_t level = 0) const noexcept;
     size_t getHeight(size_t level = 0) const noexcept;
@@ -59,18 +62,20 @@ public:
     void setImage(FEngine& engine, size_t level,
             uint32_t xoffset, uint32_t yoffset, uint32_t zoffset,
             uint32_t width, uint32_t height, uint32_t depth,
-            PixelBufferDescriptor&& buffer) const;
+            PixelBufferDescriptor&& buffer);
 
-    UTILS_DEPRECATED
-    void setImage(FEngine& engine, size_t level,
-            PixelBufferDescriptor&& buffer, const FaceOffsets& faceOffsets) const;
+    AsyncCallId setImageAsync(FEngine& engine, size_t level,
+            uint32_t xoffset, uint32_t yoffset, uint32_t zoffset,
+            uint32_t width, uint32_t height, uint32_t depth,
+            PixelBufferDescriptor&& buffer, backend::CallbackHandler* handler,
+            AsyncCompletionCallback callback, void* user);
 
-    void setExternalImage(FEngine& engine, ExternalImageHandleRef image) noexcept;
-    void setExternalImage(FEngine& engine, void* image) noexcept;
-    void setExternalImage(FEngine& engine, void* image, size_t plane) noexcept;
-    void setExternalStream(FEngine& engine, FStream* stream) noexcept;
+    void setExternalImage(FEngine& engine, ExternalImageHandleRef image);
+    void setExternalImage(FEngine& engine, void* image);
+    void setExternalImage(FEngine& engine, void* image, size_t plane);
+    void setExternalStream(FEngine& engine, FStream* stream);
 
-    void generateMipmaps(FEngine& engine) const noexcept;
+    void generateMipmaps(FEngine& engine);
 
     bool isCompressed() const noexcept { return isCompressedFormat(mFormat); }
 
@@ -78,24 +83,39 @@ public:
 
     FStream const* getStream() const noexcept { return mStream; }
 
+    // Whether the asynchronous pipeline is done with this object, whether or not it succeeded.
+    // This is a *lifetime* gate: FEngine::destroy detects this method by name and waits on it
+    // before freeing the object, so it must become true even when creation is canceled.
+    // Use isCreationSuccessful() to know whether the resource can be used.
+    bool isCreationSettled() const noexcept {
+        return mCreationState.isSettled();
+    }
+
+    // Whether creation finished *and* actually populated the resource. A canceled creation
+    // finishes without ever running, so the resource is not usable. This is what the public
+    // Texture::isCreationComplete() reports.
+    bool isCreationSuccessful() const noexcept {
+        return mCreationState.isSuccessful();
+    }
+
     /*
      * Utilities
      */
 
     // Synchronous call to the backend. Returns whether a backend supports a particular format.
-    static bool isTextureFormatSupported(FEngine& engine, InternalFormat format) noexcept;
+    static bool isTextureFormatSupported(FEngine const& engine, InternalFormat format) noexcept;
 
     // Synchronous call to the backend. Returns whether a backend supports mipmapping of a particular format.
-    static bool isTextureFormatMipmappable(FEngine& engine, InternalFormat format) noexcept;
+    static bool isTextureFormatMipmappable(FEngine const& engine, InternalFormat format) noexcept;
 
     // Returns whether particular format is compressed
     static bool isTextureFormatCompressed(InternalFormat format) noexcept;
 
     // Synchronous call to the backend. Returns whether a backend supports protected textures.
-    static bool isProtectedTexturesSupported(FEngine& engine) noexcept;
+    static bool isProtectedTexturesSupported(FEngine const& engine) noexcept;
 
     // Synchronous call to the backend. Returns whether a backend supports texture swizzling.
-    static bool isTextureSwizzleSupported(FEngine& engine) noexcept;
+    static bool isTextureSwizzleSupported(FEngine const& engine) noexcept;
 
     // storage needed on the CPU side for texture data uploads
     static size_t computeTextureDataSize(Format format, Type type,
@@ -125,9 +145,9 @@ public:
     static bool validatePixelFormatAndType(backend::TextureFormat internalFormat,
             backend::PixelDataFormat format, backend::PixelDataType type) noexcept;
 
-    static size_t getMaxTextureSize(FEngine& engine, Sampler type) noexcept;
+    static size_t getMaxTextureSize(FEngine const& engine, Sampler type) noexcept;
 
-    static size_t getMaxArrayTextureLayers(FEngine& engine) noexcept;
+    static size_t getMaxArrayTextureLayers(FEngine const& engine) noexcept;
 
     bool textureHandleCanMutate() const noexcept;
     void updateLodRange(uint8_t level) noexcept;
@@ -157,6 +177,12 @@ private:
             backend::Handle<backend::HwTexture> handle) const noexcept;
     static backend::Handle<backend::HwTexture> createPlaceholderTexture(
             backend::DriverApi& driver) noexcept;
+
+    // Common methods
+    void setImageCommon(FEngine& engine, size_t level,
+            uint32_t xoffset, uint32_t yoffset, uint32_t zoffset,
+            uint32_t width, uint32_t height, uint32_t depth,
+            const PixelBufferDescriptor& buffer) const;
 
     backend::Handle<backend::HwTexture> mHandle;
     mutable backend::Handle<backend::HwTexture> mHandleForSampling;
@@ -188,6 +214,10 @@ private:
     bool mTextureIsSwizzled : 1;
 
     FStream* mStream = nullptr; // only needed for streaming textures
+
+    // Where the creation process is. This is especially useful for asynchronous creation; it only
+    // ever moves out of CREATING once, to one of the two terminal states.
+    CreationState mCreationState;
 };
 
 FILAMENT_DOWNCAST(Texture)

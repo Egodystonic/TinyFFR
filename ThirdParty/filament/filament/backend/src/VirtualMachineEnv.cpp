@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-#include "private/backend/VirtualMachineEnv.h"
+#include <private/backend/VirtualMachineEnv.h>
 
 #include <utils/compiler.h>
 #include <utils/debug.h>
@@ -24,6 +24,11 @@
 #include <jni.h>
 
 #include <mutex>
+
+#ifdef __ANDROID__
+#include <pthread.h>
+#endif
+
 
 namespace filament {
 
@@ -36,9 +41,15 @@ using namespace utils;
 
 UTILS_NOINLINE
 JavaVM* VirtualMachineEnv::getVirtualMachine() {
-    std::lock_guard const lock(sLock);
+    LockGuard const lock(sLock);
     assert_invariant(sVirtualMachine);
     return sVirtualMachine;
+}
+
+UTILS_NOINLINE
+bool VirtualMachineEnv::hasVirtualMachine() noexcept {
+    LockGuard const lock(sLock);
+    return sVirtualMachine != nullptr;
 }
 
 /*
@@ -51,7 +62,7 @@ JavaVM* VirtualMachineEnv::getVirtualMachine() {
 UTILS_PUBLIC
 UTILS_NOINLINE
 jint VirtualMachineEnv::JNI_OnLoad(JavaVM* vm) {
-    std::lock_guard const lock(sLock);
+    LockGuard const lock(sLock);
     if (sVirtualMachine) {
         // It doesn't make sense for JNI_OnLoad() to be called more than once
         return JNI_VERSION_1_6;
@@ -105,8 +116,21 @@ JNIEnv* VirtualMachineEnv::getEnvironmentSlow() {
     FILAMENT_CHECK_PRECONDITION(mVirtualMachine)
             << "JNI_OnLoad() has not been called";
 
-#if defined(__ANDROID__)
-    jint const result = mVirtualMachine->AttachCurrentThread(&mJniEnv, nullptr);
+#ifdef __ANDROID__
+    JavaVMAttachArgs args;
+    args.version = JNI_VERSION_1_6;
+    args.group = nullptr;
+    char threadName[16]; // pthread_getname_np returns at most 16 bytes
+    if (__builtin_available(android 26, *)) {
+        if (pthread_getname_np(pthread_self(), threadName, sizeof(threadName)) == 0) {
+            args.name = threadName;
+        } else {
+            args.name = nullptr;
+        }
+    } else {
+        args.name = nullptr;
+    }
+    jint const result = mVirtualMachine->AttachCurrentThread(&mJniEnv, &args);
 #else
     jint const result = mVirtualMachine->AttachCurrentThread(reinterpret_cast<void**>(&mJniEnv), nullptr);
 #endif

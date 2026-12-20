@@ -25,29 +25,34 @@
 // OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-#include "dawn/native/BindGroup.h"
+#include "src/dawn/native/BindGroup.h"
 
+#include <algorithm>
+#include <limits>
 #include <variant>
 
 #include "absl/container/flat_hash_map.h"
-#include "dawn/common/Assert.h"
-#include "dawn/common/MatchVariant.h"
-#include "dawn/common/Math.h"
-#include "dawn/common/ityp_bitset.h"
-#include "dawn/native/Adapter.h"
-#include "dawn/native/BindGroupLayout.h"
-#include "dawn/native/BindGroupLayoutInternal.h"
-#include "dawn/native/BindingInfo.h"
-#include "dawn/native/Buffer.h"
-#include "dawn/native/ChainUtils.h"
-#include "dawn/native/CommandValidation.h"
-#include "dawn/native/Device.h"
-#include "dawn/native/ExternalTexture.h"
-#include "dawn/native/ObjectBase.h"
 #include "dawn/native/ObjectType_autogen.h"
-#include "dawn/native/Sampler.h"
-#include "dawn/native/Texture.h"
-#include "dawn/native/utils/WGPUHelpers.h"
+#include "src/dawn/common/Enumerator.h"
+#include "src/dawn/common/MatchVariant.h"
+#include "src/dawn/common/Math.h"
+#include "src/dawn/common/ityp_bitset.h"
+#include "src/dawn/native/Adapter.h"
+#include "src/dawn/native/BindGroupLayout.h"
+#include "src/dawn/native/BindGroupLayoutInternal.h"
+#include "src/dawn/native/BindingInfo.h"
+#include "src/dawn/native/Buffer.h"
+#include "src/dawn/native/CommandValidation.h"
+#include "src/dawn/native/Device.h"
+#include "src/dawn/native/ExternalTexture.h"
+#include "src/dawn/native/ObjectBase.h"
+#include "src/dawn/native/Sampler.h"
+#include "src/dawn/native/TexelBufferView.h"
+#include "src/dawn/native/Texture.h"
+#include "src/dawn/native/utils/WGPUHelpers.h"
+#include "src/utils/assert.h"
+#include "src/utils/compiler.h"
+#include "src/utils/numeric.h"
 
 namespace dawn::native {
 
@@ -123,7 +128,8 @@ MaybeError ValidateBufferBinding(const DeviceBase* device,
             DAWN_UNREACHABLE();
     }
 
-    DAWN_INVALID_IF(!IsAligned(entry.offset, requiredBindingAlignment),
+    DAWN_INVALID_IF(!IsAligned(static_cast<uint32_t>(entry.offset),
+                               checked_cast<size_t>(requiredBindingAlignment)),
                     "Offset (%u) of %s does not satisfy the minimum %s alignment (%u).",
                     entry.offset, entry.buffer, layout.type, requiredBindingAlignment);
 
@@ -167,7 +173,7 @@ MaybeError ValidateBufferBinding(const DeviceBase* device,
     return {};
 }
 
-MaybeError ValidateTextureBindGroupEntry(DeviceBase* device, const BindGroupEntry& entry) {
+MaybeError ValidateTextureBindGroupEntry(const DeviceBase* device, const BindGroupEntry& entry) {
     DAWN_INVALID_IF(entry.textureView == nullptr, "Binding entry textureView not set.");
 
     DAWN_INVALID_IF(entry.sampler != nullptr || entry.buffer != nullptr,
@@ -176,7 +182,7 @@ MaybeError ValidateTextureBindGroupEntry(DeviceBase* device, const BindGroupEntr
     DAWN_INVALID_IF(entry.nextInChain != nullptr, "nextInChain must be nullptr.");
 
     TextureViewBase* view = entry.textureView;
-    DAWN_TRY(device->ValidateObject(entry.textureView));
+    DAWN_TRY(device->ValidateObject(view));
 
     Aspect aspect = view->GetAspects();
     DAWN_INVALID_IF(!HasOneBit(aspect), "Multiple aspects (%s) selected in %s.", aspect, view);
@@ -196,6 +202,23 @@ MaybeError ValidateCompatibilityModeTextureViewArrayLayer(DeviceBase* device,
     return {};
 }
 
+MaybeError ValidateTextureBindingViewDimension(DeviceBase* device,
+                                               TextureViewBase* view,
+                                               TextureBase* texture) {
+    if (!device->HasFlexibleTextureViews()) {
+        DAWN_INVALID_IF(
+            view->GetDimension() != texture->GetCompatibilityTextureBindingViewDimension(),
+            "Dimension (%s) of %s must match textureBindingViewDimension (%s) of "
+            "%s in compatibility mode.",
+            view->GetDimension(), view, texture->GetCompatibilityTextureBindingViewDimension(),
+            texture);
+
+        DAWN_TRY(ValidateCompatibilityModeTextureViewArrayLayer(device, view, texture));
+    }
+
+    return {};
+}
+
 MaybeError ValidateSampledTextureBinding(DeviceBase* device,
                                          const BindGroupEntry& entry,
                                          const TextureBindingInfo& layout,
@@ -207,12 +230,7 @@ MaybeError ValidateSampledTextureBinding(DeviceBase* device,
 
     Aspect aspect = view->GetAspects();
     SampleTypeBit supportedTypes = texture->GetFormat().GetAspectInfo(aspect).supportedSampleTypes;
-    if (supportedTypes == SampleTypeBit::External) {
-        DAWN_ASSERT(texture->GetSharedResourceMemoryContents());
-        supportedTypes =
-            static_cast<SharedTextureMemoryContents*>(texture->GetSharedResourceMemoryContents())
-                ->GetExternalFormatSupportedSampleTypes();
-    }
+
     DAWN_TRY(ValidateCanUseAs(view, wgpu::TextureUsage::TextureBinding, mode));
 
     DAWN_INVALID_IF(texture->IsMultisampledTexture() != layout.multisampled,
@@ -237,16 +255,7 @@ MaybeError ValidateSampledTextureBinding(DeviceBase* device,
                     "Dimension (%s) of %s doesn't match the expected dimension (%s).",
                     entry.textureView->GetDimension(), entry.textureView, layout.viewDimension);
 
-    if (!device->HasFlexibleTextureViews()) {
-        DAWN_INVALID_IF(
-            view->GetDimension() != texture->GetCompatibilityTextureBindingViewDimension(),
-            "Dimension (%s) of %s must match textureBindingViewDimension (%s) of "
-            "%s in compatibility mode.",
-            view->GetDimension(), view, texture->GetCompatibilityTextureBindingViewDimension(),
-            texture);
-
-        DAWN_TRY(ValidateCompatibilityModeTextureViewArrayLayer(device, view, texture));
-    }
+    DAWN_TRY(ValidateTextureBindingViewDimension(device, view, texture));
 
     return {};
 }
@@ -294,7 +303,7 @@ MaybeError ValidateStorageTextureBinding(DeviceBase* device,
 
     DAWN_TRY(ValidateCanUseAs(view, wgpu::TextureUsage::StorageBinding, mode));
 
-    DAWN_ASSERT(!texture->IsMultisampledTexture());
+    DAWN_CHECK(!texture->IsMultisampledTexture());
 
     DAWN_INVALID_IF(texture->GetFormat().format != layout.format,
                     "Format (%s) of %s expected to be (%s).", texture->GetFormat().format, texture,
@@ -307,8 +316,43 @@ MaybeError ValidateStorageTextureBinding(DeviceBase* device,
     DAWN_INVALID_IF(view->GetLevelCount() != 1, "mipLevelCount (%u) of %s expected to be 1.",
                     view->GetLevelCount(), view);
 
+    // TODO(450506641): Precompute allowed usages of texture views (including swizzle identity
+    // check) instead of recomputing.
+    DAWN_INVALID_IF(!view->IsSwizzleIdentity(), "Swizzle of %s must be identity.", view);
+
     if (!device->HasFlexibleTextureViews()) {
         DAWN_TRY(ValidateCompatibilityModeTextureViewArrayLayer(device, view, texture));
+    }
+
+    DAWN_TRY(ValidateTextureBindingViewDimension(device, view, texture));
+
+    return {};
+}
+
+MaybeError ValidateTexelBufferBinding(DeviceBase* device,
+                                      const UnpackedPtr<BindGroupEntry>& entry,
+                                      const TexelBufferBindingInfo& layout,
+                                      UsageValidationMode mode) {
+    const TexelBufferBindingEntry* texelBufferEntry = entry.Get<TexelBufferBindingEntry>();
+    DAWN_INVALID_IF(texelBufferEntry == nullptr, "Expected a texelBufferView.");
+
+    DAWN_TRY(entry.ValidateSubset<TexelBufferBindingEntry>());
+    DAWN_INVALID_IF(
+        entry->buffer != nullptr || entry->sampler != nullptr || entry->textureView != nullptr,
+        "Expected only texelBufferView to be set for binding entry.");
+
+    DAWN_TRY(device->ValidateObject(texelBufferEntry->texelBufferView));
+
+    BufferBase* buffer = texelBufferEntry->texelBufferView->GetBuffer();
+    DAWN_TRY(ValidateCanUseAs(buffer, wgpu::BufferUsage::TexelBuffer));
+
+    DAWN_INVALID_IF(texelBufferEntry->texelBufferView->GetFormat() != layout.format,
+                    "Format (%s) of %s expected to be (%s).",
+                    texelBufferEntry->texelBufferView->GetFormat(),
+                    texelBufferEntry->texelBufferView, layout.format);
+
+    if (layout.access == wgpu::TexelBufferAccess::ReadWrite) {
+        DAWN_TRY(ValidateCanUseAs(buffer, wgpu::BufferUsage::Storage));
     }
 
     return {};
@@ -356,83 +400,100 @@ MaybeError ValidateSamplerBinding(const DeviceBase* device,
     return {};
 }
 
-MaybeError ValidateExternalTextureBinding(
-    const DeviceBase* device,
-    const BindGroupEntry& entry,
-    const ExternalTextureBindingEntry* externalTextureBindingEntry,
-    const ExternalTextureBindingExpansionMap& expansions) {
-    DAWN_INVALID_IF(externalTextureBindingEntry == nullptr,
-                    "Binding entry external texture not set.");
+MaybeError ValidateExternalTextureBinding(DeviceBase* device,
+                                          const UnpackedPtr<BindGroupEntry>& entry) {
+    auto* externalTextureBindingEntry = entry.Get<ExternalTextureBindingEntry>();
 
+    // It is possible to use texture views in lieu of external textures.
+    if (externalTextureBindingEntry == nullptr) {
+        return ValidateTextureViewBindingUsedAsExternalTexture(device, **entry);
+    }
+
+    DAWN_TRY(entry.ValidateSubset<ExternalTextureBindingEntry>());
     DAWN_INVALID_IF(
-        entry.sampler != nullptr || entry.textureView != nullptr || entry.buffer != nullptr,
+        entry->sampler != nullptr || entry->textureView != nullptr || entry->buffer != nullptr,
         "Expected only external texture to be set for binding entry.");
-
-    DAWN_INVALID_IF(!expansions.contains(BindingNumber(entry.binding)),
-                    "External texture binding entry %u is not present in the bind group layout.",
-                    entry.binding);
-
-    DAWN_TRY(device->ValidateObject(externalTextureBindingEntry->externalTexture));
-
-    return {};
+    return device->ValidateObject(externalTextureBindingEntry->externalTexture);
 }
 
 template <typename F>
 void ForEachUnverifiedBufferBindingIndexImpl(const BindGroupLayoutInternalBase* bgl, F&& f) {
     uint32_t packedIndex = 0;
-    for (BindingIndex bindingIndex{0}; bindingIndex < bgl->GetBufferCount(); ++bindingIndex) {
-        const auto* bufferLayout =
-            std::get_if<BufferBindingInfo>(&bgl->GetBindingInfo(bindingIndex).bindingLayout);
-        if (bufferLayout == nullptr || bufferLayout->minBindingSize == 0) {
+    for (BindingIndex bindingIndex : bgl->GetBufferIndices()) {
+        const auto& bufferLayout =
+            std::get<BufferBindingInfo>(bgl->GetBindingInfo(bindingIndex).bindingLayout);
+        if (bufferLayout.minBindingSize == 0) {
             f(bindingIndex, packedIndex++);
         }
     }
 }
 
-MaybeError ValidateStaticSamplersWithSampledTextures(const BindGroupDescriptor* descriptor,
-                                                     const BindGroupLayoutInternalBase* layout) {
-    absl::flat_hash_map<BindingNumber, uint32_t> bindingNumberToEntryIndexMap;
-    for (uint32_t i = 0; i < descriptor->entryCount; ++i) {
-        bindingNumberToEntryIndexMap[BindingNumber(descriptor->entries[i].binding)] = i;
+MaybeError ValidateStaticSamplersWithSampledTextures(
+    const UnpackedPtr<BindGroupDescriptor>& descriptor,
+    const BindGroupLayoutInternalBase* layout) {
+    // Cache the position of all the sampled texture in descriptor->entries to later validate them
+    // against their static sampler (if they are used with the static sampler).
+    absl::flat_hash_map<BindingIndex, size_t> textureIndexToEntryIndex;
+    for (auto [i, entry] : Enumerate(descriptor->entries)) {
+        APIBindingIndex apiIndex = layout->GetBindingMap().at(BindingNumber(entry.binding));
+        const auto& bindingInfo = layout->GetAPIBindingInfo(apiIndex);
+        if (std::holds_alternative<TextureBindingInfo>(bindingInfo.bindingLayout)) {
+            textureIndexToEntryIndex[layout->AsBindingIndex(apiIndex)] = i;
+        }
     }
 
-    // Entry indices of YCbCr textures sampled by a static sampler.
-    ityp::bitset<uint32_t, kMaxBindingsPerPipelineLayout> sampledYcbcrTextures;
-    for (BindingIndex index{0}; index < layout->GetBindingCount(); ++index) {
-        const BindingInfo& bindingInfo = layout->GetBindingInfo(index);
-        auto* staticSamplerLayout =
-            std::get_if<StaticSamplerBindingInfo>(&bindingInfo.bindingLayout);
-        if (staticSamplerLayout && staticSamplerLayout->isUsedForSingleTextureBinding) {
-            const SamplerBase* sampler = staticSamplerLayout->sampler.Get();
+    // Gather the indices of YCbCr textures sampled by a static sampler.
+    ityp::bitset<size_t, kMaxBindingsPerPipelineLayout> sampledYcbcrTextures;
+    for (BindingIndex samplerIndex : layout->GetStaticSamplerIndices()) {
+        const BindingInfo& bindingInfo = layout->GetBindingInfo(samplerIndex);
+        const auto& staticSamplerLayout =
+            std::get<StaticSamplerBindingInfo>(bindingInfo.bindingLayout);
+        if (staticSamplerLayout.use != StaticSamplerUse::SingleTextureYCbCr) {
+            continue;
+        }
 
-            uint32_t textureEntryIndex = bindingNumberToEntryIndexMap.at(
-                BindingNumber(staticSamplerLayout->sampledTextureBinding));
-            const TextureViewBase* textureView = descriptor->entries[textureEntryIndex].textureView;
+        size_t textureEntryIndex =
+            textureIndexToEntryIndex.at(staticSamplerLayout.sampledTextureIndex);
 
-            // Compare static sampler and sampled textures to make sure they are compatible.
-            if (sampler->IsYCbCr()) {
-                DAWN_INVALID_IF(!textureView->IsYCbCr(),
-                                "YCbCr static sampler at binding (%u) samples a non-YCbCr texture.",
-                                bindingInfo.binding);
+        const SamplerBase* sampler = staticSamplerLayout.sampler.Get();
+        const TextureViewBase* textureView = descriptor->entries[textureEntryIndex].textureView;
 
-                sampledYcbcrTextures.set(textureEntryIndex);
-            } else {
-                DAWN_INVALID_IF(textureView->IsYCbCr(),
-                                "Non-YCbCr static sampler at binding (%u) samples a YCbCr texture.",
-                                bindingInfo.binding);
-            }
+        // Compare static sampler and sampled textures to make sure they are compatible.
+        if (sampler->IsYCbCr()) {
+            DAWN_INVALID_IF(!textureView->IsYCbCr(),
+                            "YCbCr static sampler %s at binding (%u) samples a non-YCbCr %s.",
+                            sampler, bindingInfo.binding, textureView);
+
+            // YCbCr views can be created without a YCbCrDescriptor but that means they can only be
+            // used with ExternalTextures.
+            DAWN_INVALID_IF(!textureView->HasYCbCrDescriptor(),
+                            "YCbCr static sampler %s at binding (%u) samples a YCbCr %s with "
+                            "implicit YCbCr info.",
+                            sampler, bindingInfo.binding, textureView);
+
+            // Filterability of YCbCr textures is per-object so we don't check with the sampleType
+            // but instead check against the static sampler it will be used with.
+            DAWN_INVALID_IF(sampler->IsFiltering() && !textureView->IsYCbCrFilterable(),
+                            "YCbCr static sampler %s at binding (%u) is filtering but samples an "
+                            "unfilterable YCbCr %s.",
+                            sampler, bindingInfo.binding, textureView);
+
+            sampledYcbcrTextures.set(textureEntryIndex);
+        } else {
+            DAWN_INVALID_IF(textureView->IsYCbCr(),
+                            "Non-YCbCr static sampler at binding (%u) samples a YCbCr texture.",
+                            bindingInfo.binding);
         }
     }
 
     // Validate that all YCbCr texture entries are sampled by a static sampler.
     const auto& bindingMap = layout->GetBindingMap();
-    for (uint32_t i = 0; i < descriptor->entryCount; ++i) {
-        const BindGroupEntry& entry = descriptor->entries[i];
+    for (auto [i, entry] : Enumerate(descriptor->entries)) {
         const BindingInfo& bindingInfo =
-            layout->GetBindingInfo(bindingMap.at(BindingNumber(entry.binding)));
+            layout->GetAPIBindingInfo(bindingMap.at(BindingNumber(entry.binding)));
         if (std::holds_alternative<TextureBindingInfo>(bindingInfo.bindingLayout) &&
             entry.textureView && entry.textureView->IsYCbCr()) {
-            DAWN_INVALID_IF(!sampledYcbcrTextures.test(i),
+            DAWN_INVALID_IF(!sampledYcbcrTextures.test(static_cast<uint32_t>(i)),
                             "YCbCr texture at binding (%u) is not sampled by a static sampler.",
                             entry.binding);
         }
@@ -443,52 +504,38 @@ MaybeError ValidateStaticSamplersWithSampledTextures(const BindGroupDescriptor* 
 
 }  // anonymous namespace
 
-MaybeError ValidateBindGroupDescriptor(DeviceBase* device,
-                                       const BindGroupDescriptor* descriptor,
-                                       UsageValidationMode mode) {
-    DAWN_INVALID_IF(descriptor->nextInChain != nullptr, "nextInChain must be nullptr.");
+ResultOrError<UnpackedPtr<BindGroupDescriptor>> ValidateBindGroupDescriptor(
+    DeviceBase* device,
+    const BindGroupDescriptor* descriptorChain,
+    UsageValidationMode mode) {
+    UnpackedPtr<BindGroupDescriptor> descriptor;
+    DAWN_TRY_ASSIGN(descriptor, ValidateAndUnpack(descriptorChain));
 
     DAWN_TRY(device->ValidateObject(descriptor->layout));
-
     BindGroupLayoutInternalBase* layout = descriptor->layout->GetInternalBindGroupLayout();
-
-    // NOTE: Static sampler layout bindings should not have bind group entries,
-    // as the sampler is specified in the layout itself.
-    const auto expectedBindingsCount =
-        layout->GetUnexpandedBindingCount() - layout->GetStaticSamplerCount();
-
-    DAWN_INVALID_IF(
-        descriptor->entryCount != expectedBindingsCount,
-        "Number of entries (%u) did not match the expected number of entries (%u) for %s."
-        "\nExpected layout: %s",
-        descriptor->entryCount, static_cast<uint32_t>(expectedBindingsCount), layout,
-        layout->EntriesToString());
-
     const BindGroupLayoutInternalBase::BindingMap& bindingMap = layout->GetBindingMap();
-    DAWN_ASSERT(bindingMap.size() <= kMaxBindingsPerPipelineLayout);
 
+    // Validate individual entries.
     bool needsCrossBindingValidation = layout->NeedsCrossBindingValidation();
+    // TODO(https://issues.chromium.org/448578977): Use a more optimized type as 1000 bits on the
+    // stack is a bit much.
+    ityp::bitset<BindingNumber, kMaxBindingsPerBindGroup> bindingsSet;
+    for (auto [i, entry] : Enumerate(descriptor->entries)) {
+        BindingNumber binding = BindingNumber(entry.binding);
 
-    ityp::bitset<BindingIndex, kMaxBindingsPerPipelineLayout> bindingsSet;
-    for (uint32_t i = 0; i < descriptor->entryCount; ++i) {
-        const BindGroupEntry& entry = descriptor->entries[i];
-
-        const auto& it = bindingMap.find(BindingNumber(entry.binding));
+        // Check that the entry exists in the BGL and get its info.
+        const auto& it = bindingMap.find(binding);
         DAWN_INVALID_IF(it == bindingMap.end(),
                         "In entries[%u], binding index %u not present in the bind group layout."
                         "\nExpected layout: %s",
-                        i, entry.binding, layout->EntriesToString());
+                        i, binding, layout->EntriesToString());
+        const BindingInfo& bindingInfo = layout->GetAPIBindingInfo(it->second);
 
-        BindingIndex bindingIndex = it->second;
-        DAWN_ASSERT(bindingIndex < layout->GetBindingCount());
-
-        DAWN_INVALID_IF(bindingsSet[bindingIndex],
+        // Check for redundant entries.
+        DAWN_INVALID_IF(bindingsSet[binding],
                         "In entries[%u], binding index %u already used by a previous entry", i,
-                        entry.binding);
-
-        bindingsSet.set(bindingIndex);
-
-        const BindingInfo& bindingInfo = layout->GetBindingInfo(bindingIndex);
+                        binding);
+        bindingsSet.set(binding);
 
         // Below this block we validate entries based on the bind group layout, in which
         // external textures have been expanded into their underlying contents. For this reason
@@ -497,85 +544,64 @@ MaybeError ValidateBindGroupDescriptor(DeviceBase* device,
         // TODO(42240282): Store external textures in
         // BindGroupLayoutBase::BindingDataPointers::bindings so checking external textures can
         // be moved in the switch below.
-        if (layout->GetExternalTextureBindingExpansionMap().contains(
-                BindingNumber(entry.binding))) {
-            UnpackedPtr<BindGroupEntry> unpacked;
-            DAWN_TRY_ASSIGN(unpacked, ValidateAndUnpack(&entry));
-            if (auto* externalTextureBindingEntry = unpacked.Get<ExternalTextureBindingEntry>()) {
-                DAWN_TRY(ValidateExternalTextureBinding(
-                    device, entry, externalTextureBindingEntry,
-                    layout->GetExternalTextureBindingExpansionMap()));
-                continue;
-            }
-            if (!device->IsToggleEnabled(Toggle::DisableTextureViewBindingUsedAsExternalTexture)) {
-                DAWN_TRY_CONTEXT(ValidateTextureViewBindingUsedAsExternalTexture(device, entry),
-                                 "validating entries[%u] as a TextureView."
-                                 "\nExpected entry layout: %s",
-                                 i, layout);
-                continue;
-            }
-            return DAWN_VALIDATION_ERROR(
-                "entries[%u] not an ExternalTexture when the layout contains an ExternalTexture "
-                "entry.",
-                i);
-        }
-        DAWN_INVALID_IF(entry.nextInChain != nullptr, "nextInChain must be nullptr.");
+        UnpackedPtr<BindGroupEntry> unpacked;
+        DAWN_TRY_ASSIGN(unpacked, ValidateAndUnpack(&entry));
 
         // Perform binding-type specific validation.
-        DAWN_TRY(MatchVariant(
-            bindingInfo.bindingLayout,
-            [&](const BufferBindingInfo& layout) -> MaybeError {
-                // TODO(dawn:1485): Validate buffer binding with usage validation mode.
-                DAWN_TRY_CONTEXT(ValidateBufferBinding(device, entry, layout),
-                                 "validating entries[%u] as a Buffer."
-                                 "\nExpected entry layout: %s",
-                                 i, layout);
-                return {};
-            },
-            [&](const TextureBindingInfo& layout) -> MaybeError {
-                DAWN_TRY_CONTEXT(ValidateSampledTextureBinding(device, entry, layout, mode),
-                                 "validating entries[%u] as a Sampled Texture."
-                                 "\nExpected entry layout: %s",
-                                 i, layout);
-                if (entry.textureView->IsYCbCr()) {
-                    // Need to validate that the YCbCr texture is statically sampled.
-                    needsCrossBindingValidation = true;
-                }
+        DAWN_TRY_CONTEXT(
+            MatchVariant(
+                bindingInfo.bindingLayout,
+                [&](const BufferBindingInfo& layout) -> MaybeError {
+                    // TODO(dawn:1485): Validate buffer binding with usage validation mode.
+                    return ValidateBufferBinding(device, entry, layout);
+                },
+                [&](const TextureBindingInfo& layout) -> MaybeError {
+                    DAWN_TRY(ValidateSampledTextureBinding(device, entry, layout, mode));
 
-                return {};
-            },
-            [&](const StorageTextureBindingInfo& layout) -> MaybeError {
-                DAWN_TRY_CONTEXT(ValidateStorageTextureBinding(device, entry, layout, mode),
-                                 "validating entries[%u] as a Storage Texture."
-                                 "\nExpected entry layout: %s",
-                                 i, layout);
-                return {};
-            },
-            [&](const SamplerBindingInfo& layout) -> MaybeError {
-                DAWN_TRY_CONTEXT(ValidateSamplerBinding(device, entry, layout),
-                                 "validating entries[%u] as a Sampler."
-                                 "\nExpected entry layout: %s",
-                                 i, layout);
-                return {};
-            },
-            [&](const StaticSamplerBindingInfo& layout) -> MaybeError {
-                return DAWN_VALIDATION_ERROR(
-                    "entries[%u] is provided when the layout contains a static sampler for that "
-                    "binding.",
-                    i);
-            },
-            [](const InputAttachmentBindingInfo&) -> MaybeError {
-                // Internal use only. No validation.
-                return {};
-            }));
+                    if (entry.textureView->IsYCbCr()) {
+                        // Need to validate that the YCbCr texture is statically sampled.
+                        needsCrossBindingValidation = true;
+                    }
+                    return {};
+                },
+                [&](const StorageTextureBindingInfo& layout) -> MaybeError {
+                    return ValidateStorageTextureBinding(device, entry, layout, mode);
+                },
+                [&](const TexelBufferBindingInfo& layout) -> MaybeError {
+                    return ValidateTexelBufferBinding(device, unpacked, layout, mode);
+                },
+                [&](const SamplerBindingInfo& layout) -> MaybeError {
+                    return ValidateSamplerBinding(device, entry, layout);
+                },
+                [&](const StaticSamplerBindingInfo& layout) -> MaybeError {
+                    return DAWN_VALIDATION_ERROR("An entry is provided for a static sampler.");
+                },
+                [&](const ExternalTextureBindingInfo& layout) -> MaybeError {
+                    return ValidateExternalTextureBinding(device, unpacked);
+                },
+
+                [](const InputAttachmentBindingInfo&) -> MaybeError {
+                    // Internal use only. No validation.
+                    return {};
+                }),
+            "validating entries[%u] against %s.", i, bindingInfo);
     }
+
+    // Check that we have all the required entries.
+    const uint32_t expectedEntryCount = layout->GetBindingCountForBindGroupCreation();
+
+    DAWN_INVALID_IF(
+        descriptor->entries.size() != expectedEntryCount,
+        "Number of entries (%u) did not match the expected number of entries (%u) for %s."
+        "\nExpected layout: %s",
+        descriptor->entries.size(), expectedEntryCount, layout, layout->EntriesToString());
 
     // This should always be true because
     //  - numBindings has to match between the bind group and its layout.
     //  - Each binding must be set at most once
     //
     // We don't validate the equality because it wouldn't be possible to cover it with a test.
-    DAWN_ASSERT(bindingsSet.count() == expectedBindingsCount);
+    DAWN_CHECK(bindingsSet.count() == expectedEntryCount);
 
     if (needsCrossBindingValidation) {
         // This additional validation is only needed when there are static samplers used with a
@@ -583,13 +609,13 @@ MaybeError ValidateBindGroupDescriptor(DeviceBase* device,
         DAWN_TRY(ValidateStaticSamplersWithSampledTextures(descriptor, layout));
     }
 
-    return {};
+    return descriptor;
 }
 
 // BindGroup
 
 BindGroupBase::BindGroupBase(DeviceBase* device,
-                             const BindGroupDescriptor* descriptor,
+                             const UnpackedPtr<BindGroupDescriptor>& descriptor,
                              void* bindingDataStart)
     : ApiObjectBase(device, descriptor->label),
       mLayout(descriptor->layout),
@@ -597,114 +623,120 @@ BindGroupBase::BindGroupBase(DeviceBase* device,
     GetObjectTrackingList()->Track(this);
 }
 
-MaybeError BindGroupBase::Initialize(const BindGroupDescriptor* descriptor) {
+MaybeError BindGroupBase::Initialize(const UnpackedPtr<BindGroupDescriptor>& descriptor) {
     BindGroupLayoutInternalBase* layout = GetLayout();
 
-    for (BindingIndex i{0}; i < layout->GetBindingCount(); ++i) {
+    for (BindingIndex i{0u}; i < layout->GetBindingCount(); ++i) {
         // TODO(enga): Shouldn't be needed when bindings are tightly packed.
         // This is to fill Ref<ObjectBase> holes with nullptrs.
         new (&mBindingData.bindings[i]) Ref<ObjectBase>();
     }
 
-    for (uint32_t i = 0; i < descriptor->entryCount; ++i) {
-        UnpackedPtr<BindGroupEntry> entry = Unpack(&descriptor->entries[i]);
+    // Fill mBoundTextures with nullptr since these binding entries can possibly be bound without an
+    // external texture.
+    mBoundExternalTextures.resize(layout->GetExternalTextureCount(), nullptr);
 
-        BindingIndex bindingIndex = layout->GetBindingIndex(BindingNumber(entry->binding));
-        DAWN_ASSERT(bindingIndex < layout->GetBindingCount());
+    // Gather bindings.
+    for (const BindGroupEntry& entryChain : descriptor->entries) {
+        UnpackedPtr<BindGroupEntry> entry = Unpack(&entryChain);
+        BindingNumber binding = BindingNumber(entry->binding);
+        APIBindingIndex apiBindingIndex = layout->GetAPIBindingIndex(binding);
 
-        // Only a single binding type should be set, so once we found it we can skip to the
-        // next loop iteration.
+        DAWN_TRY(MatchVariant(
+            layout->GetAPIBindingInfo(apiBindingIndex).bindingLayout,
+            [&](const BufferBindingInfo&) -> MaybeError {
+                BindingIndex bindingIndex = layout->AsBindingIndex(apiBindingIndex);
+                DAWN_CHECK(mBindingData.bindings[bindingIndex] == nullptr);
+                mBindingData.bindings[bindingIndex] = entry->buffer;
+                mBindingData.bufferData[bindingIndex].offset = entry->offset;
+                uint64_t bufferSize = (entry->size == wgpu::kWholeSize)
+                                          ? entry->buffer->GetSize() - entry->offset
+                                          : entry->size;
+                mBindingData.bufferData[bindingIndex].size = bufferSize;
+                return {};
+            },
 
-        if (entry->buffer != nullptr) {
-            DAWN_ASSERT(mBindingData.bindings[bindingIndex] == nullptr);
-            mBindingData.bindings[bindingIndex] = entry->buffer;
-            mBindingData.bufferData[bindingIndex].offset = entry->offset;
-            uint64_t bufferSize = (entry->size == wgpu::kWholeSize)
-                                      ? entry->buffer->GetSize() - entry->offset
-                                      : entry->size;
-            mBindingData.bufferData[bindingIndex].size = bufferSize;
-            continue;
-        }
-
-        if (entry->textureView != nullptr) {
-            // TODO(42240282): Store external textures in
-            // BindGroupLayoutBase::BindingDataPointers::bindings so that we can have a MatchVariant
-            // that contains the ExternalTextureInfo.
-            ExternalTextureBindingExpansionMap expansions =
-                layout->GetExternalTextureBindingExpansionMap();
-            ExternalTextureBindingExpansionMap::iterator it =
-                expansions.find(BindingNumber(entry->binding));
-
-            if (it == expansions.end()) {
-                DAWN_ASSERT(mBindingData.bindings[bindingIndex] == nullptr);
+            [&](const TextureBindingInfo&) -> MaybeError {
+                BindingIndex bindingIndex = layout->AsBindingIndex(apiBindingIndex);
+                DAWN_CHECK(mBindingData.bindings[bindingIndex] == nullptr);
                 mBindingData.bindings[bindingIndex] = entry->textureView;
-            } else {
+                return {};
+            },
+            [&](const StorageTextureBindingInfo&) -> MaybeError {
+                BindingIndex bindingIndex = layout->AsBindingIndex(apiBindingIndex);
+                DAWN_CHECK(mBindingData.bindings[bindingIndex] == nullptr);
+                mBindingData.bindings[bindingIndex] = entry->textureView;
+                return {};
+            },
+            [&](const InputAttachmentBindingInfo&) -> MaybeError {
+                BindingIndex bindingIndex = layout->AsBindingIndex(apiBindingIndex);
+                DAWN_CHECK(mBindingData.bindings[bindingIndex] == nullptr);
+                mBindingData.bindings[bindingIndex] = entry->textureView;
+                return {};
+            },
+            [&](const SamplerBindingInfo&) -> MaybeError {
+                BindingIndex bindingIndex = layout->AsBindingIndex(apiBindingIndex);
+                DAWN_CHECK(mBindingData.bindings[bindingIndex] == nullptr);
+                mBindingData.bindings[bindingIndex] = entry->sampler;
+                return {};
+            },
+            [&](const TexelBufferBindingInfo&) -> MaybeError {
+                BindingIndex bindingIndex = layout->AsBindingIndex(apiBindingIndex);
+                DAWN_CHECK(mBindingData.bindings[bindingIndex] == nullptr);
+                auto* texelBufferBindingEntry = entry.Get<TexelBufferBindingEntry>();
+                mBindingData.bindings[bindingIndex] = texelBufferBindingEntry->texelBufferView;
+                return {};
+            },
+
+            [&](const ExternalTextureBindingInfo& info) -> MaybeError {
+                // Here we unpack external texture bindings into multiple additional bindings for
+                // the external texture's contents. New binding locations previously determined in
+                // the bind group layout are created in this bind group and filled with the external
+                // texture's underlying resources.
+                if (auto* externalTextureBindingEntry = entry.Get<ExternalTextureBindingEntry>()) {
+                    const auto& externalTextureMap = layout->GetBoundExternalTextureMap();
+                    mBoundExternalTextures[externalTextureMap.at(apiBindingIndex)] =
+                        externalTextureBindingEntry->externalTexture;
+
+                    DAWN_CHECK(mBindingData.bindings[info.plane0] == nullptr);
+                    mBindingData.bindings[info.plane0] =
+                        externalTextureBindingEntry->externalTexture->GetTextureViews()[0];
+
+                    DAWN_CHECK(mBindingData.bindings[info.plane1] == nullptr);
+                    mBindingData.bindings[info.plane1] =
+                        externalTextureBindingEntry->externalTexture->GetTextureViews()[1];
+
+                    DAWN_CHECK(mBindingData.bindings[info.metadata] == nullptr);
+                    mBindingData.bindings[info.metadata] =
+                        externalTextureBindingEntry->externalTexture->GetParamsBuffer();
+                    mBindingData.bufferData[info.metadata].offset = 0;
+                    mBindingData.bufferData[info.metadata].size =
+                        sizeof(dawn::native::ExternalTextureParams);
+                    return {};
+                }
+
                 // If this is for a texture view that is used as an external texture, we need to
                 // also provide placeholder for the second plane and a parameter buffer.
-                BindingIndex plane0BindingIndex = layout->GetBindingIndex(it->second.plane0);
-                BindingIndex plane1BindingIndex = layout->GetBindingIndex(it->second.plane1);
-                BindingIndex paramsBindingIndex = layout->GetBindingIndex(it->second.params);
+                DAWN_CHECK(entry->textureView != nullptr);
 
-                DAWN_ASSERT(mBindingData.bindings[plane0BindingIndex] == nullptr);
-                mBindingData.bindings[plane0BindingIndex] = entry->textureView;
+                DAWN_CHECK(mBindingData.bindings[info.plane0] == nullptr);
+                mBindingData.bindings[info.plane0] = entry->textureView;
 
-                DAWN_ASSERT(mBindingData.bindings[plane1BindingIndex] == nullptr);
-                DAWN_TRY_ASSIGN(mBindingData.bindings[plane1BindingIndex],
+                DAWN_CHECK(mBindingData.bindings[info.plane1] == nullptr);
+                DAWN_TRY_ASSIGN(mBindingData.bindings[info.plane1],
                                 GetDevice()->GetOrCreatePlaceholderTextureViewForExternalTexture());
 
-                DAWN_ASSERT(mBindingData.bindings[paramsBindingIndex] == nullptr);
+                DAWN_CHECK(mBindingData.bindings[info.metadata] == nullptr);
                 Ref<BufferBase> paramsBuffer;
                 DAWN_TRY_ASSIGN(paramsBuffer,
                                 MakeParamsBufferForSimpleView(GetDevice(), entry->textureView));
-                mBindingData.bindings[paramsBindingIndex] = paramsBuffer;
-                mBindingData.bufferData[paramsBindingIndex].offset = 0;
-                mBindingData.bufferData[paramsBindingIndex].size = paramsBuffer->GetSize();
-            }
-            continue;
-        }
+                mBindingData.bindings[info.metadata] = paramsBuffer;
+                mBindingData.bufferData[info.metadata].offset = 0;
+                mBindingData.bufferData[info.metadata].size = paramsBuffer->GetSize();
+                return {};
+            },
 
-        if (entry->sampler != nullptr) {
-            DAWN_ASSERT(mBindingData.bindings[bindingIndex] == nullptr);
-            mBindingData.bindings[bindingIndex] = entry->sampler;
-            continue;
-        }
-
-        // Here we unpack external texture bindings into multiple additional bindings for the
-        // external texture's contents. New binding locations previously determined in the bind
-        // group layout are created in this bind group and filled with the external texture's
-        // underlying resources.
-        if (auto* externalTextureBindingEntry = entry.Get<ExternalTextureBindingEntry>()) {
-            mBoundExternalTextures.push_back(externalTextureBindingEntry->externalTexture);
-
-            ExternalTextureBindingExpansionMap expansions =
-                layout->GetExternalTextureBindingExpansionMap();
-            ExternalTextureBindingExpansionMap::iterator it =
-                expansions.find(BindingNumber(entry->binding));
-
-            DAWN_ASSERT(it != expansions.end());
-
-            BindingIndex plane0BindingIndex = layout->GetBindingIndex(it->second.plane0);
-            BindingIndex plane1BindingIndex = layout->GetBindingIndex(it->second.plane1);
-            BindingIndex paramsBindingIndex = layout->GetBindingIndex(it->second.params);
-
-            DAWN_ASSERT(mBindingData.bindings[plane0BindingIndex] == nullptr);
-
-            mBindingData.bindings[plane0BindingIndex] =
-                externalTextureBindingEntry->externalTexture->GetTextureViews()[0];
-
-            DAWN_ASSERT(mBindingData.bindings[plane1BindingIndex] == nullptr);
-            mBindingData.bindings[plane1BindingIndex] =
-                externalTextureBindingEntry->externalTexture->GetTextureViews()[1];
-
-            DAWN_ASSERT(mBindingData.bindings[paramsBindingIndex] == nullptr);
-            mBindingData.bindings[paramsBindingIndex] =
-                externalTextureBindingEntry->externalTexture->GetParamsBuffer();
-            mBindingData.bufferData[paramsBindingIndex].offset = 0;
-            mBindingData.bufferData[paramsBindingIndex].size =
-                sizeof(dawn::native::ExternalTextureParams);
-
-            continue;
-        }
+            [](const StaticSamplerBindingInfo&) -> MaybeError { DAWN_UNREACHABLE(); }));
     }
 
     ForEachUnverifiedBufferBindingIndexImpl(layout,
@@ -720,10 +752,10 @@ MaybeError BindGroupBase::Initialize(const BindGroupDescriptor* descriptor) {
 
 BindGroupBase::~BindGroupBase() = default;
 
-void BindGroupBase::DestroyImpl() {
+void BindGroupBase::DestroyImpl(DestroyReason reason) {
     if (mLayout != nullptr) {
-        DAWN_ASSERT(!IsError());
-        for (BindingIndex i{0}; i < GetLayout()->GetBindingCount(); ++i) {
+        DAWN_CHECK(!IsError());
+        for (BindingIndex i{0u}; i < GetLayout()->GetBindingCount(); ++i) {
             mBindingData.bindings[i].~Ref<ObjectBase>();
         }
     }
@@ -738,9 +770,9 @@ Ref<BindGroupBase> BindGroupBase::MakeError(DeviceBase* device, StringView label
       public:
         explicit ErrorBindGroupBase(DeviceBase* device, StringView label)
             : BindGroupBase(device, ObjectBase::kError, label) {}
-
         MaybeError InitializeImpl() override { DAWN_UNREACHABLE(); }
     };
+
     return AcquireRef(new ErrorBindGroupBase(device, label));
 }
 
@@ -749,65 +781,88 @@ ObjectType BindGroupBase::GetType() const {
 }
 
 BindGroupLayoutBase* BindGroupBase::GetFrontendLayout() {
-    DAWN_ASSERT(!IsError());
+    DAWN_CHECK(!IsError());
     return mLayout.Get();
 }
 
 const BindGroupLayoutBase* BindGroupBase::GetFrontendLayout() const {
-    DAWN_ASSERT(!IsError());
+    DAWN_CHECK(!IsError());
     return mLayout.Get();
 }
 
 BindGroupLayoutInternalBase* BindGroupBase::GetLayout() {
-    DAWN_ASSERT(!IsError());
+    DAWN_ASSERT(mLayout != nullptr);
     return mLayout->GetInternalBindGroupLayout();
 }
 
 const BindGroupLayoutInternalBase* BindGroupBase::GetLayout() const {
-    DAWN_ASSERT(!IsError());
+    DAWN_ASSERT(mLayout != nullptr);
     return mLayout->GetInternalBindGroupLayout();
 }
 
 const ityp::span<uint32_t, uint64_t>& BindGroupBase::GetUnverifiedBufferSizes() const {
-    DAWN_ASSERT(!IsError());
+    DAWN_CHECK(!IsError());
     return mBindingData.unverifiedBufferSizes;
 }
 
-BufferBinding BindGroupBase::GetBindingAsBufferBinding(BindingIndex bindingIndex) {
-    DAWN_ASSERT(!IsError());
+BufferBase* BindGroupBase::GetBindingAsBuffer(BindingIndex bindingIndex) const {
+    DAWN_CHECK(!IsError());
     const BindGroupLayoutInternalBase* layout = GetLayout();
-    DAWN_ASSERT(bindingIndex < layout->GetBindingCount());
-    DAWN_ASSERT(std::holds_alternative<BufferBindingInfo>(
+    DAWN_CHECK(bindingIndex < layout->GetBindingCount());
+    DAWN_CHECK(std::holds_alternative<BufferBindingInfo>(
         layout->GetBindingInfo(bindingIndex).bindingLayout));
-    BufferBase* buffer = static_cast<BufferBase*>(mBindingData.bindings[bindingIndex].Get());
-    return {buffer, mBindingData.bufferData[bindingIndex].offset,
-            mBindingData.bufferData[bindingIndex].size};
+    return static_cast<BufferBase*>(mBindingData.bindings[bindingIndex].Get());
 }
 
 SamplerBase* BindGroupBase::GetBindingAsSampler(BindingIndex bindingIndex) const {
-    DAWN_ASSERT(!IsError());
+    DAWN_CHECK(!IsError());
     const BindGroupLayoutInternalBase* layout = GetLayout();
-    DAWN_ASSERT(bindingIndex < layout->GetBindingCount());
-    DAWN_ASSERT(std::holds_alternative<SamplerBindingInfo>(
+    DAWN_CHECK(bindingIndex < layout->GetBindingCount());
+    DAWN_CHECK(std::holds_alternative<SamplerBindingInfo>(
         layout->GetBindingInfo(bindingIndex).bindingLayout));
     return static_cast<SamplerBase*>(mBindingData.bindings[bindingIndex].Get());
 }
 
-TextureViewBase* BindGroupBase::GetBindingAsTextureView(BindingIndex bindingIndex) {
-    DAWN_ASSERT(!IsError());
+TextureViewBase* BindGroupBase::GetBindingAsTextureView(BindingIndex bindingIndex) const {
+    DAWN_CHECK(!IsError());
     const BindGroupLayoutInternalBase* layout = GetLayout();
-    DAWN_ASSERT(bindingIndex < layout->GetBindingCount());
-    DAWN_ASSERT(std::holds_alternative<TextureBindingInfo>(
-                    layout->GetBindingInfo(bindingIndex).bindingLayout) ||
-                std::holds_alternative<StorageTextureBindingInfo>(
-                    layout->GetBindingInfo(bindingIndex).bindingLayout) ||
-                std::holds_alternative<InputAttachmentBindingInfo>(
-                    layout->GetBindingInfo(bindingIndex).bindingLayout));
+    DAWN_CHECK(bindingIndex < layout->GetBindingCount());
+    DAWN_CHECK(std::holds_alternative<TextureBindingInfo>(
+                   layout->GetBindingInfo(bindingIndex).bindingLayout) ||
+               std::holds_alternative<StorageTextureBindingInfo>(
+                   layout->GetBindingInfo(bindingIndex).bindingLayout) ||
+               std::holds_alternative<InputAttachmentBindingInfo>(
+                   layout->GetBindingInfo(bindingIndex).bindingLayout));
     return static_cast<TextureViewBase*>(mBindingData.bindings[bindingIndex].Get());
 }
 
+BufferBinding BindGroupBase::GetBindingAsBufferBinding(BindingIndex bindingIndex) const {
+    DAWN_CHECK(!IsError());
+    return {GetBindingAsBuffer(bindingIndex), mBindingData.bufferData[bindingIndex].offset,
+            mBindingData.bufferData[bindingIndex].size};
+}
+
+TexelBufferViewBase* BindGroupBase::GetBindingAsTexelBufferView(BindingIndex bindingIndex) const {
+    DAWN_CHECK(!IsError());
+    const BindGroupLayoutInternalBase* layout = GetLayout();
+    DAWN_CHECK(bindingIndex < layout->GetBindingCount());
+    DAWN_CHECK(std::holds_alternative<TexelBufferBindingInfo>(
+        layout->GetBindingInfo(bindingIndex).bindingLayout));
+    return static_cast<TexelBufferViewBase*>(mBindingData.bindings[bindingIndex].Get());
+}
+
 const std::vector<Ref<ExternalTextureBase>>& BindGroupBase::GetBoundExternalTextures() const {
+    DAWN_CHECK(!IsError());
     return mBoundExternalTextures;
+}
+
+Ref<ExternalTextureBase> BindGroupBase::GetBoundExternalTexture(
+    APIBindingIndex bindingIndex) const {
+    DAWN_CHECK(!IsError());
+    DAWN_CHECK(GetLayout()->GetBoundExternalTextureMap().count(bindingIndex) == 1);
+
+    size_t etIndex = GetLayout()->GetBoundExternalTextureMap().at(bindingIndex);
+    return mBoundExternalTextures[etIndex];
 }
 
 void BindGroupBase::ForEachUnverifiedBufferBindingIndex(

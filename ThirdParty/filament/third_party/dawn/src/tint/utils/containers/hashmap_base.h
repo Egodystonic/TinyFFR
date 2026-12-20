@@ -29,6 +29,7 @@
 #define SRC_TINT_UTILS_CONTAINERS_HASHMAP_BASE_H_
 
 #include <algorithm>
+#include <array>
 #include <functional>
 #include <optional>
 #include <tuple>
@@ -141,6 +142,7 @@ class HashmapKey {
     const T& Value() const { return value_; }
 
     /// @returns the value of the key
+    // NOLINTNEXTLINE(google-explicit-constructor)
     operator const T&() const { return value_; }
 
     /// @returns the pointer to the value, or the value itself if T is a pointer.
@@ -661,10 +663,7 @@ class HashmapBase {
             constexpr size_t kAllocationSize = RoundUp(alignof(Node), sizeof(Allocation));
             auto* memory =
                 reinterpret_cast<std::byte*>(malloc(kAllocationSize + sizeof(Node) * count));
-            if (DAWN_UNLIKELY(!memory)) {
-                TINT_ICE() << "out of memory";
-                return;
-            }
+            TINT_ASSERT(memory) << "out of memory";
             auto* nodes_allocation = Bitcast<Allocation*>(memory);
             nodes_allocation->next = allocations_;
             allocations_ = nodes_allocation;

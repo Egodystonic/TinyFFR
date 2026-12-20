@@ -32,12 +32,16 @@
 
 #include <utility>
 
-#include "dawn/native/opengl/DeviceGL.h"
+#include "src/dawn/native/opengl/DeviceGL.h"
 
 namespace dawn::native::opengl {
 
 RequestAdapterOptionsGetGLProc::RequestAdapterOptionsGetGLProc() {
     sType = wgpu::SType::RequestAdapterOptionsGetGLProc;
+}
+
+RequestAdapterOptionsAngleVirtualizationGroup::RequestAdapterOptionsAngleVirtualizationGroup() {
+    sType = wgpu::SType::RequestAdapterOptionsAngleVirtualizationGroup;
 }
 
 ExternalImageDescriptorEGLImage::ExternalImageDescriptorEGLImage()

@@ -17,9 +17,10 @@
 #ifndef TNT_FILAMENT_FG_FRAMEGRAPHID_H
 #define TNT_FILAMENT_FG_FRAMEGRAPHID_H
 
-#include <stdint.h>
 #include <limits>
 #include <utility>
+
+#include <stdint.h>
 
 namespace filament {
 
@@ -63,6 +64,8 @@ public:
     FrameGraphHandle& operator=(FrameGraphHandle const& rhs) noexcept = default;
 
     bool isInitialized() const noexcept { return index != UNINITIALIZED; }
+
+    uint16_t getIndex() const noexcept { return index; }
 
     operator bool() const noexcept { return isInitialized(); }
 

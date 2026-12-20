@@ -7,9 +7,6 @@
 
 package com.google.protobuf.util;
 
-import com.google.common.base.Preconditions;
-import com.google.common.collect.ImmutableSet;
-import com.google.common.io.BaseEncoding;
 import com.google.errorprone.annotations.CanIgnoreReturnValue;
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
@@ -33,6 +30,7 @@ import com.google.protobuf.Descriptors.FileDescriptor;
 import com.google.protobuf.DoubleValue;
 import com.google.protobuf.Duration;
 import com.google.protobuf.DynamicMessage;
+import com.google.protobuf.ExtensionRegistry;
 import com.google.protobuf.FieldMask;
 import com.google.protobuf.FloatValue;
 import com.google.protobuf.Int32Value;
@@ -54,6 +52,7 @@ import java.io.StringReader;
 import java.math.BigDecimal;
 import java.math.BigInteger;
 import java.text.ParseException;
+import java.util.Base64;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.Comparator;
@@ -68,31 +67,27 @@ import javax.annotation.Nullable;
 
 /**
  * Utility class to convert protobuf messages to/from the <a href=
- * 'https://developers.google.com/protocol-buffers/docs/proto3#json'>Proto3 JSON format.</a>
- * Only proto3 features are supported. Proto2 only features such as extensions and unknown fields
- * are discarded in the conversion. That is, when converting proto2 messages to JSON format,
- * extensions and unknown fields are treated as if they do not exist. This applies to proto2
- * messages embedded in proto3 messages as well.
+ * 'https://protobuf.dev/programming-guides/json/'>ProtoJSON format.</a>
  */
 public class JsonFormat {
   private static final Logger logger = Logger.getLogger(JsonFormat.class.getName());
 
   private JsonFormat() {}
 
-  /**
-   * Creates a {@link Printer} with default configurations.
-   */
+  /** Creates a {@link Printer} with default configurations. */
   public static Printer printer() {
+    boolean printingFullyQualifiedExtensionNamesDefaultValue = false;
     return new Printer(
         com.google.protobuf.TypeRegistry.getEmptyTypeRegistry(),
         TypeRegistry.getEmptyTypeRegistry(),
+        ExtensionRegistry.getEmptyRegistry(),
         ShouldPrintDefaults.ONLY_IF_PRESENT,
-        /* includingDefaultValueFields */ ImmutableSet.of(),
+        /* includingDefaultValueFields */ Collections.emptySet(),
         /* preservingProtoFieldNames */ false,
         /* omittingInsignificantWhitespace */ false,
         /* printingEnumsAsInts */ false,
         /* sortingMapKeys */ false,
-        /* unsafeDisableCodepointsForHtmlSymbols */ false);
+        /* printingFullyQualifiedExtensionNames */ printingFullyQualifiedExtensionNamesDefaultValue);
   }
 
   private enum ShouldPrintDefaults {
@@ -102,10 +97,11 @@ public class JsonFormat {
     ALWAYS_PRINT_SPECIFIED_FIELDS
   }
 
-  /** A Printer converts a protobuf message to the proto3 JSON format. */
+  /** A Printer converts a protobuf message to the ProtoJSON format. */
   public static class Printer {
     private final com.google.protobuf.TypeRegistry registry;
     private final TypeRegistry oldRegistry;
+    private final ExtensionRegistry extensionRegistry;
     private final ShouldPrintDefaults shouldPrintDefaults;
 
     // Empty unless shouldPrintDefaults is set to ALWAYS_PRINT_SPECIFIED_FIELDS.
@@ -115,27 +111,29 @@ public class JsonFormat {
     private final boolean omittingInsignificantWhitespace;
     private final boolean printingEnumsAsInts;
     private final boolean sortingMapKeys;
-    private final boolean unsafeDisableCodepointsForHtmlSymbols;
+    private final boolean printingFullyQualifiedExtensionNames;
 
     private Printer(
         com.google.protobuf.TypeRegistry registry,
         TypeRegistry oldRegistry,
+        ExtensionRegistry extensionRegistry,
         ShouldPrintDefaults shouldOutputDefaults,
         Set<FieldDescriptor> includingDefaultValueFields,
         boolean preservingProtoFieldNames,
         boolean omittingInsignificantWhitespace,
         boolean printingEnumsAsInts,
         boolean sortingMapKeys,
-        boolean unsafeDisableCodepointsForHtmlSymbols) {
+        boolean printingFullyQualifiedExtensionNames) {
       this.registry = registry;
       this.oldRegistry = oldRegistry;
+      this.extensionRegistry = extensionRegistry;
       this.shouldPrintDefaults = shouldOutputDefaults;
       this.includingDefaultValueFields = includingDefaultValueFields;
       this.preservingProtoFieldNames = preservingProtoFieldNames;
       this.omittingInsignificantWhitespace = omittingInsignificantWhitespace;
       this.printingEnumsAsInts = printingEnumsAsInts;
       this.sortingMapKeys = sortingMapKeys;
-      this.unsafeDisableCodepointsForHtmlSymbols = unsafeDisableCodepointsForHtmlSymbols;
+      this.printingFullyQualifiedExtensionNames = printingFullyQualifiedExtensionNames;
     }
 
     /**
@@ -152,13 +150,14 @@ public class JsonFormat {
       return new Printer(
           com.google.protobuf.TypeRegistry.getEmptyTypeRegistry(),
           oldRegistry,
+          extensionRegistry,
           shouldPrintDefaults,
           includingDefaultValueFields,
           preservingProtoFieldNames,
           omittingInsignificantWhitespace,
           printingEnumsAsInts,
           sortingMapKeys,
-          unsafeDisableCodepointsForHtmlSymbols);
+          printingFullyQualifiedExtensionNames);
     }
 
     /**
@@ -175,13 +174,35 @@ public class JsonFormat {
       return new Printer(
           registry,
           oldRegistry,
+          extensionRegistry,
           shouldPrintDefaults,
           includingDefaultValueFields,
           preservingProtoFieldNames,
           omittingInsignificantWhitespace,
           printingEnumsAsInts,
           sortingMapKeys,
-          unsafeDisableCodepointsForHtmlSymbols);
+          printingFullyQualifiedExtensionNames);
+    }
+
+    /**
+     * Creates a new {@link Printer} using the given extension registry. The new Printer clones all
+     * other configurations from the current {@link Printer}.
+     */
+    Printer usingExtensionRegistry(ExtensionRegistry extensionRegistry) {
+      if (extensionRegistry == null) {
+        throw new NullPointerException();
+      }
+      return new Printer(
+          registry,
+          oldRegistry,
+          extensionRegistry,
+          shouldPrintDefaults,
+          includingDefaultValueFields,
+          preservingProtoFieldNames,
+          omittingInsignificantWhitespace,
+          printingEnumsAsInts,
+          sortingMapKeys,
+          printingFullyQualifiedExtensionNames);
     }
 
     /**
@@ -205,13 +226,14 @@ public class JsonFormat {
       return new Printer(
           registry,
           oldRegistry,
+          extensionRegistry,
           ShouldPrintDefaults.ALWAYS_PRINT_EXCEPT_MESSAGES_AND_ONEOFS,
-          ImmutableSet.of(),
+          Collections.emptySet(),
           preservingProtoFieldNames,
           omittingInsignificantWhitespace,
           printingEnumsAsInts,
           sortingMapKeys,
-          unsafeDisableCodepointsForHtmlSymbols);
+          printingFullyQualifiedExtensionNames);
     }
 
     /**
@@ -224,9 +246,10 @@ public class JsonFormat {
      * here.
      */
     public Printer includingDefaultValueFields(Set<FieldDescriptor> fieldsToAlwaysOutput) {
-      Preconditions.checkArgument(
-          null != fieldsToAlwaysOutput && !fieldsToAlwaysOutput.isEmpty(),
-          "Non-empty Set must be supplied for includingDefaultValueFields.");
+      if (fieldsToAlwaysOutput == null || fieldsToAlwaysOutput.isEmpty()) {
+        throw new IllegalArgumentException(
+            "Non-empty Set must be supplied for includingDefaultValueFields.");
+      }
       if (shouldPrintDefaults != ShouldPrintDefaults.ONLY_IF_PRESENT) {
         throw new IllegalStateException(
             "JsonFormat includingDefaultValueFields has already been set.");
@@ -234,13 +257,14 @@ public class JsonFormat {
       return new Printer(
           registry,
           oldRegistry,
+          extensionRegistry,
           ShouldPrintDefaults.ALWAYS_PRINT_SPECIFIED_FIELDS,
-          ImmutableSet.copyOf(fieldsToAlwaysOutput),
+          Collections.unmodifiableSet(new HashSet<>(fieldsToAlwaysOutput)),
           preservingProtoFieldNames,
           omittingInsignificantWhitespace,
           printingEnumsAsInts,
           sortingMapKeys,
-          unsafeDisableCodepointsForHtmlSymbols);
+          printingFullyQualifiedExtensionNames);
     }
 
     /**
@@ -256,13 +280,14 @@ public class JsonFormat {
       return new Printer(
           registry,
           oldRegistry,
+          extensionRegistry,
           ShouldPrintDefaults.ALWAYS_PRINT_WITHOUT_PRESENCE_FIELDS,
-          ImmutableSet.of(),
+          Collections.emptySet(),
           preservingProtoFieldNames,
           omittingInsignificantWhitespace,
           printingEnumsAsInts,
           sortingMapKeys,
-          unsafeDisableCodepointsForHtmlSymbols);
+          printingFullyQualifiedExtensionNames);
     }
 
     /**
@@ -274,13 +299,14 @@ public class JsonFormat {
       return new Printer(
           registry,
           oldRegistry,
+          extensionRegistry,
           shouldPrintDefaults,
           includingDefaultValueFields,
           preservingProtoFieldNames,
           omittingInsignificantWhitespace,
           true,
           sortingMapKeys,
-          unsafeDisableCodepointsForHtmlSymbols);
+          printingFullyQualifiedExtensionNames);
     }
 
     private void checkUnsetPrintingEnumsAsInts() {
@@ -290,30 +316,28 @@ public class JsonFormat {
     }
 
     /**
-     * Creates a new {@link Printer} that is configured to use the original proto
-     * field names as defined in the .proto file rather than converting them to
-     * lowerCamelCase. The new Printer clones all other configurations from the
-     * current {@link Printer}.
+     * Creates a new {@link Printer} that is configured to use the original proto field names as
+     * defined in the .proto file rather than converting them to lowerCamelCase. The new Printer
+     * clones all other configurations from the current {@link Printer}.
      */
     public Printer preservingProtoFieldNames() {
       return new Printer(
           registry,
           oldRegistry,
+          extensionRegistry,
           shouldPrintDefaults,
           includingDefaultValueFields,
           true,
           omittingInsignificantWhitespace,
           printingEnumsAsInts,
           sortingMapKeys,
-          unsafeDisableCodepointsForHtmlSymbols);
+          printingFullyQualifiedExtensionNames);
     }
 
-
     /**
-     * Create a new {@link Printer} that omits insignificant whitespace in the JSON output.
-     * This new Printer clones all other configurations from the current Printer. Insignificant
-     * whitespace is defined by the JSON spec as whitespace that appears between JSON structural
-     * elements:
+     * Create a new {@link Printer} that omits insignificant whitespace in the JSON output. This new
+     * Printer clones all other configurations from the current Printer. Insignificant whitespace is
+     * defined by the JSON spec as whitespace that appears between JSON structural elements:
      *
      * <pre>
      * ws = *(
@@ -329,13 +353,14 @@ public class JsonFormat {
       return new Printer(
           registry,
           oldRegistry,
+          extensionRegistry,
           shouldPrintDefaults,
           includingDefaultValueFields,
           preservingProtoFieldNames,
           true,
           printingEnumsAsInts,
           sortingMapKeys,
-          unsafeDisableCodepointsForHtmlSymbols);
+          printingFullyQualifiedExtensionNames);
     }
 
     /**
@@ -353,17 +378,69 @@ public class JsonFormat {
       return new Printer(
           registry,
           oldRegistry,
+          extensionRegistry,
           shouldPrintDefaults,
           includingDefaultValueFields,
           preservingProtoFieldNames,
           omittingInsignificantWhitespace,
           printingEnumsAsInts,
           true,
-          unsafeDisableCodepointsForHtmlSymbols);
+          printingFullyQualifiedExtensionNames);
     }
 
     /**
-     * Converts a protobuf message to the proto3 JSON format.
+     * Internal method only. Creates a new {@link Printer} that prints extensions with their fully
+     * qualified name instead of their short name. The new Printer clones all other configurations
+     * from the current {@link Printer}.
+     *
+     * <p>This method forces extension names to be printed with their fully qualified name. See
+     * tests for examples of incorrect behavior.
+     *
+     * <p>This method is not supported in open source.
+     */
+    Printer printingFullyQualifiedExtensionNames() {
+      return new Printer(
+          registry,
+          oldRegistry,
+          extensionRegistry,
+          shouldPrintDefaults,
+          includingDefaultValueFields,
+          preservingProtoFieldNames,
+          omittingInsignificantWhitespace,
+          printingEnumsAsInts,
+          sortingMapKeys,
+          true);
+    }
+
+    /**
+     * Internal method only. Creates a new {@link Printer} that prints extensions with their short
+     * name instead of their fully qualified name. The new Printer clones all other configurations
+     * from the current {@link Printer}.
+     *
+     * <p>This method is only used to restore the previous incorrect behavior if clients depend on
+     * it and cannot be migrated at once. See tests for examples of incorrect behavior.
+     *
+     * <p>This method is not supported in open source.
+     *
+     * @deprecated This method is for non-conformant code which relies on incorrect behavior.
+     */
+    @Deprecated
+    Printer printingDeprecatedNonConformantShortExtensionNames() {
+      return new Printer(
+          registry,
+          oldRegistry,
+          extensionRegistry,
+          shouldPrintDefaults,
+          includingDefaultValueFields,
+          preservingProtoFieldNames,
+          omittingInsignificantWhitespace,
+          printingEnumsAsInts,
+          sortingMapKeys,
+          false);
+    }
+
+    /**
+     * Converts a protobuf message to the ProtoJSON format.
      *
      * @throws InvalidProtocolBufferException if the message contains Any types that can't be
      *     resolved
@@ -375,6 +452,7 @@ public class JsonFormat {
       new PrinterImpl(
               registry,
               oldRegistry,
+              extensionRegistry,
               shouldPrintDefaults,
               includingDefaultValueFields,
               preservingProtoFieldNames,
@@ -382,13 +460,13 @@ public class JsonFormat {
               omittingInsignificantWhitespace,
               printingEnumsAsInts,
               sortingMapKeys,
-              unsafeDisableCodepointsForHtmlSymbols)
+              printingFullyQualifiedExtensionNames)
           .print(message);
     }
 
     /**
-     * Converts a protobuf message to the proto3 JSON format. Throws exceptions if there
-     * are unknown Any types in the message.
+     * Converts a protobuf message to the ProtoJSON format. Throws exceptions if there are unknown
+     * Any types in the message.
      */
     public String print(MessageOrBuilder message) throws InvalidProtocolBufferException {
       try {
@@ -404,23 +482,21 @@ public class JsonFormat {
     }
   }
 
-  /**
-   * Creates a {@link Parser} with default configuration.
-   */
+  /** Creates a {@link Parser} with default configuration. */
   public static Parser parser() {
     return new Parser(
         com.google.protobuf.TypeRegistry.getEmptyTypeRegistry(),
         TypeRegistry.getEmptyTypeRegistry(),
+        ExtensionRegistry.getEmptyRegistry(),
         false,
         Parser.DEFAULT_RECURSION_LIMIT);
   }
 
-  /**
-   * A Parser parses the proto3 JSON format into a protobuf message.
-   */
+  /** A Parser parses the ProtoJSON format into a protobuf message. */
   public static class Parser {
     private final com.google.protobuf.TypeRegistry registry;
     private final TypeRegistry oldRegistry;
+    private final ExtensionRegistry extensionRegistry;
     private final boolean ignoringUnknownFields;
     private final int recursionLimit;
 
@@ -430,10 +506,12 @@ public class JsonFormat {
     private Parser(
         com.google.protobuf.TypeRegistry registry,
         TypeRegistry oldRegistry,
+        ExtensionRegistry extensionRegistry,
         boolean ignoreUnknownFields,
         int recursionLimit) {
       this.registry = registry;
       this.oldRegistry = oldRegistry;
+      this.extensionRegistry = extensionRegistry;
       this.ignoringUnknownFields = ignoreUnknownFields;
       this.recursionLimit = recursionLimit;
     }
@@ -452,6 +530,7 @@ public class JsonFormat {
       return new Parser(
           com.google.protobuf.TypeRegistry.getEmptyTypeRegistry(),
           oldRegistry,
+          extensionRegistry,
           ignoringUnknownFields,
           recursionLimit);
     }
@@ -467,7 +546,20 @@ public class JsonFormat {
           || this.registry != com.google.protobuf.TypeRegistry.getEmptyTypeRegistry()) {
         throw new IllegalArgumentException("Only one registry is allowed.");
       }
-      return new Parser(registry, oldRegistry, ignoringUnknownFields, recursionLimit);
+      return new Parser(
+          registry, oldRegistry, extensionRegistry, ignoringUnknownFields, recursionLimit);
+    }
+
+    /**
+     * Creates a new {@link Parser} using the given extension registry. The new Parser clones all
+     * other configurations from this Parser.
+     */
+    Parser usingExtensionRegistry(ExtensionRegistry extensionRegistry) {
+      if (extensionRegistry == null) {
+        throw new NullPointerException();
+      }
+      return new Parser(
+          registry, oldRegistry, extensionRegistry, ignoringUnknownFields, recursionLimit);
     }
 
     /**
@@ -475,47 +567,49 @@ public class JsonFormat {
      * encountered. The new Parser clones all other configurations from this Parser.
      */
     public Parser ignoringUnknownFields() {
-      return new Parser(this.registry, oldRegistry, true, recursionLimit);
+      return new Parser(this.registry, oldRegistry, extensionRegistry, true, recursionLimit);
     }
 
     /**
-     * Parses from the proto3 JSON format into a protobuf message.
+     * Parses from the ProtoJSON format into a protobuf message.
      *
-     * @throws InvalidProtocolBufferException if the input is not valid JSON
-     *         proto3 format or there are unknown fields in the input.
+     * @throws InvalidProtocolBufferException if the input is not valid JSON proto3 format or there
+     *     are unknown fields in the input.
      */
     public void merge(String json, Message.Builder builder) throws InvalidProtocolBufferException {
       // TODO: Investigate the allocation overhead and optimize for
       // mobile.
-      new ParserImpl(registry, oldRegistry, ignoringUnknownFields, recursionLimit)
+      new ParserImpl(
+              registry, oldRegistry, extensionRegistry, ignoringUnknownFields, recursionLimit)
           .merge(json, builder);
     }
 
     /**
-     * Parses from the proto3 JSON encoding into a protobuf message.
+     * Parses from the ProtoJSON encoding into a protobuf message.
      *
-     * @throws InvalidProtocolBufferException if the input is not valid proto3 JSON
-     *         format or there are unknown fields in the input
+     * @throws InvalidProtocolBufferException if the input is not valid ProtoJSON format or there
+     *     are unknown fields in the input
      * @throws IOException if reading from the input throws
      */
     public void merge(Reader json, Message.Builder builder) throws IOException {
       // TODO: Investigate the allocation overhead and optimize for
       // mobile.
-      new ParserImpl(registry, oldRegistry, ignoringUnknownFields, recursionLimit)
+      new ParserImpl(
+              registry, oldRegistry, extensionRegistry, ignoringUnknownFields, recursionLimit)
           .merge(json, builder);
     }
 
     // For testing only.
     Parser usingRecursionLimit(int recursionLimit) {
-      return new Parser(registry, oldRegistry, ignoringUnknownFields, recursionLimit);
+      return new Parser(
+          registry, oldRegistry, extensionRegistry, ignoringUnknownFields, recursionLimit);
     }
   }
 
   /**
-   * A TypeRegistry is used to resolve Any messages in the JSON conversion.
-   * You must provide a TypeRegistry containing all message types used in
-   * Any message fields, or the JSON conversion will fail because data
-   * in Any message fields is unrecognizable. You don't need to supply a
+   * A TypeRegistry is used to resolve Any messages in the JSON conversion. You must provide a
+   * TypeRegistry containing all message types used in Any message fields, or the JSON conversion
+   * will fail because data in Any message fields is unrecognizable. You don't need to supply a
    * TypeRegistry if you don't use Any message fields.
    */
   public static class TypeRegistry {
@@ -584,10 +678,7 @@ public class JsonFormat {
         return this;
       }
 
-      /**
-       * Builds a {@link TypeRegistry}. This method can only be called once for
-       * one Builder.
-       */
+      /** Builds a {@link TypeRegistry}. This method can only be called once for one Builder. */
       public TypeRegistry build() {
         built = true;
         return new TypeRegistry(types);
@@ -626,8 +717,8 @@ public class JsonFormat {
   }
 
   /**
-   * An interface for JSON formatting that can be used in
-   * combination with the omittingInsignificantWhitespace() method.
+   * An interface for JSON formatting that can be used in combination with the
+   * omittingInsignificantWhitespace() method.
    */
   interface TextGenerator {
     void indent();
@@ -637,9 +728,7 @@ public class JsonFormat {
     void print(final CharSequence text) throws IOException;
   }
 
-  /**
-   * Format the JSON without indentation
-   */
+  /** Format the JSON without indentation */
   private static final class CompactTextGenerator implements TextGenerator {
     private final Appendable output;
 
@@ -661,9 +750,8 @@ public class JsonFormat {
       output.append(text);
     }
   }
-  /**
-   * A TextGenerator adds indentation when writing formatted text.
-   */
+
+  /** A TextGenerator adds indentation when writing formatted text. */
   private static final class PrettyTextGenerator implements TextGenerator {
     private final Appendable output;
     private final StringBuilder indent = new StringBuilder();
@@ -721,17 +809,17 @@ public class JsonFormat {
     }
   }
 
-  /**
-   * A Printer converts protobuf messages to the proto3 JSON format.
-   */
+  /** A Printer converts protobuf messages to the ProtoJSON format. */
   private static final class PrinterImpl {
     private final com.google.protobuf.TypeRegistry registry;
     private final TypeRegistry oldRegistry;
+    private final ExtensionRegistry extensionRegistry;
     private final ShouldPrintDefaults shouldPrintDefaults;
     private final Set<FieldDescriptor> includingDefaultValueFields;
     private final boolean preservingProtoFieldNames;
     private final boolean printingEnumsAsInts;
     private final boolean sortingMapKeys;
+    private final boolean printingFullyQualifiedExtensionNames;
     private final TextGenerator generator;
     // We use Gson to help handle string escapes.
     private final Gson gson;
@@ -740,13 +828,12 @@ public class JsonFormat {
 
     private static class GsonHolder {
       private static final Gson DEFAULT_GSON = new GsonBuilder().create();
-      private static final Gson GSON_WITHOUT_HTML_ESCAPING =
-          new GsonBuilder().disableHtmlEscaping().create();
     }
 
     PrinterImpl(
         com.google.protobuf.TypeRegistry registry,
         TypeRegistry oldRegistry,
+        ExtensionRegistry extensionRegistry,
         ShouldPrintDefaults shouldPrintDefaults,
         Set<FieldDescriptor> includingDefaultValueFields,
         boolean preservingProtoFieldNames,
@@ -754,18 +841,17 @@ public class JsonFormat {
         boolean omittingInsignificantWhitespace,
         boolean printingEnumsAsInts,
         boolean sortingMapKeys,
-        boolean unsafeDisableCodepointsForHtmlSymbols) {
+        boolean printingFullyQualifiedExtensionNames) {
       this.registry = registry;
       this.oldRegistry = oldRegistry;
+      this.extensionRegistry = extensionRegistry;
       this.shouldPrintDefaults = shouldPrintDefaults;
       this.includingDefaultValueFields = includingDefaultValueFields;
       this.preservingProtoFieldNames = preservingProtoFieldNames;
       this.printingEnumsAsInts = printingEnumsAsInts;
       this.sortingMapKeys = sortingMapKeys;
-      this.gson =
-          unsafeDisableCodepointsForHtmlSymbols
-              ? GsonHolder.GSON_WITHOUT_HTML_ESCAPING
-              : GsonHolder.DEFAULT_GSON;
+      this.printingFullyQualifiedExtensionNames = printingFullyQualifiedExtensionNames;
+      this.gson = GsonHolder.DEFAULT_GSON;
       // json format related properties, determined by printerType
       if (omittingInsignificantWhitespace) {
         this.generator = new CompactTextGenerator(jsonOutput);
@@ -907,7 +993,9 @@ public class JsonFormat {
       }
       ByteString content = (ByteString) message.getField(valueField);
       Message contentMessage =
-          DynamicMessage.getDefaultInstance(type).getParserForType().parseFrom(content);
+          DynamicMessage.getDefaultInstance(type)
+              .getParserForType()
+              .parseFrom(content, extensionRegistry);
       WellKnownTypePrinter printer = wellKnownTypePrinters.get(getTypeName(typeUrl));
       if (printer != null) {
         // If the type is one of the well-known types, we use a special
@@ -961,7 +1049,7 @@ public class JsonFormat {
     /** Prints google.protobuf.FieldMask */
     private void printFieldMask(MessageOrBuilder message) throws IOException {
       FieldMask value = FieldMask.parseFrom(toByteString(message));
-      generator.print("\"" + FieldMaskUtil.toJsonString(value) + "\"");
+      generator.print(gson.toJson(FieldMaskUtil.toJsonString(value)));
     }
 
     /** Prints google.protobuf.Struct */
@@ -996,7 +1084,7 @@ public class JsonFormat {
           if (doubleValue.isNaN() || doubleValue.isInfinite()) {
             throw new IllegalArgumentException(
                 "google.protobuf.Value cannot encode double values for "
-                + "infinity or nan, because they would be parsed as a string.");
+                    + "infinity or nan, because they would be parsed as a string.");
           }
         }
         printSingleFieldValue(field, entry.getValue());
@@ -1081,7 +1169,9 @@ public class JsonFormat {
     }
 
     private void printField(FieldDescriptor field, Object value) throws IOException {
-      if (preservingProtoFieldNames) {
+      if (field.isExtension() && printingFullyQualifiedExtensionNames) {
+        generator.print("\"[" + field.getFullName() + "]\":" + blankOrSpace);
+      } else if (preservingProtoFieldNames) {
         generator.print("\"" + field.getName() + "\":" + blankOrSpace);
       } else {
         generator.print("\"" + field.getJsonName() + "\":" + blankOrSpace);
@@ -1125,14 +1215,15 @@ public class JsonFormat {
       if (sortingMapKeys && !elements.isEmpty()) {
         Comparator<Object> cmp = null;
         if (keyField.getType() == FieldDescriptor.Type.STRING) {
-          cmp = new Comparator<Object>() {
-            @Override
-            public int compare(final Object o1, final Object o2) {
-              ByteString s1 = ByteString.copyFromUtf8((String) o1);
-              ByteString s2 = ByteString.copyFromUtf8((String) o2);
-              return ByteString.unsignedLexicographicalComparator().compare(s1, s2);
-            }
-          };
+          cmp =
+              new Comparator<Object>() {
+                @Override
+                public int compare(final Object o1, final Object o2) {
+                  ByteString s1 = ByteString.copyFromUtf8((String) o1);
+                  ByteString s2 = ByteString.copyFromUtf8((String) o2);
+                  return ByteString.unsignedLexicographicalComparator().compare(s1, s2);
+                }
+              };
         }
         TreeMap<Object, Object> tm = new TreeMap<>(cmp);
         for (Object element : elements) {
@@ -1170,10 +1261,9 @@ public class JsonFormat {
     }
 
     /**
-     * Prints a field's value in the proto3 JSON format.
+     * Prints a field's value in the ProtoJSON format.
      *
-     * @param alwaysWithQuotes whether to always add double-quotes to primitive
-     *        types
+     * @param alwaysWithQuotes whether to always add double-quotes to primitive types
      */
     private void printSingleFieldValue(
         final FieldDescriptor field, final Object value, boolean alwaysWithQuotes)
@@ -1258,7 +1348,7 @@ public class JsonFormat {
           if (alwaysWithQuotes) {
             generator.print("\"");
           }
-          generator.print(unsignedToString((Integer) value));
+          generator.print(Integer.toUnsignedString((int) value));
           if (alwaysWithQuotes) {
             generator.print("\"");
           }
@@ -1266,7 +1356,7 @@ public class JsonFormat {
 
         case UINT64:
         case FIXED64:
-          generator.print("\"" + unsignedToString((Long) value) + "\"");
+          generator.print("\"" + Long.toUnsignedString((long) value) + "\"");
           break;
 
         case STRING:
@@ -1275,7 +1365,7 @@ public class JsonFormat {
 
         case BYTES:
           generator.print("\"");
-          generator.print(BaseEncoding.base64().encode(((ByteString) value).toByteArray()));
+          generator.print(Base64.getEncoder().encodeToString(((ByteString) value).toByteArray()));
           generator.print("\"");
           break;
 
@@ -1307,26 +1397,6 @@ public class JsonFormat {
     }
   }
 
-  /** Convert an unsigned 32-bit integer to a string. */
-  private static String unsignedToString(final int value) {
-    if (value >= 0) {
-      return Integer.toString(value);
-    } else {
-      return Long.toString(value & 0x00000000FFFFFFFFL);
-    }
-  }
-
-  /** Convert an unsigned 64-bit integer to a string. */
-  private static String unsignedToString(final long value) {
-    if (value >= 0) {
-      return Long.toString(value);
-    } else {
-      // Pull off the most-significant bit so that BigInteger doesn't think
-      // the number is negative, then set it again using setBit().
-      return BigInteger.valueOf(value & Long.MAX_VALUE).setBit(Long.SIZE - 1).toString();
-    }
-  }
-
   private static String getTypeName(String typeUrl) throws InvalidProtocolBufferException {
     String[] parts = typeUrl.split("/");
     if (parts.length == 1) {
@@ -1338,6 +1408,7 @@ public class JsonFormat {
   private static class ParserImpl {
     private final com.google.protobuf.TypeRegistry registry;
     private final TypeRegistry oldRegistry;
+    private final ExtensionRegistry extensionRegistry;
     private final boolean ignoringUnknownFields;
     private final int recursionLimit;
     private int currentDepth;
@@ -1345,10 +1416,12 @@ public class JsonFormat {
     ParserImpl(
         com.google.protobuf.TypeRegistry registry,
         TypeRegistry oldRegistry,
+        ExtensionRegistry extensionRegistry,
         boolean ignoreUnknownFields,
         int recursionLimit) {
       this.registry = registry;
       this.oldRegistry = oldRegistry;
+      this.extensionRegistry = extensionRegistry;
       this.ignoringUnknownFields = ignoreUnknownFields;
       this.recursionLimit = recursionLimit;
       this.currentDepth = 0;
@@ -1527,6 +1600,21 @@ public class JsonFormat {
         }
         FieldDescriptor field = fieldNameMap.get(entry.getKey());
         if (field == null) {
+          String key = entry.getKey();
+          if (key.startsWith("[") && key.endsWith("]")) {
+            String extensionName = key.substring(1, key.length() - 1);
+            ExtensionRegistry.ExtensionInfo extensionInfo =
+                extensionRegistry.findImmutableExtensionByName(extensionName);
+            if (extensionInfo != null
+                && extensionInfo
+                    .descriptor
+                    .getContainingType()
+                    .equals(builder.getDescriptorForType())) {
+              field = extensionInfo.descriptor;
+            }
+          }
+        }
+        if (field == null) { // final check before we give up
           if (ignoringUnknownFields) {
             continue;
           }
@@ -1577,6 +1665,11 @@ public class JsonFormat {
       Message.Builder contentBuilder =
           DynamicMessage.getDefaultInstance(contentType).newBuilderForType();
       WellKnownTypeParser specialParser = wellKnownTypeParsers.get(contentType.getFullName());
+
+      if (currentDepth >= recursionLimit) {
+        throw new InvalidProtocolBufferException("Hit recursion limit.");
+      }
+      ++currentDepth;
       if (specialParser != null) {
         JsonElement value = object.get("value");
         if (value != null) {
@@ -1585,6 +1678,7 @@ public class JsonFormat {
       } else {
         mergeMessage(json, contentBuilder, true);
       }
+      --currentDepth;
       builder.setField(valueField, contentBuilder.build().toByteString());
     }
 
@@ -1600,8 +1694,8 @@ public class JsonFormat {
         Timestamp value = Timestamps.parse(json.getAsString());
         builder.mergeFrom(value.toByteString());
       } catch (ParseException | UnsupportedOperationException e) {
-        InvalidProtocolBufferException ex = new InvalidProtocolBufferException(
-            "Failed to parse timestamp: " + json);
+        InvalidProtocolBufferException ex =
+            new InvalidProtocolBufferException("Failed to parse timestamp: " + json);
         ex.initCause(e);
         throw ex;
       }
@@ -1613,8 +1707,8 @@ public class JsonFormat {
         Duration value = Durations.parse(json.getAsString());
         builder.mergeFrom(value.toByteString());
       } catch (ParseException | UnsupportedOperationException e) {
-        InvalidProtocolBufferException ex = new InvalidProtocolBufferException(
-            "Failed to parse duration: " + json);
+        InvalidProtocolBufferException ex =
+            new InvalidProtocolBufferException("Failed to parse duration: " + json);
         ex.initCause(e);
         throw ex;
       }
@@ -1795,8 +1889,8 @@ public class JsonFormat {
         BigDecimal value = new BigDecimal(json.getAsString());
         return value.intValueExact();
       } catch (RuntimeException e) {
-        InvalidProtocolBufferException ex = new InvalidProtocolBufferException(
-            "Not an int32 value: " + json);
+        InvalidProtocolBufferException ex =
+            new InvalidProtocolBufferException("Not an int32 value: " + json);
         ex.initCause(e);
         throw ex;
       }
@@ -1815,8 +1909,8 @@ public class JsonFormat {
         BigDecimal value = new BigDecimal(json.getAsString());
         return value.longValueExact();
       } catch (RuntimeException e) {
-        InvalidProtocolBufferException ex = new InvalidProtocolBufferException(
-            "Not an int64 value: " + json);
+        InvalidProtocolBufferException ex =
+            new InvalidProtocolBufferException("Not an int64 value: " + json);
         ex.initCause(e);
         throw ex;
       }
@@ -1836,34 +1930,39 @@ public class JsonFormat {
       // "1.000" are treated as equal in JSON. For this reason we accept floating point values for
       // integer fields as well as long as it actually is an integer (i.e., round(value) == value).
       try {
-        BigDecimal decimalValue = new BigDecimal(json.getAsString());
-        BigInteger value = decimalValue.toBigIntegerExact();
+        BigDecimal value = new BigDecimal(json.getAsString());
         if (value.signum() < 0 || value.compareTo(MAX_UINT32) > 0) {
           throw new InvalidProtocolBufferException("Out of range uint32 value: " + json);
         }
+        if (value.remainder(BigDecimal.ONE).signum() != 0) {
+          throw new InvalidProtocolBufferException("Not an uint32 value: " + json);
+        }
         return value.intValue();
       } catch (RuntimeException e) {
-        InvalidProtocolBufferException ex = new InvalidProtocolBufferException(
-            "Not an uint32 value: " + json);
+        InvalidProtocolBufferException ex =
+            new InvalidProtocolBufferException("Not an uint32 value: " + json);
         ex.initCause(e);
         throw ex;
       }
     }
 
-    private static final BigInteger MAX_UINT32 = new BigInteger("FFFFFFFF", 16);
-    private static final BigInteger MAX_UINT64 = new BigInteger("FFFFFFFFFFFFFFFF", 16);
+    private static final BigDecimal MAX_UINT32 = new BigDecimal(0xFFFFFFFFL);
+    private static final BigDecimal MAX_UINT64 =
+        new BigDecimal(new BigInteger("FFFFFFFFFFFFFFFF", 16));
 
     private long parseUint64(JsonElement json) throws InvalidProtocolBufferException {
       try {
-        BigDecimal decimalValue = new BigDecimal(json.getAsString());
-        BigInteger value = decimalValue.toBigIntegerExact();
-        if (value.compareTo(BigInteger.ZERO) < 0 || value.compareTo(MAX_UINT64) > 0) {
+        BigDecimal value = new BigDecimal(json.getAsString());
+        if (value.signum() < 0 || value.compareTo(MAX_UINT64) > 0) {
           throw new InvalidProtocolBufferException("Out of range uint64 value: " + json);
+        }
+        if (value.remainder(BigDecimal.ONE).signum() != 0) {
+          throw new InvalidProtocolBufferException("Not an uint64 value: " + json);
         }
         return value.longValue();
       } catch (RuntimeException e) {
-        InvalidProtocolBufferException ex = new InvalidProtocolBufferException(
-            "Not an uint64 value: " + json);
+        InvalidProtocolBufferException ex =
+            new InvalidProtocolBufferException("Not an uint64 value: " + json);
         ex.initCause(e);
         throw ex;
       }
@@ -1903,8 +2002,8 @@ public class JsonFormat {
         }
         return (float) value;
       } catch (RuntimeException e) {
-        InvalidProtocolBufferException ex = new InvalidProtocolBufferException(
-            "Not a float value: " + json);
+        InvalidProtocolBufferException ex =
+            new InvalidProtocolBufferException("Not a float value: " + json);
         ex.initCause(e);
         throw e;
       }
@@ -1937,8 +2036,8 @@ public class JsonFormat {
         }
         return value.doubleValue();
       } catch (RuntimeException e) {
-        InvalidProtocolBufferException ex = new InvalidProtocolBufferException(
-            "Not a double value: " + json);
+        InvalidProtocolBufferException ex =
+            new InvalidProtocolBufferException("Not a double value: " + json);
         ex.initCause(e);
         throw ex;
       }
@@ -1950,9 +2049,9 @@ public class JsonFormat {
 
     private ByteString parseBytes(JsonElement json) {
       try {
-        return ByteString.copyFrom(BaseEncoding.base64().decode(json.getAsString()));
+        return ByteString.copyFrom(Base64.getDecoder().decode(json.getAsString()));
       } catch (IllegalArgumentException e) {
-        return ByteString.copyFrom(BaseEncoding.base64Url().decode(json.getAsString()));
+        return ByteString.copyFrom(Base64.getUrlDecoder().decode(json.getAsString()));
       }
     }
 
@@ -2008,7 +2107,7 @@ public class JsonFormat {
           // If the field type is primitive, but the json type is JsonObject rather than
           // JsonElement, throw a type mismatch error.
           throw new InvalidProtocolBufferException(
-              String.format("Invalid value: %s for expected type: %s", json, field.getType()));
+              "Invalid value: " + json + " for expected type: " + field.getType());
         }
       }
       switch (field.getType()) {

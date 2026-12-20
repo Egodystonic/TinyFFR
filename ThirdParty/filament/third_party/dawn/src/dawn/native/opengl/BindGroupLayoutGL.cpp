@@ -25,16 +25,18 @@
 // OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-#include "dawn/native/opengl/BindGroupLayoutGL.h"
+#include "src/dawn/native/opengl/BindGroupLayoutGL.h"
 
 namespace dawn::native::opengl {
 
-BindGroupLayout::BindGroupLayout(DeviceBase* device, const BindGroupLayoutDescriptor* descriptor)
+BindGroupLayout::BindGroupLayout(DeviceBase* device,
+                                 const UnpackedPtr<BindGroupLayoutDescriptor>& descriptor)
     : BindGroupLayoutInternalBase(device, descriptor),
       mBindGroupAllocator(MakeFrontendBindGroupAllocator<BindGroup>(4096)) {}
 
-Ref<BindGroup> BindGroupLayout::AllocateBindGroup(Device* device,
-                                                  const BindGroupDescriptor* descriptor) {
+Ref<BindGroup> BindGroupLayout::AllocateBindGroup(
+    Device* device,
+    const UnpackedPtr<BindGroupDescriptor>& descriptor) {
     return AcquireRef(mBindGroupAllocator->Allocate(device, descriptor));
 }
 

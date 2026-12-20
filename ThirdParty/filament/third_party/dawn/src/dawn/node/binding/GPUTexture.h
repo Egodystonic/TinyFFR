@@ -44,6 +44,7 @@ class GPUTexture final : public interop::GPUTexture {
     GPUTexture(wgpu::Device device, const wgpu::TextureDescriptor& desc, wgpu::Texture texture);
 
     // Implicit cast operator to Dawn GPU object
+    // NOLINTNEXTLINE(google-explicit-constructor)
     inline operator const wgpu::Texture&() const { return texture_; }
 
     // interop::GPUTexture interface compliance
@@ -59,6 +60,8 @@ class GPUTexture final : public interop::GPUTexture {
     interop::GPUTextureDimension getDimension(Napi::Env) override;
     interop::GPUTextureFormat getFormat(Napi::Env) override;
     interop::GPUFlagsConstant getUsage(Napi::Env) override;
+    std::variant<interop::GPUTextureViewDimension, interop::UndefinedType>
+        getTextureBindingViewDimension(Napi::Env) override;
     std::string getLabel(Napi::Env) override;
     void setLabel(Napi::Env, std::string value) override;
 

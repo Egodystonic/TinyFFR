@@ -60,12 +60,25 @@ Filament.shadowOptions = function(overrides) {
         shadowNearHint: 1.0,
         shadowFarHint: 100.0,
         stable: false,
+        lispsm: true,
         polygonOffsetConstant: 0.5,
         polygonOffsetSlope: 2.0,
         screenSpaceContactShadows: false,
         stepCount: 8,
-        maxShadowDistance: 0.3
+        maxShadowDistance: 0.3,
+        shadowBulbRadius: 0.02,
+        penumbraScale: 1.0,
+        penumbraRatioScale: 1.0,
+        maxPenumbraRatio: 0.0,
+        maxSearchRadius: 0.0,
+        cascadeSplitPositions: [0.125, 0.25, 0.50],
+        vsm: { elvsm: false, blurWidth: 0.0 },
+        transform: [0, 0, 0, 1]
     };
+    if (overrides && overrides.vsm) {
+        overrides = Object.assign({}, overrides,
+                { vsm: Object.assign({}, options.vsm, overrides.vsm) });
+    }
     return Object.assign(options, overrides);
 };
 
@@ -75,39 +88,56 @@ Filament.loadClassExtensions = function() {
 
     /// Engine ::core class::
 
+    Filament.Engine.SINGLE_THREADED = 0xFFFFFFFF;
+
     /// create ::static method:: Creates an Engine instance for the given canvas.
     /// canvas ::argument:: the canvas DOM element
     /// options ::argument:: optional WebGL 2.0 context configuration
     /// ::retval:: an instance of [Engine]
-    Filament.Engine.create = function(canvas, options) {
-        const defaults = {
-            majorVersion: 2,
-            minorVersion: 0,
-            antialias: false,
-            depth: true,
-            alpha: false
-        };
-        options = Object.assign(defaults, options);
+    Filament.Engine.create = function (canvas, options, config) {
+        if (!canvas.id) {
+            canvas.id = 'filament-canvas-' + Math.random().toString(36).substr(2, 9);
+        }
+        const canvasId = '#' + canvas.id;
 
-        // Create the WebGL 2.0 context.
-        const ctx = canvas.getContext("webgl2", options);
+        const backend = (options && options.backend !== undefined) ?
+              options.backend : Filament.Backend.DEFAULT;
 
-        // Enable all desired extensions by calling getExtension on each one.
-        ctx.getExtension('WEBGL_compressed_texture_s3tc');
-        ctx.getExtension('WEBGL_compressed_texture_s3tc_srgb');
-        ctx.getExtension('WEBGL_compressed_texture_astc');
-        ctx.getExtension('WEBGL_compressed_texture_etc');
+        if (backend !== Filament.Backend.WEBGPU) {
+            const defaults = {
+                majorVersion: 2,
+                minorVersion: 0,
+                antialias: false,
+                depth: true,
+                alpha: false
+            };
+            const glOptions = Object.assign(defaults, options);
 
-        // These transient globals are used temporarily during Engine construction.
-        window.filament_glOptions = options;
-        window.filament_glContext = ctx;
+            // Create the WebGL 2.0 context.
+            const ctx = canvas.getContext("webgl2", glOptions);
+
+            // Enable all desired extensions by calling getExtension on each one.
+            ctx.getExtension('WEBGL_compressed_texture_s3tc');
+            ctx.getExtension('WEBGL_compressed_texture_s3tc_srgb');
+            ctx.getExtension('WEBGL_compressed_texture_astc');
+            ctx.getExtension('WEBGL_compressed_texture_etc');
+
+            // These transient globals are used temporarily during Engine construction.
+            window.filament_glOptions = glOptions;
+            window.filament_glContext = ctx;
+        }
 
         // Register the GL context with emscripten and create the Engine.
-        const engine = Filament.Engine._create();
+        const defaultConfig = Filament.Engine.createDefaultConfig();
+        const finalConfig = Object.assign(defaultConfig, config);
+        const engine = Filament.Engine._create(backend, finalConfig);
 
         // Annotate the engine with the GL context to support multiple canvases.
-        engine.context = window.filament_glContext;
-        engine.handle = window.filament_contextHandle;
+        if (backend !== Filament.Backend.WEBGPU) {
+            engine.context = window.filament_glContext;
+            engine.handle = window.filament_contextHandle;
+        }
+        engine.canvasId = canvasId;
 
         // Ensure that we do not pollute the global namespace.
         delete window.filament_glOptions;
@@ -115,6 +145,13 @@ Filament.loadClassExtensions = function() {
         delete window.filament_contextHandle;
 
         return engine;
+    };
+
+    Filament.Engine.prototype.createSwapChain = function() {
+        if (this.canvasId) {
+            return this._createSwapChainForCanvas(this.canvasId);
+        }
+        return this._createSwapChain();
     };
 
     Filament.Engine.prototype.execute = function() {
@@ -341,11 +378,56 @@ Filament.loadClassExtensions = function() {
         this._setGuardBandOptions(options);
     };
 
+    /// setMotionVectorsOptions ::method::
+    Filament.View.prototype.setMotionVectorsOptions = function(overrides) {
+        const options = this.setMotionVectorsOptionsDefaults(overrides);
+        this._setMotionVectorsOptions(options);
+    };
+
     /// setStereoscopicOptions ::method::
     Filament.View.prototype.setStereoscopicOptions = function(overrides) {
         const options = this.setStereoscopicOptionsDefaults(overrides);
         this._setStereoscopicOptions(options);
     }
+
+    /// setVsmShadowOptions ::method::
+    Filament.View.prototype.setVsmShadowOptions = function(overrides) {
+        const options = this.setVsmShadowOptionsDefaults(overrides);
+        this._setVsmShadowOptions(options);
+    };
+
+    /// setSoftShadowOptions ::method::
+    Filament.View.prototype.setSoftShadowOptions = function(overrides) {
+        const options = this.setSoftShadowOptionsDefaults(overrides);
+        this._setSoftShadowOptions(options);
+    };
+
+    /// Fence ::core class::
+
+    /// wait ::method:: Queries or waits on the fence. WebGL cannot block the main thread, so
+    /// the default timeout of 0 simply queries the current status of the fence.
+    /// mode ::argument:: optional [Fence$Mode]
+    /// timeout ::argument:: optional timeout in nanoseconds
+    /// ::retval:: [FenceStatus]
+    Filament.Fence.prototype.wait = function(mode, timeout = 0) {
+        if (mode === undefined) {
+            mode = Filament.Fence$Mode.FLUSH;
+        }
+        return this._wait(mode, timeout);
+    };
+
+    /// Renderer ::core class::
+
+    /// readPixels ::method:: Asynchronously reads back the content of the swap chain (or of a
+    /// [RenderTarget], when one is passed as the leading argument).
+    /// x, y, width, height ::argument:: the region to read back, in viewport coordinates
+    /// format ::argument:: [PixelDataFormat]
+    /// type ::argument:: [PixelDataType]
+    /// callback ::argument:: called with a Uint8Array view over the pixel data; the view is
+    /// only valid for the duration of the callback, copy it to retain the data.
+    Filament.Renderer.prototype.readPixels = function(...args) {
+        this._readPixels(...args);
+    };
 
     /// BufferObject ::core class::
 
@@ -403,6 +485,8 @@ Filament.loadClassExtensions = function() {
     Filament.Texture$Builder.prototype.build =
     Filament.IndirectLight$Builder.prototype.build =
     Filament.Skybox$Builder.prototype.build =
+    Filament.SkinningBuffer$Builder.prototype.build =
+    Filament.MorphTargetBuffer$Builder.prototype.build =
         function(engine) {
             const result = this._build(engine);
             this.delete();
@@ -428,11 +512,6 @@ Filament.loadClassExtensions = function() {
         pbd.delete();
     }
 
-    Filament.Texture.prototype.setImageCube = function(engine, level, pbd) {
-        this._setImageCube(engine, level, pbd);
-        pbd.delete();
-    }
-
     Filament.Texture.prototype.getWidth = function(engine, level = 0) {
         return this._getWidth(engine, level);
     }
@@ -454,6 +533,13 @@ Filament.loadClassExtensions = function() {
         this.norPointer = Filament._malloc(buffer.byteLength);
         Filament.HEAPU8.set(buffer, this.norPointer);
         this._normals(this.norPointer, stride);
+    };
+
+    Filament.SurfaceOrientation$Builder.prototype.tangents = function(buffer, stride = 0) {
+        buffer = new Uint8Array(buffer.buffer, buffer.byteOffset, buffer.byteLength);
+        this.tanPointer = Filament._malloc(buffer.byteLength);
+        Filament.HEAPU8.set(buffer, this.tanPointer);
+        this._tangents(this.tanPointer, stride);
     };
 
     Filament.SurfaceOrientation$Builder.prototype.uvs = function(buffer, stride = 0) {
@@ -488,6 +574,7 @@ Filament.loadClassExtensions = function() {
         const result = this._build();
         this.delete();
         if ('norPointer' in this) Filament._free(this.norPointer);
+        if ('tanPointer' in this) Filament._free(this.tanPointer);
         if ('uvsPointer' in this) Filament._free(this.uvsPointer);
         if ('posPointer' in this) Filament._free(this.posPointer);
         if ('t16Pointer' in this) Filament._free(this.t16Pointer);
@@ -536,6 +623,9 @@ Filament.loadClassExtensions = function() {
         buffer = getBufferDescriptor(buffer);
         const asset = this._createInstancedAsset(buffer, instances.length);
         buffer.delete();
+        if (!asset) {
+            return null;
+        }
         const instancesVector = asset._getAssetInstances();
         for (let i = 0; i < instancesVector.size(); i++) {
             instances[i] = instancesVector.get(i);
@@ -675,7 +765,68 @@ Filament.loadClassExtensions = function() {
         return Filament.vectorToArray(this._getAssetInstances());
     }
 
+    Filament.gltfio$FilamentAsset.prototype.getMorphTargetNames = function(entity) {
+        return Filament.vectorToArray(this._getMorphTargetNames(entity));
+    }
+
     Filament.gltfio$FilamentInstance.prototype.getMaterialVariantNames = function() {
         return Filament.vectorToArray(this._getMaterialVariantNames());
     }
+
+    Filament.gltfio$FilamentInstance.prototype.getJointsAt = function(skinIndex) {
+        return Filament.vectorToArray(this._getJointsAt(skinIndex));
+    }
+
+    /// Camutils$Manipulator ::class::
+
+    /**
+     * Attaches the manipulator to a canvas and starts listening for mouse and wheel events.
+     */
+    Filament.Camutils$Manipulator.prototype.attach = function(canvas) {
+        const manip = this;
+
+        this.onMouseDown = (e) => {
+            manip.grabBegin(e.offsetX, -e.offsetY, e.shiftKey);
+        };
+        this.onMouseMove = (e) => {
+            manip.grabUpdate(e.offsetX, -e.offsetY);
+        };
+        this.onMouseUp = (e) => {
+            manip.grabEnd();
+        };
+        this.onWheel = (e) => {
+            e.preventDefault();
+            // Camutils expects a scroll delta where negative means "zoom in".
+            // DOM wheel deltaY is positive for "scroll down" (zoom out).
+            manip.scroll(e.offsetX, e.offsetY, e.deltaY / 4.0);
+        };
+
+        canvas.addEventListener('mousedown', this.onMouseDown);
+        window.addEventListener('mousemove', this.onMouseMove);
+        window.addEventListener('mouseup', this.onMouseUp);
+        canvas.addEventListener('wheel', this.onWheel, { passive: false });
+    };
+
+    /**
+     * Detaches the manipulator from its canvas and stops listening for events.
+     */
+    Filament.Camutils$Manipulator.prototype.detach = function(canvas) {
+        canvas.removeEventListener('mousedown', this.onMouseDown);
+        window.removeEventListener('mousemove', this.onMouseMove);
+        window.removeEventListener('mouseup', this.onMouseUp);
+        canvas.removeEventListener('wheel', this.onWheel);
+    };
+
+    /// Camera ::core class::
+
+    /**
+     * Updates the camera position and orientation using the given manipulator.
+     */
+    Filament.Camera.prototype.setLookAt = function(manip) {
+        const eye = [0, 0, 0];
+        const target = [0, 0, 0];
+        const up = [0, 0, 0];
+        manip.getLookAt(eye, target, up);
+        this.lookAt(eye, target, up);
+    };
 };

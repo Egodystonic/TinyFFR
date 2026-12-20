@@ -25,17 +25,20 @@
 // OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-#include "dawn/native/d3d11/ComputePipelineD3D11.h"
+#include "src/dawn/native/d3d11/ComputePipelineD3D11.h"
 
 #include <memory>
 #include <utility>
 
-#include "dawn/native/CreatePipelineAsyncEvent.h"
-#include "dawn/native/ImmediateConstantsLayout.h"
-#include "dawn/native/d3d/D3DError.h"
-#include "dawn/native/d3d11/DeviceD3D11.h"
-#include "dawn/native/d3d11/ShaderModuleD3D11.h"
-#include "dawn/native/d3d11/UtilsD3D11.h"
+#include "dawn/platform/DawnPlatform.h"
+#include "src/dawn/native/CreatePipelineAsyncEvent.h"
+#include "src/dawn/native/d3d/D3DError.h"
+#include "src/dawn/native/d3d11/DeviceD3D11.h"
+#include "src/dawn/native/d3d11/ImmediatesLayoutD3D11.h"
+#include "src/dawn/native/d3d11/PipelineStateTrackerD3D11.h"
+#include "src/dawn/native/d3d11/ShaderModuleD3D11.h"
+#include "src/dawn/native/d3d11/UtilsD3D11.h"
+#include "src/dawn/platform/tracing/TraceEvent.h"
 
 namespace dawn::native::d3d11 {
 
@@ -48,13 +51,13 @@ Ref<ComputePipeline> ComputePipeline::CreateUninitialized(
 
 ComputePipeline::~ComputePipeline() = default;
 
-MaybeError ComputePipeline::InitializeImpl() {
+ResultOrError<Extent3D> ComputePipeline::InitializeImpl() {
     Device* device = ToBackend(GetDevice());
     uint32_t compileFlags = 0;
 
     if (UsesNumWorkgroups()) {
-        mImmediateMask |= GetImmediateConstantBlockBits(
-            offsetof(ComputeImmediateConstants, numWorkgroups), sizeof(NumWorkgroupsDimensions));
+        mImmediateMask |= GetImmediateBlockBits(offsetof(ComputeImmediates, numWorkgroups),
+                                                sizeof(NumWorkgroupsDimensions));
     }
 
     if (!device->IsToggleEnabled(Toggle::UseDXC) &&
@@ -64,6 +67,9 @@ MaybeError ComputePipeline::InitializeImpl() {
 
     if (device->IsToggleEnabled(Toggle::EmitHLSLDebugSymbols)) {
         compileFlags |= D3DCOMPILE_DEBUG | D3DCOMPILE_SKIP_OPTIMIZATION;
+    }
+    if (device->IsToggleEnabled(Toggle::D3DSkipShaderOptimizations)) {
+        compileFlags |= D3DCOMPILE_SKIP_OPTIMIZATION;
     }
 
     // Tint does matrix multiplication expecting row major matrices
@@ -80,27 +86,31 @@ MaybeError ComputePipeline::InitializeImpl() {
                     ToBackend(programmableStage.module)
                         ->Compile(programmableStage, SingleShaderStage::Compute,
                                   ToBackend(GetLayout()), compileFlags, GetImmediateMask()));
-    DAWN_TRY(CheckHRESULT(device->GetD3D11Device()->CreateComputeShader(
-                              compiledShader.shaderBlob.Data(), compiledShader.shaderBlob.Size(),
-                              nullptr, &mComputeShader),
-                          "D3D11 create compute shader"));
+    {
+        TRACE_EVENT(DAWN_TRACE_CATEGORY(), "ComputePipelineD3D11::CreateComputeShader");
+        SCOPED_DAWN_HISTOGRAM_TIMER_MICROS(device->GetPlatform(), "D3D11.CreateComputeShaderUs");
+        DAWN_TRY_ASSIGN(mComputeShader, device->GetOrCreateComputeShader(compiledShader));
+    }
 
     SetLabelImpl();
 
-    return {};
+    return {compiledShader.workgroupSize};
 }
 
 void ComputePipeline::SetLabelImpl() {
     SetDebugName(ToBackend(GetDevice()), mComputeShader.Get(), "Dawn_ComputePipeline", GetLabel());
 }
 
-void ComputePipeline::ApplyNow(const ScopedSwapStateCommandRecordingContext* commandContext) {
-    auto* d3dDeviceContext = commandContext->GetD3D11DeviceContext3();
-    d3dDeviceContext->CSSetShader(mComputeShader.Get(), nullptr, 0);
+void ComputePipeline::ApplyNow(PipelineStateTracker* tracker) {
+    tracker->CSSetShader(mComputeShader.Get());
 }
 
 bool ComputePipeline::UsesNumWorkgroups() const {
     return GetStage(SingleShaderStage::Compute).metadata->usesNumWorkgroups;
+}
+
+ID3D11ComputeShader* ComputePipeline::GetD3D11ComputeShaderForTesting() {
+    return mComputeShader.Get();
 }
 
 }  // namespace dawn::native::d3d11

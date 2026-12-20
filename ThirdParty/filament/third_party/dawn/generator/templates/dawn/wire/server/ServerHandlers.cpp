@@ -25,8 +25,8 @@
 //* OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 //* OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-#include "dawn/common/Assert.h"
-#include "dawn/wire/server/Server.h"
+#include "src/dawn/wire/server/Server.h"
+#include "src/utils/assert.h"
 
 namespace dawn::wire::server {
     {% for command in cmd_records["command"] %}
@@ -35,6 +35,7 @@ namespace dawn::wire::server {
         {% set returns = is_method and method.returns %}
 
         {% set Suffix = command.name.CamelCase() %}
+        {% set CmdName = Suffix + "Cmd" %}
         //* The generic command handlers
         WireResult Server::Handle{{Suffix}}(DeserializeBuffer* deserializeBuffer) {
             {{Suffix}}Cmd cmd;
@@ -53,7 +54,7 @@ namespace dawn::wire::server {
                 {% set cType = as_cType(member.handle_type.name) %}
                 {% set name = as_varName(member.name) %}
                 Reserved<{{cType}}> {{name}}Data;
-                WIRE_TRY(Objects<{{cType}}>().Allocate(&{{name}}Data, cmd.{{name}}));
+                WIRE_TRY(Allocate(&{{name}}Data, cmd.{{name}}));
                 {{name}}Data->generation = cmd.{{name}}.generation;
             {%- endfor %}
 
@@ -62,12 +63,13 @@ namespace dawn::wire::server {
                 {% set cType = as_cType(member.id_type.name) %}
                 {% set name = as_varName(member.name) %}
                 Known<{{cType}}> {{name}}Handle;
-                WIRE_TRY(Objects<{{cType}}>().Get(cmd.{{name}}, &{{name}}Handle));
+                WIRE_TRY(Get(cmd.{{name}}, &{{name}}Handle));
             {% endfor %}
 
             //* Do command
             WIRE_TRY(Do{{Suffix}}(
-                {%- for member in command.members -%}
+                {%- for member in command.members if not member.is_length -%}
+                    {%- if not loop.first -%}, {% endif %}
                     {%- if member.is_return_value -%}
                         {%- if member.handle_type -%}
                             &{{as_varName(member.name)}}Data->handle //* Pass the handle of the output object to be written by the doer
@@ -79,7 +81,6 @@ namespace dawn::wire::server {
                     {%- else -%}
                         cmd.{{as_varName(member.name)}}
                     {%- endif -%}
-                    {%- if not loop.last -%}, {% endif %}
                 {%- endfor -%}
             ));
 
@@ -87,26 +88,15 @@ namespace dawn::wire::server {
         }
     {% endfor %}
 
-    const volatile char* Server::HandleCommandsImpl(const volatile char* commands, size_t size) {
-        DeserializeBuffer deserializeBuffer(commands, size);
+    bool Server::HandleCommands(Span<const volatile std::byte> commands) {
+        DeserializeBuffer deserializeBuffer(commands);
 
-        while (deserializeBuffer.AvailableSize() >= sizeof(CmdHeader) + sizeof(WireCmd)) {
-            // Start by chunked command handling, if it is done, then it means the whole buffer
-            // was consumed by it, so we return a pointer to the end of the commands.
-            switch (HandleChunkedCommands(deserializeBuffer.Buffer(), deserializeBuffer.AvailableSize())) {
-                case ChunkedCommandsResult::Consumed:
-                    return commands + size;
-                case ChunkedCommandsResult::Error:
-                    return nullptr;
-                case ChunkedCommandsResult::Passthrough:
-                    break;
-            }
-
-            WireCmd cmdId = *static_cast<const volatile WireCmd*>(static_cast<const volatile void*>(
-                deserializeBuffer.Buffer() + sizeof(CmdHeader)));
+        const volatile CmdHeader* cmdHeader;
+        while (deserializeBuffer.Peek(&cmdHeader) != WireResult::FatalError) {
+            WireCmd cmdId = cmdHeader->commandId;
             WireResult result;
             switch (cmdId) {
-                {% for command in cmd_records["command"] %}
+                {% for command in cmd_records["special command"] + cmd_records["command"] %}
                     case WireCmd::{{command.name.CamelCase()}}:
                         result = Handle{{command.name.CamelCase()}}(&deserializeBuffer);
                         break;
@@ -116,7 +106,7 @@ namespace dawn::wire::server {
             }
 
             if (result != WireResult::Success) {
-                return nullptr;
+                return false;
             }
             mAllocator.Reset();
         }
@@ -124,17 +114,17 @@ namespace dawn::wire::server {
         // After the server handles all the commands from the stream, we additionally run
         // ProcessEvents on all known Instances so that any work done on the server side can be
         // forwarded through to the client.
-        for (auto instance : Objects<WGPUInstance>().GetAllHandles()) {
+        for (auto instance : GetAllInstanceHandles()) {
             if (DoInstanceProcessEvents(instance) != WireResult::Success) {
-                return nullptr;
+                return false;
             }
         }
 
-        if (deserializeBuffer.AvailableSize() != 0) {
-            return nullptr;
+        if (!deserializeBuffer.Empty()) {
+            return false;
         }
 
-        return commands;
+        return true;
     }
 
 }  // namespace dawn::wire::server

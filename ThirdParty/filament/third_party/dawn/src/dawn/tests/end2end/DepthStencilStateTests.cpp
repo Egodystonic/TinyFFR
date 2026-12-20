@@ -25,12 +25,15 @@
 // OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
+#include <array>
 #include <vector>
 
-#include "dawn/common/Assert.h"
-#include "dawn/tests/DawnTest.h"
-#include "dawn/utils/ComboRenderPipelineDescriptor.h"
-#include "dawn/utils/WGPUHelpers.h"
+#include "partition_alloc/pointers/raw_ptr.h"
+#include "src/dawn/tests/DawnTest.h"
+#include "src/dawn/utils/ComboRenderPipelineDescriptor.h"
+#include "src/dawn/utils/WGPUHelpers.h"
+#include "src/utils/assert.h"
+#include "src/utils/compiler.h"
 
 namespace dawn {
 namespace {
@@ -41,6 +44,12 @@ class DepthStencilStateTest : public DawnTest {
   protected:
     void SetUp() override {
         DawnTest::SetUp();
+
+        // TODO(crbug.com/458102531): Flaky on WARP.
+        DAWN_SUPPRESS_TEST_IF(IsWindows() && IsWARP());
+
+        // TODO(crbug.com/473870505): [Capture] support depth/stencil and multi-planar textures.
+        DAWN_SUPPRESS_TEST_IF(IsCaptureReplayCheckingEnabled());
 
         wgpu::TextureDescriptor renderTargetDescriptor;
         renderTargetDescriptor.dimension = wgpu::TextureDimension::e2D;
@@ -101,7 +110,7 @@ class DepthStencilStateTest : public DawnTest {
     }
 
     struct TestSpec {
-        const wgpu::DepthStencilState& depthStencil;
+        const raw_ptr<const wgpu::DepthStencilState> depthStencil;
         utils::RGBA8 color;
         float depth;
         uint32_t stencil;
@@ -144,19 +153,19 @@ class DepthStencilStateTest : public DawnTest {
         utils::RGBA8 greaterColor = utils::RGBA8(0, 0, 255, 255);
 
         // Base triangle at depth 0.5, depth always, depth write enabled
-        TestSpec base = {baseState, baseColor, 0.5f, 0u};
+        TestSpec base = {&baseState, baseColor, 0.5f, 0u};
 
         // Draw the base triangle, then a triangle in stencilFront of the base triangle with the
         // given depth comparison function
-        DoTest({base, {state, lessColor, 0.f, 0u}}, less ? lessColor : baseColor);
+        DoTest({base, {&state, lessColor, 0.f, 0u}}, less ? lessColor : baseColor);
 
         // Draw the base triangle, then a triangle in at the same depth as the base triangle with
         // the given depth comparison function
-        DoTest({base, {state, equalColor, 0.5f, 0u}}, equal ? equalColor : baseColor);
+        DoTest({base, {&state, equalColor, 0.5f, 0u}}, equal ? equalColor : baseColor);
 
         // Draw the base triangle, then a triangle behind the base triangle with the given depth
         // comparison function
-        DoTest({base, {state, greaterColor, 1.0f, 0u}}, greater ? greaterColor : baseColor);
+        DoTest({base, {&state, greaterColor, 1.0f, 0u}}, greater ? greaterColor : baseColor);
     }
 
     // Check whether a stencil comparison function works as expected
@@ -198,19 +207,19 @@ class DepthStencilStateTest : public DawnTest {
         utils::RGBA8 greaterColor = utils::RGBA8(0, 0, 255, 255);
 
         // Base triangle with stencil reference 1
-        TestSpec base = {baseState, baseColor, 0.0f, 1u};
+        TestSpec base = {&baseState, baseColor, 0.0f, 1u};
 
         // Draw the base triangle, then a triangle with stencil reference 0 with the given stencil
         // comparison function
-        DoTest({base, {state, lessColor, 0.f, 0u}}, less ? lessColor : baseColor);
+        DoTest({base, {&state, lessColor, 0.f, 0u}}, less ? lessColor : baseColor);
 
         // Draw the base triangle, then a triangle with stencil reference 1 with the given stencil
         // comparison function
-        DoTest({base, {state, equalColor, 0.f, 1u}}, equal ? equalColor : baseColor);
+        DoTest({base, {&state, equalColor, 0.f, 1u}}, equal ? equalColor : baseColor);
 
         // Draw the base triangle, then a triangle with stencil reference 2 with the given stencil
         // comparison function
-        DoTest({base, {state, greaterColor, 0.f, 2u}}, greater ? greaterColor : baseColor);
+        DoTest({base, {&state, greaterColor, 0.f, 2u}}, greater ? greaterColor : baseColor);
     }
 
     // Given the provided `initialStencil` and `reference`, check that applying the
@@ -248,10 +257,10 @@ class DepthStencilStateTest : public DawnTest {
         CheckStencil(
             {
                 // Wipe the stencil buffer with the initialStencil value
-                {baseState, utils::RGBA8(255, 255, 255, 255), 0.f, initialStencil},
+                {&baseState, utils::RGBA8(255, 255, 255, 255), 0.f, initialStencil},
 
                 // Draw a triangle with the provided stencil operation and reference
-                {state, utils::RGBA8(255, 0, 0, 255), 0.f, reference},
+                {&state, utils::RGBA8(255, 0, 0, 255), 0.f, reference},
             },
             expectedStencil);
     }
@@ -271,7 +280,7 @@ class DepthStencilStateTest : public DawnTest {
         state.stencilReadMask = 0xff;
         state.stencilWriteMask = 0xff;
 
-        testParams.push_back({state, utils::RGBA8(0, 255, 0, 255), 0, expectedStencil});
+        testParams.push_back({&state, utils::RGBA8(0, 255, 0, 255), 0, expectedStencil});
         DoTest(testParams, utils::RGBA8(0, 255, 0, 255));
     }
 
@@ -331,7 +340,7 @@ class DepthStencilStateTest : public DawnTest {
             descriptor.vertex.module = vsModule;
             descriptor.cFragment.module = fsModule;
             wgpu::DepthStencilState* depthStencil = descriptor.EnableDepthStencil();
-            *depthStencil = test.depthStencil;
+            *depthStencil = *test.depthStencil;
             depthStencil->format = wgpu::TextureFormat::Depth24PlusStencil8;
             descriptor.primitive.frontFace = test.frontFace;
 
@@ -383,6 +392,9 @@ class DepthStencilStateTest : public DawnTest {
 
 // Test compilation and usage of the fixture
 TEST_P(DepthStencilStateTest, Basic) {
+    // TODO(crbug.com/519610993): Produces incorrect result on Pixel 10.
+    DAWN_SUPPRESS_TEST_IF(IsAndroid() && IsImgTec() && IsVulkan());
+
     wgpu::StencilFaceState stencilFace;
     // Spot-test for defaulting of these four fields.
     stencilFace.compare = wgpu::CompareFunction::Undefined;
@@ -400,13 +412,16 @@ TEST_P(DepthStencilStateTest, Basic) {
 
     DoTest(
         {
-            {state, utils::RGBA8(0, 255, 0, 255), 0.5f, 0u},
+            {&state, utils::RGBA8(0, 255, 0, 255), 0.5f, 0u},
         },
         utils::RGBA8(0, 255, 0, 255));
 }
 
 // Test defaults: depth and stencil tests disabled
 TEST_P(DepthStencilStateTest, DepthStencilDisabled) {
+    // TODO(crbug.com/519610993): Produces incorrect result on Pixel 10.
+    DAWN_SUPPRESS_TEST_IF(IsAndroid() && IsImgTec() && IsVulkan());
+
     wgpu::StencilFaceState stencilFace;
     stencilFace.compare = wgpu::CompareFunction::Always;
     stencilFace.failOp = wgpu::StencilOperation::Keep;
@@ -421,57 +436,82 @@ TEST_P(DepthStencilStateTest, DepthStencilDisabled) {
     state.stencilReadMask = 0xff;
     state.stencilWriteMask = 0xff;
 
-    TestSpec specs[3] = {
-        {state, utils::RGBA8(255, 0, 0, 255), 0.0f, 0u},
-        {state, utils::RGBA8(0, 255, 0, 255), 0.5f, 0u},
-        {state, utils::RGBA8(0, 0, 255, 255), 1.0f, 0u},
-    };
+    std::array<TestSpec, 3> specs = {{
+        {&state, utils::RGBA8(255, 0, 0, 255), 0.0f, 0u},
+        {&state, utils::RGBA8(0, 255, 0, 255), 0.5f, 0u},
+        {&state, utils::RGBA8(0, 0, 255, 255), 1.0f, 0u},
+    }};
 
     // Test that for all combinations, the last triangle drawn is the one visible
     // We check against three triangles because the stencil test may modify results
     for (uint32_t last = 0; last < 3; ++last) {
         uint32_t i = (last + 1) % 3;
         uint32_t j = (last + 2) % 3;
-        DoTest({specs[i], specs[j], specs[last]}, specs[last].color);
-        DoTest({specs[j], specs[i], specs[last]}, specs[last].color);
+        DoTest(
+            {DAWN_UNSAFE_TODO(specs[i]), DAWN_UNSAFE_TODO(specs[j]), DAWN_UNSAFE_TODO(specs[last])},
+            DAWN_UNSAFE_TODO(specs[last]).color);
+        DoTest(
+            {DAWN_UNSAFE_TODO(specs[j]), DAWN_UNSAFE_TODO(specs[i]), DAWN_UNSAFE_TODO(specs[last])},
+            DAWN_UNSAFE_TODO(specs[last]).color);
     }
 }
 
 // The following tests check that each depth comparison function works
 TEST_P(DepthStencilStateTest, DepthAlways) {
+    // TODO(crbug.com/519610993): Produces incorrect result on Pixel 10.
+    DAWN_SUPPRESS_TEST_IF(IsAndroid() && IsImgTec() && IsVulkan());
+
     CheckDepthCompareFunction(wgpu::CompareFunction::Always, true, true, true);
 }
 
 TEST_P(DepthStencilStateTest, DepthEqual) {
+    // TODO(crbug.com/40238674): Fails on Pixel 10.
+    DAWN_SUPPRESS_TEST_IF(IsImgTec());
     CheckDepthCompareFunction(wgpu::CompareFunction::Equal, false, true, false);
 }
 
 TEST_P(DepthStencilStateTest, DepthGreater) {
+    // TODO(crbug.com/40238674): Fails on Pixel 10.
+    DAWN_SUPPRESS_TEST_IF(IsImgTec());
     CheckDepthCompareFunction(wgpu::CompareFunction::Greater, false, false, true);
 }
 
 TEST_P(DepthStencilStateTest, DepthGreaterEqual) {
+    // TODO(crbug.com/40238674): Fails on Pixel 10.
+    DAWN_SUPPRESS_TEST_IF(IsImgTec());
     CheckDepthCompareFunction(wgpu::CompareFunction::GreaterEqual, false, true, true);
 }
 
 TEST_P(DepthStencilStateTest, DepthLess) {
+    // TODO(crbug.com/40238674): Fails on Pixel 10.
+    DAWN_SUPPRESS_TEST_IF(IsImgTec());
     CheckDepthCompareFunction(wgpu::CompareFunction::Less, true, false, false);
 }
 
 TEST_P(DepthStencilStateTest, DepthLessEqual) {
+    // TODO(crbug.com/40238674): Fails on Pixel 10.
+    DAWN_SUPPRESS_TEST_IF(IsImgTec());
     CheckDepthCompareFunction(wgpu::CompareFunction::LessEqual, true, true, false);
 }
 
 TEST_P(DepthStencilStateTest, DepthNever) {
+    // TODO(crbug.com/519610993): Produces incorrect result on Pixel 10.
+    DAWN_SUPPRESS_TEST_IF(IsAndroid() && IsImgTec() && IsVulkan());
+
     CheckDepthCompareFunction(wgpu::CompareFunction::Never, false, false, false);
 }
 
 TEST_P(DepthStencilStateTest, DepthNotEqual) {
+    // TODO(crbug.com/40238674): Fails on Pixel 10.
+    DAWN_SUPPRESS_TEST_IF(IsImgTec());
     CheckDepthCompareFunction(wgpu::CompareFunction::NotEqual, true, false, true);
 }
 
 // Test that disabling depth writes works and leaves the depth buffer unchanged
 TEST_P(DepthStencilStateTest, DepthWriteDisabled) {
+    // TODO(crbug.com/519610993): Produces incorrect result on Pixel 10.
+    DAWN_SUPPRESS_TEST_IF(IsAndroid() && IsImgTec() && IsVulkan());
+
     wgpu::StencilFaceState stencilFace;
     stencilFace.compare = wgpu::CompareFunction::Always;
     stencilFace.failOp = wgpu::StencilOperation::Keep;
@@ -504,89 +544,131 @@ TEST_P(DepthStencilStateTest, DepthWriteDisabled) {
 
     DoTest(
         {
-            {baseState, utils::RGBA8(255, 255, 255, 255), 1.f,
-             0u},  // Draw a base triangle with depth enabled
-            {noDepthWrite, utils::RGBA8(0, 0, 0, 255), 0.f,
-             0u},  // Draw a second triangle without depth enabled
-            {checkState, utils::RGBA8(0, 255, 0, 255), 1.f,
-             0u},  // Draw a third triangle which should occlude the second even though it is behind
-                   // it
+            // Draw a base triangle with depth enabled.
+            {&baseState, utils::RGBA8(255, 255, 255, 255), 1.f, 0u},
+            // Draw a second triangle without depth enabled.
+            {&noDepthWrite, utils::RGBA8(0, 0, 0, 255), 0.f, 0u},
+            // Draw a third triangle which should occlude the second even though it is behind it.
+            {&checkState, utils::RGBA8(0, 255, 0, 255), 1.f, 0u},
         },
         utils::RGBA8(0, 255, 0, 255));
 }
 
 // The following tests check that each stencil comparison function works
 TEST_P(DepthStencilStateTest, StencilAlways) {
+    // TODO(crbug.com/519610993): Produces incorrect result on Pixel 10.
+    DAWN_SUPPRESS_TEST_IF(IsAndroid() && IsImgTec() && IsVulkan());
+
     CheckStencilCompareFunction(wgpu::CompareFunction::Always, true, true, true);
 }
 
 TEST_P(DepthStencilStateTest, StencilEqual) {
+    // TODO(crbug.com/40238674): Fails on Pixel 10.
+    DAWN_SUPPRESS_TEST_IF(IsImgTec());
     CheckStencilCompareFunction(wgpu::CompareFunction::Equal, false, true, false);
 }
 
 TEST_P(DepthStencilStateTest, StencilGreater) {
+    // TODO(crbug.com/40238674): Fails on Pixel 10.
+    DAWN_SUPPRESS_TEST_IF(IsImgTec());
     CheckStencilCompareFunction(wgpu::CompareFunction::Greater, false, false, true);
 }
 
 TEST_P(DepthStencilStateTest, StencilGreaterEqual) {
+    // TODO(crbug.com/40238674): Fails on Pixel 10.
+    DAWN_SUPPRESS_TEST_IF(IsImgTec());
     CheckStencilCompareFunction(wgpu::CompareFunction::GreaterEqual, false, true, true);
 }
 
 TEST_P(DepthStencilStateTest, StencilLess) {
+    // TODO(crbug.com/40238674): Fails on Pixel 10.
+    DAWN_SUPPRESS_TEST_IF(IsImgTec());
     CheckStencilCompareFunction(wgpu::CompareFunction::Less, true, false, false);
 }
 
 TEST_P(DepthStencilStateTest, StencilLessEqual) {
+    // TODO(crbug.com/40238674): Fails on Pixel 10.
+    DAWN_SUPPRESS_TEST_IF(IsImgTec());
     CheckStencilCompareFunction(wgpu::CompareFunction::LessEqual, true, true, false);
 }
 
 TEST_P(DepthStencilStateTest, StencilNever) {
+    // TODO(crbug.com/40238674): Fails on Pixel 10.
+    DAWN_SUPPRESS_TEST_IF(IsImgTec());
     CheckStencilCompareFunction(wgpu::CompareFunction::Never, false, false, false);
 }
 
 TEST_P(DepthStencilStateTest, StencilNotEqual) {
+    // TODO(crbug.com/40238674): Fails on Pixel 10.
+    DAWN_SUPPRESS_TEST_IF(IsImgTec());
     CheckStencilCompareFunction(wgpu::CompareFunction::NotEqual, true, false, true);
 }
 
 // The following tests check that each stencil operation works
 TEST_P(DepthStencilStateTest, StencilKeep) {
+    // TODO(crbug.com/519610993): Produces incorrect result on Pixel 10.
+    DAWN_SUPPRESS_TEST_IF(IsAndroid() && IsImgTec() && IsVulkan());
+
     CheckStencilOperation(wgpu::StencilOperation::Keep, 1, 3, 1);
 }
 
 TEST_P(DepthStencilStateTest, StencilZero) {
+    // TODO(crbug.com/519610993): Produces incorrect result on Pixel 10.
+    DAWN_SUPPRESS_TEST_IF(IsAndroid() && IsImgTec() && IsVulkan());
+
     CheckStencilOperation(wgpu::StencilOperation::Zero, 1, 3, 0);
 }
 
 TEST_P(DepthStencilStateTest, StencilReplace) {
+    // TODO(crbug.com/519610993): Produces incorrect result on Pixel 10.
+    DAWN_SUPPRESS_TEST_IF(IsAndroid() && IsImgTec() && IsVulkan());
+
     CheckStencilOperation(wgpu::StencilOperation::Replace, 1, 3, 3);
 }
 
 TEST_P(DepthStencilStateTest, StencilInvert) {
+    // TODO(crbug.com/519610993): Produces incorrect result on Pixel 10.
+    DAWN_SUPPRESS_TEST_IF(IsAndroid() && IsImgTec() && IsVulkan());
+
     CheckStencilOperation(wgpu::StencilOperation::Invert, 0xf0, 3, 0x0f);
 }
 
 TEST_P(DepthStencilStateTest, StencilIncrementClamp) {
+    // TODO(crbug.com/519610993): Produces incorrect result on Pixel 10.
+    DAWN_SUPPRESS_TEST_IF(IsAndroid() && IsImgTec() && IsVulkan());
+
     CheckStencilOperation(wgpu::StencilOperation::IncrementClamp, 1, 3, 2);
     CheckStencilOperation(wgpu::StencilOperation::IncrementClamp, 0xff, 3, 0xff);
 }
 
 TEST_P(DepthStencilStateTest, StencilIncrementWrap) {
+    // TODO(crbug.com/519610993): Produces incorrect result on Pixel 10.
+    DAWN_SUPPRESS_TEST_IF(IsAndroid() && IsImgTec() && IsVulkan());
+
     CheckStencilOperation(wgpu::StencilOperation::IncrementWrap, 1, 3, 2);
     CheckStencilOperation(wgpu::StencilOperation::IncrementWrap, 0xff, 3, 0);
 }
 
 TEST_P(DepthStencilStateTest, StencilDecrementClamp) {
+    // TODO(crbug.com/519610993): Produces incorrect result on Pixel 10.
+    DAWN_SUPPRESS_TEST_IF(IsAndroid() && IsImgTec() && IsVulkan());
+
     CheckStencilOperation(wgpu::StencilOperation::DecrementClamp, 1, 3, 0);
     CheckStencilOperation(wgpu::StencilOperation::DecrementClamp, 0, 3, 0);
 }
 
 TEST_P(DepthStencilStateTest, StencilDecrementWrap) {
+    // TODO(crbug.com/519610993): Produces incorrect result on Pixel 10.
+    DAWN_SUPPRESS_TEST_IF(IsAndroid() && IsImgTec() && IsVulkan());
+
     CheckStencilOperation(wgpu::StencilOperation::DecrementWrap, 1, 3, 0);
     CheckStencilOperation(wgpu::StencilOperation::DecrementWrap, 0, 3, 0xff);
 }
 
 // Check that the setting a stencil read mask works
 TEST_P(DepthStencilStateTest, StencilReadMask) {
+    // TODO(crbug.com/40238674): Fails on Pixel 10.
+    DAWN_SUPPRESS_TEST_IF(IsImgTec());
     wgpu::StencilFaceState baseStencilFaceDescriptor;
     baseStencilFaceDescriptor.compare = wgpu::CompareFunction::Always;
     baseStencilFaceDescriptor.failOp = wgpu::StencilOperation::Keep;
@@ -617,15 +699,27 @@ TEST_P(DepthStencilStateTest, StencilReadMask) {
     utils::RGBA8 red = utils::RGBA8(255, 0, 0, 255);
     utils::RGBA8 green = utils::RGBA8(0, 255, 0, 255);
 
-    TestSpec base = {baseState, baseColor, 0.5f, 3u};  // Base triangle to set the stencil to 3
-    DoTest({base, {state, red, 0.f, 1u}}, baseColor);  // Triangle with stencil reference 1 and read
-                                                       // mask 2 does not draw because (3 & 2 != 1)
-    DoTest({base, {state, green, 0.f, 2u}},
-           green);  // Triangle with stencil reference 2 and read mask 2 draws because (3 & 2 == 2)
+    TestSpec base = {&baseState, baseColor, 0.5f, 3u};  // Base triangle to set the stencil to 3
+    DoTest(
+        {
+            base,
+            {&state, red, 0.f, 1u},
+        },
+        // Triangle with stencil reference 1 and read mask 2 does not draw because (3 & 2 != 1)
+        baseColor);
+    DoTest(
+        {
+            base,
+            {&state, green, 0.f, 2u},
+        },
+        // Triangle with stencil reference 2 and read mask 2 draws because (3 & 2 == 2)
+        green);
 }
 
 // Check that setting a stencil write mask works
 TEST_P(DepthStencilStateTest, StencilWriteMask) {
+    // TODO(crbug.com/40238674): Fails on Pixel 10.
+    DAWN_SUPPRESS_TEST_IF(IsImgTec());
     wgpu::StencilFaceState baseStencilFaceDescriptor;
     baseStencilFaceDescriptor.compare = wgpu::CompareFunction::Always;
     baseStencilFaceDescriptor.failOp = wgpu::StencilOperation::Keep;
@@ -655,16 +749,27 @@ TEST_P(DepthStencilStateTest, StencilWriteMask) {
     utils::RGBA8 baseColor = utils::RGBA8(255, 255, 255, 255);
     utils::RGBA8 green = utils::RGBA8(0, 255, 0, 255);
 
-    TestSpec base = {baseState, baseColor, 0.5f,
-                     3u};  // Base triangle with stencil reference 3 and mask 1 to set the stencil 1
-    DoTest({base, {state, green, 0.f, 2u}},
-           baseColor);  // Triangle with stencil reference 2 does not draw because 2 != (3 & 1)
-    DoTest({base, {state, green, 0.f, 1u}},
-           green);  // Triangle with stencil reference 1 draws because 1 == (3 & 1)
+    // Base triangle with stencil reference 3 and mask 1 to set the stencil 1
+    TestSpec base = {&baseState, baseColor, 0.5f, 3u};
+    DoTest(
+        {
+            base,
+            {&state, green, 0.f, 2u},
+        },
+        baseColor);  // Triangle with stencil reference 2 does not draw because 2 != (3 & 1).
+    DoTest(
+        {
+            base,
+            {&state, green, 0.f, 1u},
+        },
+        green);  // Triangle with stencil reference 1 draws because 1 == (3 & 1).
 }
 
 // Test that the stencil operation is executed on stencil fail
 TEST_P(DepthStencilStateTest, StencilFail) {
+    // TODO(crbug.com/519610993): Produces incorrect result on Pixel 10.
+    DAWN_SUPPRESS_TEST_IF(IsAndroid() && IsImgTec() && IsVulkan());
+
     wgpu::StencilFaceState baseStencilFaceDescriptor;
     baseStencilFaceDescriptor.compare = wgpu::CompareFunction::Always;
     baseStencilFaceDescriptor.failOp = wgpu::StencilOperation::Keep;
@@ -693,16 +798,19 @@ TEST_P(DepthStencilStateTest, StencilFail) {
 
     CheckStencil(
         {
-            {baseState, utils::RGBA8(255, 255, 255, 255), 1.f,
-             1},  // Triangle to set stencil value to 1
-            {state, utils::RGBA8(0, 0, 0, 255), 0.f,
-             2}  // Triangle with stencil reference 2 fails the Less comparison function
+            // Triangle to set stencil value to 1.
+            {&baseState, utils::RGBA8(255, 255, 255, 255), 1.f, 1},
+            // Triangle with stencil reference 2 fails the Less comparison function.
+            {&state, utils::RGBA8(0, 0, 0, 255), 0.f, 2},
         },
         2);  // Replace the stencil on failure, so it should be 2
 }
 
 // Test that the stencil operation is executed on stencil pass, depth fail
 TEST_P(DepthStencilStateTest, StencilDepthFail) {
+    // TODO(crbug.com/519610993): Produces incorrect result on Pixel 10.
+    DAWN_SUPPRESS_TEST_IF(IsAndroid() && IsImgTec() && IsVulkan());
+
     wgpu::StencilFaceState baseStencilFaceDescriptor;
     baseStencilFaceDescriptor.compare = wgpu::CompareFunction::Always;
     baseStencilFaceDescriptor.failOp = wgpu::StencilOperation::Keep;
@@ -729,16 +837,23 @@ TEST_P(DepthStencilStateTest, StencilDepthFail) {
     state.stencilReadMask = 0xff;
     state.stencilWriteMask = 0xff;
 
-    CheckStencil({{baseState, utils::RGBA8(255, 255, 255, 255), 0.f,
-                   1},  // Triangle to set stencil value to 1. Depth is 0
-                  {state, utils::RGBA8(0, 0, 0, 255), 1.f,
-                   2}},  // Triangle with stencil reference 2 passes the Greater comparison
-                         // function. At depth 1, it fails the Less depth test
-                 2);     // Replace the stencil on stencil pass, depth failure, so it should be 2
+    CheckStencil(
+        {
+            // Triangle to set stencil value to 1. Depth is 0
+            {&baseState, utils::RGBA8(255, 255, 255, 255), 0.f, 1},
+            // Triangle with stencil reference 2 passes the Greater comparison function. At depth 1,
+            // it fails the Less depth test.
+            {&state, utils::RGBA8(0, 0, 0, 255), 1.f, 2},
+        },
+        // Replace the stencil on stencil pass, depth failure, so it should be 2.
+        2);
 }
 
 // Test that the stencil operation is executed on stencil pass, depth pass
 TEST_P(DepthStencilStateTest, StencilDepthPass) {
+    // TODO(crbug.com/519610993): Produces incorrect result on Pixel 10.
+    DAWN_SUPPRESS_TEST_IF(IsAndroid() && IsImgTec() && IsVulkan());
+
     wgpu::StencilFaceState baseStencilFaceDescriptor;
     baseStencilFaceDescriptor.compare = wgpu::CompareFunction::Always;
     baseStencilFaceDescriptor.failOp = wgpu::StencilOperation::Keep;
@@ -765,12 +880,17 @@ TEST_P(DepthStencilStateTest, StencilDepthPass) {
     state.stencilReadMask = 0xff;
     state.stencilWriteMask = 0xff;
 
-    CheckStencil({{baseState, utils::RGBA8(255, 255, 255, 255), 1.f,
-                   1},  // Triangle to set stencil value to 1. Depth is 0
-                  {state, utils::RGBA8(0, 0, 0, 255), 0.f,
-                   2}},  // Triangle with stencil reference 2 passes the Greater comparison
-                         // function. At depth 0, it pass the Less depth test
-                 2);     // Replace the stencil on stencil pass, depth pass, so it should be 2
+    CheckStencil(
+        {
+            // Triangle to set stencil value to 1. Depth is 0
+            {&baseState, utils::RGBA8(255, 255, 255, 255), 1.f, 1},
+
+            // Triangle with stencil reference 2 passes the Greater comparison
+            // function. At depth 0, it pass the Less depth test
+            {&state, utils::RGBA8(0, 0, 0, 255), 0.f, 2},
+        },
+        // Replace the stencil on stencil pass, depth pass, so it should be 2
+        2);
 }
 
 // Test that creating a render pipeline works with for all depth and combined formats
@@ -794,6 +914,8 @@ TEST_P(DepthStencilStateTest, CreatePipelineWithAllFormats) {
 
 // Test that the front and back stencil states are set correctly (and take frontFace into account)
 TEST_P(DepthStencilStateTest, StencilFrontAndBackFace) {
+    // TODO(crbug.com/40238674): Fails on Pixel 10.
+    DAWN_SUPPRESS_TEST_IF(IsImgTec());
     wgpu::DepthStencilState state;
     state.depthWriteEnabled = wgpu::OptionalBool::False;
     state.depthCompare = wgpu::CompareFunction::Always;
@@ -801,14 +923,16 @@ TEST_P(DepthStencilStateTest, StencilFrontAndBackFace) {
     state.stencilBack.compare = wgpu::CompareFunction::Never;
 
     // The front facing triangle passes the stencil comparison but the back facing one doesn't.
-    DoTest({{state, utils::RGBA8::kRed, 0.f, 0u, wgpu::FrontFace::CCW}}, utils::RGBA8::kRed,
+    DoTest({{&state, utils::RGBA8::kRed, 0.f, 0u, wgpu::FrontFace::CCW}}, utils::RGBA8::kRed,
            utils::RGBA8::kZero);
-    DoTest({{state, utils::RGBA8::kRed, 0.f, 0u, wgpu::FrontFace::CW}}, utils::RGBA8::kZero,
+    DoTest({{&state, utils::RGBA8::kRed, 0.f, 0u, wgpu::FrontFace::CW}}, utils::RGBA8::kZero,
            utils::RGBA8::kRed);
 }
 
 // Test that the depth reference of a new render pass is initialized to default value 0
 TEST_P(DepthStencilStateTest, StencilReferenceInitialized) {
+    // TODO(crbug.com/40238674): Fails on Pixel 10.
+    DAWN_SUPPRESS_TEST_IF(IsImgTec());
     wgpu::DepthStencilState stencilAlwaysReplaceState;
     stencilAlwaysReplaceState.depthWriteEnabled = wgpu::OptionalBool::False;
     stencilAlwaysReplaceState.depthCompare = wgpu::CompareFunction::Always;
@@ -831,8 +955,9 @@ TEST_P(DepthStencilStateTest, StencilReferenceInitialized) {
         // Only set the stencil reference in the first pass, and test that for other pass it should
         // be default value rather than inherited
         std::vector<TestSpec> testParams = {
-            {stencilAlwaysReplaceState, utils::RGBA8::kRed, 0.f, 0x1, wgpu::FrontFace::CCW, true},
-            {stencilEqualKeepState, utils::RGBA8::kGreen, 0.f, 0x0, wgpu::FrontFace::CCW, false}};
+            {&stencilAlwaysReplaceState, utils::RGBA8::kRed, 0.f, 0x1, wgpu::FrontFace::CCW, true},
+            {&stencilEqualKeepState, utils::RGBA8::kGreen, 0.f, 0x0, wgpu::FrontFace::CCW, false},
+        };
 
         // Since the stencil reference is not inherited, second draw won't pass the stencil test
         DoTest(testParams, utils::RGBA8::kZero, utils::RGBA8::kZero, true);
@@ -843,10 +968,31 @@ TEST_P(DepthStencilStateTest, StencilReferenceInitialized) {
         // First pass sets the stencil to 0x1, the second pass sets the stencil to its default
         // value, and the third pass tests if the stencil is zero
         std::vector<TestSpec> testParams = {
-            {stencilAlwaysReplaceState, utils::RGBA8::kRed, 0.f, 0x1, wgpu::FrontFace::CCW, true},
-            {stencilAlwaysReplaceState, utils::RGBA8::kGreen, 0.f, 0x1, wgpu::FrontFace::CCW,
-             false},
-            {stencilEqualKeepState, utils::RGBA8::kBlue, 0.f, 0x0, wgpu::FrontFace::CCW, true}};
+            {
+                &stencilAlwaysReplaceState,
+                utils::RGBA8::kRed,
+                0.f,
+                0x1,
+                wgpu::FrontFace::CCW,
+                true,
+            },
+            {
+                &stencilAlwaysReplaceState,
+                utils::RGBA8::kGreen,
+                0.f,
+                0x1,
+                wgpu::FrontFace::CCW,
+                false,
+            },
+            {
+                &stencilEqualKeepState,
+                utils::RGBA8::kBlue,
+                0.f,
+                0x0,
+                wgpu::FrontFace::CCW,
+                true,
+            },
+        };
 
         // The third draw should pass the stencil test since the second pass set it to default zero
         DoTest(testParams, utils::RGBA8::kBlue, utils::RGBA8::kBlue, true);
@@ -860,7 +1006,8 @@ DAWN_INSTANTIATE_TEST(DepthStencilStateTest,
                       OpenGLBackend(),
                       OpenGLESBackend(),
                       VulkanBackend({"vulkan_use_d32s8"}, {}),
-                      VulkanBackend({}, {"vulkan_use_d32s8"}));
+                      VulkanBackend({}, {"vulkan_use_d32s8"}),
+                      WebGPUBackend());
 
 }  // anonymous namespace
 }  // namespace dawn

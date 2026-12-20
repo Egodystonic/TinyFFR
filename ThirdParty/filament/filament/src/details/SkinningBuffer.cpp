@@ -16,21 +16,21 @@
 
 #include "details/SkinningBuffer.h"
 
+#include "FilamentAPI-impl.h"
+
 #include "components/RenderableManager.h"
 
 #include "details/Engine.h"
 
-#include "FilamentAPI-impl.h"
+#include <utils/CString.h>
+#include <utils/StaticString.h>
 
 #include <math/half.h>
 #include <math/mat4.h>
 
-#include <utils/CString.h>
-#include <utils/StaticString.h>
-
-#include <string.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <string.h>
 
 namespace filament {
 
@@ -69,7 +69,11 @@ SkinningBuffer::Builder& SkinningBuffer::Builder::name(utils::StaticString const
     return BuilderNameMixin::name(name);
 }
 
-SkinningBuffer* SkinningBuffer::Builder::build(Engine& engine) {
+SkinningBuffer::Builder& SkinningBuffer::Builder::name(utils::ImmutableCString const& name) noexcept {
+    return BuilderNameMixin::name(name);
+}
+
+SkinningBuffer* SkinningBuffer::Builder::build(Engine& engine) const {
     return downcast(engine).createSkinningBuffer(*this);
 }
 
@@ -109,20 +113,32 @@ void FSkinningBuffer::terminate(FEngine& engine) {
 
 void FSkinningBuffer::setBones(FEngine& engine,
         RenderableManager::Bone const* transforms, size_t const count, size_t const offset) {
-    FILAMENT_CHECK_PRECONDITION((offset + count) <= mBoneCount)
+    FILAMENT_CHECK_PRECONDITION(count <= mBoneCount && offset <= mBoneCount - count)
             << "SkinningBuffer (size=" << (unsigned)mBoneCount
             << ") overflow (boneCount=" << (unsigned)count << ", offset=" << (unsigned)offset
             << ")";
+    FILAMENT_CHECK_PRECONDITION(count == 0 || transforms != nullptr)
+            << "transforms cannot be null";
+
+    if (count == 0) {
+        return;
+    }
 
     setBones(engine, mHandle, transforms, count, offset);
 }
 
 void FSkinningBuffer::setBones(FEngine& engine,
         mat4f const* transforms, size_t const count, size_t const offset) {
-    FILAMENT_CHECK_PRECONDITION((offset + count) <= mBoneCount)
+    FILAMENT_CHECK_PRECONDITION(count <= mBoneCount && offset <= mBoneCount - count)
             << "SkinningBuffer (size=" << (unsigned)mBoneCount
             << ") overflow (boneCount=" << (unsigned)count << ", offset=" << (unsigned)offset
             << ")";
+    FILAMENT_CHECK_PRECONDITION(count == 0 || transforms != nullptr)
+            << "transforms cannot be null";
+
+    if (count == 0) {
+        return;
+    }
 
     setBones(engine, mHandle, transforms, count, offset);
 }
@@ -136,6 +152,13 @@ static uint32_t packHalf2x16(half2 v) noexcept {
 
 void FSkinningBuffer::setBones(FEngine& engine, Handle<HwBufferObject> handle,
         RenderableManager::Bone const* transforms, size_t const boneCount, size_t const offset) noexcept {
+    FILAMENT_CHECK_PRECONDITION(boneCount == 0 || transforms != nullptr)
+            << "transforms cannot be null";
+
+    if (boneCount == 0) {
+        return;
+    }
+
     auto& driverApi = engine.getDriverApi();
     auto* UTILS_RESTRICT out = driverApi.allocatePod<PerRenderableBoneUib::BoneData>(boneCount);
     for (size_t i = 0, c = boneCount; i < c; ++i) {
@@ -165,6 +188,13 @@ PerRenderableBoneUib::BoneData FSkinningBuffer::makeBone(mat4f transform) noexce
 
 void FSkinningBuffer::setBones(FEngine& engine, Handle<HwBufferObject> handle,
         mat4f const* transforms, size_t const boneCount, size_t const offset) noexcept {
+    FILAMENT_CHECK_PRECONDITION(boneCount == 0 || transforms != nullptr)
+            << "transforms cannot be null";
+
+    if (boneCount == 0) {
+        return;
+    }
+
     auto& driverApi = engine.getDriverApi();
     auto* UTILS_RESTRICT out = driverApi.allocatePod<PerRenderableBoneUib::BoneData>(boneCount);
     for (size_t i = 0, c = boneCount; i < c; ++i) {
@@ -206,7 +236,10 @@ void updateDataAt(DriverApi& driver,
     size_t const elementSize = sizeof(float2);
     size_t const size = getSkinningBufferSize(count);
     auto* out = (float2*)malloc(size);
-    memcpy(out, pairs.begin(), size);
+    memcpy(out, pairs.begin(), count * elementSize);
+    if (size > count * elementSize) {
+        memset(out + count, 0, size - count * elementSize);
+    }
 
     size_t const textureWidth = getSkinningBufferWidth(count);
     size_t const lineCount = count / textureWidth;

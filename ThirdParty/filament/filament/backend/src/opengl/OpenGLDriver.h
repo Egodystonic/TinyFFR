@@ -26,7 +26,10 @@
 #include "GLDescriptorSetLayout.h"
 #include "GLMemoryMappedBuffer.h"
 #include "GLTexture.h"
+#include "GLWorkerSync.h"
+#include "JobQueue.h"
 #include "ShaderCompilerService.h"
+#include <utils/Mutex.h>
 
 #include <backend/AcquiredImage.h>
 #include <backend/CallbackHandler.h>
@@ -52,6 +55,7 @@
 #include <tsl/robin_map.h>
 
 #include <array>
+#include <atomic>
 #include <condition_variable>
 #include <functional>
 #include <memory>
@@ -73,6 +77,7 @@
 namespace filament::backend {
 
 class OpenGLPlatform;
+class OpenGLState;
 class PixelBufferDescriptor;
 struct TargetBufferInfo;
 class OpenGLProgram;
@@ -84,6 +89,7 @@ class OpenGLDriver final : public OpenGLDriverBase {
             const Platform::DriverConfig& driverConfig) noexcept;
     ~OpenGLDriver() noexcept override;
     Dispatcher getDispatcher() const noexcept override;
+    void execute(std::function<void(void)> const& fn) final;
 
 public:
     static OpenGLDriver* create(OpenGLPlatform* platform, void* sharedGLContext,
@@ -100,6 +106,7 @@ public:
 
     struct GLSwapChain : public HwSwapChain {
         using HwSwapChain::HwSwapChain;
+        TargetBufferFlags attachments{};
         bool rec709 = false;
         struct {
             CallbackHandler* handler = nullptr;
@@ -119,8 +126,8 @@ public:
 
     struct GLVertexBuffer : public HwVertexBuffer {
         GLVertexBuffer() noexcept = default;
-        GLVertexBuffer(uint32_t vertexCount, Handle<HwVertexBufferInfo> vbih)
-                : HwVertexBuffer(vertexCount), vbih(vbih) {
+        GLVertexBuffer(uint32_t vertexCount, Handle<HwVertexBufferInfo> vbih, bool async = false)
+                : HwVertexBuffer(vertexCount, async), vbih(vbih) {
         }
         Handle<HwVertexBufferInfo> vbih;
         struct {
@@ -175,6 +182,10 @@ public:
          math::mat3f transform;
     };
 
+    // Cached classification of each color attachment's clear semantics. Computed once when the
+    // attachment is bound to the render target and used on the clear path.
+    enum class ColorClearKind : uint8_t { Float, SignedInt, UnsignedInt };
+
     struct GLRenderTarget : public HwRenderTarget {
         using HwRenderTarget::HwRenderTarget;
         struct {
@@ -185,6 +196,7 @@ public:
             GLuint fbo = 0;
             mutable GLuint fbo_read = 0;
             mutable TargetBufferFlags resolve = TargetBufferFlags::NONE; // attachments in fbo_draw to resolve
+            ColorClearKind colorClearKind[MRT::MAX_SUPPORTED_RENDER_TARGET_COUNT] = {};
             uint8_t samples = 1;
             bool isDefault = false;
         } gl;
@@ -194,8 +206,6 @@ public:
     struct GLFence : public HwFence {
         using HwFence::HwFence;
         struct State {
-            utils::Mutex lock; // NOLINT(*-include-cleaner)
-            utils::Condition cond; // NOLINT(*-include-cleaner)
             FenceStatus status{ FenceStatus::TIMEOUT_EXPIRED };
         };
         std::shared_ptr<State> state{ std::make_shared<State>() };
@@ -210,7 +220,7 @@ public:
             Platform::Sync* sync;
             void* userData;
         };
-        std::mutex lock;
+        utils::Mutex lock;
         std::vector<std::unique_ptr<CallbackData>> conversionCallbacks;
     };
 
@@ -222,11 +232,31 @@ public:
 private:
     OpenGLPlatform& mPlatform;
     OpenGLContext mContext;
+    OpenGLState* mBackendState = nullptr; // owned by backend thread
+    OpenGLState* mWorkerState = nullptr;  // owned by worker thread (initialized for async mode)
     ShaderCompilerService mShaderCompilerService;
 
     friend class TimerQueryFactory;
     friend class TimerQueryNativeFactory;
     OpenGLContext& getContext() noexcept { return mContext; }
+    OpenGLState& getBackendState() const noexcept {
+        // mBackendState should always be available.
+        assert_invariant(mBackendState);
+        return *mBackendState;
+    }
+    OpenGLState& getWorkerState() const noexcept {
+        // mWorkerState should be available only when the asynchronous mode is enabled.
+        // Ideally, this method should be called within asynchronous jobs.
+        assert_invariant(mWorkerState);
+        return *mWorkerState;
+    }
+    // Call only from async jobs. Reading mWorkerState elsewhere races with the worker's init.
+    // Call after the job's GL commands so the backend context can see its writes.
+    void syncIfSharedContext() noexcept;
+
+    // Call only from the backend thread. Waits for worker writes and re-binds shared objects
+    // when the worker signaled since the last call. Does no GL work otherwise.
+    void waitIfWorkerSyncPending() noexcept;
 
     ShaderCompilerService& getShaderCompilerService() noexcept {
         return mShaderCompilerService;
@@ -241,12 +271,19 @@ private:
      */
 
     utils::CString getVendorString() const noexcept override {
-        return utils::CString{ mContext.state.vendor };
+        return utils::CString{ mContext.vendor };
     }
 
     utils::CString getRendererString() const noexcept override {
-        return utils::CString{ mContext.state.renderer };
+        return utils::CString{ mContext.renderer };
     }
+
+    utils::CString getVersionString() const noexcept override {
+        return utils::CString{ mContext.version };
+    }
+
+    JobQueue* getJobQueue() const noexcept { return mJobQueue.get(); }
+    JobWorker* getJobWorker() const noexcept { return mJobWorker.get(); }
 
     template<typename T>
     friend class ConcreteDispatcher;
@@ -326,13 +363,13 @@ private:
 
     void setStencilState(StencilState ss) noexcept;
 
-    void setTextureData(GLTexture const* t,
+    void setTextureData(OpenGLState& gl, GLTexture const* t,
             uint32_t level,
             uint32_t xoffset, uint32_t yoffset, uint32_t zoffset,
             uint32_t width, uint32_t height, uint32_t depth,
             PixelBufferDescriptor&& p);
 
-    void setCompressedTextureData(GLTexture const* t,
+    void setCompressedTextureData(OpenGLState& gl, GLTexture const* t,
             uint32_t level,
             uint32_t xoffset, uint32_t yoffset, uint32_t zoffset,
             uint32_t width, uint32_t height, uint32_t depth,
@@ -341,7 +378,7 @@ private:
     void renderBufferStorage(GLuint rbo, GLenum internalformat, uint32_t width,
             uint32_t height, uint8_t samples) const noexcept;
 
-    void textureStorage(GLTexture* t, uint32_t width, uint32_t height,
+    void textureStorage(OpenGLState& gl, GLTexture* t, uint32_t width, uint32_t height,
             uint32_t depth, bool useProtectedMemory) noexcept;
 
     /* State tracking GL wrappers... */
@@ -357,6 +394,39 @@ private:
     using AttachmentArray = std::array<GLenum, MRT::MAX_SUPPORTED_RENDER_TARGET_COUNT + 2>;
     static GLsizei getAttachments(AttachmentArray& attachments, TargetBufferFlags buffers,
             bool isDefaultFramebuffer) noexcept;
+
+    // Common methods
+    void readPixelsFromBoundFramebuffer(uint32_t x, uint32_t y, uint32_t width, uint32_t height,
+            PixelBufferDescriptor&& p);
+    void createTextureCommon(OpenGLState& gl, Handle<HwTexture> th, SamplerType target, uint8_t levels,
+            TextureFormat format, uint8_t samples, uint32_t width, uint32_t height, uint32_t depth,
+            TextureUsage usage, utils::ImmutableCString&& tag);
+    void update3DImageCommon(OpenGLState& gl, Handle<HwTexture> th,
+            uint32_t level, uint32_t xoffset, uint32_t yoffset, uint32_t zoffset,
+            uint32_t width, uint32_t height, uint32_t depth,
+            PixelBufferDescriptor&& data);
+    void ensureTextureRef(GLTexture const* src);
+    void createTextureViewSwizzleCommon(Handle<HwTexture> th, Handle<HwTexture> srch,
+            TextureSwizzle r, TextureSwizzle g, TextureSwizzle b,
+            TextureSwizzle a, utils::ImmutableCString&& tag);
+    void importTextureCommon(OpenGLState& gl, Handle<HwTexture> th, intptr_t id, SamplerType target, uint8_t levels,
+            TextureFormat format, uint8_t samples, uint32_t width, uint32_t height, uint32_t depth,
+            TextureUsage usage, utils::ImmutableCString&& tag);
+    void createBufferObjectName(Handle<HwBufferObject> boh, BufferObjectBinding bindingType);
+    void createBufferObjectCommon(OpenGLState& gl, Handle<HwBufferObject> boh, uint32_t byteCount,
+            BufferObjectBinding bindingType, BufferUsage usage, utils::ImmutableCString&& tag);
+    void setVertexBufferObjectCommon(Handle<HwVertexBuffer> vbh, uint32_t index,
+            Handle<HwBufferObject> boh);
+    void updateBufferObjectCommon(OpenGLState& gl, Handle<HwBufferObject> boh, BufferDescriptor&& bd,
+            uint32_t byteOffset);
+    void createIndexBufferCommon(OpenGLState& gl, Handle<HwIndexBuffer> ibh, ElementType const elementType,
+            uint32_t indexCount, BufferUsage const usage, utils::ImmutableCString&& tag);
+    void updateIndexBufferCommon(OpenGLState& gl, Handle<HwIndexBuffer> ibh, BufferDescriptor&& p,
+            uint32_t const byteOffset);
+    void destroyTextureCommon(OpenGLState& gl, Handle<HwTexture> th);
+    void destroyBufferObjectCommon(OpenGLState& gl, Handle<HwBufferObject> boh);
+    void destroyIndexBufferCommon(OpenGLState& gl, Handle<HwIndexBuffer> ibh);
+    void destroyVertexBufferCommon(Handle<HwVertexBuffer> vbh);
 
     // state required to represent the current render pass
     Handle<HwRenderTarget> mRenderPassTarget;
@@ -375,17 +445,22 @@ private:
     struct {
         DescriptorSetHandle dsh;
         std::array<uint32_t, CONFIG_UNIFORM_BINDING_COUNT> offsets;
+#ifndef NDEBUG
+        utils::ImmutableCString tag;
+#endif
     } mBoundDescriptorSets[MAX_DESCRIPTOR_SET_COUNT] = {};
 
     void clearWithRasterPipe(TargetBufferFlags clearFlags,
-            math::float4 const& linearColor, GLfloat depth, GLint stencil) noexcept;
+            ClearColorValue const& clearColor, GLfloat depth, GLint stencil) noexcept;
 
     void setScissor(Viewport const& scissor) noexcept;
 
     void draw2GLES2(uint32_t indexOffset, uint32_t indexCount, uint32_t instanceCount);
 
-    // ES2 only. Uniform buffer emulation binding points
-    GLuint mLastAssignedEmulatedUboId = 0;
+    // ES2 only. Uniform buffer emulation binding points.
+    // Atomic because buffer objects can be created either on the driver thread or, when the
+    // creation is asynchronous, on the job worker thread.
+    std::atomic<GLuint> mLastAssignedEmulatedUboId{ 0 };
 
     // this must be accessed from the driver thread only
     std::vector<GLTexture*> mTexturesWithStreamsAttached;
@@ -401,20 +476,22 @@ private:
 #ifndef FILAMENT_SILENCE_NOT_SUPPORTED_BY_ES2
     // tasks executed on the main thread after the fence signaled
     void whenGpuCommandsComplete(const std::function<void()>& fn);
-    void executeGpuCommandsCompleteOps() noexcept;
+    // When afterFinish is true, the caller has just issued glFinish(), so every fence is known to
+    // have signaled even if the context does not report it yet (WebGL only updates sync status
+    // between browser tasks), and all pending ops are executed.
+    void executeGpuCommandsCompleteOps(bool afterFinish = false) noexcept;
     std::vector<std::pair<GLsync, std::function<void()>>> mGpuCommandCompleteOps;
 
     void whenFrameComplete(const std::function<void()>& fn);
     std::vector<std::function<void()>> mFrameCompleteOps;
 #endif
 
+    GLWorkerSync mWorkerSync;
+
     // tasks regularly executed on the main thread at until they return true
     void runEveryNowAndThen(std::function<bool()> fn);
     void executeEveryNowAndThenOps() noexcept;
     std::vector<std::function<bool()>> mEveryNowAndThenOps;
-
-    const Platform::DriverConfig mDriverConfig;
-    Platform::DriverConfig const& getDriverConfig() const noexcept { return mDriverConfig; }
 
     // for ES2 sRGB support
     GLSwapChain* mCurrentDrawSwapChain = nullptr;
@@ -422,6 +499,9 @@ private:
 
     PushConstantBundle* mCurrentPushConstants = nullptr;
     PipelineLayout::SetLayout mCurrentSetLayout;
+
+    JobQueue::Ptr mJobQueue;
+    JobWorker::Ptr mJobWorker;
 };
 
 // ------------------------------------------------------------------------------------------------

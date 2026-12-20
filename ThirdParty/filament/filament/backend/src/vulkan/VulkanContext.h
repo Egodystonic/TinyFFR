@@ -17,17 +17,17 @@
 #ifndef TNT_FILAMENT_BACKEND_VULKANCONTEXT_H
 #define TNT_FILAMENT_BACKEND_VULKANCONTEXT_H
 
-#include "vulkan/utils/Image.h"
-#include "vulkan/utils/Definitions.h"
-
 #include "vulkan/memory/ResourcePointer.h"
+#include "vulkan/utils/Definitions.h"
+#include "vulkan/utils/Image.h"
+
+#include <bluevk/BlueVK.h>
 
 #include <utils/bitset.h>
-#include <utils/FixedCapacityVector.h>
 #include <utils/Mutex.h>
 #include <utils/Slice.h>
 
-#include <bluevk/BlueVK.h>
+#include <vector>
 
 VK_DEFINE_HANDLE(VmaAllocator)
 VK_DEFINE_HANDLE(VmaPool)
@@ -35,6 +35,7 @@ VK_DEFINE_HANDLE(VmaPool)
 namespace filament::backend {
 
 struct VulkanCommandBuffer;
+struct VulkanRenderPass;
 struct VulkanRenderTarget;
 struct VulkanSwapChain;
 struct VulkanTexture;
@@ -57,19 +58,52 @@ struct VulkanAttachment {
     VkImageSubresourceRange getSubresourceRange() const;
 };
 
-struct VulkanRenderPass {
+struct VulkanRenderPassContext {
     // Between the begin and end command render pass we cache the command buffer
-    VulkanCommandBuffer* commandBuffer;
-    fvkmemory::resource_ptr<VulkanRenderTarget> renderTarget;
-    VkRenderPass renderPass;
-    RenderPassParams params;
-    int currentSubpass;
+    VulkanCommandBuffer* commandBuffer= nullptr;
+    fvkmemory::resource_ptr<VulkanRenderTarget> renderTarget {};
+    fvkmemory::resource_ptr<VulkanRenderPass> renderPass {};
+    RenderPassParams params = {};
+    int currentSubpass = 0;
+};
+
+/** 
+ * For pipeline cache eviction policy.
+ */
+enum class PipelineCacheEvictionPolicy : uint8_t {
+    // Default: time to live
+    TTL_ONLY,
+    // Evict oldest expired pipelines when count > FVK_MAX_PIPELINE_COUNT
+    COUNT,
+    // Evict oldest expired pipelines when total binary size > FVK_MAX_PIPELINE_CACHE_SIZE
+    SIZE,
 };
 
 // This is a collection of immutable data about the vulkan context. This actual handles to the
 // context are stored in VulkanPlatform.
 struct VulkanContext {
 public:
+    class DebugUtils {
+    public:
+        DebugUtils() = default;
+        ~DebugUtils() = default;
+
+        void init(VkInstance instance, VkDevice device, bool enabled);
+        void terminate();
+
+        void setName(VkObjectType type, uint64_t handle, char const* name) const;
+
+        inline bool isEnabled() const noexcept { return mDevice != VK_NULL_HANDLE; }
+
+    private:
+        VkInstance mInstance = VK_NULL_HANDLE;
+        VkDevice mDevice = VK_NULL_HANDLE;
+        VkDebugUtilsMessengerEXT mDebugMessenger = VK_NULL_HANDLE;
+    };
+
+    inline DebugUtils const& getDebugUtils() const noexcept { return mDebugUtils; }
+    inline DebugUtils& getDebugUtils() noexcept { return mDebugUtils; }
+
     static uint32_t selectMemoryType(VkPhysicalDeviceMemoryProperties const& memoryProperties,
             uint32_t types, VkFlags reqs) {
         for (uint32_t i = 0; i < VK_MAX_MEMORY_TYPES; i++) {
@@ -90,6 +124,19 @@ public:
         return selectMemoryType(mMemoryProperties, types, reqs);
     }
 
+    /**
+     * For pipeline cache prewarming, if external samplers are present, we need to build
+     * the fake pipeline using the proper formats specified. Since there's no way to
+     * get these at material build time, we allow the app to register them before
+     * creating materials.
+     *
+     * @param format The format, containing the external format value which should be
+     *               extracted from an AHardwareBuffer.
+     */
+    inline void addPipelineCachePrewarmExternalFormat(const VulkanPlatform::ExternalYcbcrFormat& format) {
+        mPipelineCachePrewarmExternalFormats.push_back(format);
+    }
+
     inline fvkutils::VkFormatList const& getAttachmentDepthStencilFormats() const {
         return mDepthStencilFormats;
     }
@@ -102,13 +149,37 @@ public:
         return mPhysicalDeviceProperties.properties.limits;
     }
 
+    inline VkPhysicalDeviceProperties const& getPhysicalDeviceProperties() const noexcept {
+        return mPhysicalDeviceProperties.properties;
+    }
+
     inline uint32_t getPhysicalDeviceVendorId() const noexcept {
         return mPhysicalDeviceProperties.properties.vendorID;
+    }
+
+    /**
+     * Fetches a list of pre-registered external formats for prewarming the Vulkan
+     * pipeline cache.
+     *
+     * @return A list containing an external format number, YCbCr color model conversion,
+     *         and YCbCr color range.
+     */
+    inline const std::vector<VulkanPlatform::ExternalYcbcrFormat>&
+    getPipelineCachePrewarmExternalFormats() const noexcept {
+        return mPipelineCachePrewarmExternalFormats;
     }
 
     inline VkExternalFenceHandleTypeFlags getFenceExportFlags() const noexcept {
         return mFenceExportFlags;
     }
+
+    inline const char* getPhysicalDeviceName() const noexcept {
+        return mPhysicalDeviceProperties.properties.deviceName;
+    }
+
+    inline const char* getDriverName() const noexcept { return mDriverProperties.driverName; }
+
+    inline const char* getDriverInfo() const noexcept { return mDriverProperties.driverInfo; }
 
     inline bool isImageCubeArraySupported() const noexcept {
         return mPhysicalDeviceFeatures.features.imageCubeArray == VK_TRUE;
@@ -122,8 +193,14 @@ public:
         return mDebugMarkersSupported;
     }
 
-    inline bool isDebugUtilsSupported() const noexcept {
-        return mDebugUtilsSupported;
+    inline bool isDebugUtilsEnabled() const noexcept { return mDebugUtilsEnabled; }
+
+    inline bool isDebugUtilsNamesEnabled() const noexcept { return mDebugUtilsNamesEnabled; }
+
+    inline bool isRenderDocCaptureEnabled() const noexcept { return mRenderDocCaptureEnabled; }
+
+    inline bool isDynamicRenderingSupported() const noexcept {
+        return mDynamicRenderingFeatures.dynamicRendering == VK_TRUE;
     }
 
     inline bool isMultiviewEnabled() const noexcept {
@@ -142,6 +219,12 @@ public:
         return mProtectedMemorySupported;
     }
 
+    // True if VK_EXT_pipeline_protected_access is enabled on the device, in which case every
+    // pipeline should be restricted to either protected or unprotected command buffers.
+    inline bool isPipelineProtectedAccessSupported() const noexcept {
+        return mPipelineProtectedAccessSupported;
+    }
+
     inline bool isImageView2DOn3DImageSupported() const noexcept {
         return mPortabilitySubsetFeatures.imageView2DOn3DImage == VK_TRUE;
     }
@@ -150,12 +233,88 @@ public:
         return mIsUnifiedMemoryArchitecture;
     }
 
-    inline bool stagingBufferBypassEnabled() const noexcept {
-        return mStagingBufferBypassEnabled;
+    inline bool isVertexInputDynamicStateSupported() const noexcept {
+        return mVertexInputDynamicStateFeatures.vertexInputDynamicState == VK_TRUE;
+    }
+
+    inline bool isExtendedDynamicStateSupported() const noexcept {
+        return mExtendedDynamicStateFeatures.extendedDynamicState == VK_TRUE;
+    }
+
+    inline bool isExtendedDynamicState2Supported() const noexcept {
+        return mExtendedDynamicState2Features.extendedDynamicState2 == VK_TRUE;
+    }
+
+    inline bool isColorWriteEnableSupported() const noexcept {
+        return mColorWriteEnableFeatures.colorWriteEnable == VK_TRUE;
+    }
+
+    inline bool isHostQueryResetSupported() const noexcept {
+        return mHostQueryResetFeatures.hostQueryReset == VK_TRUE;
+    }
+
+    inline bool isPipelineBinarySupported() const noexcept {
+        return mPipelineBinaryFeatures.pipelineBinaries == VK_TRUE;
+    }
+
+    // https://docs.vulkan.org/refpages/latest/refpages/source/VK_KHR_pipeline_binary.html
+    // We are introducing VK_KHR_pipeline_binary and VK_KHR_maintenance5 is the
+    // minimum Extension/Version Dependency required.
+    inline bool isMaintenance5Supported() const noexcept {
+        return mMaintenance5.maintenance5 == VK_TRUE;
     }
 
     inline bool pipelineCreationFeedbackSupported() const noexcept {
         return mPipelineCreationFeedbackSupported;
+    }
+
+    inline bool asyncPipelineCachePrewarmingEnabled() const noexcept {
+        return mAsyncPipelineCachePrewarmingEnabled;
+    }
+
+    inline bool parallelShaderCompilationDisabled() const noexcept {
+        return mParallelShaderCompileDisabled;
+    }
+
+    inline bool stagingBufferBypassEnabled() const noexcept {
+        return mStagingBufferBypassEnabled;
+    }
+
+    inline bool shouldUsePipelineCachePrewarming() const noexcept {
+        return asyncPipelineCachePrewarmingEnabled() &&
+               !parallelShaderCompilationDisabled() &&
+               isVertexInputDynamicStateSupported() &&
+               isDynamicRenderingSupported();
+    }
+
+    inline bool isPipelineDynamicStateEnabled() const noexcept {
+        return mPipelineDynamicStateEnabled;
+    }
+
+    inline PipelineCacheEvictionPolicy getPipelineCacheEvictionPolicy() const noexcept {
+        auto policy = mPipelineCacheEvictionPolicy;
+        // Logic trick to just ensure that if the client asked for size, but we do not
+        // have the extension, we fallback to count (still some eviction policy in place)
+        // @TODO: b/592162393
+        if (mPipelineCacheEvictionPolicy == PipelineCacheEvictionPolicy::SIZE && 
+            !isPipelineBinarySupported()) {
+                policy = PipelineCacheEvictionPolicy::COUNT;
+            }
+        return policy;
+    }
+
+    inline bool isPipelineCachePersistenceEnabled() const noexcept {
+        return mPipelineCachePersistenceEnabled;
+    }
+
+    inline bool isGlobalPrioritySupported() const noexcept {
+        return mGlobalPrioritySupported;
+    }
+
+    inline bool isDriverPropertiesSupported() const noexcept { return mDriverPropertiesSupported; }
+
+    inline bool isGoogleDisplayTimingEnabled() const noexcept {
+        return mGoogleDisplayTimingEnabled;
     }
 
 private:
@@ -163,11 +322,17 @@ private:
     VkPhysicalDeviceProperties2 mPhysicalDeviceProperties = {
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2,
     };
+    VkPhysicalDeviceDriverProperties mDriverProperties = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES,
+    };
     VkPhysicalDeviceVulkan11Features mPhysicalDeviceVk11Features = {
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES,
     };
     VkPhysicalDeviceFeatures2 mPhysicalDeviceFeatures = {
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
+    };
+    VkPhysicalDeviceDynamicRenderingFeaturesKHR mDynamicRenderingFeatures = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_FEATURES_KHR,
     };
     VkPhysicalDevicePortabilitySubsetFeaturesKHR mPortabilitySubsetFeatures = {
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PORTABILITY_SUBSET_FEATURES_KHR,
@@ -176,19 +341,61 @@ private:
         // non-conformant vulkan implementation).
         .imageView2DOn3DImage = VK_TRUE,
     };
-
+    VkPhysicalDeviceVertexInputDynamicStateFeaturesEXT mVertexInputDynamicStateFeatures = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VERTEX_INPUT_DYNAMIC_STATE_FEATURES_EXT,
+    };
+    VkPhysicalDeviceExtendedDynamicStateFeaturesEXT mExtendedDynamicStateFeatures = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_FEATURES_EXT,
+    };
+    VkPhysicalDeviceExtendedDynamicState2FeaturesEXT mExtendedDynamicState2Features = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_2_FEATURES_EXT,
+    };
+    VkPhysicalDeviceColorWriteEnableFeaturesEXT mColorWriteEnableFeatures = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COLOR_WRITE_ENABLE_FEATURES_EXT,
+    };
+    VkPhysicalDeviceHostQueryResetFeaturesEXT mHostQueryResetFeatures = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_HOST_QUERY_RESET_FEATURES_EXT,
+    };
+    VkPhysicalDevicePipelineBinaryFeaturesKHR mPipelineBinaryFeatures = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PIPELINE_BINARY_FEATURES_KHR,
+    };
+    VkPhysicalDeviceMaintenance5FeaturesKHR mMaintenance5 = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_5_FEATURES_KHR,
+    };
     VkExternalFenceHandleTypeFlags mFenceExportFlags = {};
 
+    // These are options that are either supported or not supported in the current
+    // device and instance.
     bool mDebugMarkersSupported = false;
-    bool mDebugUtilsSupported = false;
-    bool mLazilyAllocatedMemorySupported = false;
-    bool mProtectedMemorySupported = false;
+    bool mDebugUtilsEnabled = false;
+    bool mDebugUtilsNamesEnabled = false;
+    bool mRenderDocCaptureEnabled = false;
     bool mIsUnifiedMemoryArchitecture = false;
-    bool mStagingBufferBypassEnabled = false;
+    bool mLazilyAllocatedMemorySupported = false;
     bool mPipelineCreationFeedbackSupported = false;
+    bool mProtectedMemorySupported = false;
+    bool mPipelineProtectedAccessSupported = false;
+    bool mGlobalPrioritySupported = false;
+    bool mDriverPropertiesSupported = false;
+
+    // VK_GOOGLE_display_timing device extension
+    bool mGoogleDisplayTimingEnabled = false;
+
+    // These are options that can be enabled or disabled at an application level.
+    bool mAsyncPipelineCachePrewarmingEnabled = false;
+    bool mParallelShaderCompileDisabled = false;
+    bool mStagingBufferBypassEnabled = false;
+    bool mPipelineDynamicStateEnabled = false;
+    bool mPipelineCachePersistenceEnabled = false;
+    PipelineCacheEvictionPolicy mPipelineCacheEvictionPolicy 
+        = PipelineCacheEvictionPolicy::TTL_ONLY;
 
     fvkutils::VkFormatList mDepthStencilFormats;
     fvkutils::VkFormatList mBlittableDepthStencilFormats;
+
+    std::vector<VulkanPlatform::ExternalYcbcrFormat> mPipelineCachePrewarmExternalFormats;
+
+    DebugUtils mDebugUtils;
 
     // For convenience so that VulkanPlatform can initialize the private fields.
     friend class VulkanPlatform;

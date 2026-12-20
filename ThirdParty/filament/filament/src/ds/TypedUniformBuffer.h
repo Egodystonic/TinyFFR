@@ -23,6 +23,7 @@
 #include <backend/DriverApiForward.h>
 #include <backend/DriverEnums.h>
 #include <backend/Handle.h>
+
 #include <utils/debug.h>
 
 #include <utility>
@@ -50,8 +51,9 @@ public:
     }
 
     void terminate(backend::DriverApi& driver) noexcept {
-        assert_invariant(mUboHandle);
-        driver.destroyBufferObject(std::move(mUboHandle));
+        if (mUboHandle) {
+            driver.destroyBufferObject(std::move(mUboHandle));
+        }
     }
 
     ~TypedUniformBuffer() noexcept {
@@ -86,12 +88,6 @@ public:
     // helper functions
     backend::BufferDescriptor toBufferDescriptor(backend::DriverApi& driver) const noexcept {
         return mTypedBuffer.toBufferDescriptor(driver);
-    }
-
-    // copy the UBO data and cleans the dirty bits
-    backend::BufferDescriptor toBufferDescriptor(
-            backend::DriverApi& driver, size_t offset, size_t size) const noexcept {
-        return mTypedBuffer.toBufferDescriptor(driver, offset, size);
     }
 
 private:

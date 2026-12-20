@@ -25,20 +25,19 @@
 // OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-#include "src/tint/lang/core/ir/validator_test.h"
-
 #include <string>
 #include <tuple>
 
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
-
 #include "src/tint/lang/core/enums.h"
 #include "src/tint/lang/core/ir/ir_helper_test.h"
 #include "src/tint/lang/core/ir/validator.h"
+#include "src/tint/lang/core/ir/validator_test.h"
 #include "src/tint/lang/core/number.h"
 #include "src/tint/lang/core/type/abstract_float.h"
 #include "src/tint/lang/core/type/abstract_int.h"
+#include "src/tint/lang/core/type/binding_array.h"
 #include "src/tint/lang/core/type/clone_context.h"
 #include "src/tint/lang/core/type/manager.h"
 #include "src/tint/lang/core/type/matrix.h"
@@ -47,39 +46,37 @@
 #include "src/tint/lang/core/type/sampled_texture.h"
 #include "src/tint/lang/core/type/storage_texture.h"
 
-namespace tint::mock {
+namespace tint::hlsl {
 /// A mock non-core type used for testing the non-core type validation rule.
 class NonCoreType final : public Castable<NonCoreType, core::type::Type> {
   public:
-    NonCoreType() : Base(0u, core::type::Flags{}) {}
-    bool Equals(const UniqueNode& other) const override { return other.Is<NonCoreType>(); }
-    std::string FriendlyName() const override { return "NonCoreType"; }
-    core::type::Type* Clone(core::type::CloneContext& ctx) const override {
-        return ctx.dst.mgr->Get<NonCoreType>();
+    explicit NonCoreType(uint32_t align, bool is_handle = false)
+        : Base(0u, core::type::Flags{}), align_(align), is_handle_(is_handle) {}
+    bool Equals(const UniqueNode& other) const override {
+        if (auto* other_nc = other.As<NonCoreType>()) {
+            return other_nc->align_ == align_;
+        }
+        return false;
     }
-};
-}  // namespace tint::mock
+    std::string FriendlyName() const override { return "NonCoreType"; }
+    uint32_t Align() const override { return align_ == 0u ? Base::Align() : align_; }
+    bool IsHandle() const override { return is_handle_; }
+    core::type::Type* Clone(core::type::CloneContext& ctx) const override {
+        return ctx.dst.mgr->Get<NonCoreType>(align_);
+    }
 
-TINT_INSTANTIATE_TYPEINFO(tint::mock::NonCoreType);
+  private:
+    uint32_t align_;
+    bool is_handle_;
+};
+}  // namespace tint::hlsl
+
+TINT_INSTANTIATE_TYPEINFO(tint::hlsl::NonCoreType);
 
 namespace tint::core::ir {
 
 using namespace tint::core::fluent_types;     // NOLINT
 using namespace tint::core::number_suffixes;  // NOLINT
-
-namespace {
-template <typename T>
-static const core::type::Type* TypeBuilder(core::type::Manager& m) {
-    return m.Get<T>();
-}
-
-template <typename T>
-static const core::type::Type* RefTypeBuilder(core::type::Manager& m) {
-    return m.ref<AddressSpace::kFunction, T>();
-}
-
-using TypeBuilderFn = decltype(&TypeBuilder<i32>);
-}  // namespace
 
 // Note: Just parameterizing abstract int vs float doesn't significantly reduce
 // the code size of these tests, and made the code less readable.
@@ -253,6 +250,542 @@ TEST_F(IR_ValidatorTest, AbstractInt_FunctionParam) {
 )")) << res.Failure();
 }
 
+TEST_F(IR_ValidatorTest, StructMember_Void) {
+    auto* str_ty =
+        ty.Struct(mod.symbols.New("MyStruct"), {
+                                                   {mod.symbols.New("v"), ty.void_(), {}},
+                                               });
+    auto* v = b.Var(ty.ptr(private_, str_ty));
+    mod.root_block->Append(v);
+
+    auto res = ir::Validate(mod);
+    ASSERT_NE(res, Success);
+    EXPECT_THAT(res.Failure().reason,
+                testing::HasSubstr(R"(:6:3 error: var: struct member 0 cannot have void type
+  %1:ptr<private, MyStruct, read_write> = var undef
+  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+)")) << res.Failure();
+}
+
+TEST_F(IR_ValidatorTest, StructMember_Buffer) {
+    auto* str_ty =
+        ty.Struct(mod.symbols.New("MyStruct"), {
+                                                   {mod.symbols.New("v"), ty.buffer(16), {}},
+                                               });
+    auto* v = b.Var(ty.ptr(private_, str_ty));
+    mod.root_block->Append(v);
+
+    auto res = ir::Validate(mod);
+    ASSERT_NE(res, Success);
+    EXPECT_THAT(res.Failure().reason,
+                testing::HasSubstr(R"(:6:3 error: var: struct member 0 cannot have buffer type
+  %1:ptr<private, MyStruct, read_write> = var undef
+  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+)")) << res.Failure();
+}
+
+TEST_F(IR_ValidatorTest, StructMember_AlignZero) {
+    core::IOAttributes attrs = {};
+    tint::Vector<const core::type::StructMember*, 4> members;
+    members.Push(ty.Get<core::type::StructMember>(mod.symbols.New("v"), ty.u32(), 0u, 0u,
+                                                  /* align */ 0u, 16u, std::move(attrs)));
+    auto* str_ty = ty.Get<core::type::Struct>(mod.symbols.New("MyStruct"), std::move(members),
+                                              tint::RoundUp(0u, 16u));
+
+    auto* v = b.Var(ty.ptr(private_, str_ty));
+    mod.root_block->Append(v);
+
+    auto res = ir::Validate(mod);
+    ASSERT_NE(res, Success);
+    EXPECT_THAT(res.Failure().reason,
+                testing::HasSubstr(R"(:6:3 error: var: struct member must not have an alignment of 0
+  %1:ptr<private, MyStruct, read_write> = var undef
+  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+)")) << res.Failure();
+}
+
+TEST_F(IR_ValidatorTest, StructMember_AlignNotPowerOfTwo) {
+    core::IOAttributes attrs = {};
+    tint::Vector<const core::type::StructMember*, 4> members;
+    members.Push(ty.Get<core::type::StructMember>(mod.symbols.New("v"), ty.u32(), 0u, 0u,
+                                                  /* align */ 3u, 16u, std::move(attrs)));
+    auto* str_ty = ty.Get<core::type::Struct>(mod.symbols.New("MyStruct"), std::move(members),
+                                              tint::RoundUp(3u, 16u));
+
+    auto* v = b.Var(ty.ptr(private_, str_ty));
+    mod.root_block->Append(v);
+
+    auto res = ir::Validate(mod);
+    ASSERT_NE(res, Success);
+    EXPECT_THAT(res.Failure().reason,
+                testing::HasSubstr(R"(:6:3 error: var: struct member alignment must be a power of 2
+  %1:ptr<private, MyStruct, read_write> = var undef
+  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+)")) << res.Failure();
+}
+
+TEST_F(IR_ValidatorTest, StructMember_AlignNotDivisibleByTypeAlignment) {
+    core::IOAttributes attrs = {};
+    tint::Vector<const core::type::StructMember*, 4> members;
+    members.Push(ty.Get<core::type::StructMember>(mod.symbols.New("v"), ty.vec3<f32>(), 0u, 0u,
+                                                  /* align */ 8u, 16u, std::move(attrs)));
+    auto* str_ty = ty.Get<core::type::Struct>(mod.symbols.New("MyStruct"), std::move(members),
+                                              tint::RoundUp(8u, 16u));
+
+    auto* v = b.Var(ty.ptr(private_, str_ty));
+    mod.root_block->Append(v);
+
+    auto res = ir::Validate(mod);
+    ASSERT_NE(res, Success);
+    EXPECT_THAT(
+        res.Failure().reason,
+        testing::HasSubstr(
+            R"(:6:3 error: var: struct member alignment (8) must be divisible by type alignment (16)
+  %1:ptr<private, MyStruct, read_write> = var undef
+  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+)")) << res.Failure();
+}
+
+TEST_F(IR_ValidatorTest, StructMember_TypeAlignZero) {
+    core::IOAttributes attrs = {};
+    tint::Vector<const core::type::StructMember*, 4> members;
+    members.Push(ty.Get<core::type::StructMember>(
+        mod.symbols.New("v"), ty.Get<tint::hlsl::NonCoreType>(/* align */ 0u), 0u, 0u,
+        /* align */ 4u, 4u, std::move(attrs)));
+    auto* str_ty = ty.Get<core::type::Struct>(mod.symbols.New("MyStruct"), std::move(members),
+                                              tint::RoundUp(0u, 16u));
+
+    auto* v = b.Var(ty.ptr(private_, str_ty));
+    mod.root_block->Append(v);
+
+    mod.properties.Add(Property::kAllowNonCoreTypes);
+    auto res = ir::Validate(mod);
+    ASSERT_NE(res, Success);
+    EXPECT_THAT(
+        res.Failure().reason,
+        testing::HasSubstr(R"(:6:3 error: var: struct member type must not have an alignment of 0
+  %1:ptr<private, MyStruct, read_write> = var undef
+  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+)")) << res.Failure();
+}
+
+TEST_F(IR_ValidatorTest, StructMember_TypeAlignNotPowerOfTwo) {
+    core::IOAttributes attrs = {};
+    tint::Vector<const core::type::StructMember*, 4> members;
+    members.Push(ty.Get<core::type::StructMember>(
+        mod.symbols.New("v"), ty.Get<tint::hlsl::NonCoreType>(/* align */ 5u), 0u, 0u,
+        /* align */ 8u, 8u, std::move(attrs)));
+    auto* str_ty = ty.Get<core::type::Struct>(mod.symbols.New("MyStruct"), std::move(members),
+                                              tint::RoundUp(0u, 16u));
+
+    auto* v = b.Var(ty.ptr(private_, str_ty));
+    mod.root_block->Append(v);
+
+    mod.properties.Add(Property::kAllowNonCoreTypes);
+    auto res = ir::Validate(mod);
+    ASSERT_NE(res, Success);
+    EXPECT_THAT(
+        res.Failure().reason,
+        testing::HasSubstr(R"(:6:3 error: var: struct member type alignment must be a power of 2
+  %1:ptr<private, MyStruct, read_write> = var undef
+  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+)")) << res.Failure();
+}
+
+TEST_F(IR_ValidatorTest, Structure_MemberAlignmentCausesSizeOverflow) {
+    core::IOAttributes attrs = {};
+    tint::Vector<const core::type::StructMember*, 4> members;
+    members.Push(ty.Get<core::type::StructMember>(mod.symbols.New("a"), ty.u32(), 0u, 0u,
+                                                  /* align */ 4u, 4u, std::move(attrs)));
+    auto* str_ty = ty.Get<core::type::Struct>(mod.symbols.New("S"), std::move(members),
+                                              /* size */ 0u);
+
+    mod.root_block->Append(b.Var("my_struct", private_, str_ty));
+
+    auto* fn = b.Function("F", ty.void_());
+    b.Append(fn->Block(), [&] { b.Return(fn); });
+
+    auto res = ir::Validate(mod);
+    ASSERT_NE(res, Success);
+    EXPECT_THAT(
+        res.Failure().reason,
+        testing::HasSubstr("struct size (0) is smaller than the end of the last member (4)"))
+        << res.Failure();
+}
+
+TEST_F(IR_ValidatorTest, StructureMember_SizeTooSmall) {
+    auto* str_ty =
+        ty.Struct(mod.symbols.New("S"),
+                  Vector{
+                      ty.Get<type::StructMember>(mod.symbols.New("a"), ty.array<u32, 3>(), 0u, 0u,
+                                                 4u, 4u, IOAttributes{}),
+                  });
+    mod.root_block->Append(b.Var("my_struct", private_, str_ty));
+
+    auto* fn = b.Function("F", ty.void_());
+    b.Append(fn->Block(), [&] { b.Return(fn); });
+
+    auto res = ir::Validate(mod);
+    ASSERT_NE(res, Success);
+    EXPECT_THAT(
+        res.Failure().reason,
+        testing::HasSubstr(
+            "struct member 0 with size=4 must be at least as large as the type with size 12"))
+        << res.Failure();
+}
+
+TEST_F(IR_ValidatorTest, StructMember_RuntimeArrayNotLast) {
+    auto* s1 = ty.Struct(mod.symbols.New("S1"), {{mod.symbols.New("a"), ty.u32()}});
+    auto* rta = ty.runtime_array(s1);
+
+    auto* str_ty = ty.Struct(mod.symbols.New("OuterS"), {
+                                                            {mod.symbols.New("a1"), rta},
+                                                            {mod.symbols.New("j"), ty.u32()},
+                                                        });
+
+    auto* v = b.Var(ty.ptr(storage, str_ty, read_write));
+    v->SetBindingPoint(0, 0);
+    mod.root_block->Append(v);
+
+    auto res = ir::Validate(mod);
+    ASSERT_NE(res, Success);
+    EXPECT_THAT(
+        res.Failure().reason,
+        testing::HasSubstr(
+            R"(:11:3 error: var: runtime-sized arrays can only be the last member of a struct
+  %1:ptr<storage, OuterS, read_write> = var undef @binding_point(0, 0)
+  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^)"))
+        << res.Failure();
+}
+
+TEST_F(IR_ValidatorTest, StructMember_RuntimeArrayIsLast) {
+    auto* s1 = ty.Struct(mod.symbols.New("S1"), {{mod.symbols.New("a"), ty.u32()}});
+    auto* rta = ty.runtime_array(s1);
+
+    auto* str_ty = ty.Struct(mod.symbols.New("OuterS"), {
+                                                            {mod.symbols.New("j"), ty.u32()},
+                                                            {mod.symbols.New("a1"), rta},
+                                                        });
+
+    auto* v = b.Var(ty.ptr(storage, str_ty, read_write));
+    v->SetBindingPoint(0, 0);
+    mod.root_block->Append(v);
+
+    auto res = ir::Validate(mod);
+    ASSERT_EQ(res, Success) << res.Failure();
+}
+
+TEST_F(IR_ValidatorTest, StructMember_MultipleRuntimeArrays) {
+    auto* s1 = ty.Struct(mod.symbols.New("S1"), {{mod.symbols.New("a"), ty.u32()}});
+    auto* rta = ty.runtime_array(s1);
+
+    auto* str_ty = ty.Struct(mod.symbols.New("OuterS"), {
+                                                            {mod.symbols.New("a1"), rta},
+                                                            {mod.symbols.New("a2"), rta},
+                                                        });
+
+    auto* v = b.Var(ty.ptr(storage, str_ty, read_write));
+    v->SetBindingPoint(0, 0);
+    mod.root_block->Append(v);
+
+    auto res = ir::Validate(mod);
+    ASSERT_NE(res, Success);
+    EXPECT_THAT(
+        res.Failure().reason,
+        testing::HasSubstr(
+            R"(:11:3 error: var: runtime-sized arrays can only be the last member of a struct
+  %1:ptr<storage, OuterS, read_write> = var undef @binding_point(0, 0)
+  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^)"))
+        << res.Failure();
+}
+
+TEST_F(IR_ValidatorTest, StructMember_RowMajor_WithoutProperty) {
+    auto* mat_ty = ty.mat2x2<f32>();
+    auto* member = ty.Get<core::type::StructMember>(
+        mod.symbols.New("m"), mat_ty, 0u, 0u, mat_ty->Align(), mat_ty->Size(), IOAttributes{});
+    member->SetRowMajor();
+    auto* str_ty =
+        ty.Get<core::type::Struct>(mod.symbols.New("MyStruct"), Vector{member}, mat_ty->Size());
+
+    auto* v = b.Var(ty.ptr(private_, str_ty));
+    mod.root_block->Append(v);
+
+    auto res = ir::Validate(mod);
+    ASSERT_NE(res, Success);
+    EXPECT_THAT(
+        res.Failure().reason,
+        testing::HasSubstr(R"(:6:3 error: var: Row major annotation not allowed on structures
+  %1:ptr<private, MyStruct, read_write> = var undef
+  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+)")) << res.Failure();
+}
+
+TEST_F(IR_ValidatorTest, StructMember_Pointer) {
+    auto* str_ty = ty.Struct(mod.symbols.New("MyStruct"),
+                             {
+                                 {mod.symbols.New("p"), ty.ptr<function, i32>(), {}},
+                             });
+    auto* v = b.Var(ty.ptr(private_, str_ty));
+    mod.root_block->Append(v);
+
+    auto res = ir::Validate(mod);
+    ASSERT_NE(res, Success);
+    EXPECT_THAT(res.Failure().reason,
+                testing::HasSubstr(
+                    R"(:6:3 error: var: struct member 0 cannot be a pointer type
+  %1:ptr<private, MyStruct, read_write> = var undef
+  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+)")) << res.Failure();
+}
+
+TEST_F(IR_ValidatorTest, StructMember_Pointer_WithProperty) {
+    auto* str_ty = ty.Struct(mod.symbols.New("MyStruct"),
+                             {
+                                 {mod.symbols.New("p"), ty.ptr<function, i32>(), {}},
+                             });
+    auto* v = b.Var(ty.ptr(private_, str_ty));
+    mod.root_block->Append(v);
+
+    mod.properties.Add(Property::kAllowMslEntryPointInterface);
+
+    auto res = ir::Validate(mod);
+    ASSERT_EQ(res, Success);
+}
+
+TEST_F(IR_ValidatorTest, StructMember_Texture) {
+    auto* str_ty = ty.Struct(
+        mod.symbols.New("MyStruct"),
+        {
+            {mod.symbols.New("t"), ty.sampled_texture(type::TextureDimension::k2d, ty.f32()), {}},
+        });
+    auto* v = b.Var(ty.ptr(private_, str_ty));
+    mod.root_block->Append(v);
+
+    auto res = ir::Validate(mod);
+    ASSERT_NE(res, Success);
+    EXPECT_THAT(res.Failure().reason,
+                testing::HasSubstr(R"(:6:3 error: var: struct member 0 cannot be a texture type
+  %1:ptr<private, MyStruct, read_write> = var undef
+  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+)")) << res.Failure();
+}
+
+TEST_F(IR_ValidatorTest, StructMember_Texture_WithProperty) {
+    auto* str_ty = ty.Struct(
+        mod.symbols.New("MyStruct"),
+        {
+            {mod.symbols.New("t"), ty.sampled_texture(type::TextureDimension::k2d, ty.f32()), {}},
+        });
+    auto* v = b.Var(ty.ptr(private_, str_ty));
+    mod.root_block->Append(v);
+
+    mod.properties.Add(Property::kAllowMslEntryPointInterface);
+
+    auto res = ir::Validate(mod);
+    ASSERT_EQ(res, Success);
+}
+
+TEST_F(IR_ValidatorTest, StructMember_Sampler) {
+    auto* str_ty =
+        ty.Struct(mod.symbols.New("MyStruct"), {
+                                                   {mod.symbols.New("s"), ty.sampler(), {}},
+                                               });
+    auto* v = b.Var(ty.ptr(private_, str_ty));
+    mod.root_block->Append(v);
+
+    auto res = ir::Validate(mod);
+    ASSERT_NE(res, Success);
+    EXPECT_THAT(res.Failure().reason,
+                testing::HasSubstr(R"(:6:3 error: var: struct member 0 cannot be a sampler type
+  %1:ptr<private, MyStruct, read_write> = var undef
+  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+)")) << res.Failure();
+}
+
+TEST_F(IR_ValidatorTest, StructMember_InvalidBuiltinType_Unused) {
+    core::IOAttributes attr;
+    attr.builtin = core::BuiltinValue::kPrimitiveIndex;
+    auto* s = ty.Struct(mod.symbols.New("S"), {
+                                                  {
+                                                      mod.symbols.New("m"),
+                                                      ty.f16(),
+                                                      attr,
+                                                  },
+                                              });
+
+    mod.root_block->Append(b.Var("v", ty.ptr<uniform, read>(s)));
+
+    auto res = ir::Validate(mod);
+    ASSERT_NE(res, Success);
+    EXPECT_THAT(res.Failure().reason, testing::HasSubstr("primitive_index must be an u32"));
+}
+
+TEST_F(IR_ValidatorTest, StructMember_InterpolationWithoutLocation) {
+    core::IOAttributes attr;
+    attr.interpolation = {InterpolationType::kFlat, InterpolationSampling::kUndefined};
+    auto* s = ty.Struct(mod.symbols.New("S"), {
+                                                  {
+                                                      mod.symbols.New("m"),
+                                                      ty.f32(),
+                                                      attr,
+                                                  },
+                                              });
+
+    mod.root_block->Append(b.Var("v", ty.ptr<private_, read_write>(s)));
+
+    auto res = ir::Validate(mod);
+    ASSERT_NE(res, Success);
+    EXPECT_THAT(res.Failure().reason,
+                testing::HasSubstr("interpolation attribute requires a location attribute"));
+}
+
+TEST_F(IR_ValidatorTest, StructMember_Sampler_WithProperty) {
+    auto* str_ty =
+        ty.Struct(mod.symbols.New("MyStruct"), {
+                                                   {mod.symbols.New("s"), ty.sampler(), {}},
+                                               });
+    auto* v = b.Var(ty.ptr(private_, str_ty));
+    mod.root_block->Append(v);
+
+    mod.properties.Add(Property::kAllowMslEntryPointInterface);
+
+    auto res = ir::Validate(mod);
+    ASSERT_EQ(res, Success);
+}
+
+TEST_F(IR_ValidatorTest, StructMember_RowMajor_WithProperty) {
+    auto* mat_ty = ty.mat2x2<f32>();
+    auto* member = ty.Get<core::type::StructMember>(
+        mod.symbols.New("m"), mat_ty, 0u, 0u, mat_ty->Align(), mat_ty->Size(), IOAttributes{});
+    member->SetRowMajor();
+    auto* str_ty =
+        ty.Get<core::type::Struct>(mod.symbols.New("MyStruct"), Vector{member}, mat_ty->Size());
+
+    auto* v = b.Var(ty.ptr(private_, str_ty));
+    mod.root_block->Append(v);
+
+    mod.properties.Add(Property::kAllowStructMatrixDecorations);
+    auto res = ir::Validate(mod);
+    ASSERT_EQ(res, Success) << res.Failure();
+}
+
+TEST_F(IR_ValidatorTest, StructMember_MatrixStride_WithoutProperty) {
+    auto* mat_ty = ty.mat2x2<f32>();
+    auto* member = ty.Get<core::type::StructMember>(
+        mod.symbols.New("m"), mat_ty, 0u, 0u, mat_ty->Align(), mat_ty->Size(), IOAttributes{});
+    member->SetMatrixStride(32);
+    auto* str_ty =
+        ty.Get<core::type::Struct>(mod.symbols.New("MyStruct"), Vector{member}, mat_ty->Size());
+
+    auto* v = b.Var(ty.ptr(private_, str_ty));
+    mod.root_block->Append(v);
+
+    auto res = ir::Validate(mod);
+    ASSERT_NE(res, Success);
+    EXPECT_THAT(
+        res.Failure().reason,
+        testing::HasSubstr(R"(:6:3 error: var: Matrix stride annotation not allowed on structures
+  %1:ptr<private, MyStruct, read_write> = var undef
+  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+)")) << res.Failure();
+}
+
+TEST_F(IR_ValidatorTest, StructMember_MatrixStride_WithProperty) {
+    auto* mat_ty = ty.mat2x2<f32>();
+    auto* member = ty.Get<core::type::StructMember>(mod.symbols.New("m"), mat_ty, 0u, 0u,
+                                                    mat_ty->Align(), 64u, IOAttributes{});
+    member->SetMatrixStride(32);
+    auto* str_ty = ty.Get<core::type::Struct>(mod.symbols.New("MyStruct"), Vector{member}, 64u);
+
+    auto* v = b.Var(ty.ptr(private_, str_ty));
+    mod.root_block->Append(v);
+
+    mod.properties.Add(Property::kAllowStructMatrixDecorations);
+    auto res = ir::Validate(mod);
+    ASSERT_EQ(res, Success) << res.Failure();
+}
+
+TEST_F(IR_ValidatorTest, StructMember_RowMajor_NonMatrix) {
+    auto* member = ty.Get<core::type::StructMember>(mod.symbols.New("m"), ty.u32(), 0u, 0u, 4u, 4u,
+                                                    IOAttributes{});
+    member->SetRowMajor();
+    auto* str_ty = ty.Get<core::type::Struct>(mod.symbols.New("MyStruct"), Vector{member}, 4u);
+
+    auto* v = b.Var(ty.ptr(private_, str_ty));
+    mod.root_block->Append(v);
+
+    mod.properties.Add(Property::kAllowStructMatrixDecorations);
+    auto res = ir::Validate(mod);
+    ASSERT_NE(res, Success);
+    EXPECT_THAT(res.Failure().reason,
+                testing::HasSubstr(
+                    "RowMajor attribute can only be applied to a matrix or an array of matrices"))
+        << res.Failure();
+}
+
+TEST_F(IR_ValidatorTest, StructMember_MatrixStride_NonMatrix) {
+    auto* member = ty.Get<core::type::StructMember>(mod.symbols.New("m"), ty.u32(), 0u, 0u, 4u, 4u,
+                                                    IOAttributes{});
+    member->SetMatrixStride(32);
+    auto* str_ty = ty.Get<core::type::Struct>(mod.symbols.New("MyStruct"), Vector{member}, 4u);
+
+    auto* v = b.Var(ty.ptr(private_, str_ty));
+    mod.root_block->Append(v);
+
+    mod.properties.Add(Property::kAllowStructMatrixDecorations);
+    auto res = ir::Validate(mod);
+    ASSERT_NE(res, Success);
+    EXPECT_THAT(
+        res.Failure().reason,
+        testing::HasSubstr(
+            "MatrixStride attribute can only be applied to a matrix or an array of matrices"))
+        << res.Failure();
+}
+
+TEST_F(IR_ValidatorTest, StructMember_RowMajor_ArrayOfStruct) {
+    auto* mat_ty = ty.mat2x2<f32>();
+    auto* inner_member = ty.Get<core::type::StructMember>(
+        mod.symbols.New("m"), mat_ty, 0u, 0u, mat_ty->Align(), mat_ty->Size(), IOAttributes{});
+    auto* inner_str =
+        ty.Get<core::type::Struct>(mod.symbols.New("T"), Vector{inner_member}, mat_ty->Size());
+
+    auto* arr = ty.array(inner_str, 2u);
+    auto* member = ty.Get<core::type::StructMember>(mod.symbols.New("t"), arr, 0u, 0u, arr->Align(),
+                                                    arr->Size(), IOAttributes{});
+    member->SetRowMajor();
+
+    auto* str_ty = ty.Get<core::type::Struct>(mod.symbols.New("S"), Vector{member}, arr->Size());
+
+    auto* v = b.Var(ty.ptr(private_, str_ty));
+    mod.root_block->Append(v);
+
+    mod.properties.Add(Property::kAllowStructMatrixDecorations);
+    auto res = ir::Validate(mod);
+    ASSERT_NE(res, Success);
+    EXPECT_THAT(res.Failure().reason,
+                testing::HasSubstr(
+                    "RowMajor attribute can only be applied to a matrix or an array of matrices"))
+        << res.Failure();
+}
+
+TEST_F(IR_ValidatorTest, StructMember_RowMajor_ArrayOfMatrix) {
+    auto* mat_ty = ty.mat2x2<f32>();
+    auto* arr = ty.array(mat_ty, 2u);
+    auto* member = ty.Get<core::type::StructMember>(mod.symbols.New("m"), arr, 0u, 0u, arr->Align(),
+                                                    arr->Size(), IOAttributes{});
+    member->SetRowMajor();
+
+    auto* str_ty =
+        ty.Get<core::type::Struct>(mod.symbols.New("MyStruct"), Vector{member}, arr->Size());
+
+    auto* v = b.Var(ty.ptr(private_, str_ty));
+    mod.root_block->Append(v);
+
+    mod.properties.Add(Property::kAllowStructMatrixDecorations);
+    auto res = ir::Validate(mod);
+    ASSERT_EQ(res, Success) << res.Failure();
+}
+
 TEST_F(IR_ValidatorTest, FunctionParam_InvalidAddressSpaceForHandleType) {
     auto* type = ty.ptr(AddressSpace::kFunction, ty.sampler());
     auto* fn = b.Function("my_func", ty.void_());
@@ -284,9 +817,26 @@ TEST_F(IR_ValidatorTest, FunctionParam_InvalidTypeForHandleAddressSpace) {
         << res.Failure();
 }
 
+TEST_F(IR_ValidatorTest, FunctionParam_InvalidHandlePointer) {
+    auto* type =
+        ty.ptr(AddressSpace::kHandle, ty.sampled_texture(type::TextureDimension::k1d, ty.f32()));
+    auto* fn = b.Function("my_func", ty.void_());
+    fn->SetParams(Vector{b.FunctionParam(type)});
+    b.Append(fn->Block(), [&] {  //
+        b.Return(fn);
+    });
+
+    auto res = ir::Validate(mod);
+    ASSERT_NE(res, Success);
+    EXPECT_THAT(res.Failure().reason,
+                testing::HasSubstr("function parameter type, 'ptr<handle, texture_1d<f32>, read>', "
+                                   "must be constructible, a pointer, or a handle"))
+        << res.Failure();
+}
+
 TEST_F(IR_ValidatorTest, NonCoreType) {
     auto* fn = b.Function("my_func", ty.void_());
-    fn->AppendParam(b.FunctionParam(ty.Get<tint::mock::NonCoreType>()));
+    fn->AppendParam(b.FunctionParam(ty.Get<tint::hlsl::NonCoreType>(/* align*/ 4u)));
     b.Append(fn->Block(), [&] {  //
         b.Return(fn);
     });
@@ -297,9 +847,142 @@ TEST_F(IR_ValidatorTest, NonCoreType) {
         << res.Failure();
 }
 
-using TypeTest = IRTestParamHelper<std::tuple<
-    /* allowed */ bool,
-    /* type_builder */ TypeBuilderFn>>;
+TEST_F(IR_ValidatorTest, BufferDisallowed) {
+    auto* v = b.Var("v", ty.ptr(storage, ty.unsized_buffer()));
+    v->SetBindingPoint(0, 0);
+    mod.root_block->Append(v);
+
+    auto res = ir::Validate(mod);
+    ASSERT_NE(res, Success);
+    EXPECT_THAT(res.Failure().reason,
+                testing::HasSubstr("buffer types are not allowed in this context"));
+}
+
+struct TypeTest : public IRTestParamHelper<std::tuple<
+                      /* allowed */ bool,
+                      /* type_builder */ TypeBuilderFn>> {
+  protected:
+    void SetUp() override { mod.properties.Add(Property::kAllow16BitFloats); }
+};
+
+using Type_ArrayElements = TypeTest;
+
+TEST_F(Type_ArrayElements, Buffer) {
+    auto* buffer = ty.buffer(16);
+    auto* f = b.Function("my_func", ty.void_());
+    b.Append(f->Block(), [&] {
+        b.Var("v", AddressSpace::kFunction, ty.array(buffer, 4));
+        b.Return(f);
+    });
+
+    auto res = ir::Validate(mod);
+    ASSERT_NE(res, Success) << res.Failure();
+    EXPECT_THAT(res.Failure().reason,
+                testing::HasSubstr(R"(:3:5 error: var: array elements, ')" +
+                                   ty.array(buffer, 4)->FriendlyName() +
+                                   R"(', must have creation-fixed footprint)"))
+        << res.Failure();
+}
+
+TEST_P(Type_ArrayElements, Test) {
+    bool allowed = std::get<0>(GetParam());
+    auto* type = std::get<1>(GetParam())(ty);
+    auto* f = b.Function("my_func", ty.void_());
+    b.Append(f->Block(), [&] {
+        b.Var("v", AddressSpace::kFunction, ty.array(type, 4));
+        b.Return(f);
+    });
+
+    if (allowed) {
+        auto res = ir::Validate(mod);
+        ASSERT_EQ(res, Success) << res.Failure();
+    } else {
+        auto res = ir::Validate(mod);
+        ASSERT_NE(res, Success) << res.Failure();
+        EXPECT_THAT(res.Failure().reason,
+                    testing::HasSubstr(R"(:3:5 error: var: array elements, ')" +
+                                       ty.array(type, 4)->FriendlyName() +
+                                       R"(', must have creation-fixed footprint
+ )")) << res.Failure();
+    }
+}
+
+INSTANTIATE_TEST_SUITE_P(IR_ValidatorTest,
+                         Type_ArrayElements,
+                         testing::Values(std::make_tuple(true, TypeBuilder<u32>),
+                                         std::make_tuple(true, TypeBuilder<i32>),
+                                         std::make_tuple(true, TypeBuilder<f32>),
+                                         std::make_tuple(true, TypeBuilder<f16>),
+                                         std::make_tuple(true, TypeBuilder<core::type::Bool>),
+                                         std::make_tuple(false, TypeBuilder<core::type::Void>)));
+
+// Test that validation time does not increase in relation to the size of the array.
+TEST_F(IR_ValidatorTest, LargeArrays) {
+    // The arrays are all different sizes so that they don't get skipped over by CheckType for
+    // having been "seen" already.
+    auto* str_ty =
+        ty.Struct(mod.symbols.New("MyStruct"),
+                  {
+                      {mod.symbols.New("a0"), ty.u32(), {}},
+                      {mod.symbols.New("a1"), ty.array<u32, (1ull << 32ull) - 4u>(), {}},
+                      {mod.symbols.New("a2"), ty.array<u32, (1ull << 32ull) - 8u>(), {}},
+                      {mod.symbols.New("a3"), ty.array<u32, (1ull << 32ull) - 12u>(), {}},
+                      {mod.symbols.New("a4"), ty.array<u32, (1ull << 32ull) - 16u>(), {}},
+                      {mod.symbols.New("a5"), ty.array<u32, (1ull << 32ull) - 20u>(), {}},
+                      {mod.symbols.New("a6"), ty.array<u32, (1ull << 32ull) - 24u>(), {}},
+                      {mod.symbols.New("a7"), ty.array<u32, (1ull << 32ull) - 28u>(), {}},
+                      {mod.symbols.New("a8"), ty.array<u32, (1ull << 32ull) - 32u>(), {}},
+                  });
+    mod.root_block->Append(b.Var(ty.ptr<workgroup>(str_ty)));
+    auto res = ir::Validate(mod);
+    ASSERT_EQ(res, Success) << res.Failure();
+}
+
+TEST_F(IR_ValidatorTest, NestedTypes_ExceedLimit) {
+    const core::type::Type* current = ty.u32();
+    for (size_t i = 0; i < 256; ++i) {  // kMaxNestDepthOfCompositeType + 1
+        current = ty.array(current, 1u);
+    }
+    auto* fn = b.Function("my_func", ty.void_());
+    b.Append(fn->Block(), [&] {
+        b.Var("v", function, current);
+        b.Return(fn);
+    });
+
+    auto res = ir::Validate(mod);
+    ASSERT_NE(res, Success);
+    EXPECT_THAT(res.Failure().reason,
+                testing::HasSubstr("type has a nesting depth that exceeds the maximum of 255"));
+}
+
+TEST_F(IR_ValidatorTest, NestedTypes_UnderLimit) {
+    const core::type::Type* current = ty.u32();
+    for (size_t i = 0; i < 255; ++i) {
+        current = ty.array(current, 1u);
+    }
+    auto* fn = b.Function("my_func", ty.void_());
+    b.Append(fn->Block(), [&] {
+        b.Var("v", function, current);
+        b.Return(fn);
+    });
+
+    auto res = ir::Validate(mod);
+    ASSERT_EQ(res, Success) << res.Failure();
+}
+
+TEST_F(IR_ValidatorTest, Array_ZeroSize) {
+    auto* fn = b.Function("my_func", ty.void_());
+    b.Append(fn->Block(), [&] {
+        b.Var("v", function, ty.array(ty.u32(), 0u));
+        b.Return(fn);
+    });
+
+    auto res = ir::Validate(mod);
+    ASSERT_NE(res, Success);
+    EXPECT_THAT(res.Failure().reason,
+                testing::HasSubstr("3:5 error: var: array requires a constant array size > 0"))
+        << res.Failure();
+}
 
 using Type_VectorElements = TypeTest;
 
@@ -389,6 +1072,35 @@ INSTANTIATE_TEST_SUITE_P(IR_ValidatorTest,
                                          std::make_tuple(false, TypeBuilder<core::type::Bool>),
                                          std::make_tuple(false, TypeBuilder<core::type::Void>)));
 
+using Type_AtomicSubType = TypeTest;
+
+TEST_P(Type_AtomicSubType, Test) {
+    auto allowed = std::get<0>(GetParam());
+    auto* type = std::get<1>(GetParam())(ty);
+    b.Append(mod.root_block, [&] {  //
+        b.Var("v", AddressSpace::kWorkgroup, ty.atomic(type));
+    });
+
+    auto res = ir::Validate(mod);
+    if (allowed) {
+        EXPECT_EQ(res, Success) << res.Failure();
+    } else {
+        ASSERT_NE(res, Success);
+        EXPECT_THAT(res.Failure().reason,
+                    testing::HasSubstr("error: var: atomic subtype must be i32, u32 or u64"))
+            << res.Failure();
+    }
+}
+
+INSTANTIATE_TEST_SUITE_P(IR_ValidatorTest,
+                         Type_AtomicSubType,
+                         testing::Values(std::make_tuple(true, TypeBuilder<i32>),
+                                         std::make_tuple(true, TypeBuilder<u32>),
+                                         std::make_tuple(false, TypeBuilder<f32>),
+                                         std::make_tuple(false, TypeBuilder<f16>),
+                                         std::make_tuple(false, TypeBuilder<core::type::Bool>),
+                                         std::make_tuple(false, TypeBuilder<core::type::Void>)));
+
 using Type_SubgroupMatrixComponentType = TypeTest;
 
 TEST_P(Type_SubgroupMatrixComponentType, Test) {
@@ -424,6 +1136,34 @@ INSTANTIATE_TEST_SUITE_P(IR_ValidatorTest,
                                          std::make_tuple(false, TypeBuilder<core::type::Bool>),
                                          std::make_tuple(false, TypeBuilder<core::type::Void>)));
 
+using Type_SubgroupMatrixInvalidAddressSpace = IRTestParamHelper<AddressSpace>;
+
+TEST_P(Type_SubgroupMatrixInvalidAddressSpace, Test) {
+    auto addr = GetParam();
+    auto* fn = b.Function("my_func", ty.void_());
+    b.Append(fn->Block(), [&] {
+        b.Var("m", addr, ty.subgroup_matrix_result(ty.f32(), 8u, 8u));
+        b.Return(fn);
+    });
+
+    auto res = ir::Validate(mod);
+    ASSERT_NE(res, Success);
+    EXPECT_THAT(res.Failure().reason,
+                testing::HasSubstr("3:5 error: var: invalid address space for subgroup matrix : " +
+                                   std::string(ToString(addr))))
+        << res.Failure();
+}
+
+// Note: AddressSpace::kHandle is not tested, because a different check will fail before reaching
+// the branch of interest for this test
+INSTANTIATE_TEST_SUITE_P(IR_ValidatorTest,
+                         Type_SubgroupMatrixInvalidAddressSpace,
+                         testing::Values(AddressSpace::kPrivate,
+                                         AddressSpace::kWorkgroup,
+                                         AddressSpace::kUniform,
+                                         AddressSpace::kStorage,
+                                         AddressSpace::kImmediate));
+
 using Type_SampledTextureSampledType = TypeTest;
 
 TEST_P(Type_SampledTextureSampledType, Test) {
@@ -455,6 +1195,118 @@ INSTANTIATE_TEST_SUITE_P(IR_ValidatorTest,
                                          std::make_tuple(false, TypeBuilder<f16>),
                                          std::make_tuple(false, TypeBuilder<core::type::Bool>),
                                          std::make_tuple(false, TypeBuilder<core::type::Void>)));
+
+TEST_F(IR_ValidatorTest, BindingArray) {
+    b.Append(mod.root_block, [&] {
+        auto* var = b.Var(
+            "m", AddressSpace::kHandle,
+            ty.binding_array(ty.sampled_texture(core::type::TextureDimension::k2d, ty.f32()), 4));
+        var->SetBindingPoint(0, 0);
+    });
+
+    auto res = ir::Validate(mod);
+    ASSERT_EQ(res, Success);
+}
+
+TEST_F(IR_ValidatorTest, BindingArrayRuntimeCount) {
+    b.Append(mod.root_block, [&] {
+        auto* var = b.Var("m", AddressSpace::kHandle,
+                          ty.Get<core::type::BindingArray>(
+                              ty.sampled_texture(core::type::TextureDimension::k2d, ty.f32()),
+                              ty.Get<core::type::RuntimeArrayCount>()));
+        var->SetBindingPoint(0, 0);
+    });
+
+    auto res = ir::Validate(mod);
+    ASSERT_NE(res, Success);
+    EXPECT_THAT(
+        res.Failure().reason,
+        testing::HasSubstr(R"(:2:3 error: var: binding_array count must be a constant expression
+  %m:ptr<handle, binding_array<texture_2d<f32>, >, read> = var undef @binding_point(0, 0)
+  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^)"));
+}
+
+TEST_F(IR_ValidatorTest, BindingArrayNonSampledTexture) {
+    b.Append(mod.root_block, [&] {
+        auto* var = b.Var("m", AddressSpace::kHandle, ty.binding_array(ty.external_texture(), 5));
+        var->SetBindingPoint(0, 0);
+    });
+
+    auto res = ir::Validate(mod);
+    ASSERT_NE(res, Success);
+    EXPECT_THAT(res.Failure().reason,
+                testing::HasSubstr(
+                    R"(:2:3 error: var: binding_array element type must be a sampled texture type
+  %m:ptr<handle, binding_array<texture_external, 5>, read> = var undef @binding_point(0, 0)
+  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^)"));
+}
+
+TEST_F(IR_ValidatorTest, BindingArray_AllowedNonSampledTextureWithNonCoreType) {
+    b.Append(mod.root_block, [&] {
+        auto* var =
+            b.Var("m", AddressSpace::kHandle,
+                  ty.binding_array(
+                      ty.Get<tint::hlsl::NonCoreType>(/*align */ 4u, /*is_handle*/ true), 5));
+        var->SetBindingPoint(0, 0);
+    });
+
+    mod.properties.Add(Property::kAllowNonCoreTypes);
+    auto res = ir::Validate(mod);
+    ASSERT_EQ(res, Success) << res.Failure();
+}
+
+TEST_F(IR_ValidatorTest, BindingArray_ZeroSize) {
+    b.Append(mod.root_block, [&] {
+        auto* var = b.Var("m", AddressSpace::kHandle,
+                          ty.Get<core::type::BindingArray>(
+                              ty.sampled_texture(core::type::TextureDimension::k2d, ty.f32()),
+                              ty.Get<core::type::ConstantArrayCount>(0u)));
+        var->SetBindingPoint(0, 0);
+    });
+
+    auto res = ir::Validate(mod);
+    ASSERT_NE(res, Success);
+    EXPECT_THAT(
+        res.Failure().reason,
+        testing::HasSubstr("2:3 error: var: binding array requires a constant array size > 0"))
+        << res.Failure();
+}
+
+using Type_BindingArrayInvalidAddressSpace = IRTestParamHelper<AddressSpace>;
+
+TEST_P(Type_BindingArrayInvalidAddressSpace, Test) {
+    auto addr = GetParam();
+    if (addr == AddressSpace::kFunction) {
+        auto* fn = b.Function("my_func", ty.void_());
+        b.Append(fn->Block(), [&] {
+            b.Var("m", addr, ty.binding_array(ty.u32(), 4));
+            b.Return(fn);
+        });
+    } else {
+        b.Append(mod.root_block, [&] { b.Var("m", addr, ty.binding_array(ty.u32(), 4)); });
+    }
+
+    auto res = ir::Validate(mod);
+    ASSERT_NE(res, Success);
+    if (addr == AddressSpace::kFunction) {
+        EXPECT_THAT(res.Failure().reason,
+                    testing::HasSubstr(
+                        ":3:5 error: var: invalid address space for binding_array : function"))
+            << res.Failure();
+    } else {
+        EXPECT_THAT(
+            res.Failure().reason,
+            testing::HasSubstr("2:3 error: var: invalid address space for binding_array : " +
+                               std::string(ToString(addr))))
+            << res.Failure();
+    }
+}
+
+// Note: kUniform, kStorage, and kImmediate are not tested here because they will still trigger a
+// different check
+INSTANTIATE_TEST_SUITE_P(IR_ValidatorTest,
+                         Type_BindingArrayInvalidAddressSpace,
+                         testing::Values(AddressSpace::kFunction, AddressSpace::kPrivate));
 
 using Type_MultisampledTextureTypeAndDimension =
     IRTestParamHelper<std::tuple<std::tuple<
@@ -610,11 +1462,10 @@ TEST_P(IR_ValidatorRefTypeTest, Var) {
         b.Return(fn);
     });
 
-    Capabilities caps;
     if (refs_allowed) {
-        caps.Add(Capability::kAllowRefTypes);
+        mod.properties.Add(ir::Property::kAllowRefTypes);
     }
-    auto res = ir::Validate(mod, caps);
+    auto res = ir::Validate(mod);
     if (!holds_ref || refs_allowed) {
         ASSERT_EQ(res, Success) << res.Failure();
     } else {
@@ -634,16 +1485,22 @@ TEST_P(IR_ValidatorRefTypeTest, FnParam) {
     fn->SetParams(Vector{b.FunctionParam(type)});
     b.Append(fn->Block(), [&] { b.Return(fn); });
 
-    Capabilities caps;
     if (refs_allowed) {
-        caps.Add(Capability::kAllowRefTypes);
+        mod.properties.Add(ir::Property::kAllowRefTypes);
     }
-    auto res = ir::Validate(mod, caps);
+    auto res = ir::Validate(mod);
     if (!holds_ref) {
         ASSERT_EQ(res, Success) << res.Failure();
+    } else if (refs_allowed) {
+        ASSERT_NE(res, Success);
+        EXPECT_THAT(res.Failure().reason,
+                    testing::HasSubstr("function parameter type, '" + type->FriendlyName() +
+                                       "', must be constructible, a pointer, or a handle"))
+            << res.Failure();
     } else {
         ASSERT_NE(res, Success);
-        EXPECT_THAT(res.Failure().reason, testing::HasSubstr("reference types are not permitted"))
+        EXPECT_THAT(res.Failure().reason,
+                    testing::HasSubstr("reference types are not permitted here"))
             << res.Failure();
     }
 }
@@ -656,16 +1513,21 @@ TEST_P(IR_ValidatorRefTypeTest, FnRet) {
     auto* fn = b.Function("my_func", type);
     b.Append(fn->Block(), [&] { b.Unreachable(); });
 
-    Capabilities caps;
     if (refs_allowed) {
-        caps.Add(Capability::kAllowRefTypes);
+        mod.properties.Add(ir::Property::kAllowRefTypes);
     }
-    auto res = ir::Validate(mod, caps);
+    auto res = ir::Validate(mod);
     if (!holds_ref) {
         ASSERT_EQ(res, Success) << res.Failure();
+    } else if (refs_allowed) {
+        ASSERT_NE(res, Success);
+        EXPECT_THAT(res.Failure().reason,
+                    testing::HasSubstr("function return type must be constructible"))
+            << res.Failure();
     } else {
         ASSERT_NE(res, Success);
-        EXPECT_THAT(res.Failure().reason, testing::HasSubstr("reference types are not permitted"))
+        EXPECT_THAT(res.Failure().reason,
+                    testing::HasSubstr("reference types are not permitted here"))
             << res.Failure();
     }
 }
@@ -688,16 +1550,16 @@ TEST_P(IR_ValidatorRefTypeTest, BlockParam) {
         b.Unreachable();
     });
 
-    Capabilities caps;
     if (refs_allowed) {
-        caps.Add(Capability::kAllowRefTypes);
+        mod.properties.Add(ir::Property::kAllowRefTypes);
     }
-    auto res = ir::Validate(mod, caps);
+    auto res = ir::Validate(mod);
     if (!holds_ref) {
         ASSERT_EQ(res, Success) << res.Failure();
     } else {
         ASSERT_NE(res, Success);
-        EXPECT_THAT(res.Failure().reason, testing::HasSubstr("reference types are not permitted"))
+        EXPECT_THAT(res.Failure().reason,
+                    testing::HasSubstr("block parameter type cannot be a reference"))
             << res.Failure();
     }
 }
@@ -709,7 +1571,7 @@ INSTANTIATE_TEST_SUITE_P(NonRefTypes,
                                           /* type_builder */
                                           testing::Values(TypeBuilder<i32>,
                                                           TypeBuilder<bool>,
-                                                          TypeBuilder<vec4<f32>>,
+                                                          TypeBuilder<vec4f>,
                                                           TypeBuilder<array<f32, 3>>)));
 
 INSTANTIATE_TEST_SUITE_P(RefTypes,
@@ -719,7 +1581,7 @@ INSTANTIATE_TEST_SUITE_P(RefTypes,
                                           /* type_builder */
                                           testing::Values(RefTypeBuilder<i32>,
                                                           RefTypeBuilder<bool>,
-                                                          RefTypeBuilder<vec4<f32>>)));
+                                                          RefTypeBuilder<vec4f>)));
 
 TEST_F(IR_ValidatorTest, PointerToPointer) {
     auto* type = ty.ptr<function, ptr<function, i32>>();
@@ -731,7 +1593,7 @@ TEST_F(IR_ValidatorTest, PointerToPointer) {
 
     auto res = ir::Validate(mod);
     ASSERT_NE(res, Success);
-    EXPECT_THAT(res.Failure().reason, testing::HasSubstr("nested pointer types are not permitted"))
+    EXPECT_THAT(res.Failure().reason, testing::HasSubstr("pointers to pointers are not allowed"))
         << res.Failure();
 }
 
@@ -757,10 +1619,9 @@ TEST_F(IR_ValidatorTest, ReferenceToReference) {
         b.Return(fn);
     });
 
-    Capabilities caps;
-    caps.Add(Capability::kAllowRefTypes);
+    mod.properties.Add(ir::Property::kAllowRefTypes);
 
-    auto res = ir::Validate(mod, caps);
+    auto res = ir::Validate(mod);
     ASSERT_NE(res, Success);
     EXPECT_THAT(res.Failure().reason,
                 testing::HasSubstr("nested reference types are not permitted"))
@@ -775,44 +1636,12 @@ TEST_F(IR_ValidatorTest, ReferenceToVoid) {
         b.Return(fn);
     });
 
-    Capabilities caps;
-    caps.Add(Capability::kAllowRefTypes);
-
-    auto res = ir::Validate(mod, caps);
-    ASSERT_NE(res, Success);
-    EXPECT_THAT(res.Failure().reason, testing::HasSubstr("references to void are not permitted"))
-        << res.Failure();
-}
-
-TEST_F(IR_ValidatorTest, PointerInStructure_WithoutCapability) {
-    auto* str_ty =
-        ty.Struct(mod.symbols.New("S"), {
-                                            {mod.symbols.New("a"), ty.ptr<private_, i32>()},
-                                        });
-    mod.root_block->Append(b.Var("my_struct", private_, str_ty));
-
-    auto* fn = b.Function("F", ty.void_());
-    b.Append(fn->Block(), [&] { b.Return(fn); });
+    mod.properties.Add(ir::Property::kAllowRefTypes);
 
     auto res = ir::Validate(mod);
     ASSERT_NE(res, Success);
-    EXPECT_THAT(res.Failure().reason, testing::HasSubstr("nested pointer types are not permitted"))
+    EXPECT_THAT(res.Failure().reason, testing::HasSubstr("references to void are not permitted"))
         << res.Failure();
-}
-
-TEST_F(IR_ValidatorTest, PointerInStructure_WithCapability) {
-    auto* str_ty =
-        ty.Struct(mod.symbols.New("S"), {
-                                            {mod.symbols.New("a"), ty.ptr<private_, i32>()},
-                                        });
-
-    auto* fn = b.Function("F", ty.void_());
-    auto* param = b.FunctionParam("param", str_ty);
-    fn->SetParams({param});
-    b.Append(fn->Block(), [&] { b.Return(fn); });
-
-    auto res = ir::Validate(mod, Capabilities{Capability::kAllowPointersAndHandlesInStructures});
-    EXPECT_EQ(res, Success) << res.Failure();
 }
 
 using IR_Validator8BitIntTypeTest = IRTestParamHelper<std::tuple<
@@ -829,11 +1658,10 @@ TEST_P(IR_Validator8BitIntTypeTest, Var) {
         b.Return(fn);
     });
 
-    Capabilities caps;
     if (int8_allowed) {
-        caps.Add(Capability::kAllow8BitIntegers);
+        mod.properties.Add(Property::kAllow8BitIntegers);
     }
-    auto res = ir::Validate(mod, caps);
+    auto res = ir::Validate(mod);
     if (int8_allowed) {
         ASSERT_EQ(res, Success) << res.Failure();
     } else {
@@ -852,11 +1680,10 @@ TEST_P(IR_Validator8BitIntTypeTest, FnParam) {
     fn->SetParams(Vector{b.FunctionParam(type)});
     b.Append(fn->Block(), [&] { b.Return(fn); });
 
-    Capabilities caps;
     if (int8_allowed) {
-        caps.Add(Capability::kAllow8BitIntegers);
+        mod.properties.Add(Property::kAllow8BitIntegers);
     }
-    auto res = ir::Validate(mod, caps);
+    auto res = ir::Validate(mod);
     if (int8_allowed) {
         ASSERT_EQ(res, Success) << res.Failure();
     } else {
@@ -874,11 +1701,10 @@ TEST_P(IR_Validator8BitIntTypeTest, FnRet) {
     auto* fn = b.Function("my_func", type);
     b.Append(fn->Block(), [&] { b.Unreachable(); });
 
-    Capabilities caps;
     if (int8_allowed) {
-        caps.Add(Capability::kAllow8BitIntegers);
+        mod.properties.Add(Property::kAllow8BitIntegers);
     }
-    auto res = ir::Validate(mod, caps);
+    auto res = ir::Validate(mod);
     if (int8_allowed) {
         ASSERT_EQ(res, Success) << res.Failure();
     } else {
@@ -906,11 +1732,10 @@ TEST_P(IR_Validator8BitIntTypeTest, BlockParam) {
         b.Unreachable();
     });
 
-    Capabilities caps;
     if (int8_allowed) {
-        caps.Add(Capability::kAllow8BitIntegers);
+        mod.properties.Add(Property::kAllow8BitIntegers);
     }
-    auto res = ir::Validate(mod, caps);
+    auto res = ir::Validate(mod);
     if (int8_allowed) {
         ASSERT_EQ(res, Success) << res.Failure();
     } else {
@@ -947,14 +1772,87 @@ TEST_F(IR_ValidatorTest, Int8Type_InstructionOperand_NotAllowed) {
 )")) << res.Failure();
 }
 
-TEST_F(IR_ValidatorTest, Int8Type_InstructionOperand_Allowed) {
+TEST_F(IR_ValidatorTest, Int8Type_InstructionOperand_NotAllowed_BeforeSubgroupMatrix) {
+    auto* str_ty =
+        ty.Struct(mod.symbols.New("MyStruct"),
+                  {
+                      {mod.symbols.New("u8a"), ty.array(ty.u8(), 4u)},
+                      {mod.symbols.New("u8m"), ty.subgroup_matrix_result(ty.u8(), 8u, 8u)},
+                  });
+
+    auto* fn = b.Function("my_func", ty.void_());
+    b.Append(fn->Block(), [&] {
+        b.Var("v", AddressSpace::kFunction, str_ty);
+        b.Return(fn);
+    });
+
+    auto res = ir::Validate(mod);
+    ASSERT_NE(res, Success);
+    EXPECT_THAT(res.Failure().reason,
+                testing::HasSubstr(R"(:8:5 error: var: 8-bit integer types are not permitted
+    %v:ptr<function, MyStruct, read_write> = var undef
+    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+)")) << res.Failure();
+}
+
+TEST_F(IR_ValidatorTest, Int8Type_InstructionOperand_NotAllowed_AfterSubgroupMatrix) {
+    auto* str_ty =
+        ty.Struct(mod.symbols.New("MyStruct"),
+                  {
+                      {mod.symbols.New("i8m"), ty.subgroup_matrix_result(ty.i8(), 8u, 8u)},
+                      {mod.symbols.New("i8a"), ty.array(ty.i8(), 4u)},
+                  });
+
+    auto* fn = b.Function("my_func", ty.void_());
+    b.Append(fn->Block(), [&] {
+        b.Var("v", AddressSpace::kFunction, str_ty);
+        b.Return(fn);
+    });
+
+    auto res = ir::Validate(mod);
+    ASSERT_NE(res, Success);
+    EXPECT_THAT(res.Failure().reason,
+                testing::HasSubstr(R"(:8:5 error: var: 8-bit integer types are not permitted
+    %v:ptr<function, MyStruct, read_write> = var undef
+    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+)")) << res.Failure();
+}
+
+TEST_F(IR_ValidatorTest, Int8Type_InstructionOperand_AllowedWithProperty) {
     auto* fn = b.Function("my_func", ty.void_());
     b.Append(fn->Block(), [&] {
         b.Let("l", u8(1));
         b.Return(fn);
     });
 
-    auto res = ir::Validate(mod, Capabilities{Capability::kAllow8BitIntegers});
+    mod.properties.Add(Property::kAllow8BitIntegers);
+    auto res = ir::Validate(mod);
+    ASSERT_EQ(res, Success) << res.Failure();
+}
+
+TEST_F(IR_ValidatorTest, Int16Type_NotAllowed) {
+    auto* fn = b.Function("my_func", ty.void_());
+    b.Append(fn->Block(), [&] {
+        b.Var("v", function, ty.Get<core::type::U16>());
+        b.Return(fn);
+    });
+
+    auto res = ir::Validate(mod);
+    ASSERT_NE(res, Success);
+    EXPECT_THAT(res.Failure().reason,
+                testing::HasSubstr("3:5 error: var: 16-bit integer types are not permitted"))
+        << res.Failure();
+}
+
+TEST_F(IR_ValidatorTest, Int16Type_AllowedWithProperty) {
+    auto* fn = b.Function("my_func", ty.void_());
+    b.Append(fn->Block(), [&] {
+        b.Var("v", function, ty.Get<core::type::U16>());
+        b.Return(fn);
+    });
+
+    mod.properties.Add(Property::kAllow16BitIntegers);
+    auto res = ir::Validate(mod);
     ASSERT_EQ(res, Success) << res.Failure();
 }
 
@@ -972,11 +1870,10 @@ TEST_P(IR_Validator64BitIntTypeTest, Var) {
         b.Return(fn);
     });
 
-    Capabilities caps;
     if (int64_allowed) {
-        caps.Add(Capability::kAllow64BitIntegers);
+        mod.properties.Add(Property::kAllow64BitIntegers);
     }
-    auto res = ir::Validate(mod, caps);
+    auto res = ir::Validate(mod);
     if (int64_allowed) {
         ASSERT_EQ(res, Success) << res.Failure();
     } else {
@@ -995,11 +1892,10 @@ TEST_P(IR_Validator64BitIntTypeTest, FnParam) {
     fn->SetParams(Vector{b.FunctionParam(type)});
     b.Append(fn->Block(), [&] { b.Return(fn); });
 
-    Capabilities caps;
     if (int64_allowed) {
-        caps.Add(Capability::kAllow64BitIntegers);
+        mod.properties.Add(Property::kAllow64BitIntegers);
     }
-    auto res = ir::Validate(mod, caps);
+    auto res = ir::Validate(mod);
     if (int64_allowed) {
         ASSERT_EQ(res, Success) << res.Failure();
     } else {
@@ -1017,11 +1913,10 @@ TEST_P(IR_Validator64BitIntTypeTest, FnRet) {
     auto* fn = b.Function("my_func", type);
     b.Append(fn->Block(), [&] { b.Unreachable(); });
 
-    Capabilities caps;
     if (int64_allowed) {
-        caps.Add(Capability::kAllow64BitIntegers);
+        mod.properties.Add(Property::kAllow64BitIntegers);
     }
-    auto res = ir::Validate(mod, caps);
+    auto res = ir::Validate(mod);
     if (int64_allowed) {
         ASSERT_EQ(res, Success) << res.Failure();
     } else {
@@ -1049,11 +1944,10 @@ TEST_P(IR_Validator64BitIntTypeTest, BlockParam) {
         b.Unreachable();
     });
 
-    Capabilities caps;
     if (int64_allowed) {
-        caps.Add(Capability::kAllow64BitIntegers);
+        mod.properties.Add(Property::kAllow64BitIntegers);
     }
-    auto res = ir::Validate(mod, caps);
+    auto res = ir::Validate(mod);
     if (int64_allowed) {
         ASSERT_EQ(res, Success) << res.Failure();
     } else {
@@ -1089,93 +1983,204 @@ TEST_F(IR_ValidatorTest, Int64Type_InstructionOperand_NotAllowed) {
 )")) << res.Failure();
 }
 
-TEST_F(IR_ValidatorTest, Int64Type_InstructionOperand_Allowed) {
+TEST_F(IR_ValidatorTest, Int64Type_InstructionOperand_AllowedWithProperty) {
     auto* fn = b.Function("my_func", ty.void_());
     b.Append(fn->Block(), [&] {
         b.Let("l", u64(1));
         b.Return(fn);
     });
 
-    auto res = ir::Validate(mod, Capabilities{Capability::kAllow64BitIntegers});
+    mod.properties.Add(Property::kAllow64BitIntegers);
+    auto res = ir::Validate(mod);
     ASSERT_EQ(res, Success) << res.Failure();
 }
 
 using AddressSpace_AccessMode = IRTestParamHelper<std::tuple<
     /* address */ AddressSpace,
-    /* access mode */ core::Access>>;
+    /* access mode */ core::Access,
+    /* expected error */ const char*>>;
 
 TEST_P(AddressSpace_AccessMode, Test) {
-    auto aspace = std::get<0>(GetParam());
+    auto addr = std::get<0>(GetParam());
     auto access = std::get<1>(GetParam());
+    std::string expected_error = std::get<2>(GetParam());
 
-    if (aspace == AddressSpace::kFunction) {
+    if (addr == AddressSpace::kFunction) {
         auto* fn = b.Function("my_func", ty.void_());
         b.Append(fn->Block(), [&] {
-            b.Var("v", aspace, ty.u32(), access);
+            b.Var("v", addr, ty.u32(), access);
             b.Return(fn);
         });
     } else {
         const core::type::Type* sampler_ty = ty.sampler();
         const core::type::Type* u32_ty = ty.u32();
-        auto* type = aspace == AddressSpace::kHandle ? sampler_ty : u32_ty;
-        auto* v = b.Var("v", aspace, type, access);
-        if (aspace != AddressSpace::kPrivate && aspace != AddressSpace::kWorkgroup) {
+        auto* type = addr == AddressSpace::kHandle ? sampler_ty : u32_ty;
+        auto* v = b.Var("v", addr, type, access);
+        if (addr != AddressSpace::kPrivate && addr != AddressSpace::kWorkgroup &&
+            addr != AddressSpace::kImmediate) {
             v->SetBindingPoint(0, 0);
         }
         mod.root_block->Append(v);
     }
 
-    auto pass = true;
-    switch (access) {
-        case core::Access::kWrite:
-        case core::Access::kReadWrite:
-            pass = aspace != AddressSpace::kUniform && aspace != AddressSpace::kHandle;
-            break;
-        case core::Access::kRead:
-        default:
-            break;
-    }
     auto res = ir::Validate(mod);
-    if (pass) {
+    if (expected_error.empty()) {
         ASSERT_EQ(res, Success);
     } else {
         ASSERT_NE(res, Success);
-        EXPECT_THAT(res.Failure().reason,
-                    testing::HasSubstr("uniform and handle pointers must be read access"));
+        EXPECT_THAT(res.Failure().reason, testing::HasSubstr(expected_error));
     }
 }
 
-TEST_F(IR_ValidatorTest, StructureMemberSizeTooSmall) {
-    auto* str_ty =
-        ty.Struct(mod.symbols.New("S"),
-                  Vector{
-                      ty.Get<type::StructMember>(mod.symbols.New("a"), ty.array<u32, 3>(), 0u, 0u,
-                                                 4u, 4u, IOAttributes{}),
-                  });
-    mod.root_block->Append(b.Var("my_struct", private_, str_ty));
+INSTANTIATE_TEST_SUITE_P(
+    IR_ValidatorTest,
+    AddressSpace_AccessMode,
+    testing::Values(
+        std::make_tuple(AddressSpace::kFunction,
+                        core::Access::kRead,
+                        "function pointers must be read_write access"),
+        std::make_tuple(AddressSpace::kFunction,
+                        core::Access::kWrite,
+                        "function pointers must be read_write access"),
+        std::make_tuple(AddressSpace::kFunction, core::Access::kReadWrite, ""),
+        std::make_tuple(AddressSpace::kPrivate,
+                        core::Access::kRead,
+                        "private pointers must be read_write access"),
+        std::make_tuple(AddressSpace::kPrivate,
+                        core::Access::kWrite,
+                        "private pointers must be read_write access"),
+        std::make_tuple(AddressSpace::kPrivate, core::Access::kReadWrite, ""),
+        std::make_tuple(AddressSpace::kWorkgroup,
+                        core::Access::kRead,
+                        "workgroup pointers must be read_write access"),
+        std::make_tuple(AddressSpace::kWorkgroup,
+                        core::Access::kWrite,
+                        "workgroup pointers must be read_write access"),
+        std::make_tuple(AddressSpace::kWorkgroup, core::Access::kReadWrite, ""),
+        std::make_tuple(AddressSpace::kUniform, core::Access::kRead, ""),
+        std::make_tuple(AddressSpace::kUniform,
+                        core::Access::kWrite,
+                        "uniform pointers must be read access"),
+        std::make_tuple(AddressSpace::kUniform,
+                        core::Access::kReadWrite,
+                        "uniform pointers must be read access"),
+        std::make_tuple(AddressSpace::kStorage, core::Access::kRead, ""),
+        std::make_tuple(
+            AddressSpace::kStorage,
+            core::Access::kWrite,
+            "vars in the 'storage' address space must have access 'read' or 'read-write'"),
+        std::make_tuple(AddressSpace::kStorage, core::Access::kReadWrite, ""),
+        std::make_tuple(AddressSpace::kHandle, core::Access::kRead, ""),
+        std::make_tuple(AddressSpace::kHandle,
+                        core::Access::kWrite,
+                        "handle pointers must be read access"),
+        std::make_tuple(AddressSpace::kHandle,
+                        core::Access::kReadWrite,
+                        "handle pointers must be read access"),
+        std::make_tuple(AddressSpace::kImmediate, core::Access::kRead, ""),
+        std::make_tuple(AddressSpace::kImmediate,
+                        core::Access::kWrite,
+                        "immediate pointers must be read access"),
+        std::make_tuple(AddressSpace::kImmediate,
+                        core::Access::kReadWrite,
+                        "immediate pointers must be read access")));
 
-    auto* fn = b.Function("F", ty.void_());
-    b.Append(fn->Block(), [&] { b.Return(fn); });
+using Buffer_AddressSpace = IRTestParamHelper<std::tuple<AddressSpace, const char*>>;
+
+TEST_P(Buffer_AddressSpace, Test) {
+    mod.properties.Add(Property::kAllowBufferTypes);
+    auto aspace = std::get<0>(GetParam());
+    const std::string expected_error = std::get<1>(GetParam());
+    auto* func = b.Function("foo", ty.void_());
+    auto* param = b.FunctionParam("p", ty.ptr(aspace, ty.unsized_buffer()));
+    func->SetParams({param});
+    func->Block()->Append(b.Return(func));
+
+    auto res = ir::Validate(mod);
+    if (expected_error.empty()) {
+        ASSERT_EQ(res, Success);
+    } else {
+        ASSERT_NE(res, Success);
+        EXPECT_THAT(res.Failure().reason, testing::HasSubstr(expected_error));
+    }
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    IR_ValidatorTest,
+    Buffer_AddressSpace,
+    testing::Values(
+        std::make_tuple(AddressSpace::kFunction,
+                        "buffer types are not allowed in the 'function' address space"),
+        std::make_tuple(AddressSpace::kPrivate,
+                        "buffer types are not allowed in the 'private' address space"),
+        std::make_tuple(AddressSpace::kHandle,
+                        "the 'handle' address space can only be used for handle types"),
+        std::make_tuple(AddressSpace::kImmediate,
+                        "buffer types are not allowed in the 'immediate' address space"),
+        std::make_tuple(AddressSpace::kStorage, ""),
+        std::make_tuple(AddressSpace::kUniform, ""),
+        std::make_tuple(AddressSpace::kWorkgroup, "")));
+
+using Buffer_SizeRestrictions = IRTestParamHelper<AddressSpace>;
+
+TEST_P(Buffer_SizeRestrictions, FourBytes) {
+    mod.properties.Add(Property::kAllowBufferTypes);
+    auto aspace = GetParam();
+    auto* func = b.Function("foo", ty.void_());
+    auto* param = b.FunctionParam("p", ty.ptr(aspace, ty.buffer(4)));
+    func->SetParams({param});
+    func->Block()->Append(b.Return(func));
+
+    auto res = ir::Validate(mod);
+    ASSERT_EQ(res, Success);
+}
+
+TEST_P(Buffer_SizeRestrictions, ThreeBytes) {
+    mod.properties.Add(Property::kAllowBufferTypes);
+    auto aspace = GetParam();
+    auto* func = b.Function("foo", ty.void_());
+    auto* param = b.FunctionParam("p", ty.ptr(aspace, ty.buffer(3)));
+    func->SetParams({param});
+    func->Block()->Append(b.Return(func));
 
     auto res = ir::Validate(mod);
     ASSERT_NE(res, Success);
-    EXPECT_THAT(
-        res.Failure().reason,
-        testing::HasSubstr(
-            "struct member 0 with size=4 must be at least as large as the type with size 12"))
-        << res.Failure();
+    EXPECT_THAT(res.Failure().reason,
+                testing::HasSubstr("buffer size must be evenly divisible by 4"));
+}
+
+TEST_P(Buffer_SizeRestrictions, TwoBytes_NoF16) {
+    mod.properties.Add(Property::kAllowBufferTypes);
+    mod.properties.Remove(Property::kAllow16BitFloats);
+    auto aspace = GetParam();
+    auto* func = b.Function("foo", ty.void_());
+    auto* param = b.FunctionParam("p", ty.ptr(aspace, ty.buffer(2)));
+    func->SetParams({param});
+    func->Block()->Append(b.Return(func));
+
+    auto res = ir::Validate(mod);
+    ASSERT_NE(res, Success);
+    EXPECT_THAT(res.Failure().reason,
+                testing::HasSubstr("buffer size must be evenly divisible by 4"));
+}
+
+TEST_P(Buffer_SizeRestrictions, TwoBytes_F16) {
+    mod.properties.Add(Property::kAllowBufferTypes);
+    mod.properties.Add(Property::kAllow16BitFloats);
+    auto aspace = GetParam();
+    auto* func = b.Function("foo", ty.void_());
+    auto* param = b.FunctionParam("p", ty.ptr(aspace, ty.buffer(2)));
+    func->SetParams({param});
+    func->Block()->Append(b.Return(func));
+
+    auto res = ir::Validate(mod);
+    ASSERT_EQ(res, Success);
 }
 
 INSTANTIATE_TEST_SUITE_P(IR_ValidatorTest,
-                         AddressSpace_AccessMode,
-                         testing::Combine(testing::Values(AddressSpace::kFunction,
-                                                          AddressSpace::kPrivate,
-                                                          AddressSpace::kWorkgroup,
-                                                          AddressSpace::kUniform,
-                                                          AddressSpace::kStorage,
-                                                          AddressSpace::kHandle),
-                                          testing::Values(core::Access::kRead,
-                                                          core::Access::kWrite,
-                                                          core::Access::kReadWrite)));
+                         Buffer_SizeRestrictions,
+                         testing::Values(AddressSpace::kWorkgroup,
+                                         AddressSpace::kStorage,
+                                         AddressSpace::kUniform));
 
 }  // namespace tint::core::ir

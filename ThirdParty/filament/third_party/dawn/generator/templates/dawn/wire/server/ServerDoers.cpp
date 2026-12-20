@@ -25,8 +25,8 @@
 //* OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 //* OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-#include "dawn/common/Assert.h"
-#include "dawn/wire/server/Server.h"
+#include "src/dawn/wire/server/Server.h"
+#include "src/utils/assert.h"
 
 namespace dawn::wire::server {
     //* Implementation of the command doers
@@ -36,34 +36,62 @@ namespace dawn::wire::server {
         {% set is_method = method is not none %}
 
         {% set Suffix = command.name.CamelCase() %}
+        {% set CmdName = Suffix + "Cmd" %}
         {% if Suffix not in client_side_commands %}
             {% if is_method %}
                 WireResult Server::Do{{Suffix}}(
-                    {%- for member in command.members -%}
+                    {%- for member in command.members if not member.is_length -%}
+                        {%- if not loop.first -%}, {% endif %}
                         {%- if member.is_return_value -%}
                             {%- if member.handle_type -%}
                                 {{as_cType(member.handle_type.name)}}* {{as_varName(member.name)}}
                             {%- else -%}
                                 {{as_cType(member.type.name)}}* {{as_varName(member.name)}}
                             {%- endif -%}
+                        {%- elif member.length and member.constant_length != 1 -%}
+                            {% set length = "dawn::detail::DynamicExtent<size_t>" %}
+                            {% if member.length == "constant" %}
+                                {% set length = member.constant_length %}
+                            {% endif %}
+                            {% set element_type = "std::remove_pointer_t<" + decorate(as_cType(member.type.name, True), member) + ">" %}
+                            {% if is_wire_data_only(member) %}
+                                //* If the member is data only, we do not copy the data, so it will be volatile.
+                                {% set element_type = "volatile " + element_type %}
+                            {% endif %}
+                            ityp::span<size_t, {{element_type}}, {{length}}> {{as_varName(member.name)}}
                         {%- else -%}
                             {{as_annotated_cType(member)}}
                         {%- endif -%}
-                        {%- if not loop.last -%}, {% endif %}
                     {%- endfor -%}
                 ) {
                     {% set ret = command.members|selectattr("is_return_value")|list %}
                     //* If there is a return value, assign it.
                     {% if ret|length == 1 %}
                         *{{as_varName(ret[0].name)}} =
+                    {% elif method.returns and method.returns.type.name.canonical_case() == "status" %}
+                        WGPUStatus status =
                     {% else %}
                         //* Only one member should be a return value.
                         {{ assert(ret|length == 0) }}
+                        {{ assert(not method.returns) }}
                     {% endif %}
-                    mProcs.{{as_varName(type.name, method.name)}}(
+                    mProcs->{{as_varName(type.name, method.name)}}(
                         {%- for member in command.members if not member.is_return_value -%}
-                            {{as_varName(member.name)}}
-                            {%- if not loop.last -%}, {% endif %}
+                            {%- if not loop.first -%}, {% endif %}
+                            {%- if member.is_length -%}
+                                {%- set span_members = command.members | selectattr("length", "equalto", member) | list -%}
+                                {{as_varName(span_members[0].name)}}.size()
+                            {%- elif member.length and member.constant_length != 1 -%}
+                                {% if is_wire_data_only(member) %}
+                                    //* For wire data types, we cast away the volatile here. This
+                                    //* is fine since the data is not sensitive to TOCTOU attacks.
+                                    const_cast<const std::byte*>({{as_varName(member.name)}}.data())
+                                {%- else -%}
+                                    {{as_varName(member.name)}}.data()
+                                {%- endif -%}
+                            {%- else -%}
+                                {{as_varName(member.name)}}
+                            {%- endif -%}
                         {%- endfor -%}
                     );
                     {% if ret|length == 1 %}
@@ -71,6 +99,15 @@ namespace dawn::wire::server {
                         //* object creation functions.
                         DAWN_ASSERT(*{{as_varName(ret[0].name)}} != nullptr);
                     {% endif %}
+
+                    //* The client is responsible for making sure what it does isn't an invalid API
+                    //* usage that will cause a WGPUStatus_Error.
+                    {% if method.returns and method.returns.type.name.canonical_case() == "status" %}
+                        if (status != WGPUStatus_Success) {
+                            return WireResult::FatalError;
+                        }
+                    {% endif %}
+
                     return WireResult::Success;
                 }
             {% endif %}
@@ -82,19 +119,21 @@ namespace dawn::wire::server {
             {% for type in by_category["object"] %}
                 {% set cType = as_cType(type.name) %}
                 case ObjectType::{{type.name.CamelCase()}}: {
-                    Reserved<{{cType}}> obj;
-                    WIRE_TRY(Objects<{{cType}}>().Get(objectId, &obj));
+                    ObjectData<{{cType}}> data;
+                    WIRE_TRY(Free<{{cType}}>(objectId, &data));
 
-                    if (obj->state == AllocationState::Allocated) {
-                        DAWN_ASSERT(obj->handle != nullptr);
+                    //* Handle actually releasing the object after untracking it.
+                    if (data.state == AllocationState::Allocated) {
+                        DAWN_ASSERT(data.handle != nullptr);
                         {% if type.name.get() == "device" %}
-                            //* Deregisters uncaptured error and device lost callbacks since
-                            //* they should not be forwarded if the device no longer exists on the wire.
-                            ClearDeviceCallbacks(obj->handle);
+                            //* Destroy the device to ensure that the spontaneous callbacks, i.e.
+                            //* the uncaptured error and logging callbacks, are cleared, and the
+                            //* device lost callback is fired. This is important because once we
+                            //* deallocate the ObjectData, those callbacks reference freed memory.
+                            mProcs->deviceDestroy(data.handle);
                         {% endif %}
-                        Release(mProcs, obj->handle);
+                        Release(data.handle);
                     }
-                    Objects<{{cType}}>().Free(objectId);
                     return WireResult::Success;
                 }
             {% endfor %}

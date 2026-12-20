@@ -29,9 +29,17 @@ WindowHandle native_impl_window::create_window(int32_t width, int32_t height, in
 	Uint32 windowFlags = SDL_WINDOW_RESIZABLE;
 #endif
 	
+#if defined(TFFR_WEB)
+	(void) renderingApiIndex;
+#else
+#if defined(TFFR_MACOS)
+	if (renderingApiIndex == RENDERING_API_METAL || renderingApiIndex == RENDERING_API_WEBGPU) windowFlags |= SDL_WINDOW_METAL;
+#else
 	if (renderingApiIndex == RENDERING_API_METAL) windowFlags |= SDL_WINDOW_METAL;
+#endif
 	else if (renderingApiIndex == RENDERING_API_OPENGL) windowFlags |= SDL_WINDOW_OPENGL;
 	else windowFlags |= SDL_WINDOW_VULKAN;
+#endif
 	
 	auto result = SDL_CreateWindow(
 		"TinyFFR Application", 

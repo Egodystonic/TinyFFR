@@ -16,7 +16,6 @@
 #include <cstdint>
 #include <limits>
 #include <memory>
-#include <new>
 #include <queue>
 #include <string>
 #include <type_traits>
@@ -57,6 +56,7 @@
 #include "google/protobuf/io/printer.h"
 #include "google/protobuf/io/strtod.h"
 #include "google/protobuf/map.h"
+#include "google/protobuf/port.h"
 #include "google/protobuf/repeated_ptr_field.h"
 #include "google/protobuf/wire_format.h"
 #include "google/protobuf/wire_format_lite.h"
@@ -70,6 +70,9 @@ namespace protobuf {
 namespace compiler {
 namespace cpp {
 namespace {
+
+using ::google::protobuf::internal::cpp::HasbitMode;
+
 constexpr absl::string_view kAnyMessageName = "Any";
 constexpr absl::string_view kAnyProtoFile = "google/protobuf/any.proto";
 
@@ -242,28 +245,22 @@ std::string IntTypeName(const Options& options, absl::string_view type) {
 
 
 
-bool HasV2Table(const Descriptor* descriptor, const Options& options) {
-  return false;
-}
-
 }  // namespace
 
-bool IsLazy(const FieldDescriptor* field, const Options& options,
-            MessageSCCAnalyzer* scc_analyzer) {
+bool IsLazy(const FieldDescriptor* field, const Options& options) {
   return IsLazilyVerifiedLazy(field, options) ||
-         IsEagerlyVerifiedLazy(field, options, scc_analyzer);
+         IsEagerlyVerifiedLazy(field, options);
 }
 
 // Returns true if "field" is a message field that is backed by LazyField per
 // profile (go/pdlazy).
 inline bool IsLazyByProfile(const FieldDescriptor* field,
-                            const Options& options,
-                            MessageSCCAnalyzer* scc_analyzer) {
+                            const Options& options) {
   return false;
 }
 
-bool IsEagerlyVerifiedLazy(const FieldDescriptor* field, const Options& options,
-                           MessageSCCAnalyzer* scc_analyzer) {
+bool IsEagerlyVerifiedLazy(const FieldDescriptor* field,
+                           const Options& options) {
   return false;
 }
 
@@ -273,9 +270,8 @@ bool IsLazilyVerifiedLazy(const FieldDescriptor* field,
 }
 
 internal::field_layout::TransformValidation GetLazyStyle(
-    const FieldDescriptor* field, const Options& options,
-    MessageSCCAnalyzer* scc_analyzer) {
-  if (IsEagerlyVerifiedLazy(field, options, scc_analyzer)) {
+    const FieldDescriptor* field, const Options& options) {
+  if (IsEagerlyVerifiedLazy(field, options)) {
     return internal::field_layout::kTvEager;
   }
   if (IsLazilyVerifiedLazy(field, options)) {
@@ -292,8 +288,6 @@ absl::flat_hash_map<absl::string_view, std::string> MessageVars(
       {"cached_size", absl::StrCat(prefix, "_cached_size_")},
       {"extensions", absl::StrCat(prefix, "_extensions_")},
       {"has_bits", absl::StrCat(prefix, "_has_bits_")},
-      {"inlined_string_donated_array",
-       absl::StrCat(prefix, "_inlined_string_donated_")},
       {"oneof_case", absl::StrCat(prefix, "_oneof_case_")},
       {"tracker", "Impl_::_tracker_"},
       {"weak_field_map", absl::StrCat(prefix, "_weak_field_map_")},
@@ -377,8 +371,7 @@ const char kThinSeparator[] =
     "// -------------------------------------------------------------------\n";
 
 bool CanInitializeByZeroing(const FieldDescriptor* field,
-                            const Options& options,
-                            MessageSCCAnalyzer* scc_analyzer) {
+                            const Options& options) {
   static_assert(
       std::numeric_limits<float>::is_iec559 &&
           std::numeric_limits<double>::is_iec559,
@@ -434,8 +427,7 @@ bool CanClearByZeroing(const FieldDescriptor* field) {
 }
 
 // Determines if swap can be implemented via memcpy.
-bool HasTrivialSwap(const FieldDescriptor* field, const Options& options,
-                    MessageSCCAnalyzer* scc_analyzer) {
+bool HasTrivialSwap(const FieldDescriptor* field, const Options& options) {
   if (field->is_repeated() || field->is_extension()) return false;
   switch (field->cpp_type()) {
     case FieldDescriptor::CPPTYPE_ENUM:
@@ -450,7 +442,7 @@ bool HasTrivialSwap(const FieldDescriptor* field, const Options& options,
     case FieldDescriptor::CPPTYPE_MESSAGE:
       // Non-repeated, non-lazy message fields are simply raw pointers, so we
       // can swap them with memcpy.
-      return !IsLazy(field, options, scc_analyzer);
+      return !IsLazy(field, options);
     default:
       return false;
   }
@@ -564,65 +556,69 @@ std::string Namespace(absl::string_view package) {
   return absl::StrCat("::", absl::StrJoin(scope, "::"));
 }
 
-std::string Namespace(const FileDescriptor* d) { return Namespace(d, {}); }
-std::string Namespace(const FileDescriptor* d, const Options& options) {
+std::string Namespace(const FileDescriptor* d) {
   return Namespace(d->package());
 }
 
-std::string Namespace(const Descriptor* d) { return Namespace(d, {}); }
-std::string Namespace(const Descriptor* d, const Options& options) {
-  return Namespace(d->file(), options);
+std::string Namespace(const Descriptor* d) { return Namespace(d->file()); }
+
+std::string Namespace(const FieldDescriptor* d) { return Namespace(d->file()); }
+
+std::string Namespace(const EnumDescriptor* d) { return Namespace(d->file()); }
+
+std::string SplitDefaultInstanceType(const Descriptor* descriptor,
+                                     const Options& /*options*/) {
+  return absl::StrCat(ClassName(descriptor), "__Impl_SplitDefaultTypeInternal");
 }
 
-std::string Namespace(const FieldDescriptor* d) { return Namespace(d, {}); }
-std::string Namespace(const FieldDescriptor* d, const Options& options) {
-  return Namespace(d->file(), options);
+std::string SplitDefaultInstanceName(const Descriptor* descriptor,
+                                     const Options& /*options*/) {
+  return absl::StrCat(ClassName(descriptor, false),
+                      "_Impl_Split_default_instance_");
 }
 
-std::string Namespace(const EnumDescriptor* d) { return Namespace(d, {}); }
-std::string Namespace(const EnumDescriptor* d, const Options& options) {
-  return Namespace(d->file(), options);
+std::string MsgGlobalsInstanceType(const Descriptor* descriptor,
+                                   const Options& /*options*/) {
+  return absl::StrCat(ClassName(descriptor), "GlobalsTypeInternal");
 }
 
-std::string DefaultInstanceType(const Descriptor* descriptor,
-                                const Options& /*options*/, bool split) {
-  return ClassName(descriptor) + (split ? "__Impl_Split" : "") +
-         "DefaultTypeInternal";
+std::string MsgGlobalsInstanceName(const Descriptor* descriptor,
+                                   const Options& /*options*/) {
+  return absl::StrCat(ClassName(descriptor, false), "_globals_");
 }
 
-std::string DefaultInstanceName(const Descriptor* descriptor,
-                                const Options& /*options*/, bool split) {
-  return absl::StrCat("_", ClassName(descriptor, false),
-                      (split ? "__Impl_Split" : ""), "_default_instance_");
+std::string MsgGlobalsInstancePtr(const Descriptor* descriptor,
+                                  const Options& options) {
+  return absl::StrCat(MsgGlobalsInstanceName(descriptor, options), "ptr_");
 }
 
-std::string DefaultInstancePtr(const Descriptor* descriptor,
-                               const Options& options, bool split) {
-  return absl::StrCat(DefaultInstanceName(descriptor, options, split), "ptr_");
+std::string QualifiedSplitDefaultInstanceName(const Descriptor* descriptor,
+                                              const Options& options) {
+  return QualifiedFileLevelSymbol(descriptor->file(),
+                                  SplitDefaultInstanceName(descriptor, options),
+                                  options);
 }
 
-std::string QualifiedDefaultInstanceName(const Descriptor* descriptor,
-                                         const Options& options, bool split) {
+std::string QualifiedMsgGlobalsInstanceName(const Descriptor* descriptor,
+                                            const Options& options) {
   return QualifiedFileLevelSymbol(
-      descriptor->file(), DefaultInstanceName(descriptor, options, split),
-      options);
+      descriptor->file(), MsgGlobalsInstanceName(descriptor, options), options);
 }
 
-std::string QualifiedDefaultInstancePtr(const Descriptor* descriptor,
-                                        const Options& options, bool split) {
-  return absl::StrCat(QualifiedDefaultInstanceName(descriptor, options, split),
+std::string QualifiedMsgGlobalsInstancePtr(const Descriptor* descriptor,
+                                           const Options& options) {
+  return absl::StrCat(QualifiedMsgGlobalsInstanceName(descriptor, options),
                       "ptr_");
 }
 
 std::string ClassDataType(const Descriptor* descriptor,
                           const Options& options) {
   return HasDescriptorMethods(descriptor->file(), options) ||
-                 // Boostrap protos are always full, even when lite is forced
+                 // Bootstrap protos are always full, even when lite is forced
                  // via options.
                  IsBootstrapProto(options, descriptor->file())
              ? "ClassDataFull"
-             : absl::StrFormat("ClassDataLite<%d>",
-                               descriptor->full_name().size() + 1);
+             : "ClassDataLite";
 }
 
 std::string DescriptorTableName(const FileDescriptor* file,
@@ -830,7 +826,7 @@ std::string PrimitiveTypeName(const Options& options,
     case FieldDescriptor::CPPTYPE_ENUM:
       return "int";
     case FieldDescriptor::CPPTYPE_STRING:
-      return "std::string";
+      return "::std::string";
     case FieldDescriptor::CPPTYPE_MESSAGE:
       return "";
 
@@ -930,11 +926,11 @@ std::string DefaultValue(const Options& options, const FieldDescriptor* field) {
     case FieldDescriptor::CPPTYPE_DOUBLE: {
       double value = field->default_value_double();
       if (value == std::numeric_limits<double>::infinity()) {
-        return "std::numeric_limits<double>::infinity()";
+        return "::std::numeric_limits<double>::infinity()";
       } else if (value == -std::numeric_limits<double>::infinity()) {
-        return "-std::numeric_limits<double>::infinity()";
+        return "-::std::numeric_limits<double>::infinity()";
       } else if (value != value) {
-        return "std::numeric_limits<double>::quiet_NaN()";
+        return "::std::numeric_limits<double>::quiet_NaN()";
       } else {
         return io::SimpleDtoa(value);
       }
@@ -942,11 +938,11 @@ std::string DefaultValue(const Options& options, const FieldDescriptor* field) {
     case FieldDescriptor::CPPTYPE_FLOAT: {
       float value = field->default_value_float();
       if (value == std::numeric_limits<float>::infinity()) {
-        return "std::numeric_limits<float>::infinity()";
+        return "::std::numeric_limits<float>::infinity()";
       } else if (value == -std::numeric_limits<float>::infinity()) {
-        return "-std::numeric_limits<float>::infinity()";
+        return "-::std::numeric_limits<float>::infinity()";
       } else if (value != value) {
-        return "std::numeric_limits<float>::quiet_NaN()";
+        return "::std::numeric_limits<float>::quiet_NaN()";
       } else {
         std::string float_value = io::SimpleFtoa(value);
         // If floating point value contains a period (.) or an exponent
@@ -1009,7 +1005,7 @@ std::string QualifiedFileLevelSymbol(const FileDescriptor* file,
   if (file->package().empty()) {
     return absl::StrCat("::", name);
   }
-  return absl::StrCat(Namespace(file, options), "::", name);
+  return absl::StrCat(Namespace(file), "::", name);
 }
 
 // Escape C++ trigraphs by escaping question marks to \?
@@ -1072,11 +1068,25 @@ absl::optional<float> GetFieldGroupPresenceProbability(
   return 1.0 - all_absent_probability;
 }
 
+HasbitMode GetFieldHasbitMode(const FieldDescriptor* field,
+                              const Options& options) {
+  if (IsProfileDriven(options) && field->is_repeated() &&
+      IsLikelyPresent(field, options)) {
+    return HasbitMode::kNoHasbit;
+  }
+
+  return internal::cpp::GetFieldHasbitModeWithoutProfile(field);
+}
+
+bool HasHasbit(const FieldDescriptor* field, const Options& options) {
+  return GetFieldHasbitMode(field, options) != HasbitMode::kNoHasbit;
+}
+
 bool IsStringInliningEnabled(const Options& options) {
   return options.force_inline_string || IsProfileDriven(options);
 }
 
-bool CanStringBeInlined(const FieldDescriptor* field) {
+bool CanStringBeInlined(const FieldDescriptor* field, const Options& options) {
   // TODO: Handle inlining for any.proto.
   if (IsAnyMessage(field->containing_type())) return false;
   if (field->containing_type()->options().map_entry()) return false;
@@ -1085,7 +1095,7 @@ bool CanStringBeInlined(const FieldDescriptor* field) {
   // We rely on has bits to distinguish field presence for release_$name$.  When
   // there is no hasbit, we cannot use the address of the string instance when
   // the field has been inlined.
-  if (!internal::cpp::HasHasbit(field)) return false;
+  if (!HasHasbit(field, options)) return false;
 
   if (!IsString(field)) return false;
   if (!field->default_value_string().empty()) return false;
@@ -1099,20 +1109,20 @@ bool IsStringInlined(const FieldDescriptor* field, const Options& options) {
   return false;
 }
 
-static bool HasLazyFields(const Descriptor* descriptor, const Options& options,
-                          MessageSCCAnalyzer* scc_analyzer) {
+static bool HasLazyFields(const Descriptor* descriptor,
+                          const Options& options) {
   for (int field_idx = 0; field_idx < descriptor->field_count(); field_idx++) {
-    if (IsLazy(descriptor->field(field_idx), options, scc_analyzer)) {
+    if (IsLazy(descriptor->field(field_idx), options)) {
       return true;
     }
   }
   for (int idx = 0; idx < descriptor->extension_count(); idx++) {
-    if (IsLazy(descriptor->extension(idx), options, scc_analyzer)) {
+    if (IsLazy(descriptor->extension(idx), options)) {
       return true;
     }
   }
   for (int idx = 0; idx < descriptor->nested_type_count(); idx++) {
-    if (HasLazyFields(descriptor->nested_type(idx), options, scc_analyzer)) {
+    if (HasLazyFields(descriptor->nested_type(idx), options)) {
       return true;
     }
   }
@@ -1120,35 +1130,50 @@ static bool HasLazyFields(const Descriptor* descriptor, const Options& options,
 }
 
 // Does the given FileDescriptor use lazy fields?
-bool HasLazyFields(const FileDescriptor* file, const Options& options,
-                   MessageSCCAnalyzer* scc_analyzer) {
+bool HasLazyFields(const FileDescriptor* file, const Options& options) {
   for (int i = 0; i < file->message_type_count(); i++) {
     const Descriptor* descriptor(file->message_type(i));
-    if (HasLazyFields(descriptor, options, scc_analyzer)) {
+    if (HasLazyFields(descriptor, options)) {
       return true;
     }
   }
   for (int field_idx = 0; field_idx < file->extension_count(); field_idx++) {
-    if (IsLazy(file->extension(field_idx), options, scc_analyzer)) {
+    if (IsLazy(file->extension(field_idx), options)) {
       return true;
     }
   }
   return false;
 }
 
-bool ShouldVerify(const Descriptor* descriptor, const Options& options,
-                  MessageSCCAnalyzer* scc_analyzer) {
+bool IsMicroString(const FieldDescriptor* field, const Options& opts) {
+  if (field->is_repeated()) return false;
+  if (field->is_extension()) return false;
+  if (field->cpp_type() != FieldDescriptor::CPPTYPE_STRING) return false;
+  if (field->cpp_string_type() != FieldDescriptor::CppStringType::kView)
+    return false;
+
+  // map entry fields don't use MicroString right now
+  if (field->containing_type()->options().map_entry()) return false;
+
+
+  return opts.experimental_use_micro_string;
+}
+
+bool IsArenaStringPtr(const FieldDescriptor* field, const Options& opts) {
+  if (IsMicroString(field, opts)) return false;
+  return field->cpp_string_type() == FieldDescriptor::CppStringType::kString ||
+         field->cpp_string_type() == FieldDescriptor::CppStringType::kView;
+}
+
+bool ShouldVerify(const Descriptor* descriptor, const Options& options) {
   (void)descriptor;
   (void)options;
-  (void)scc_analyzer;
   return false;
 }
 
-bool ShouldVerify(const FileDescriptor* file, const Options& options,
-                  MessageSCCAnalyzer* scc_analyzer) {
+bool ShouldVerify(const FileDescriptor* file, const Options& options) {
   (void)file;
   (void)options;
-  (void)scc_analyzer;
   return false;
 }
 
@@ -1186,21 +1211,30 @@ const FieldDescriptor* FindHottestField(
   return nullptr;
 }
 
-static bool HasRepeatedFields(const Descriptor* descriptor) {
+static bool HasRepeatedFields(
+    const Descriptor* descriptor,
+    FieldDescriptor::CppRepeatedType cpp_repeated_type) {
   for (int i = 0; i < descriptor->field_count(); ++i) {
-    if (descriptor->field(i)->label() == FieldDescriptor::LABEL_REPEATED) {
+    const auto* field = descriptor->field(i);
+    if (field->is_repeated() && !field->is_map() &&
+        CalculateFieldDescriptorRepeatedType(field) == cpp_repeated_type) {
       return true;
     }
   }
   for (int i = 0; i < descriptor->nested_type_count(); ++i) {
-    if (HasRepeatedFields(descriptor->nested_type(i))) return true;
+    if (HasRepeatedFields(descriptor->nested_type(i), cpp_repeated_type)) {
+      return true;
+    }
   }
   return false;
 }
 
-bool HasRepeatedFields(const FileDescriptor* file) {
+bool HasRepeatedFields(const FileDescriptor* file,
+                       FieldDescriptor::CppRepeatedType cpp_repeated_type) {
   for (int i = 0; i < file->message_type_count(); ++i) {
-    if (HasRepeatedFields(file->message_type(i))) return true;
+    if (HasRepeatedFields(file->message_type(i), cpp_repeated_type)) {
+      return true;
+    }
   }
   return false;
 }
@@ -1216,6 +1250,26 @@ static bool HasStringPieceFields(const Descriptor* descriptor,
 bool HasStringPieceFields(const FileDescriptor* file, const Options& options) {
   for (int i = 0; i < file->message_type_count(); ++i) {
     if (HasStringPieceFields(file->message_type(i), options)) return true;
+  }
+  return false;
+}
+
+static bool HasRegularStringFields(const Descriptor* descriptor,
+                                   const Options& options) {
+  for (int i = 0; i < descriptor->field_count(); ++i) {
+    if (IsString(descriptor->field(i))) return true;
+  }
+  for (int i = 0; i < descriptor->nested_type_count(); ++i) {
+    if (HasRegularStringFields(descriptor->nested_type(i), options))
+      return true;
+  }
+  return false;
+}
+
+bool HasRegularStringFields(const FileDescriptor* file,
+                            const Options& options) {
+  for (int i = 0; i < file->message_type_count(); ++i) {
+    if (HasRegularStringFields(file->message_type(i), options)) return true;
   }
   return false;
 }
@@ -1276,26 +1330,6 @@ bool HasMapFields(const FileDescriptor* file) {
   return false;
 }
 
-bool IsV2EnabledForMessage(const Descriptor* descriptor,
-                           const Options& options) {
-  return false;
-}
-
-bool HasV2MessageTable(const FileDescriptor* file, const Options& options) {
-  for (int i = 0; i < file->message_type_count(); ++i) {
-    if (HasV2Table(file->message_type(i), options)) return true;
-  }
-  return false;
-}
-
-bool IsV2ParseEnabledForMessage(const Descriptor* descriptor) {
-  return false;
-}
-
-bool HasV2ParseTable(const FileDescriptor* file, const Options& options) {
-  return false;
-}
-
 static bool HasEnumDefinitions(const Descriptor* message_type) {
   if (message_type->enum_type_count() > 0) return true;
   for (int i = 0; i < message_type->nested_type_count(); ++i) {
@@ -1330,6 +1364,20 @@ bool IsStringOrMessage(const FieldDescriptor* field) {
 
   ABSL_LOG(FATAL) << "Can't get here.";
   return false;
+}
+
+bool IsRepeatedPtrField(const FieldDescriptor* field) {
+  if (!field->is_repeated() || field->is_map()) {
+    return false;
+  }
+  switch (field->cpp_type()) {
+    case FieldDescriptor::CPPTYPE_MESSAGE:
+      return true;
+    case FieldDescriptor::CPPTYPE_STRING:
+      return field->cpp_string_type() != FieldDescriptor::CppStringType::kCord;
+    default:
+      return false;
+  }
 }
 
 bool IsAnyMessage(const FileDescriptor* descriptor) {
@@ -1390,6 +1438,15 @@ void NamespaceOpener::ChangeTo(absl::string_view name,
   name_stack_ = std::move(new_stack);
 }
 
+bool IsStrictUtf8String(const FieldDescriptor* field, const Options& options) {
+  if (field->type() != FieldDescriptor::TYPE_STRING) return false;
+
+  bool is_lite =
+      GetOptimizeFor(field->file(), options) == FileOptions::LITE_RUNTIME;
+  return internal::cpp::GetUtf8CheckMode(field, is_lite) ==
+         internal::cpp::Utf8CheckMode::kStrict;
+}
+
 static void GenerateUtf8CheckCode(io::Printer* p, const FieldDescriptor* field,
                                   const Options& options, bool for_parse,
                                   absl::string_view params,
@@ -1420,20 +1477,6 @@ static void GenerateUtf8CheckCode(io::Printer* p, const FieldDescriptor* field,
       }
       break;
 
-    case internal::cpp::Utf8CheckMode::kVerify:
-      if (for_parse) {
-        p->Emit(R"cc(
-          $pbi$::WireFormat::$Verify$($params$ $pbi$::WireFormat::PARSE,
-                                      "$pkg.Msg.field$");
-        )cc");
-      } else {
-        p->Emit(R"cc(
-          $pbi$::WireFormat::$Verify$($params$ $pbi$::WireFormat::SERIALIZE,
-                                      "$pkg.Msg.field$");
-        )cc");
-      }
-      break;
-
     case internal::cpp::Utf8CheckMode::kNone:
       break;
   }
@@ -1445,14 +1488,6 @@ void GenerateUtf8CheckCodeForString(const FieldDescriptor* field,
                                     const Formatter& format) {
   GenerateUtf8CheckCode(format.printer(), field, options, for_parse, parameters,
                         "VerifyUtf8String", "VerifyUTF8StringNamedField");
-}
-
-void GenerateUtf8CheckCodeForCord(const FieldDescriptor* field,
-                                  const Options& options, bool for_parse,
-                                  absl::string_view parameters,
-                                  const Formatter& format) {
-  GenerateUtf8CheckCode(format.printer(), field, options, for_parse, parameters,
-                        "VerifyUtf8Cord", "VerifyUTF8CordNamedField");
 }
 
 void GenerateUtf8CheckCodeForString(io::Printer* p,
@@ -1651,7 +1686,7 @@ bool UsingImplicitWeakDescriptor(const FileDescriptor* file,
 
 std::string StrongReferenceToType(const Descriptor* desc,
                                   const Options& options) {
-  const auto name = QualifiedDefaultInstanceName(desc, options);
+  const auto name = QualifiedMsgGlobalsInstanceName(desc, options);
   return absl::StrFormat("::%s::internal::StrongPointer<decltype(%s)*, &%s>()",
                          ProtobufNamespace(options), name, name);
 }
@@ -1677,8 +1712,7 @@ bool UsingImplicitWeakFields(const FileDescriptor* file,
          GetOptimizeFor(file, options) == FileOptions::LITE_RUNTIME;
 }
 
-bool IsImplicitWeakField(const FieldDescriptor* field, const Options& options,
-                         MessageSCCAnalyzer* scc_analyzer) {
+bool IsImplicitWeakField(const FieldDescriptor* field, const Options& options) {
   return UsingImplicitWeakFields(field->file(), options) &&
          field->type() == FieldDescriptor::TYPE_MESSAGE &&
          !field->is_required() && !field->is_map() && !field->is_extension() &&
@@ -1687,8 +1721,8 @@ bool IsImplicitWeakField(const FieldDescriptor* field, const Options& options,
              "net/proto2/proto/descriptor.proto" &&
          // We do not support implicit weak fields between messages in the same
          // strongly-connected component.
-         scc_analyzer->GetSCC(field->containing_type()) !=
-             scc_analyzer->GetSCC(field->message_type());
+         options.scc_analyzer->GetSCC(field->containing_type()) !=
+             options.scc_analyzer->GetSCC(field->message_type());
 }
 
 MessageAnalysis MessageSCCAnalyzer::GetSCCAnalysis(const SCC* scc) {
@@ -1781,6 +1815,27 @@ void ListAllFields(const FileDescriptor* d,
   }
 }
 
+bool IsLayoutOptimized(const FieldDescriptor* field, const Options& options) {
+  return field->real_containing_oneof() == nullptr && !IsWeak(field, options);
+}
+
+int CollectFieldsExcludingWeakAndOneof(
+    const Descriptor* d, const Options& options,
+    std::vector<const FieldDescriptor*>& fields) {
+  int num_weak_fields = 0;
+  for (auto field : internal::FieldRange(d)) {
+    if (IsWeak(field, options)) {
+      ++num_weak_fields;
+    }
+
+    if (IsLayoutOptimized(field, options)) {
+      fields.push_back(field);
+    }
+  }
+
+  return num_weak_fields;
+}
+
 void ListAllTypesForServices(const FileDescriptor* fd,
                              std::vector<const Descriptor*>* types) {
   for (int i = 0; i < fd->service_count(); i++) {
@@ -1800,15 +1855,17 @@ bool GetBootstrapBasename(const Options& options, absl::string_view basename,
   }
 
   static const auto* bootstrap_mapping =
-      // TODO Replace these with string_view once we remove
-      // StringPiece.
-      new absl::flat_hash_map<absl::string_view, std::string>{
+      new absl::flat_hash_map<absl::string_view, absl::string_view>{
           {"net/proto2/proto/descriptor",
            "third_party/protobuf/descriptor"},
           {"third_party/protobuf/cpp_features",
            "third_party/protobuf/cpp_features"},
+          {"third_party/protobuf/cpp_file_options",
+           "third_party/protobuf/cpp_file_options_bootstrap"},
           {"third_party/protobuf/compiler/plugin",
            "third_party/protobuf/compiler/plugin"},
+          {"third_party/protobuf/internal_options",
+           "third_party/protobuf/internal_options_bootstrap"},
           {"net/proto2/compiler/proto/profile",
            "net/proto2/compiler/proto/profile_bootstrap"},
       };
@@ -1817,7 +1874,7 @@ bool GetBootstrapBasename(const Options& options, absl::string_view basename,
     *bootstrap_basename = std::string(basename);
     return false;
   } else {
-    *bootstrap_basename = iter->second;
+    *bootstrap_basename = std::string(iter->second);
     return true;
   }
 }
@@ -1988,7 +2045,7 @@ static bool HasBootstrapProblem(const FileDescriptor* file,
   // are converted to extensions.
   DynamicMessageFactory factory(pool);
   Message* fd_proto = factory.GetPrototype(fd_proto_descriptor)->New();
-  fd_proto->ParseFromString(linkedin_fd_proto.SerializeAsString());
+  ABSL_CHECK(fd_proto->ParseFromString(linkedin_fd_proto.SerializeAsString()));
 
   bool res = HasExtensionFromFile(*fd_proto, file, options,
                                   has_opt_codesize_extension);
@@ -2038,7 +2095,7 @@ FileOptions_OptimizeMode GetOptimizeFor(const FileDescriptor* file,
 
 bool HasMessageFieldOrExtension(const Descriptor* desc) {
   if (desc->extension_range_count() > 0) return true;
-  for (const auto* f : FieldRange(desc)) {
+  for (const auto* f : internal::FieldRange(desc)) {
     if (f->cpp_type() == FieldDescriptor::CPPTYPE_MESSAGE) return true;
   }
   return false;
@@ -2060,8 +2117,7 @@ std::vector<io::Printer::Sub> AnnotatedAccessors(
 }
 
 bool IsFileDescriptorProto(const FileDescriptor* file, const Options& options) {
-  if (Namespace(file, options) !=
-      absl::StrCat("::", ProtobufNamespace(options))) {
+  if (Namespace(file) != absl::StrCat("::", ProtobufNamespace(options))) {
     return false;
   }
   for (int i = 0; i < file->message_type_count(); ++i) {

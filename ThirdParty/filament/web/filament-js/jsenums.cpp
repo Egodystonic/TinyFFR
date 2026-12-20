@@ -14,21 +14,28 @@
  * limitations under the License.
  */
 
+#include <viewer/AutomationEngine.h>
+#include <viewer/Settings.h>
+
+#include <ktxreader/Ktx2Reader.h>
+
 #include <filament/BufferObject.h>
 #include <filament/Camera.h>
-#include <filament/ColorGrading.h>
 #include <filament/Color.h>
+#include <filament/ColorGrading.h>
+#include <filament/Fence.h>
 #include <filament/Frustum.h>
 #include <filament/IndexBuffer.h>
 #include <filament/LightManager.h>
 #include <filament/RenderableManager.h>
+#include <filament/Renderer.h>
 #include <filament/RenderTarget.h>
 #include <filament/Texture.h>
 #include <filament/TextureSampler.h>
 #include <filament/VertexBuffer.h>
 #include <filament/View.h>
 
-#include <ktxreader/Ktx2Reader.h>
+#include <backend/DriverEnums.h>
 
 #include <emscripten.h>
 #include <emscripten/bind.h>
@@ -115,6 +122,20 @@ enum_<LightManager::Type>("LightManager$Type")
     .value("FOCUSED_SPOT", LightManager::Type::FOCUSED_SPOT)
     .value("SPOT", LightManager::Type::SPOT);
 
+enum_<Fence::Mode>("Fence$Mode")
+    .value("FLUSH", Fence::Mode::FLUSH)
+    .value("DONT_FLUSH", Fence::Mode::DONT_FLUSH);
+
+enum_<backend::FenceStatus>("FenceStatus")
+    .value("ERROR", backend::FenceStatus::ERROR)
+    .value("CONDITION_SATISFIED", backend::FenceStatus::CONDITION_SATISFIED)
+    .value("TIMEOUT_EXPIRED", backend::FenceStatus::TIMEOUT_EXPIRED);
+
+enum_<RenderableManager::Builder::GeometryType>("RenderableManager$Builder$GeometryType")
+    .value("DYNAMIC", RenderableManager::Builder::GeometryType::DYNAMIC)
+    .value("STATIC_BOUNDS", RenderableManager::Builder::GeometryType::STATIC_BOUNDS)
+    .value("STATIC", RenderableManager::Builder::GeometryType::STATIC);
+
 enum_<RenderableManager::PrimitiveType>("RenderableManager$PrimitiveType")
     .value("POINTS", RenderableManager::PrimitiveType::POINTS)
     .value("LINES", RenderableManager::PrimitiveType::LINES)
@@ -162,7 +183,10 @@ enum_<Frustum::Plane>("Frustum$Plane")
 enum_<Texture::Sampler>("Texture$Sampler") // aka backend::SamplerType
     .value("SAMPLER_2D", Texture::Sampler::SAMPLER_2D)
     .value("SAMPLER_CUBEMAP", Texture::Sampler::SAMPLER_CUBEMAP)
-    .value("SAMPLER_EXTERNAL", Texture::Sampler::SAMPLER_EXTERNAL);
+    .value("SAMPLER_EXTERNAL", Texture::Sampler::SAMPLER_EXTERNAL)
+    .value("SAMPLER_2D_ARRAY", Texture::Sampler::SAMPLER_2D_ARRAY)
+    .value("SAMPLER_3D", Texture::Sampler::SAMPLER_3D)
+    .value("SAMPLER_CUBEMAP_ARRAY", Texture::Sampler::SAMPLER_CUBEMAP_ARRAY);
 
 enum_<Texture::InternalFormat>("Texture$InternalFormat") // aka backend::TextureFormat
     .value("R8", Texture::InternalFormat::R8)
@@ -265,7 +289,15 @@ enum_<Texture::InternalFormat>("Texture$InternalFormat") // aka backend::Texture
     .value("SRGB8_ALPHA8_ASTC_10x8", Texture::InternalFormat::SRGB8_ALPHA8_ASTC_10x8)
     .value("SRGB8_ALPHA8_ASTC_10x10", Texture::InternalFormat::SRGB8_ALPHA8_ASTC_10x10)
     .value("SRGB8_ALPHA8_ASTC_12x10", Texture::InternalFormat::SRGB8_ALPHA8_ASTC_12x10)
-    .value("SRGB8_ALPHA8_ASTC_12x12", Texture::InternalFormat::SRGB8_ALPHA8_ASTC_12x12);
+    .value("SRGB8_ALPHA8_ASTC_12x12", Texture::InternalFormat::SRGB8_ALPHA8_ASTC_12x12)
+    .value("R16", Texture::InternalFormat::R16)
+    .value("R16_SNORM", Texture::InternalFormat::R16_SNORM)
+    .value("RG16", Texture::InternalFormat::RG16)
+    .value("RG16_SNORM", Texture::InternalFormat::RG16_SNORM)
+    .value("RGB16", Texture::InternalFormat::RGB16)
+    .value("RGB16_SNORM", Texture::InternalFormat::RGB16_SNORM)
+    .value("RGBA16", Texture::InternalFormat::RGBA16)
+    .value("RGBA16_SNORM", Texture::InternalFormat::RGBA16_SNORM);
 
 enum_<Texture::Usage>("Texture$Usage") // aka backend::TextureUsage
     .value("DEFAULT", Texture::Usage::DEFAULT)
@@ -276,7 +308,9 @@ enum_<Texture::Usage>("Texture$Usage") // aka backend::TextureUsage
     .value("SAMPLEABLE", Texture::Usage::SAMPLEABLE)
     .value("BLIT_SRC", Texture::Usage::BLIT_SRC)
     .value("BLIT_DST", Texture::Usage::BLIT_DST)
-    .value("SUBPASS_INPUT", Texture::Usage::SUBPASS_INPUT);
+    .value("SUBPASS_INPUT", Texture::Usage::SUBPASS_INPUT)
+    .value("PROTECTED", Texture::Usage::PROTECTED)
+    .value("GEN_MIPMAPPABLE", Texture::Usage::GEN_MIPMAPPABLE);
 
 enum_<Texture::CubemapFace>("Texture$CubemapFace") // aka backend::TextureCubemapFace
     .value("POSITIVE_X", Texture::CubemapFace::POSITIVE_X)
@@ -411,7 +445,8 @@ enum_<filament::TransparencyMode>("TransparencyMode")
 
 enum_<backend::FeatureLevel>("FeatureLevel")
     .value("FEATURE_LEVEL_1", backend::FeatureLevel::FEATURE_LEVEL_1)
-    .value("FEATURE_LEVEL_2", backend::FeatureLevel::FEATURE_LEVEL_2);
+    .value("FEATURE_LEVEL_2", backend::FeatureLevel::FEATURE_LEVEL_2)
+    .value("FEATURE_LEVEL_3", backend::FeatureLevel::FEATURE_LEVEL_3);
 
 enum_<backend::StencilOperation>("StencilOperation")
     .value("KEEP", backend::StencilOperation::KEEP)
@@ -438,5 +473,46 @@ enum_<ktxreader::Ktx2Reader::Result>("Ktx2Reader$Result")
     .value("UNCOMPRESSED_TRANSCODE_FAILURE", ktxreader::Ktx2Reader::Result::UNCOMPRESSED_TRANSCODE_FAILURE)
     .value("FORMAT_UNSUPPORTED", ktxreader::Ktx2Reader::Result::FORMAT_UNSUPPORTED)
     .value("FORMAT_ALREADY_REQUESTED", ktxreader::Ktx2Reader::Result::FORMAT_ALREADY_REQUESTED);
+
+    enum_<backend::Backend>("Backend")
+        .value("DEFAULT", backend::Backend::DEFAULT)
+        .value("OPENGL", backend::Backend::OPENGL)
+        .value("VULKAN", backend::Backend::VULKAN)
+        .value("METAL", backend::Backend::METAL)
+        .value("WEBGPU", backend::Backend::WEBGPU)
+        .value("NOOP", backend::Backend::NOOP);
+
+    enum_<filament::viewer::ToneMapping>("viewer$ToneMapping")
+        .value("LINEAR", filament::viewer::ToneMapping::LINEAR)
+        .value("ACES_LEGACY", filament::viewer::ToneMapping::ACES_LEGACY)
+        .value("ACES", filament::viewer::ToneMapping::ACES)
+        .value("FILMIC", filament::viewer::ToneMapping::FILMIC)
+        .value("AGX", filament::viewer::ToneMapping::AGX)
+        .value("GENERIC", filament::viewer::ToneMapping::GENERIC)
+        .value("PBR_NEUTRAL", filament::viewer::ToneMapping::PBR_NEUTRAL)
+        .value("GT7", filament::viewer::ToneMapping::GT7)
+        .value("DISPLAY_RANGE", filament::viewer::ToneMapping::DISPLAY_RANGE);
+
+    enum_<filament::viewer::CustomLut>("viewer$CustomLut")
+        .value("NONE", filament::viewer::CustomLut::NONE)
+        .value("NEGATIVE", filament::viewer::CustomLut::NEGATIVE)
+        .value("GRAYSCALE", filament::viewer::CustomLut::GRAYSCALE)
+        .value("SEPIA", filament::viewer::CustomLut::SEPIA)
+        .value("TEAL_AND_ORANGE", filament::viewer::CustomLut::TEAL_AND_ORANGE);
+
+    enum_<filament::AgxToneMapper::AgxLook>("AgxToneMapper$AgxLook")
+        .value("NONE", filament::AgxToneMapper::AgxLook::NONE)
+        .value("PUNCHY", filament::AgxToneMapper::AgxLook::PUNCHY)
+        .value("GOLDEN", filament::AgxToneMapper::AgxLook::GOLDEN);
+
+    enum_<filament::viewer::AutomationEngine::Options::ExportFormat>("AutomationEngine$ExportFormat")
+        .value("TIFF", filament::viewer::AutomationEngine::Options::ExportFormat::TIFF)
+        .value("PPM", filament::viewer::AutomationEngine::Options::ExportFormat::PPM);
+
+    enum_<filament::Renderer::SkipFrameHint>("Renderer$SkipFrameHint")
+        .value("IDLE", filament::Renderer::SkipFrameHint::IDLE)
+        .value("SPURIOUS", filament::Renderer::SkipFrameHint::SPURIOUS)
+        .value("DISPLAY_STUFFED", filament::Renderer::SkipFrameHint::DISPLAY_STUFFED)
+        .value("RECLAIM_MEMORY", filament::Renderer::SkipFrameHint::RECLAIM_MEMORY);
 
 }

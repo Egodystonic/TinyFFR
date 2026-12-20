@@ -19,12 +19,15 @@ package com.google.android.filament.utils
 import android.graphics.Bitmap
 import android.os.Handler
 import android.os.Looper
+import android.view.Choreographer
 import android.view.MotionEvent
 import android.view.Surface
 import android.view.SurfaceView
 import android.view.TextureView
+import androidx.annotation.RequiresApi
 import com.google.android.filament.*
 import com.google.android.filament.android.DisplayHelper
+import com.google.android.filament.android.FramePacer
 import com.google.android.filament.android.UiHelper
 import com.google.android.filament.gltfio.*
 import kotlinx.coroutines.*
@@ -72,6 +75,19 @@ class ModelViewer(
     var animator: Animator? = null
         private set
 
+    /**
+     * If true, ModelViewer automatically calculates the elapsed time using the
+     * FramePacer and updates the animation.
+     */
+    var autoPlayAnimations = true
+
+    /**
+     * The index of the active animation to auto-play.
+     */
+    var activeAnimationIndex = 0
+
+    private var animationStartTimeNanos: Long = 0L
+
     @Suppress("unused")
     val progress
         get() = resourceLoader.asyncGetLoadProgress()
@@ -100,20 +116,29 @@ class ModelViewer(
     val view: View
     val camera: Camera
     val renderer: Renderer
+    val framePacer: FramePacer
     @Entity val light: Int
+
+    val vsyncPeriodNanos: Long
+        get() = if (this::displayHelper.isInitialized) {
+            displayHelper.display?.let { DisplayHelper.getRefreshPeriodNanos(it) } ?: 16666666L
+        } else {
+            16666666L
+        }
 
     var indirectLightCubemap: Texture? = null
     var skyboxCubemap: Texture? = null
 
     private lateinit var displayHelper: DisplayHelper
-    private lateinit var cameraManipulator: Manipulator
-    private lateinit var gestureDetector: GestureDetector
+    private var cameraManipulator: Manipulator? = null
+    private var gestureDetector: GestureDetector? = null
     private var surfaceView: SurfaceView? = null
     private var textureView: TextureView? = null
 
     private var fetchResourcesJob: Job? = null
 
-    private var swapChain: SwapChain? = null
+    var swapChain: SwapChain? = null
+        private set
     private var assetLoader: AssetLoader
     private var materialProvider: MaterialProvider
     private var resourceLoader: ResourceLoader
@@ -132,6 +157,10 @@ class ModelViewer(
         view = engine.createView()
         view.scene = scene
         view.camera = camera
+        framePacer = FramePacer.Builder()
+                .targetFrameRate(60.0f)
+                .latencyNanos(42_000_000L)
+                .build(engine)
 
         materialProvider = UbershaderProvider(engine)
         assetLoader = AssetLoader(engine, materialProvider, EntityManager.get())
@@ -142,8 +171,8 @@ class ModelViewer(
 
         light = EntityManager.get().create()
 
-        val (r, g, b) = Colors.cct(6_500.0f)
-        LightManager.Builder(LightManager.Type.DIRECTIONAL)
+        val (r, g, b) = Colors.cct(6_500.0f, null)
+        LightManager.Builder(LightManager.Type.SUN)
                 .color(r, g, b)
                 .intensity(100_000.0f)
                 .direction(0.0f, -1.0f, 0.0f)
@@ -157,15 +186,13 @@ class ModelViewer(
             surfaceView: SurfaceView,
             engine: Engine = Engine.create(),
             uiHelper: UiHelper = UiHelper(UiHelper.ContextErrorPolicy.DONT_CHECK),
-            manipulator: Manipulator? = null
+            manipulator: Manipulator? = defaultCameraManipulator(surfaceView.width, surfaceView.height)
     ) : this(engine, uiHelper) {
-        cameraManipulator = manipulator ?: Manipulator.Builder()
-                .targetPosition(kDefaultObjectPosition.x, kDefaultObjectPosition.y, kDefaultObjectPosition.z)
-                .viewport(surfaceView.width, surfaceView.height)
-                .build(Manipulator.Mode.ORBIT)
-
         this.surfaceView = surfaceView
-        gestureDetector = GestureDetector(surfaceView, cameraManipulator)
+        cameraManipulator = manipulator
+        cameraManipulator?.let { c ->
+            gestureDetector = GestureDetector(surfaceView, c)
+        }
         displayHelper = DisplayHelper(surfaceView.context)
         uiHelper.renderCallback = SurfaceCallback()
         uiHelper.attachTo(surfaceView)
@@ -177,15 +204,14 @@ class ModelViewer(
             textureView: TextureView,
             engine: Engine = Engine.create(),
             uiHelper: UiHelper = UiHelper(UiHelper.ContextErrorPolicy.DONT_CHECK),
-            manipulator: Manipulator? = null
+            manipulator: Manipulator? = defaultCameraManipulator(textureView.width, textureView.height)
     ) : this(engine, uiHelper) {
-        cameraManipulator = manipulator ?: Manipulator.Builder()
-                .targetPosition(kDefaultObjectPosition.x, kDefaultObjectPosition.y, kDefaultObjectPosition.z)
-                .viewport(textureView.width, textureView.height)
-                .build(Manipulator.Mode.ORBIT)
-
+        cameraManipulator = manipulator
         this.textureView = textureView
-        gestureDetector = GestureDetector(textureView, cameraManipulator)
+        cameraManipulator = manipulator
+        cameraManipulator?.let { c ->
+            gestureDetector = GestureDetector(textureView, c)
+        }
         displayHelper = DisplayHelper(textureView.context)
         uiHelper.renderCallback = SurfaceCallback()
         uiHelper.attachTo(textureView)
@@ -217,6 +243,9 @@ class ModelViewer(
             for (uri in asset.resourceUris) {
                 val resourceBuffer = callback(uri)
                 if (resourceBuffer == null) {
+                    // Release the partially-loaded asset rather than leaking it.
+                    resourceLoader.evictResourceData()
+                    assetLoader.destroyAsset(asset)
                     this.asset = null
                     return
                 }
@@ -270,6 +299,36 @@ class ModelViewer(
     }
 
     /**
+     * Resets the model's transform, animation, and camera state to defaults.
+     * Call this when reusing the same model across multiple tests.
+     */
+    fun resetToDefaultState() {
+        // 1. Reset Camera parameters
+        cameraFocalLength = 28f
+        cameraNear = kNearPlane
+        cameraFar = kFarPlane
+        updateCameraProjection()
+
+        // 2. Reset the manipulator's look-at vectors to initial state
+        cameraManipulator?.let { cm ->
+            cm.jumpToBookmark(cm.homeBookmark)
+        }
+
+        // 3. Reset Animations
+        animator?.let {
+            if (it.animationCount > 0) {
+                it.applyAnimation(0, 0.0f)
+            }
+            it.updateBoneMatrices()
+        }
+        animationStartTimeNanos = 0L
+
+        // 4. Re-apply the unit cube transform to clear custom scaling/translation
+        clearRootTransform()
+        transformToUnitCube()
+    }
+
+    /**
      * Frees all entities associated with the most recently-loaded model.
      */
     fun destroyModel() {
@@ -281,6 +340,7 @@ class ModelViewer(
             assetLoader.destroyAsset(asset)
             this.asset = null
             this.animator = null
+            this.animationStartTimeNanos = 0L
         }
     }
 
@@ -290,26 +350,131 @@ class ModelViewer(
      * @param frameTimeNanos time in nanoseconds when the frame started being rendered,
      *                       typically comes from {@link android.view.Choreographer.FrameCallback}
      */
-    fun render(frameTimeNanos: Long) {
+    fun render(frameTimeNanos: Long): Boolean {
         if (!uiHelper.isReadyToRender) {
-            return
+            return false
         }
+        if (framePacer.setupFrame(frameTimeNanos, vsyncPeriodNanos) != FramePacer.FrameStatus.ACCEPTED) {
+            return false
+        }
+        if (framePacer.hasGpuFallenBehind(renderer)) {
+            renderer.skipFrame(frameTimeNanos)
+            return false
+        }
+        if (framePacer.pacingStatus == FramePacer.PacingStatus.DISPLAY_STUFFED) {
+            /*
+             * DISPLAY_STUFFED indicates that our presentation timeline is currently bloated 1 frame
+             * further into the future than our ideal latency target due to an earlier slipped frame.
+             *
+             * For a simple viewer like ModelViewer where animations directly track expected presentation time,
+             * we intentionally skip this CPU render tick so SurfaceFlinger can drain the extra pre-buffered
+             * frame and instantly drop our queue depth back down to minimum latency (STEADY).
+             *
+             * Note for production engines: If an application has its own decoupled simulation/animation pacer,
+             * instead of jumping or hitching on a skip, it can time-dilate its animation clock across
+             * subsequent frames to absorb the catch-up smoothly over several intervals. Alternatively, if
+             * preserving 100% frame cadence is more important than minimum latency, an application may
+             * ignore DISPLAY_STUFFED and continue rendering to let Relative Presentation Pacing absorb the slip.
+             */
+            framePacer.resetPacing()
+            return false
+        }
+        var rendered = updateAnimationAndRender(frameTimeNanos)
+        if (rendered && framePacer.pacingStatus == FramePacer.PacingStatus.DISPLAY_STARVING) {
+            if (framePacer.setupExtraFrame()) {
+                updateAnimationAndRender(frameTimeNanos)
+            }
+        }
+        return rendered
+    }
+
+    /**
+     * Renders the model and updates the Filament camera using Android 13+ FrameData.
+     *
+     * @param frameData VSYNC telemetry object received in a {@link android.view.Choreographer.VsyncCallback}
+     */
+    @RequiresApi(33)
+    fun render(frameData: Choreographer.FrameData): Boolean {
+        if (!uiHelper.isReadyToRender) {
+            return false
+        }
+        if (framePacer.setupFrame(frameData, vsyncPeriodNanos) != FramePacer.FrameStatus.ACCEPTED) {
+            return false
+        }
+        if (framePacer.hasGpuFallenBehind(renderer)) {
+            renderer.skipFrame(frameData.frameTimeNanos)
+            return false
+        }
+        if (framePacer.pacingStatus == FramePacer.PacingStatus.DISPLAY_STUFFED) {
+            /*
+             * DISPLAY_STUFFED indicates that our presentation timeline is currently bloated 1 frame
+             * further into the future than our ideal latency target due to an earlier slipped frame.
+             *
+             * For a simple viewer like ModelViewer where animations directly track expected presentation time,
+             * we intentionally skip this CPU render tick so SurfaceFlinger can drain the extra pre-buffered
+             * frame and instantly drop our queue depth back down to minimum latency (STEADY).
+             *
+             * Note for production engines: If an application has its own decoupled simulation/animation pacer,
+             * instead of jumping or hitching on a skip, it can time-dilate its animation clock across
+             * subsequent frames to absorb the catch-up smoothly over several intervals. Alternatively, if
+             * preserving 100% frame cadence is more important than minimum latency, an application may
+             * ignore DISPLAY_STUFFED and continue rendering to let Relative Presentation Pacing absorb the slip.
+             */
+            framePacer.resetPacing()
+            return false
+        }
+        var rendered = updateAnimationAndRender(frameData.frameTimeNanos)
+        if (rendered && framePacer.pacingStatus == FramePacer.PacingStatus.DISPLAY_STARVING) {
+            if (framePacer.setupExtraFrame()) {
+                updateAnimationAndRender(frameData.frameTimeNanos)
+            }
+        }
+        return rendered
+    }
+
+    private fun updateAnimationAndRender(frameTimeNanos: Long): Boolean {
+        if (autoPlayAnimations) {
+            animator?.let {
+                if (it.animationCount > 0) {
+                    val presentationTime = framePacer.expectedPresentationTimeNanos
+                    if (animationStartTimeNanos == 0L) {
+                        animationStartTimeNanos = presentationTime
+                    }
+                    val elapsedTimeSeconds = (presentationTime - animationStartTimeNanos).toDouble() / 1_000_000_000
+                    it.applyAnimation(activeAnimationIndex, elapsedTimeSeconds.toFloat())
+                    it.updateBoneMatrices()
+                }
+            }
+        }
+        return doRender(frameTimeNanos)
+    }
+
+    private fun doRender(frameTimeNanos: Long): Boolean {
 
         // Allow the resource loader to finalize textures that have become ready.
         resourceLoader.asyncUpdateLoad()
+
+        assetLoader.gc()
 
         // Add renderable entities to the scene as they become ready.
         asset?.let { populateScene(it) }
 
         // Extract the camera basis from the helper and push it to the Filament camera.
-        cameraManipulator.getLookAt(eyePos, target, upward)
-        camera.lookAt(
+        cameraManipulator?.let { cm ->
+            cm.getLookAt(eyePos, target, upward)
+            camera.lookAt(
                 eyePos[0], eyePos[1], eyePos[2],
                 target[0], target[1], target[2],
                 upward[0], upward[1], upward[2])
+        }
 
-        // Render the scene, unless the renderer wants to skip the frame.
+        // Apply presentation time before beginning frame.
+        framePacer.applyPresentationTime(renderer)
+
+        // Render the scene.
+        var rendered = false
         if (renderer.beginFrame(swapChain!!, frameTimeNanos)) {
+            rendered = true
             renderer.render(view)
 
             debugFrameCallback?.let {
@@ -332,6 +497,7 @@ class ModelViewer(
 
             renderer.endFrame()
         }
+        return rendered
     }
 
     /*
@@ -362,43 +528,51 @@ class ModelViewer(
         view.addOnAttachStateChangeListener(object : android.view.View.OnAttachStateChangeListener {
             override fun onViewAttachedToWindow(v: android.view.View) {}
             override fun onViewDetachedFromWindow(v: android.view.View) {
-                uiHelper.detach()
-
-                destroyModel()
-                assetLoader.destroy()
-                materialProvider.destroyMaterials()
-                materialProvider.destroy()
-                resourceLoader.destroy()
-
-                if (indirectLightCubemap != null) {
-                    engine.destroyTexture(indirectLightCubemap!!)
-                    indirectLightCubemap = null
-                }
-
-                if (skyboxCubemap != null) {
-                    engine.destroyTexture(skyboxCubemap!!)
-                    skyboxCubemap = null
-                }
-
-                engine.destroyEntity(light)
-                engine.destroyRenderer(renderer)
-                engine.destroyView(this@ModelViewer.view)
-                engine.destroyScene(scene)
-                engine.destroyCameraComponent(camera.entity)
-                EntityManager.get().destroy(camera.entity)
-
-                EntityManager.get().destroy(light)
-
-                engine.destroy()
+                destroy()
             }
         })
+    }
+
+    /**
+     * Explicitly destroys the ModelViewer and its underlying Filament engine and resources.
+     */
+    fun destroy() {
+        uiHelper.detach()
+
+        destroyModel()
+        assetLoader.destroy()
+        materialProvider.destroyMaterials()
+        materialProvider.destroy()
+        resourceLoader.destroy()
+        framePacer.destroy(engine)
+
+        if (indirectLightCubemap != null) {
+            engine.destroyTexture(indirectLightCubemap!!)
+            indirectLightCubemap = null
+        }
+
+        if (skyboxCubemap != null) {
+            engine.destroyTexture(skyboxCubemap!!)
+            skyboxCubemap = null
+        }
+
+        engine.destroyEntity(light)
+        engine.destroyRenderer(renderer)
+        engine.destroyView(this@ModelViewer.view)
+        engine.destroyScene(scene)
+        engine.destroyCameraComponent(camera.entity)
+        EntityManager.get().destroy(camera.entity)
+
+        EntityManager.get().destroy(light)
+
+        engine.destroy()
     }
 
     /**
      * Handles a [MotionEvent] to enable one-finger orbit, two-finger pan, and pinch-to-zoom.
      */
     fun onTouchEvent(event: MotionEvent) {
-        gestureDetector.onTouchEvent(event)
+        gestureDetector?.onTouchEvent(event)
     }
 
     @SuppressWarnings("ClickableViewAccessibility")
@@ -451,7 +625,7 @@ class ModelViewer(
 
         override fun onResized(width: Int, height: Int) {
             view.viewport = Viewport(0, 0, width, height)
-            cameraManipulator.setViewport(width, height)
+            cameraManipulator?.setViewport(width, height)
             updateCameraProjection()
             synchronizePendingFrames(engine)
         }
@@ -468,5 +642,11 @@ class ModelViewer(
 
     companion object {
         private val kDefaultObjectPosition = Float3(0.0f, 0.0f, -4.0f)
+        private fun defaultCameraManipulator(width: Int, height: Int) : Manipulator {
+            return Manipulator.Builder()
+                .targetPosition(kDefaultObjectPosition.x, kDefaultObjectPosition.y, kDefaultObjectPosition.z)
+                .viewport(width, height)
+                .build(Manipulator.Mode.ORBIT)
+        }
     }
 }

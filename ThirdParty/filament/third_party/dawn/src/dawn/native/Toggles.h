@@ -33,9 +33,9 @@
 #include <vector>
 
 #include "absl/container/flat_hash_map.h"
-#include "dawn/common/ityp_bitset.h"
 #include "dawn/native/DawnNative.h"
-#include "dawn/native/Serializable.h"
+#include "src/dawn/common/ityp_bitset.h"
+#include "src/dawn/native/Serializable.h"
 
 namespace dawn::native {
 
@@ -67,7 +67,6 @@ enum class Toggle {
     UseDXC,
     DisableRobustness,
     MetalEnableVertexPulling,
-    DisableTextureViewBindingUsedAsExternalTexture,
     AllowUnsafeAPIs,
     FlushBeforeClientWaitSync,
     UseTempBufferInSmallFormatTextureToTextureCopyFromGreaterToLessMipLevel,
@@ -75,6 +74,8 @@ enum class Toggle {
     DisallowSpirv,
     DumpShaders,
     DumpShadersOnFailure,
+    DumpTintIR,
+    EnableTintIRValidationAsserts,
     DisableWorkgroupInit,
     DisableDemoteToHelper,
     VulkanUseDemoteToHelperInvocationExtension,
@@ -103,12 +104,18 @@ enum class Toggle {
     MetalUseCombinedDepthStencilFormatForStencil8,
     MetalUseBothDepthAndStencilAttachmentsForCombinedDepthStencilFormats,
     MetalKeepMultisubresourceDepthStencilTexturesInitialized,
+    MetalPolyfillUnpack2x16snorm,
+    MetalPolyfillUnpack2x16unorm,
+    MetalPolyfillTanhF16,
+    VulkanPolyfillFloatNegation,
+    VulkanPolyfillFloatAbs,
     MetalFillEmptyOcclusionQueriesWithZero,
     UseBlitForBufferToDepthTextureCopy,
     UseBlitForBufferToStencilTextureCopy,
     UseBlitForStencilTextureWrite,
     UseBlitForDepthTextureToTextureCopyToNonzeroSubresource,
     UseBlitForDepth16UnormTextureToBufferCopy,
+    UseBlitForDepth24PlusTextureToBufferCopy,
     UseBlitForDepth32FloatTextureToBufferCopy,
     UseBlitForStencilTextureToBufferCopy,
     UseBlitForSnormTextureToBufferCopy,
@@ -119,6 +126,7 @@ enum class Toggle {
     UseBlitForFloat32TextureCopy,
     UseBlitForT2B,
     UseBlitForB2T,
+    VulkanSplitBufferTextureCopyForArrayLayers,
     GLUseArrayLengthFromUniform,
     D3D11DisableCPUUploadBuffers,
     UseT2B2TForSRGBTextureCopy,
@@ -133,14 +141,20 @@ enum class Toggle {
     D3D12CreateNotZeroedHeap,
     D3D12DontUseNotZeroedHeapFlagOnTexturesAsCommitedResources,
     D3DDisableIEEEStrictness,
+    D3DSkipShaderOptimizations,
     PolyFillPacked4x8DotProduct,
     PolyfillPackUnpack4x8Norm,
+    EnableSubgroupsIntelGen9,
     D3D12PolyFillPackUnpack4x8,
+    VulkanPolyfillSwitchWithIf,
     ExposeWGSLTestingFeatures,
     ExposeWGSLExperimentalFeatures,
     DisablePolyfillsOnIntegerDivisonAndModulo,
     ScalarizeMaxMinClamp,
-    SubgroupShuffleClamped,
+    SaturateAsMinMaxF16,
+    MetalPolyfillClampFloat,
+    VulkanSampleCompareDepthCubeArrayWorkaround,
+    VulkanSampleCompare2DWorkaround,
     MetalDisableModuleConstantF16,
     EnableImmediateErrorHandling,
     VulkanUseStorageInputOutput16,
@@ -151,6 +165,7 @@ enum class Toggle {
     GLDepthBiasModifier,
     GLForceES31AndNoExtensions,
     VulkanMonolithicPipelineCache,
+    VulkanIncompletePipelineCacheWorkaround,
     MetalSerializeTimestampGenerationAndResolution,
     D3D12RelaxMinSubgroupSizeTo8,
     D3D12RelaxBufferTextureCopyPitchAndOffsetAlignment,
@@ -162,6 +177,32 @@ enum class Toggle {
     MetalUseArgumentBuffers,
     EnableShaderPrint,
     BlobCacheHashValidation,
+    DecomposeUniformBuffers,
+    D3D12DecomposeWorkgroupAccess,
+    CollapseSubgroupMinMax,
+    VulkanEnableF16OnNvidia,
+    EnableRenderDocProcessInjection,
+    VulkanUseDynamicRendering,
+    EnableSpirvValidation,
+    VulkanUseCreateRenderPass2,
+    MetalReplaceWorkgroupBoolWithU32,
+    VulkanCooperativeMatrixStrideIsMatrixElements,
+    VulkanUseExtendedDynamicState,
+    VulkanUseRasterizationOrderAttachmentAccess,
+    VulkanForceStaticSamplersForExternalTextures,
+    D3D12UseHLSL2021,
+    MetalFixU32DivMod,
+    VulkanSleepAfterLostDeviceWait,
+    UseSpirvReconvergenceMode,
+    VulkanReplaceWorkgroupAtomicStoreWithExchange,
+    VulkanDisallowNPOTDepthStencilMipmaps,
+    VulkanReplaceUnsignedCompareZero,
+
+    // Once all backends have been updated to be thread safe for waiting, we can remove this toggle.
+    WaitIsThreadSafe,
+
+    // If/when all backends support spontaneous queue events, we can then remove this toggle.
+    SpontaneousQueueEvents,
 
     // Unresolved issues.
     NoWorkaroundSampleMaskBecomesZeroForAllButLastColorTarget,
@@ -171,10 +212,17 @@ enum class Toggle {
     ClearColorWithDraw,
     VulkanSkipDraw,
 
+    D3D11DisableMapOnDefaultBuffers,
     D3D11UseUnmonitoredFence,
     D3D11DisableFence,
     D3D11DelayFlushToGPU,
+    D3D11UseDiscardView,
     IgnoreImportedAHardwareBufferVulkanImageSize,
+    GLAllowContextOnMultiThreads,
+    GLDefer,
+    DisableTransientAttachment,
+    AutoMapBackendBuffer,
+    MetalPolyfillBoolVecDynamicStore,
 
     EnumCount,
     InvalidEnum = EnumCount,

@@ -28,11 +28,11 @@
 #ifndef SRC_DAWN_NATIVE_METAL_BUFFERMTL_H_
 #define SRC_DAWN_NATIVE_METAL_BUFFERMTL_H_
 
-#include "dawn/common/NSRef.h"
-#include "dawn/common/SerialQueue.h"
-#include "dawn/native/Buffer.h"
-
 #import <Metal/Metal.h>
+
+#include "src/dawn/common/NSRef.h"
+#include "src/dawn/common/SerialQueue.h"
+#include "src/dawn/native/Buffer.h"
 
 namespace dawn::native::metal {
 
@@ -61,15 +61,16 @@ class Buffer final : public BufferBase {
   private:
     using BufferBase::BufferBase;
     MaybeError Initialize(bool mappedAtCreation);
-    MaybeError InitializeHostMapped(const BufferHostMappedPointer* regionDesc);
+    MaybeError InitializeHostMapped(const BufferHostMappedPointer* hostMappedDesc);
 
     ~Buffer() override;
 
     MaybeError MapAsyncImpl(wgpu::MapMode mode, size_t offset, size_t size) override;
-    void UnmapImpl() override;
-    void DestroyImpl() override;
+    MaybeError FinalizeMapImpl(BufferState newState) override;
+    void UnmapImpl(BufferState oldState, BufferState newState) override;
+    void DestroyImpl(DestroyReason reason) override;
     void SetLabelImpl() override;
-    void* GetMappedPointerImpl() override;
+    Span<std::byte> GetMappedRangeImpl(size_t offset, size_t size) override;
     bool IsCPUWritableAtCreation() const override;
     MaybeError MapAtCreationImpl() override;
 

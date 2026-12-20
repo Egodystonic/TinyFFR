@@ -16,15 +16,14 @@
 
 #include "GLDescriptorSet.h"
 
+#include "gl_headers.h"
 #include "GLBufferObject.h"
 #include "GLDescriptorSetLayout.h"
 #include "GLTexture.h"
 #include "GLUtils.h"
 #include "OpenGLDriver.h"
-#include "OpenGLContext.h"
 #include "OpenGLProgram.h"
-
-#include "gl_headers.h"
+#include "OpenGLState.h"
 
 #include <private/backend/HandleAllocator.h>
 
@@ -32,14 +31,14 @@
 #include <backend/Handle.h>
 
 #include <utils/BitmaskEnum.h>
-#include <utils/Log.h>
-#include <utils/Logger.h>
-#include <utils/Panic.h>
 #include <utils/bitset.h>
 #include <utils/compiler.h>
 #include <utils/debug.h>
-#include <algorithm>
+#include <utils/Log.h>
+#include <utils/Logger.h>
+#include <utils/Panic.h>
 
+#include <algorithm>
 #include <type_traits>
 #include <utility>
 #include <variant>
@@ -49,15 +48,18 @@
 
 namespace filament::backend {
 
-GLDescriptorSet::GLDescriptorSet(OpenGLContext& gl, DescriptorSetLayoutHandle dslh,
+GLDescriptorSet::GLDescriptorSet(OpenGLState& gl, DescriptorSetLayoutHandle dslh,
         GLDescriptorSetLayout const* layout)
-        : descriptors(layout->maxDescriptorBinding + 1),
+        : descriptors(layout->descriptors.empty() ? 0 : layout->maxDescriptorBinding + 1),
           dslh(std::move(dslh)) {
 
     // We have allocated enough storage for all descriptors. Now allocate the empty descriptor
     // themselves.
-    for (auto const& entry : layout->bindings) {
+    for (auto const& entry : layout->descriptors) {
         size_t const index = entry.binding;
+        if (UTILS_VERY_UNLIKELY(index >= descriptors.size())) {
+            continue;
+        }
 
         // now we'll initialize the alternative for each way we can handle this descriptor.
         auto& desc = descriptors[index].desc;
@@ -65,7 +67,8 @@ GLDescriptorSet::GLDescriptorSet(OpenGLContext& gl, DescriptorSetLayoutHandle ds
             case DescriptorType::UNIFORM_BUFFER: {
                 // A uniform buffer can have dynamic offsets or not and have special handling for
                 // ES2 (where we need to emulate it). That's four alternatives.
-                bool const dynamicOffset = any(entry.flags & DescriptorFlags::DYNAMIC_OFFSET);
+                bool const dynamicOffset = any(entry.flags & DescriptorFlags::DYNAMIC_OFFSET) &&
+                        dynamicBufferCount < CONFIG_UNIFORM_BINDING_COUNT;
                 dynamicBuffers.set(index, dynamicOffset);
                 if (UTILS_UNLIKELY(gl.isES2())) {
                     if (dynamicOffset) {
@@ -85,7 +88,8 @@ GLDescriptorSet::GLDescriptorSet(OpenGLContext& gl, DescriptorSetLayoutHandle ds
             }
             case DescriptorType::SHADER_STORAGE_BUFFER: {
                 // shader storage buffers are not supported on ES2, So that's two alternatives.
-                bool const dynamicOffset = any(entry.flags & DescriptorFlags::DYNAMIC_OFFSET);
+                bool const dynamicOffset = any(entry.flags & DescriptorFlags::DYNAMIC_OFFSET) &&
+                        dynamicBufferCount < CONFIG_UNIFORM_BINDING_COUNT;
                 dynamicBuffers.set(index, dynamicOffset);
                 auto const type = GLUtils::getBufferBindingType(BufferObjectBinding::SHADER_STORAGE);
                 if (dynamicOffset) {
@@ -142,9 +146,12 @@ GLDescriptorSet::GLDescriptorSet(OpenGLContext& gl, DescriptorSetLayoutHandle ds
     }
 }
 
-void GLDescriptorSet::update(OpenGLContext&,
+void GLDescriptorSet::update(OpenGLState&,
         descriptor_binding_t binding, GLBufferObject* bo, size_t offset, size_t size) noexcept {
     assert_invariant(binding < descriptors.size());
+    if (UTILS_VERY_UNLIKELY(binding >= descriptors.size())) {
+        return;
+    }
     std::visit([=](auto&& arg) {
         using T = std::decay_t<decltype(arg)>;
         if constexpr (std::is_same_v<T, Buffer> || std::is_same_v<T, DynamicBuffer>) {
@@ -164,12 +171,15 @@ void GLDescriptorSet::update(OpenGLContext&,
     }, descriptors[binding].desc);
 }
 
-void GLDescriptorSet::update(OpenGLContext& gl, HandleAllocatorGL& handleAllocator,
+void GLDescriptorSet::update(OpenGLState& gl, HandleAllocatorGL& handleAllocator,
         descriptor_binding_t binding, TextureHandle th, SamplerParams params) noexcept {
 
     GLTexture* t = th ? handleAllocator.handle_cast<GLTexture*>(th) : nullptr;
 
     assert_invariant(binding < descriptors.size());
+    if (UTILS_VERY_UNLIKELY(binding >= descriptors.size())) {
+        return;
+    }
     std::visit([=, &gl](auto&& arg) mutable {
         using T = std::decay_t<decltype(arg)>;
         if constexpr (std::is_same_v<T, Sampler> ||
@@ -183,9 +193,18 @@ void GLDescriptorSet::update(OpenGLContext& gl, HandleAllocatorGL& handleAllocat
                 params.wrapT = SamplerWrapMode::CLAMP_TO_EDGE;
                 params.wrapR = SamplerWrapMode::CLAMP_TO_EDGE;
             }
+
             // GLES3.x specification forbids depth textures to be filtered.
-            if (t && isDepthFormat(t->format)
-                    && params.compareMode == SamplerCompareMode::NONE) {
+            bool const isDepthFmt = t && isDepthFormat(t->format);
+            bool const depthTextureNoPcf = isDepthFmt &&
+                    params.compareMode == SamplerCompareMode::NONE;
+
+            // GLES3.x may not support filtering of fp32 textures
+            bool const isFp32Fmt = t && isFp32ColorFormat(t->format);
+            bool const fp32TextureNotFilterable = isFp32Fmt &&
+                    !gl.context().ext.OES_texture_float_linear;
+
+            if (t && (depthTextureNoPcf || fp32TextureNotFilterable)) {
                 params.filterMag = SamplerMagFilter::NEAREST;
                 switch (params.filterMin) {
                     case SamplerMinFilter::LINEAR:
@@ -223,7 +242,7 @@ void GLDescriptorSet::update(OpenGLContext& gl, HandleAllocatorGL& handleAllocat
     }, descriptors[binding].desc);
 }
 
-void GLDescriptorSet::updateTextureView(OpenGLContext& gl,
+void GLDescriptorSet::updateTextureView(OpenGLState& gl,
         HandleAllocatorGL& handleAllocator, GLuint unit, GLTexture const* t) noexcept {
     // The common case is that we don't have a ref handle (we only have one if
     // the texture ever had a View on it).
@@ -260,7 +279,7 @@ void GLDescriptorSet::updateTextureView(OpenGLContext& gl,
 }
 
 void GLDescriptorSet::bind(
-        OpenGLContext& gl,
+        OpenGLState& gl,
         HandleAllocatorGL& handleAllocator,
         OpenGLProgram const& p,
         descriptor_set_t set, uint32_t const* offsets, bool offsetsOnly) const noexcept {
@@ -272,6 +291,19 @@ void GLDescriptorSet::bind(
         activeDescriptorBindings &= dynamicBuffers;
     }
 
+    // The program's active descriptors and this set's layout come from two independent chunks
+    // of the material file (ChunkDescriptorBindingsInfo and ChunkDescriptorSetLayoutInfo) and
+    // are never cross-validated. A broken or malicious material can therefore declare a
+    // binding in the program that doesn't exist in this set, which would index `descriptors`
+    // out-of-bounds below and std::visit() a variant read out of bounds. Drop those bindings.
+    // `descriptors` holds maxDescriptorBinding + 1 entries (or 0 if the layout is empty), i.e.
+    // 0 to MAX_DESCRIPTOR_COUNT of them; the full-width case is special-cased because a 64-bit
+    // shift would be UB.
+    assert_invariant(descriptors.size() <= utils::bitset64::BIT_COUNT);
+    uint64_t const existingBindings = descriptors.size() >= utils::bitset64::BIT_COUNT
+            ? ~uint64_t(0) : (uint64_t(1) << descriptors.size()) - uint64_t(1);
+    activeDescriptorBindings &= utils::bitset64{ existingBindings };
+
     // loop only over the active indices for this program
     activeDescriptorBindings.forEachSetBit(
             [this,&gl, &handleAllocator, &p, set, offsets, &dynamicOffsetIndex]
@@ -280,32 +312,45 @@ void GLDescriptorSet::bind(
         // This would fail here if we're trying to set a descriptor that doesn't exist in the
         // program. In other words, a mismatch between the program's layout and this descriptor-set.
         assert_invariant(binding < descriptors.size());
+        if (UTILS_VERY_UNLIKELY(binding >= descriptors.size())) {
+            return;
+        }
 
         auto const& entry = descriptors[binding];
         std::visit(
                 [&gl, &handleAllocator, &p, &dynamicOffsetIndex, set, binding, offsets]
                 (auto&& arg) {
             using T = std::decay_t<decltype(arg)>;
-            if constexpr (std::is_same_v<T, Buffer>) {
-                GLuint const bindingPoint = p.getBufferBinding(set, binding);
-                GLintptr const offset = arg.offset;
-                assert_invariant(arg.id || (!arg.size && !offset));
-                gl.bindBufferRange(arg.target, bindingPoint, arg.id, offset, arg.size);
+            if constexpr (std::is_same_v<T, std::monostate>) {
+                // Unpopulated slot in a sparse or empty descriptor set layout.
+            } else if constexpr (std::is_same_v<T, Buffer>) {
+                if (UTILS_VERY_LIKELY(!p.isSampler(set, binding))) {
+                    GLuint const bindingPoint = p.getBufferBinding(set, binding);
+                    GLintptr const offset = arg.offset;
+                    assert_invariant(arg.id || (!arg.size && !offset));
+                    gl.bindBufferRange(arg.target, bindingPoint, arg.id, offset, arg.size);
+                }
             } else if constexpr (std::is_same_v<T, DynamicBuffer>) {
-                GLuint const bindingPoint = p.getBufferBinding(set, binding);
                 GLintptr const offset = arg.offset + offsets[dynamicOffsetIndex++];
-                assert_invariant(arg.id || (!arg.size && !offset));
-                gl.bindBufferRange(arg.target, bindingPoint, arg.id, offset, arg.size);
+                if (UTILS_VERY_LIKELY(!p.isSampler(set, binding))) {
+                    GLuint const bindingPoint = p.getBufferBinding(set, binding);
+                    assert_invariant(arg.id || (!arg.size && !offset));
+                    gl.bindBufferRange(arg.target, bindingPoint, arg.id, offset, arg.size);
+                }
             } else if constexpr (std::is_same_v<T, BufferGLES2>) {
-                GLuint const bindingPoint = p.getBufferBinding(set, binding);
                 GLintptr offset = arg.offset;
                 if (arg.dynamicOffset) {
                     offset += offsets[dynamicOffsetIndex++];
                 }
-                if (arg.bo) {
-                    p.updateUniforms(bindingPoint, arg.bo->gl.id, arg.bo->gl.buffer, arg.bo->age, offset);
+                if (arg.bo && UTILS_VERY_LIKELY(!p.isSampler(set, binding))) {
+                    GLuint const bindingPoint = p.getBufferBinding(set, binding);
+                    p.updateUniforms(bindingPoint, arg.bo->gl.id, arg.bo->gl.buffer,
+                            arg.bo->byteCount, arg.bo->age, offset);
                 }
             } else if constexpr (std::is_same_v<T, Sampler>) {
+                if (UTILS_VERY_UNLIKELY(!p.isSampler(set, binding))) {
+                    return;
+                }
                 GLuint const unit = p.getTextureUnit(set, binding);
                 if (arg.handle) {
                     GLTexture const* const t = handleAllocator.handle_cast<GLTexture*>(arg.handle);
@@ -318,6 +363,9 @@ void GLDescriptorSet::bind(
                     gl.unbindTextureUnit(unit);
                 }
             } else if constexpr (std::is_same_v<T, SamplerWithAnisotropyWorkaround>) {
+                if (UTILS_VERY_UNLIKELY(!p.isSampler(set, binding))) {
+                    return;
+                }
                 GLuint const unit = p.getTextureUnit(set, binding);
                 if (arg.handle) {
                     GLTexture const* const t = handleAllocator.handle_cast<GLTexture*>(arg.handle);
@@ -336,12 +384,52 @@ void GLDescriptorSet::bind(
                     gl.unbindTextureUnit(unit);
                 }
             } else if constexpr (std::is_same_v<T, SamplerGLES2>) {
+                if (UTILS_VERY_UNLIKELY(!p.isSampler(set, binding))) {
+                    return;
+                }
                 // in ES2 the sampler parameters need to be set on the texture itself
                 GLuint const unit = p.getTextureUnit(set, binding);
                 if (arg.handle) {
                     GLTexture const* const t = handleAllocator.handle_cast<GLTexture*>(arg.handle);
                     gl.bindTexture(unit, t->gl.target, t->gl.id, t->gl.external);
-                    SamplerParams const params = arg.params;
+                    SamplerParams params = arg.params;
+
+#if defined(__EMSCRIPTEN__)
+                    // From https://registry.khronos.org/OpenGL-Refpages/es2.0/
+                    // GLES 2.0 will draw mipmapped samplers as black if the following conditions are not met:
+                    //
+                    // "...if the width or height of a texture image are not powers of two and either the
+                    // GL_TEXTURE_MIN_FILTER is set to one of the functions that requires mipmaps or the
+                    // GL_TEXTURE_WRAP_S or GL_TEXTURE_WRAP_T is not set to GL_CLAMP_TO_EDGE, then the
+                    // texture image unit will return (R, G, B, A) = (0, 0, 0, 1)."
+                    //
+                    // "If the texture has dimensions w × h , there are [floor(log2(max(w, h))) + 1] mipmap levels.
+                    // Level 0 is the original texture; level [floor(log2(max(w, h)))] is the final 1 × 1 mipmap."
+                    // "Suppose that a texture is accessed from a fragment shader or vertex shader and has set GL_TEXTURE_MIN_FILTER
+                    // to one of the functions that requires mipmaps. If either the dimensions of the texture images currently
+                    // defined (with previous calls to glTexImage2D, glCompressedTexImage2D, or glCopyTexImage2D) do not follow
+                    // the proper sequence for mipmaps (described above), or there are fewer texture images defined than are needed,
+                    // or the set of texture images were defined with different formats or types, then the texture image unit
+                    // will return (R, G, B, A) = (0, 0, 0, 1)."
+                    //
+                    // So we force the sampler to a valid state in those cases.
+                    auto isPowerOfTwo = [](uint32_t x) -> bool { return (x & (x - 1)) == 0 && x > 0; };
+                    bool textureIsPowerOfTwo = isPowerOfTwo(t->width) && isPowerOfTwo(t->height);
+
+                    uint32_t requiredMipLevels = (std::floor(std::log2(std::max(t->width, std::max(t->height, t->depth)))) + 1);
+                    bool textureHasRequiredMipLevels = t->levels == requiredMipLevels;
+
+                    bool samplerCanBeInvalid = params.filterMin > SamplerMinFilter::LINEAR;
+                    if (samplerCanBeInvalid && (!textureIsPowerOfTwo || !textureHasRequiredMipLevels)) {
+                        if (params.filterMin == SamplerMinFilter::NEAREST_MIPMAP_NEAREST
+                            || params.filterMin == SamplerMinFilter::LINEAR_MIPMAP_NEAREST) {
+                            params.filterMin = SamplerMinFilter::NEAREST;
+                        } else {
+                            params.filterMin = SamplerMinFilter::LINEAR;
+                        }
+                    }
+#endif
+
                     glTexParameteri(t->gl.target, GL_TEXTURE_MIN_FILTER,
                             (GLint)GLUtils::getTextureFilter(params.filterMin));
                     glTexParameteri(t->gl.target, GL_TEXTURE_MAG_FILTER,
@@ -372,10 +460,10 @@ void GLDescriptorSet::validate(HandleAllocatorGL& allocator,
 
         UTILS_UNUSED_IN_RELEASE
         bool const pipelineLayoutMatchesDescriptorSetLayout = std::equal(
-                dsl->bindings.begin(), dsl->bindings.end(),
-                cur->bindings.begin(),
-                [](DescriptorSetLayoutBinding const& lhs,
-                        DescriptorSetLayoutBinding const& rhs) {
+                dsl->descriptors.begin(), dsl->descriptors.end(),
+                cur->descriptors.begin(), cur->descriptors.end(),
+                [](DescriptorSetLayoutDescriptor const& lhs,
+                        DescriptorSetLayoutDescriptor const& rhs) {
                     return lhs.type == rhs.type &&
                            lhs.stageFlags == rhs.stageFlags &&
                            lhs.binding == rhs.binding &&

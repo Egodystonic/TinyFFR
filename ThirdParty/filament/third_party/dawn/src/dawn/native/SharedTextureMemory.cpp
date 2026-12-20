@@ -25,16 +25,17 @@
 // OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-#include "dawn/native/SharedTextureMemory.h"
+#include "src/dawn/native/SharedTextureMemory.h"
 
 #include <utility>
 
-#include "dawn/common/WeakRef.h"
-#include "dawn/native/ChainUtils.h"
-#include "dawn/native/Device.h"
-#include "dawn/native/Queue.h"
-#include "dawn/native/SharedFence.h"
-#include "dawn/native/dawn_platform.h"
+#include "src/dawn/common/WeakRef.h"
+#include "src/dawn/native/ChainUtils.h"
+#include "src/dawn/native/Device.h"
+#include "src/dawn/native/Queue.h"
+#include "src/dawn/native/SharedFence.h"
+#include "src/dawn/native/dawn_platform.h"
+#include "src/utils/compiler.h"
 
 namespace dawn::native {
 
@@ -59,7 +60,7 @@ class ErrorSharedTextureMemory : public SharedTextureMemoryBase {
                                                      UnpackedPtr<EndAccessState>& state) override {
         DAWN_UNREACHABLE();
     }
-    void DestroyImpl() override {}
+    void DestroyImpl(DestroyReason reason) override {}
 };
 
 }  // namespace
@@ -85,27 +86,34 @@ SharedTextureMemoryBase::SharedTextureMemoryBase(DeviceBase* device,
 SharedTextureMemoryBase::SharedTextureMemoryBase(DeviceBase* device,
                                                  StringView label,
                                                  const SharedTextureMemoryProperties& properties)
-    : SharedResourceMemory(device, label), mProperties(properties) {
+    : SharedResourceMemory(device, label) {
+    SetProperties(properties);
+    GetObjectTrackingList()->Track(this);
+}
+
+void SharedTextureMemoryBase::SetProperties(const SharedTextureMemoryProperties& properties) {
+    mProperties = properties;
+    if (mProperties.format == wgpu::TextureFormat::Undefined) {
+        return;
+    }
     // Reify properties to ensure we don't expose capabilities not supported by the device.
-    const Format& internalFormat = device->GetValidInternalFormat(mProperties.format);
-    if (internalFormat.format != wgpu::TextureFormat::External) {
-        bool supportsStorageUsage = internalFormat.supportsReadOnlyStorageUsage ||
-                                    internalFormat.supportsWriteOnlyStorageUsage;
+    const Format& internalFormat = GetDevice()->GetValidInternalFormat(mProperties.format);
+    if (internalFormat.format != wgpu::TextureFormat::OpaqueYCbCrAndroid) {
+        bool supportsStorageUsage = internalFormat.SupportsReadOnlyStorageUsage() ||
+                                    internalFormat.SupportsWriteOnlyStorageUsage();
         if (!supportsStorageUsage || internalFormat.IsMultiPlanar()) {
             mProperties.usage = mProperties.usage & ~wgpu::TextureUsage::StorageBinding;
         }
-        if (!internalFormat.isRenderable ||
+        if (!internalFormat.IsRenderable() ||
             (internalFormat.IsMultiPlanar() &&
-             !device->HasFeature(Feature::MultiPlanarRenderTargets))) {
+             !GetDevice()->HasFeature(Feature::MultiPlanarRenderTargets))) {
             mProperties.usage = mProperties.usage & ~wgpu::TextureUsage::RenderAttachment;
         }
         if (internalFormat.IsMultiPlanar() &&
-            !device->HasFeature(Feature::MultiPlanarFormatExtendedUsages)) {
+            !GetDevice()->HasFeature(Feature::MultiPlanarFormatExtendedUsages)) {
             mProperties.usage = mProperties.usage & ~wgpu::TextureUsage::CopyDst;
         }
     }
-
-    GetObjectTrackingList()->Track(this);
 }
 
 ObjectType SharedTextureMemoryBase::GetType() const {
@@ -128,12 +136,12 @@ MaybeError SharedTextureMemoryBase::GetProperties(SharedTextureMemoryProperties*
     UnpackedPtr<SharedTextureMemoryProperties> unpacked;
     DAWN_TRY_ASSIGN(unpacked, ValidateAndUnpack(properties));
 
-    if (unpacked.Get<SharedTextureMemoryAHardwareBufferProperties>()) {
+    if (unpacked.Has<SharedTextureMemoryAHardwareBufferProperties>()) {
         DAWN_INVALID_IF(
             !GetDevice()->HasFeature(Feature::SharedTextureMemoryAHardwareBuffer),
             "SharedTextureMemory properties (%s) have a chained "
             "SharedTextureMemoryAHardwareBufferProperties without the %s feature being set.",
-            this, ToAPI(Feature::SharedTextureMemoryAHardwareBuffer));
+            this, ToCppAPI(Feature::SharedTextureMemoryAHardwareBuffer));
     }
 
     DAWN_TRY(GetChainedProperties(unpacked));
@@ -167,7 +175,7 @@ ResultOrError<Ref<TextureBase>> SharedTextureMemoryBase::CreateTexture(
     DAWN_TRY(GetDevice()->ValidateIsAlive());
     DAWN_TRY(GetDevice()->ValidateObject(this));
 
-    TextureDescriptor reifiedDescriptor = rawDescriptor->WithTrivialFrontendDefaults();
+    TextureDescriptor reifiedDescriptor = WithTrivialFrontendDefaults(*rawDescriptor);
     UnpackedPtr<TextureDescriptor> descriptor;
     DAWN_TRY_ASSIGN(descriptor, ValidateAndUnpack(&reifiedDescriptor));
 
@@ -185,8 +193,8 @@ ResultOrError<Ref<TextureBase>> SharedTextureMemoryBase::CreateTexture(
         (descriptor->size.width != mProperties.size.width) ||
             (descriptor->size.height != mProperties.size.height) ||
             (descriptor->size.depthOrArrayLayers != mProperties.size.depthOrArrayLayers),
-        "SharedTextureMemory size (%s) doesn't match descriptor size (%s).", &mProperties.size,
-        &descriptor->size);
+        "SharedTextureMemory size (%s) doesn't match descriptor size (%s).", mProperties.size,
+        descriptor->size);
 
     // Validate that the texture format exactly matches the shared texture memory's format.
     DAWN_INVALID_IF(descriptor->format != mProperties.format,
@@ -209,33 +217,13 @@ Ref<SharedResourceMemoryContents> SharedTextureMemoryBase::CreateContents() {
     return AcquireRef(new SharedTextureMemoryContents(GetWeakRef(this)));
 }
 
-SharedTextureMemoryContents* SharedTextureMemoryBase::GetContents() const {
-    return static_cast<SharedTextureMemoryContents*>(SharedResourceMemory::GetContents());
-}
-
 void APISharedTextureMemoryEndAccessStateFreeMembers(WGPUSharedTextureMemoryEndAccessState cState) {
     auto* state = reinterpret_cast<SharedTextureMemoryBase::EndAccessState*>(&cState);
-    for (size_t i = 0; i < state->fenceCount; ++i) {
-        state->fences[i]->APIRelease();
+    for (SharedFenceBase* fence : state->fences) {
+        fence->APIRelease();
     }
-    delete[] state->fences;
-    delete[] state->signaledValues;
-}
-
-// SharedTextureMemoryContents
-
-SharedTextureMemoryContents::SharedTextureMemoryContents(
-    WeakRef<SharedTextureMemoryBase> sharedTextureMemory)
-    : SharedResourceMemoryContents(sharedTextureMemory),
-      mSupportedExternalSampleTypes(SampleTypeBit::None) {}
-
-SampleTypeBit SharedTextureMemoryContents::GetExternalFormatSupportedSampleTypes() const {
-    return mSupportedExternalSampleTypes;
-}
-
-void SharedTextureMemoryContents::SetExternalFormatSupportedSampleTypes(
-    SampleTypeBit supportedSampleType) {
-    mSupportedExternalSampleTypes = supportedSampleType;
+    delete[] state->fences.data();
+    delete[] state->signaledValues.data();
 }
 
 }  // namespace dawn::native

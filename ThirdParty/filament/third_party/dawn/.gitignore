@@ -11,7 +11,10 @@
 /bazel-*
 /build
 /buildtools
+/src/cmake/HermeticXcode/ranlib
 /testing
+
+/tools/bazelisk
 /tools/bin
 /tools/clang
 /tools/cmake*
@@ -112,6 +115,9 @@ tint.dot
 ### pyenv files
 /.python-version
 
+### Clangd config file is reserved for local use because it contains
+### OS-specific fragments and user-specific out/* paths.
+/.clangd
 ### Clangd cached index files
 /.cache
 
@@ -120,3 +126,16 @@ compile_commands.json
 
 ### Root user file for gemini cli
 GEMINI.md
+
+### Default when following coverage instructions
+/coverage_report
+
+### Jetski
+.jetskicli
+
+### run-tricium-clang-tidy.py outputs
+/clang-tidy-*-findings.json
+/clang-tidy-*-summary.txt
+
+### fuzz --triage outputs
+clusterfuzz-testcase-minimized-*

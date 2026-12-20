@@ -15,9 +15,10 @@
  */
 
 #include "BackendTest.h"
-
 #include "Lifetimes.h"
 #include "Skip.h"
+
+#include "../src/DriverBase.h"
 
 using namespace filament;
 using namespace filament::backend;
@@ -25,6 +26,14 @@ using namespace filament::backend;
 namespace test {
 
 TEST_F(BackendTest, FrameScheduledCallback) {
+    // MetalSwapChain::present() only schedules this callback when it holds a CAMetalDrawable, and
+    // a headless swap chain never acquires one, so on Metal the counters below stay at zero. The
+    // other three backends fire the callback from commit regardless, which is why they pass
+    // headless and are deliberately still covered here. This surfaced when Metal first ran in CI;
+    // any run against a real window still exercises the Metal path.
+    SKIP_IF(SkipEnvironment(Headless(), Backend::METAL),
+            "a headless Metal swap chain has no drawable to present");
+
     auto& api = getDriverApi();
 
     // Create a SwapChain.
@@ -139,5 +148,33 @@ TEST_F(BackendTest, FrameCompletedCallback) {
     EXPECT_EQ(callbackCountA, 2);
     EXPECT_EQ(callbackCountB, 1);
 }
+
+#ifdef __EXCEPTIONS
+TEST_F(BackendTest, FenceUnrecoverableErrorInterruption) {
+    DriverBase* driverBase = static_cast<DriverBase*>(&getDriver());
+    
+    std::atomic<bool> waitStarted = false;
+    std::atomic<bool> waitFinished = false;
+    FenceStatus waitResult = FenceStatus::TIMEOUT_EXPIRED;
+
+    std::thread waitingThread([&]() {
+        waitStarted = true;
+        waitResult = driverBase->waitForFence([]() { return false; });
+        waitFinished = true;
+    });
+
+    while (!waitStarted) {
+        std::this_thread::yield();
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+
+    driverBase->setUnrecoverableError();
+
+    waitingThread.join();
+
+    EXPECT_TRUE(waitFinished);
+    EXPECT_EQ(waitResult, FenceStatus::ERROR);
+}
+#endif
 
 } // namespace test

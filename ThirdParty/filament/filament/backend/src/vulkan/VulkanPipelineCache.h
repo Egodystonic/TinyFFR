@@ -17,6 +17,8 @@
 #ifndef TNT_FILAMENT_BACKEND_VULKANPIPELINECACHE_H
 #define TNT_FILAMENT_BACKEND_VULKANPIPELINECACHE_H
 
+#include "CallbackManager.h"
+#include "CompilerThreadPool.h"
 #include "VulkanCommands.h"
 
 #include <backend/DriverEnums.h>
@@ -26,16 +28,24 @@
 
 #include <utils/bitset.h>
 #include <utils/compiler.h>
+#include <utils/CString.h>
 #include <utils/Hash.h>
 
 #include <tsl/robin_map.h>
+
+#include <atomic>
 #include <type_traits>
+
+namespace test {
+struct SkipFrameTestPeer;
+} // namespace test
 
 namespace filament::backend {
 
 struct VulkanProgram;
 struct VulkanBufferObject;
 struct VulkanTexture;
+class VulkanPlatform;
 
 // VulkanPipelineCache manages a cache of descriptor sets and pipelines.
 //
@@ -86,20 +96,56 @@ public:
 
     static_assert(sizeof(RasterState) == 16, "RasterState must not have implicit padding.");
 
-    VulkanPipelineCache(VkDevice device, VulkanContext const& context);
+    /**
+     * Creates a new instance of a pipeline cache for graphics pipelines.
+     *
+     * @param driver The driver this is being instantiated for. This is used only for construction of
+     *               the callback manager, which references the driver for scheduling callbacks.
+     * @param platform Provides the device that the pipelines will be created and run on. With
+     *                 backend.vulkan.enable_pipeline_cache_persistence, its blob cache also
+     *                 persists the driver's VkPipelineCache across runs: read here, so the blob
+     *                 functions must be set before the Engine is created; written on the
+     *                 compiler thread once gc() sees pipeline creation go quiet, and by
+     *                 terminate().
+     * @param context Information about the current instance of Vulkan, such as supported extensions,
+     *                and enabled features.
+     */
+    VulkanPipelineCache(DriverBase& driver, VulkanPlatform& platform,
+            VulkanContext const& context);
 
-    void bindLayout(VkPipelineLayout layout) noexcept;
+    // Loads a fake pipeline into memory on a separate thread, with the intent of
+    // preloading the Vulkan cache with enough information to have a cache hit when
+    // compiling the pipeline on the main thread at draw time. This is very dependent
+    // on the implementation of the driver on the current device; it's expected to work
+    // on devices with VK_EXT_vertex_input_dynamic_state and VK_KHR_dynamic_rendering.
+    void asyncPrewarmCache(resource_ptr<VulkanProgram> vprogram, VkPipelineLayout layout,
+                           StereoscopicType stereoscopicType, uint8_t stereoscopicViewCount,
+                           CompilerPriorityQueue priority);
+
+    // Notifies the callback once all in-flight async cache prewarm jobs are complete.
+    // This typically signals that it is safe to use a material at draw time without
+    // hitching.
+    void addCachePrewarmCallback(CallbackHandler* handler,
+                                 const CallbackHandler::Callback callback,
+                                 void* user);
 
     // Creates a new pipeline if necessary and binds it using vkCmdBindPipeline.
     void bindPipeline(VulkanCommandBuffer* commands);
 
     // Each of the following methods are fast and do not make Vulkan calls.
+    void bindLayout(VkPipelineLayout layout) noexcept;
     void bindProgram(fvkmemory::resource_ptr<VulkanProgram> program) noexcept;
     void bindRasterState(RasterState const& rasterState) noexcept;
-    void bindRenderPass(VkRenderPass renderPass, int subpassIndex) noexcept;
+    void bindStencilState(StencilState const& stencilState) noexcept;
+    void bindRenderPass(fvkmemory::resource_ptr<VulkanRenderPass> renderPass,
+            int subpassIndex) noexcept;
     void bindPrimitiveTopology(VkPrimitiveTopology topology) noexcept;
     void bindVertexArray(VkVertexInputAttributeDescription const* attribDesc,
             VkVertexInputBindingDescription const* bufferDesc, uint8_t count);
+
+    // Force recording all the dynamic state on the next bindPipeline call by setting
+    // all the dynamic states as dirty.
+    void resetBoundDynamicState() noexcept;
 
     // Set the current bindings for the pipeline and descriptor sets back to empty.
     void resetBoundPipeline();
@@ -109,6 +155,8 @@ public:
     void gc() noexcept;
 
 private:
+    friend struct ::test::SkipFrameTestPeer;
+
     // PIPELINE CACHE KEY
     // ------------------
 
@@ -156,15 +204,31 @@ private:
         VkShaderModule shaders[SHADER_MODULE_COUNT];                              //  16  : 0
         VkRenderPass renderPass;                                                  //  8   : 16
         uint16_t topology;                                                        //  2   : 24
-        uint16_t subpassIndex;                                                    //  2   : 26
+        uint8_t subpassIndex;                                                     //  1   : 26
+        // Non-zero if the pipeline is used in a protected command buffer. Only meaningful if
+        // VK_EXT_pipeline_protected_access is enabled, otherwise it is always zero.
+        uint8_t protectedAccess;                                                  //  1   : 27
         VertexInputAttributeDescription vertexAttributes[VERTEX_ATTRIBUTE_COUNT]; //  128 : 28
         VertexInputBindingDescription vertexBuffers[VERTEX_ATTRIBUTE_COUNT];      //  128 : 156
         RasterState rasterState;                                                  //  16  : 284
-        uint32_t padding;                                                         //  4   : 300
-        VkPipelineLayout layout;                                                  //  8   : 304
+        StencilState stencilState;                                                //  12  : 300
+        VkPipelineLayout layout;                                                  //  8   : 312
     };
 
-    static_assert(sizeof(PipelineKey) == 312, "PipelineKey must not have implicit padding.");
+    // Provides information about any dynamic state that should be used in creation of the
+    // pipeline (if supported).
+    struct PipelineDynamicOptions {
+        // Requires `VK_EXT_vertex_input_dynamic_state` to enable.
+        bool useDynamicVertexInputState = false;
+        // Requires `VK_KHR_dynamic_rendering` to enable.
+        bool useDynamicRenderPasses = false;
+        // Only used if `useDynamicRenderPasses` is true.
+        StereoscopicType stereoscopicType = StereoscopicType::NONE;
+        // Only used if `stereoscopicType` is `StereoscopicType::MULTIVIEW`.
+        uint8_t stereoscopicViewCount = 2;
+    };
+
+    static_assert(sizeof(PipelineKey) == 320, "PipelineKey must not have implicit padding.");
 
     using PipelineHashFn = utils::hash::MurmurHashFn<PipelineKey>;
 
@@ -186,6 +250,7 @@ private:
     struct PipelineCacheEntry {
         VkPipeline handle;
         Timestamp lastUsed;
+        size_t binarySize = 0;
     };
 
     using PipelineMap = tsl::robin_map<PipelineKey, PipelineCacheEntry,
@@ -195,8 +260,24 @@ private:
 
     PipelineMap mPipelines;
 
+    // Creates a pipeline, with all optional dynamic pipeline states diabled.
+    // Note - because PipelineDynamicOptions is defined within VulkanPipelineCache,
+    // we cannot define the function with a default arg for it explicitly.
+    inline VkPipeline createPipeline(const PipelineKey& key, size_t* outBinarySize) noexcept {
+        return createPipeline(key, {}, outBinarySize);
+    }
+
     // These helpers all return unstable pointers that should not be stored.
-    PipelineCacheEntry* createPipeline() noexcept;
+    VkPipeline createPipeline(const PipelineKey& key, const PipelineDynamicOptions& dynamicOptions,
+                              size_t* outBinarySize) noexcept;
+
+    uint16_t computeDirtyDynamicState() noexcept;
+
+    void bindDynamicState(VkCommandBuffer cmdbuffer, uint16_t dirtyMask);
+
+    // Writes mPipelineCache to the platform's blob cache if its size changed. Returns false if the
+    // data could not be read. Runs on the compiler thread, or in terminate() once it has stopped.
+    bool savePipelineCache() noexcept;
 
     // Immutable state.
     VkDevice mDevice = VK_NULL_HANDLE;
@@ -205,13 +286,70 @@ private:
     // recreating the same pipeline is cheaper, helping with frame stalling.
     VkPipelineCache mPipelineCache = VK_NULL_HANDLE;
 
-    // Current requirements for the pipeline layout, pipeline, and descriptor sets.
-    PipelineKey mPipelineRequirements = {};
+    VulkanPlatform& mPlatform;
 
-    // Current bindings for the pipeline and descriptor sets.
+    // Pipelines created so far, by the driver thread or the prewarm thread.
+    std::atomic<uint32_t> mPipelinesCreated = 0;
+
+    // gc()'s last reading of mPipelinesCreated, the flush event at which it last moved (or a save
+    // was queued), and whether pipelines have been created since the cache was last saved. The
+    // compiler thread sets the last one back when a save fails.
+    uint32_t mPipelinesSeen = 0;
+    Timestamp mPipelinesSeenAt = 0;
+    std::atomic<bool> mPipelinesUnsaved = false;
+
+    // Size of the data last read or written, so a save that finds the cache the same size writes
+    // nothing. Only savePipelineCache() uses it after construction.
+    size_t mSavedCacheSize = 0;
+
+    // Static state used for VkPipeline creation and cache lookup.
+    // Dynamically handled fields are set to 0 during binding.
+    PipelineKey mStaticPipelineKey = {};
+
+    // Dynamic state populated by bind* methods.
+    PipelineKey mDynamicPipelineKey = {};
+
+    // Current bindings for the pipeline.
     PipelineKey mBoundPipeline = {};
 
+    // Dynamic state currently recorded in the active command buffer.
+    PipelineKey mBoundDynamicState = {};
+
+    // Dynamic vertex input hash computed in bindVertexArray.
+    uint32_t mDynamicVertexHash = 0;
+    uint32_t mBoundVertexHash = 0;
+
+    // Set to true on command buffer resets to force all dynamic states to emit on the first draw.
+    bool mForceDirtyDynamicState = true;
+
+    // Age of the command buffer that mBoundPipeline, mBoundDynamicState and mBoundVertexHash were
+    // recorded into. Bound state does not carry over to another command buffer, so bindPipeline()
+    // discards it when the age changes. Age 0 is never handed out, so the initial value never
+    // matches.
+    uint64_t mBoundAge = 0;
+
+    // Thread pool that allows us to "prewarm" the pipeline cache, reducing draw-time
+    // pipeline compilation time.
+    CompilerThreadPool mCompilerThreadPool;
+
+    // Callback manager that allows us to notify the frontend when a set of pipelines have
+    // been prewarmed, signifying that it is safe to compile pipelines at draw time.
+    CallbackManager mCallbackManager;
+
+    // Cached context capabilities for dynamic state extensions
+    bool const mHasVertexInputDynamicState;
+    bool const mHasDynamicState;
+    bool const mHasDynamicState2;
+    bool const mHasColorWriteEnable;
+    bool const mHasPipelineProtectedAccess;
+
+    // Total accumulated binary size (in bytes) of all entries currently in mPipelines.
+    size_t mTotalPipelineBinarySize = 0;
+
     [[maybe_unused]] VulkanContext const& mContext;
+
+    // Name of the bound program, used for perfetto tracing.
+    utils::CString mBoundProgram;
 };
 
 } // namespace filament::backend

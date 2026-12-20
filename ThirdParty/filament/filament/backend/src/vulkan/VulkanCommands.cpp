@@ -24,10 +24,14 @@
 #include "VulkanConstants.h"
 #include "VulkanContext.h"
 
+#include <utils/compiler.h>
 #include <utils/CString.h>
+#include <utils/debug.h>
 #include <utils/Log.h>
 #include <utils/Panic.h>
-#include <utils/debug.h>
+
+#include <functional>
+#include <utility>
 
 using namespace bluevk;
 using namespace utils;
@@ -36,9 +40,15 @@ namespace filament::backend {
 
 namespace {
 
-#if FVK_ENABLED(FVK_DEBUG_GROUP_MARKERS)
 using Timestamp = VulkanGroupMarkers::Timestamp;
+
+inline bool isGroupMarkerEnabled(VulkanContext const& context) {
+#if FVK_ENABLED(FVK_DEBUG_PRINT_GROUP_MARKERS)
+    return true;
+#else
+    return context.isDebugUtilsNamesEnabled();
 #endif
+}
 
 VkCommandBuffer createCommandBuffer(VkDevice device, VkCommandPool pool) {
     VkCommandBuffer cmdbuffer;
@@ -57,7 +67,6 @@ VkCommandBuffer createCommandBuffer(VkDevice device, VkCommandPool pool) {
 
 } // anonymous namespace
 
-#if FVK_ENABLED(FVK_DEBUG_GROUP_MARKERS)
 void VulkanGroupMarkers::push(CString const& marker, Timestamp start) noexcept {
     mMarkers.push_back({marker,
         start.time_since_epoch().count() > 0.0
@@ -82,42 +91,22 @@ std::pair<CString, Timestamp> const& VulkanGroupMarkers::top() const {
     return mMarkers.back();
 }
 
-bool VulkanGroupMarkers::empty() const noexcept {
-    return mMarkers.empty();
-}
-#endif // FVK_DEBUG_GROUP_MARKERS
+bool VulkanGroupMarkers::empty() const noexcept { return mMarkers.empty(); }
 
-uint32_t VulkanCommandBuffer::sAgeCounter = 0;
-
-VulkanCommandBuffer::VulkanCommandBuffer(VulkanContext const& context, VkDevice device,
-        VkQueue queue, VkCommandPool pool, VulkanSemaphoreManager* semaphoreManager,
+VulkanCommandBuffer::VulkanCommandBuffer(VulkanContext const& context,
+        VulkanFencePool& fencePool, VkDevice device, VkQueue queue,
+        VkCommandPool pool, VulkanSemaphoreManager* semaphoreManager,
         bool isProtected)
     : mContext(context),
+      mFencePool(fencePool),
       mMarkerCount(0),
-      isProtected(isProtected),
-      mDevice(device),
+      mIsProtected(isProtected),
       mQueue(queue),
       mSemaphoreManager(semaphoreManager),
       mBuffer(createCommandBuffer(device, pool)),
       mSubmission(semaphoreManager->acquire()),
-      mAge(++sAgeCounter) {
-    VkFenceCreateInfo fenceCreateInfo{.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
-    VkExportFenceCreateInfo exportFenceCreateInfo{
-        .sType = VK_STRUCTURE_TYPE_EXPORT_FENCE_CREATE_INFO,
-        .handleTypes = context.getFenceExportFlags()
-    };
-
-    // Necessary to guard this. Otherwise, swiftshader would throw an error.
-    if (context.getFenceExportFlags()) {
-        fenceCreateInfo.pNext = &exportFenceCreateInfo;
-    }
-    vkCreateFence(device, &fenceCreateInfo, VKALLOC, &mFence);
-
-    mFenceStatus = std::make_shared<VulkanCmdFence>(mFence);
-}
-
-VulkanCommandBuffer::~VulkanCommandBuffer() {
-    vkDestroyFence(mDevice, mFence, VKALLOC);
+      mAge(0) {
+    mFenceStatus = mFencePool.acquireFenceStatus();
 }
 
 void VulkanCommandBuffer::reset() noexcept {
@@ -125,20 +114,19 @@ void VulkanCommandBuffer::reset() noexcept {
     mResources.clear();
     mWaitSemaphores.clear();
     mWaitSemaphoreStages.clear();
-    mAge = ++sAgeCounter;
+    mAge = 0; // 0 is an invalid age
     mSubmission = mSemaphoreManager->acquire();
-
-    // reset the fence with proper host synchronization
-    mFenceStatus->resetFence(mDevice);
 
     // Internally we use the VK_INCOMPLETE status to mean "not yet submitted". When this fence
     // gets, gets submitted, its status changes to VK_NOT_READY. Finally, when the GPU actually
     // finishes executing the command buffer, the status changes to VK_SUCCESS.
-    mFenceStatus = std::make_shared<VulkanCmdFence>(mFence);
+    // The old fenceStatus may be held by other processes, so we simply create a new one when
+    // resetting.
+    mFenceStatus = mFencePool.acquireFenceStatus();
 }
 
 void VulkanCommandBuffer::pushMarker(char const* marker) noexcept {
-    if (mContext.isDebugUtilsSupported()) {
+    if (mContext.isDebugUtilsEnabled()) {
         VkDebugUtilsLabelEXT labelInfo = {
                 .sType = VK_STRUCTURE_TYPE_DEBUG_UTILS_LABEL_EXT,
                 .pLabelName = marker,
@@ -158,7 +146,7 @@ void VulkanCommandBuffer::pushMarker(char const* marker) noexcept {
 
 void VulkanCommandBuffer::popMarker() noexcept{
     assert_invariant(mMarkerCount > 0);
-    if (mContext.isDebugUtilsSupported()) {
+    if (mContext.isDebugUtilsEnabled()) {
         vkCmdEndDebugUtilsLabelEXT(mBuffer);
     } else if (mContext.isDebugMarkersSupported()) {
         vkCmdDebugMarkerEndEXT(mBuffer);
@@ -167,7 +155,7 @@ void VulkanCommandBuffer::popMarker() noexcept{
 }
 
 void VulkanCommandBuffer::insertEvent(char const* marker) noexcept {
-    if (mContext.isDebugUtilsSupported()) {
+    if (mContext.isDebugUtilsEnabled()) {
         VkDebugUtilsLabelEXT labelInfo = {
                 .sType = VK_STRUCTURE_TYPE_DEBUG_UTILS_LABEL_EXT,
                 .pLabelName = marker,
@@ -184,7 +172,8 @@ void VulkanCommandBuffer::insertEvent(char const* marker) noexcept {
     }
 }
 
-void VulkanCommandBuffer::begin() noexcept {
+void VulkanCommandBuffer::begin(uint64_t age) noexcept {
+    mAge = age;
     // Begin writing into the command buffer.
     VkCommandBufferBeginInfo const binfo{
         .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
@@ -217,7 +206,7 @@ fvkmemory::resource_ptr<VulkanSemaphore> VulkanCommandBuffer::submit() {
         .protectedSubmit = VK_TRUE,
     };
 
-    if (isProtected) {
+    if (mIsProtected) {
         submitInfo.pNext = &protectedSubmitInfo;
     }
 
@@ -231,12 +220,11 @@ fvkmemory::resource_ptr<VulkanSemaphore> VulkanCommandBuffer::submit() {
     }
     FVK_LOGI << ") "
              << " signal=" << submissionSemaphore
-             << " fence=" << mFence;
+             << " fence=" << getVkFence();
 #endif
 
-    UTILS_UNUSED_IN_RELEASE VkResult result =
-        vkQueueSubmit(mQueue, 1, &submitInfo, mFence);
-    mFenceStatus->setStatus(VK_NOT_READY);
+    VkResult const result =
+        vkQueueSubmit(mQueue, 1, &submitInfo, getVkFence());
 
 #if FVK_ENABLED(FVK_DEBUG_COMMAND_BUFFER)
     if (result != VK_SUCCESS) {
@@ -245,13 +233,29 @@ fvkmemory::resource_ptr<VulkanSemaphore> VulkanCommandBuffer::submit() {
 #endif
     assert_invariant(result == VK_SUCCESS);
     mWaitSemaphores.clear();
+    mWaitSemaphoreStages.clear();
+    if (UTILS_UNLIKELY(result != VK_SUCCESS)) {
+        static bool sLoggedSubmitError = false;
+        if (!sLoggedSubmitError) {
+            sLoggedSubmitError = true;
+            FVK_LOGE << "vkQueueSubmit failed with error=" << static_cast<int32_t>(result)
+                     << "; dropping command buffer.";
+        }
+        mFenceStatus->fail(result < 0 ? result : VK_ERROR_UNKNOWN);
+        return {};
+    }
+    mFenceStatus->markSubmitted();
     return mSubmission;
 }
 
 CommandBufferPool::CommandBufferPool(VulkanContext const& context, VkDevice device, VkQueue queue,
-        uint8_t queueFamilyIndex, VulkanSemaphoreManager* semaphoreManager, bool isProtected)
+        uint8_t queueFamilyIndex, VulkanSemaphoreManager* semaphoreManager, bool isProtected,
+        fvkutils::CommandBufferAgeCounter& ageCounter, std::function<void()> drainAllPools)
     : mDevice(device),
-      mRecording(INVALID) {
+      mRecording(INVALID),
+      mFencePool(context, device, CAPACITY),
+      mCounter(ageCounter),
+      mDrainAllPools(std::move(drainAllPools)) {
     VkCommandPoolCreateInfo createInfo = {
         .sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
         .flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT |
@@ -263,7 +267,7 @@ CommandBufferPool::CommandBufferPool(VulkanContext const& context, VkDevice devi
 
     for (size_t i = 0; i < CAPACITY; ++i) {
         mBuffers.emplace_back(std::make_unique<VulkanCommandBuffer>(
-                context, device, queue, mPool, semaphoreManager, isProtected));
+                context, mFencePool, device, queue, mPool, semaphoreManager, isProtected));
     }
 }
 
@@ -271,6 +275,7 @@ CommandBufferPool::~CommandBufferPool() {
     wait();
     gc();
     vkDestroyCommandPool(mDevice, mPool, VKALLOC);
+    mFencePool.terminate();
 }
 
 VulkanCommandBuffer& CommandBufferPool::getRecording() {
@@ -279,10 +284,9 @@ VulkanCommandBuffer& CommandBufferPool::getRecording() {
     }
 
     auto const findNext = [this]() {
-        for (int8_t i = 0; i < CAPACITY; ++i) {
-            if (!mSubmitted[i]) {
-                return i;
-            }
+        auto freeBuffers = ~mSubmitted;
+        if (auto ind = freeBuffers.firstSetBit(); ind < CAPACITY) {
+            return int8_t(ind);
         }
         return INVALID;
     };
@@ -292,10 +296,16 @@ VulkanCommandBuffer& CommandBufferPool::getRecording() {
         gc();
     }
 
-    auto& recording = *mBuffers[mRecording];
-    recording.begin();
+    // The age window is shared with the other pool and only advances once the oldest in-flight
+    // age is released, so a free slot here does not imply room in the counter. Retire the
+    // completed buffers of every pool first; count() hard-fails otherwise.
+    if (UTILS_UNLIKELY(!mCounter.hasCapacity())) {
+        mDrainAllPools();
+    }
 
-#if FVK_ENABLED(FVK_DEBUG_GROUP_MARKERS)
+    auto& recording = *mBuffers[mRecording];
+    recording.begin(mCounter.count());
+
     if (mGroupMarkers) {
         std::unique_ptr<VulkanGroupMarkers> markers = std::make_unique<VulkanGroupMarkers>();
         while (!mGroupMarkers->empty()) {
@@ -305,7 +315,6 @@ VulkanCommandBuffer& CommandBufferPool::getRecording() {
         }
         std::swap(mGroupMarkers, markers);
     }
-#endif
 
     return recording;
 }
@@ -316,22 +325,24 @@ void CommandBufferPool::gc() {
     ActiveBuffers reclaimed;
     mSubmitted.forEachSetBit([this,&reclaimed] (size_t index) {
         auto& buffer = mBuffers[index];
-        if (buffer->getStatus() == VK_SUCCESS) {
+        VkResult const status = buffer->getStatus();
+        if (status == VK_SUCCESS || status < 0) {
             reclaimed.set(index, true);
+            mCounter.release(buffer->age());
             buffer->reset();
         }
     });
     mSubmitted &= ~reclaimed;
+    mFencePool.gc();
     FVK_SYSTRACE_END();
 }
 
 void CommandBufferPool::update() {
     mSubmitted.forEachSetBit([this] (size_t index) {
         auto& buffer = mBuffers[index];
-        VkResult status = vkGetFenceStatus(mDevice, buffer->getVkFence());
-        if (status == VK_SUCCESS) {
-            buffer->setComplete();
-        }
+        // Updates the buffer's status, and marks it complete
+        // if the fence has signaled.
+        buffer->refreshStatus(mDevice);
     });
 }
 
@@ -340,9 +351,14 @@ fvkmemory::resource_ptr<VulkanSemaphore> CommandBufferPool::flush() {
     if (!isRecording()) {
         return {};
     }
-    auto submitSemaphore = mBuffers[mRecording]->submit();
-    mSubmitted.set(mRecording, true);
+    int8_t const recordingIndex = mRecording;
     mRecording = INVALID;
+    auto submitSemaphore = mBuffers[recordingIndex]->submit();
+    if (UTILS_LIKELY(submitSemaphore)) {
+        mSubmitted.set(recordingIndex, true);
+    } else {
+        mBuffers[recordingIndex]->reset();
+    }
     return submitSemaphore;
 }
 
@@ -353,7 +369,20 @@ void CommandBufferPool::wait() {
         fences[count++] = mBuffers[index]->getVkFence();
     });
     if (count) {
-        vkWaitForFences(mDevice, count, fences, VK_TRUE, UINT64_MAX);
+        VkResult const result = vkWaitForFences(mDevice, count, fences, VK_TRUE, UINT64_MAX);
+        assert_invariant(result == VK_SUCCESS);
+        if (UTILS_UNLIKELY(result != VK_SUCCESS)) {
+            static bool sLoggedWaitError = false;
+            if (!sLoggedWaitError) {
+                sLoggedWaitError = true;
+                FVK_LOGE << "vkWaitForFences failed with error=" << static_cast<int32_t>(result);
+            }
+            VkResult const err = result < 0 ? result : VK_ERROR_UNKNOWN;
+            mSubmitted.forEachSetBit([this, err](size_t index) {
+                mBuffers[index]->getFenceStatus()->fail(err);
+            });
+            return;
+        }
     }
     update();
 }
@@ -366,7 +395,6 @@ void CommandBufferPool::waitFor(VkSemaphore previousAction, VkPipelineStageFlags
     recording->insertWait(previousAction, waitStage);
 }
 
-#if FVK_ENABLED(FVK_DEBUG_GROUP_MARKERS)
 CString CommandBufferPool::topMarker() const {
     if (!mGroupMarkers || mGroupMarkers->empty()) {
         return "";
@@ -394,10 +422,7 @@ std::pair<CString, VulkanGroupMarkers::Timestamp> CommandBufferPool::popMarker()
     return ret;
 }
 
-void CommandBufferPool::insertEvent(char const* marker) {
-    getRecording().insertEvent(marker);
-}
-#endif // FVK_DEBUG_GROUP_MARKERS
+void CommandBufferPool::insertEvent(char const* marker) { getRecording().insertEvent(marker); }
 
 VulkanCommands::VulkanCommands(VkDevice device, VkQueue queue, uint32_t queueFamilyIndex,
         VkQueue protectedQueue, uint32_t protectedQueueFamilyIndex, VulkanContext const& context,
@@ -407,8 +432,15 @@ VulkanCommands::VulkanCommands(VkDevice device, VkQueue queue, uint32_t queueFam
       mProtectedQueueFamilyIndex(protectedQueueFamilyIndex),
       mContext(context),
       mSemaphoreManager(semaphoreManager),
-      mPool(std::make_unique<CommandBufferPool>(
-              context, device, queue, queueFamilyIndex, semaphoreManager, false)) {}
+      mPool(std::make_unique<CommandBufferPool>(context, device, queue, queueFamilyIndex,
+              semaphoreManager, false, mAgeCounter, [this] { drainAllPools(); })) {}
+
+void VulkanCommands::drainAllPools() {
+    // Waiting on every submitted fence and reclaiming the buffers releases every submitted age,
+    // which leaves at most one recording buffer per pool in the counter's window.
+    wait();
+    gc();
+}
 
 void VulkanCommands::terminate() {
     mPool.reset();
@@ -427,7 +459,8 @@ VulkanCommandBuffer& VulkanCommands::getProtected() {
 
     if (!mProtectedPool) {
         mProtectedPool = std::make_unique<CommandBufferPool>(mContext, mDevice, mProtectedQueue,
-                mProtectedQueueFamilyIndex, mSemaphoreManager, true);
+                mProtectedQueueFamilyIndex, mSemaphoreManager, true, mAgeCounter,
+                [this] { drainAllPools(); });
     }
     auto& ret = mProtectedPool->getRecording();
     return ret;
@@ -440,10 +473,8 @@ bool VulkanCommands::flush() {
     }
 
     VkSemaphore injectedDependency = mInjectedDependency;
-    fvkmemory::resource_ptr<VulkanSemaphore> dependency;
-    bool hasFlushed = false;
+    bool hasSubmitted = false;
 
-    VkFence flushedFence = VK_NULL_HANDLE;
     std::shared_ptr<VulkanCmdFence> flushedFenceStatus;
 
     // Note that we've ordered it so that the non-protected commands are followed by the protected
@@ -463,24 +494,22 @@ bool VulkanCommands::flush() {
             //    2) reading/writing of buffers (i.e. UBO) of the previous command buffer
             // Restricting the wait stages will allow for vertex work to proceed (more overlapping
             // vertex/fragment work).
+            pool->getRecording().acquire(mLastSubmit);
             pool->waitFor(mLastSubmit->getVkSemaphore(),
                     VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT);
-            mLastSubmit = {};
         }
-        flushedFence = pool->getRecording().getVkFence();
         flushedFenceStatus = pool->getRecording().getFenceStatus();
-        dependency = pool->flush();
-        hasFlushed = true;
-    }
-
-    if (hasFlushed) {
-        mInjectedDependency = VK_NULL_HANDLE;
-        mLastSubmit = dependency;
-        mLastFence = flushedFence;
+        auto dependency = pool->flush();
+        if (UTILS_LIKELY(dependency)) {
+            injectedDependency = VK_NULL_HANDLE;
+            mInjectedDependency = VK_NULL_HANDLE;
+            mLastSubmit = dependency;
+            hasSubmitted = true;
+        }
         mLastFenceStatus = flushedFenceStatus;
     }
 
-    return true;
+    return hasSubmitted;
 }
 
 void VulkanCommands::wait() {
@@ -500,8 +529,18 @@ void VulkanCommands::wait() {
 }
 
 void VulkanCommands::gc() {
+    // Like flush() and wait(), this can be reached (e.g. from finish()) after terminate().
+    if (!mPool) {
+        return;
+    }
+
     FVK_SYSTRACE_CONTEXT();
     FVK_SYSTRACE_START("commands::gc");
+
+    // Pool gc() only reclaims buffers whose cached fence status is VK_SUCCESS, which is otherwise
+    // refreshed only in tick(). Refresh it here so that ages of buffers that completed since then
+    // are released now, rather than leaving the staging buffer bypass to treat them as busy.
+    updateFences();
 
     mPool->gc();
     if (mProtectedPool) {
@@ -517,9 +556,10 @@ void VulkanCommands::updateFences() {
     }
 }
 
-#if FVK_ENABLED(FVK_DEBUG_GROUP_MARKERS)
-
 void VulkanCommands::pushGroupMarker(char const* str, VulkanGroupMarkers::Timestamp timestamp) {
+    if (UTILS_LIKELY(!isGroupMarkerEnabled(mContext))) {
+        return;
+    }
     mPool->pushMarker(str, timestamp);
     if (mProtectedPool) {
         mProtectedPool->pushMarker(str, timestamp);
@@ -530,6 +570,9 @@ void VulkanCommands::pushGroupMarker(char const* str, VulkanGroupMarkers::Timest
 }
 
 void VulkanCommands::popGroupMarker() {
+    if (UTILS_LIKELY(!isGroupMarkerEnabled(mContext))) {
+        return;
+    }
 
 #if FVK_ENABLED(FVK_DEBUG_PRINT_GROUP_MARKERS)
     auto ret = mPool->popMarker();
@@ -548,6 +591,9 @@ void VulkanCommands::popGroupMarker() {
 }
 
 void VulkanCommands::insertEventMarker(char const* str, uint32_t len) {
+    if (UTILS_LIKELY(!isGroupMarkerEnabled(mContext))) {
+        return;
+    }
     mPool->insertEvent(str);
     if (mProtectedPool) {
         mProtectedPool->insertEvent(str);
@@ -560,7 +606,6 @@ CString VulkanCommands::getTopGroupMarker() const {
     }
     return mPool->topMarker();
 }
-#endif // FVK_DEBUG_GROUP_MARKERS
 
 } // namespace filament::backend
 

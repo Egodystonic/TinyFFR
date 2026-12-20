@@ -35,7 +35,11 @@ if(APPLE)
 endif()
 
 # this informs cmake that we want to build a library called "TinyFFR.Native"
-add_library(TinyFFR.Native SHARED ${TFFR_SOURCES})
+if(EMSCRIPTEN)
+	add_library(TinyFFR.Native STATIC ${TFFR_SOURCES})
+else()
+	add_library(TinyFFR.Native SHARED ${TFFR_SOURCES})
+endif()
 
 # add precompiled header support on Windows. On Linux this tends to just fail badly and it's not necessary
 if (WIN32)
@@ -73,6 +77,13 @@ if(WIN32)
 	target_compile_options(TinyFFR.Native PRIVATE
         /permissive- /GS /W3 /Gy /Zc:wchar_t /Gm- /O2 /sdl /Zc:inline /fp:precise /WX- /Zc:forScope /Gd /Oi /MT /FC /EHsc /nologo /diagnostics:column 
     )
+elseif(EMSCRIPTEN)
+	target_compile_definitions(TinyFFR.Native PRIVATE TFFR_WEB TFFR_WEBGPU)
+	if(NOT TFFR_WEB_THIRD_PARTY_DIR)
+		set(TFFR_WEB_THIRD_PARTY_DIR ${PROJECT_SOURCE_DIR}/../ThirdParty/build_output/web/${CMAKE_BUILD_TYPE})
+	endif()
+	target_include_directories(TinyFFR.Native BEFORE PUBLIC ${TFFR_WEB_THIRD_PARTY_DIR}/headers/)
+	target_compile_options(TinyFFR.Native PRIVATE -fwasm-exceptions -sWASM_LEGACY_EXCEPTIONS=0 -msimd128)
 elseif(UNIX AND NOT APPLE)
 	target_compile_definitions(TinyFFR.Native PRIVATE TFFR_LINUX)
     target_link_libraries(TinyFFR.Native 
@@ -137,4 +148,14 @@ elseif(APPLE)
 			${PROJECT_SOURCE_DIR}/third_party/binaries/filament/$<LOWER_CASE:$<CONFIG>>/libzstd.a
 			${PROJECT_SOURCE_DIR}/third_party/binaries/filament/$<LOWER_CASE:$<CONFIG>>/libz.a
 	)
+endif()
+
+if(NOT WIN32 AND NOT EMSCRIPTEN)
+	string(TOLOWER "${CMAKE_BUILD_TYPE}" TFFR_CONFIG_LOWER)
+	set(TFFR_DAWN_LIB "${PROJECT_SOURCE_DIR}/third_party/binaries/filament/${TFFR_CONFIG_LOWER}/libwebgpu_dawn.a")
+	if(EXISTS "${TFFR_DAWN_LIB}")
+		message(STATUS "Linking Filament WebGPU backend (Dawn): ${TFFR_DAWN_LIB}")
+		target_compile_definitions(TinyFFR.Native PRIVATE TFFR_WEBGPU)
+		target_link_libraries(TinyFFR.Native PRIVATE "${TFFR_DAWN_LIB}")
+	endif()
 endif()

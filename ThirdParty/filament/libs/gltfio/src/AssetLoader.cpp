@@ -14,17 +14,19 @@
  * limitations under the License.
  */
 
-#include <gltfio/Animator.h>
-#include <gltfio/AssetLoader.h>
-#include <gltfio/MaterialProvider.h>
-#include <gltfio/math.h>
-
+#include "downcast.h"
 #include "FFilamentAsset.h"
 #include "FNodeManager.h"
 #include "FTrsTransformManager.h"
 #include "GltfEnums.h"
 #include "Utility.h"
+
 #include "extended/AssetLoaderExtended.h"
+
+#include <gltfio/Animator.h>
+#include <gltfio/AssetLoader.h>
+#include <gltfio/MaterialProvider.h>
+#include <gltfio/math.h>
 
 #include <filament/Box.h>
 #include <filament/BufferObject.h>
@@ -35,14 +37,8 @@
 #include <filament/Material.h>
 #include <filament/MorphTargetBuffer.h>
 #include <filament/RenderableManager.h>
-#include <filament/Scene.h>
-#include <filament/TextureSampler.h>
 #include <filament/TransformManager.h>
 #include <filament/VertexBuffer.h>
-
-#include <math/mat4.h>
-#include <math/vec3.h>
-#include <math/vec4.h>
 
 #include <private/utils/Tracing.h>
 
@@ -50,18 +46,23 @@
 #include <utils/EntityManager.h>
 #include <utils/FixedCapacityVector.h>
 #include <utils/Log.h>
-#include <utils/Panic.h>
+#include <utils/Logger.h>
 #include <utils/NameComponentManager.h>
+#include <utils/Panic.h>
 
-#include <tsl/robin_map.h>
+#include <math/mat4.h>
+#include <math/vec3.h>
+#include <math/vec4.h>
 
 #include <cgltf.h>
+#include <tsl/robin_map.h>
 
-#include "downcast.h"
-
-#include <codecvt>
-#include <locale>
+#include <cstring>
+#include <limits>
 #include <memory>
+#include <string>
+#include <utility>
+#include <vector>
 
 using namespace filament;
 using namespace filament::math;
@@ -69,12 +70,14 @@ using namespace utils;
 
 namespace filament::gltfio {
 
+namespace {
+
 using SceneMask = NodeManager::SceneMask;
 
-static const auto FREE_CALLBACK = [](void* mem, size_t, void*) { free(mem); };
+const auto FREE_CALLBACK = [](void* mem, size_t, void*) { free(mem); };
 
 // The default glTF material.
-static constexpr cgltf_material kDefaultMat = {
+constexpr cgltf_material kDefaultMat = {
     .name = (char*) "Default GLTF material",
     .has_pbr_metallic_roughness = true,
     .has_pbr_specular_glossiness = false,
@@ -91,7 +94,33 @@ static constexpr cgltf_material kDefaultMat = {
     },
 };
 
-static std::string getNodeName(cgltf_node const* node, char const* defaultNodeName) {
+struct NodeName {
+    const char* raw = nullptr;
+    std::string escaped;
+    const char* c_str() const noexcept { return raw ? raw : escaped.c_str(); }
+};
+
+int parseHexDigit(char c) noexcept {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return 10 + (c - 'a');
+    if (c >= 'A' && c <= 'F') return 10 + (c - 'A');
+    return -1;
+}
+
+void appendUtf8Codepoint(std::string& out, uint32_t cp) {
+    if (cp <= 0x7Fu) {
+        out.push_back(static_cast<char>(cp));
+    } else if (cp <= 0x7FFu) {
+        out.push_back(static_cast<char>(0xC0u | (cp >> 6)));
+        out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+    } else {
+        out.push_back(static_cast<char>(0xE0u | (cp >> 12)));
+        out.push_back(static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu)));
+        out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+    }
+}
+
+NodeName getNodeName(cgltf_node const* node, char const* defaultNodeName) {
     auto const getNameImpl = [node, defaultNodeName]() -> char const* {
         if (node->name) return node->name;
         if (node->mesh && node->mesh->name) return node->mesh->name;
@@ -101,51 +130,58 @@ static std::string getNodeName(cgltf_node const* node, char const* defaultNodeNa
         return "<unknown>";
     };
 
-    std::string strOrig(getNameImpl());
+    const char* const rawName = getNameImpl();
+
+    // Fast path: if there are no \uXXXX escape sequences, avoid any string allocations or copies.
+    const char* match = std::strstr(rawName, "\\u");
+    if (UTILS_LIKELY(match == nullptr)) {
+        return NodeName{ rawName, {} };
+    }
 
     // We handle the potential case of escaped characters in the JSON which should be properly
     // interpreted as unicode. See spec:
     // https://registry.khronos.org/glTF/specs/2.0/glTF-2.0.html#json-encoding
     // Also see spec for escaped strings in JSON (Section 2.5) https://www.ietf.org/rfc/rfc4627.txt
-
+    const size_t totalLen = std::strlen(rawName);
     std::string strEscaped;
-    size_t cur = 0, idx = 0;
-    std::wstring_convert<std::codecvt_utf8<char32_t>, char32_t> conv;
+    strEscaped.reserve(totalLen);
 
-    auto const addUnencodedSubstr = [&](size_t cursor, size_t nextPoint) {
-        assert_invariant(nextPoint >= cursor);
-        if (cursor == nextPoint) {
-            return;
-        }
-        strEscaped += strOrig.substr(cursor, nextPoint - cursor);
-    };
-
-    while ((idx = strOrig.find("\\u", cur)) != std::string::npos) {
-        if (idx + 6 > strOrig.length()) {
-            utils::slog.w << "gltfio: Unable to interpret node name=" << strOrig
-                          << " as proper unicode encoding." << utils::io::endl;
-            return strOrig;
+    size_t cur = 0;
+    while (match != nullptr) {
+        const size_t idx = static_cast<size_t>(match - rawName);
+        if (idx + 6 > totalLen) {
+            slog.w << "gltfio: Unable to interpret node name=" << rawName
+                          << " as proper unicode encoding." << io::endl;
+            return NodeName{ rawName, {} };
         }
 
-        // Turns string of the form \u0062 to 0x0062
-        std::string const hexStr = strOrig.substr(idx + 2, 4);
-        if (hexStr.find_first_not_of("0123456789abcdefABCDEF") != std::string::npos) {
-            utils::slog.w << "gltfio: Unable to interpret node name=" << strOrig
-                          << " as proper unicode encoding." << utils::io::endl;
-            return strOrig;
+        uint32_t cp = 0;
+        for (size_t i = 0; i < 4; ++i) {
+            const int d = parseHexDigit(rawName[idx + 2 + i]);
+            if (d < 0) {
+                slog.w << "gltfio: Unable to interpret node name=" << rawName
+                              << " as proper unicode encoding." << io::endl;
+                return NodeName{ rawName, {} };
+            }
+            cp = (cp << 4) | static_cast<uint32_t>(d);
         }
 
-        addUnencodedSubstr(cur, idx);
-
-        strEscaped += conv.to_bytes((char32_t) std::stoul(hexStr, nullptr, 16));
+        if (idx > cur) {
+            strEscaped.append(rawName + cur, idx - cur);
+        }
+        appendUtf8Codepoint(strEscaped, cp);
         cur = idx + 6;
+        match = std::strstr(rawName + cur, "\\u");
     }
-    addUnencodedSubstr(cur, strOrig.length());
 
-    return strEscaped;
+    if (totalLen > cur) {
+        strEscaped.append(rawName + cur, totalLen - cur);
+    }
+
+    return NodeName{ nullptr, std::move(strEscaped) };
 }
 
-static bool primitiveHasVertexColor(const cgltf_primitive& inPrim) {
+bool primitiveHasVertexColor(const cgltf_primitive& inPrim) {
     for (int slot = 0; slot < inPrim.attributes_count; slot++) {
         const cgltf_attribute& inputAttribute = inPrim.attributes[slot];
         if (inputAttribute.type == cgltf_attribute_type_color) {
@@ -155,7 +191,18 @@ static bool primitiveHasVertexColor(const cgltf_primitive& inPrim) {
     return false;
 }
 
-static LightManager::Type getLightType(const cgltf_light_type light) {
+bool primitiveHasPosition(const cgltf_primitive& inPrim) {
+    for (cgltf_size slot = 0; slot < inPrim.attributes_count; slot++) {
+        const cgltf_attribute& inputAttribute = inPrim.attributes[slot];
+        if (inputAttribute.type == cgltf_attribute_type_position &&
+                inputAttribute.data != nullptr) {
+            return true;
+        }
+    }
+    return false;
+}
+
+LightManager::Type getLightType(const cgltf_light_type light) {
     switch (light) {
         case cgltf_light_type_max_enum:
         case cgltf_light_type_invalid:
@@ -168,6 +215,8 @@ static LightManager::Type getLightType(const cgltf_light_type light) {
         case cgltf_light_type_spot:
             return LightManager::Type::FOCUSED_SPOT;
     }
+    assert_invariant(false && "Invalid light type");
+    return LightManager::Type::DIRECTIONAL;
 }
 
 // MaterialInstanceCache
@@ -195,7 +244,7 @@ public:
         mMaterialInstances(hierarchy->materials_count, Entry{}),
         mMaterialInstancesWithVertexColor(hierarchy->materials_count, Entry{}) {}
 
-    void flush(utils::FixedCapacityVector<MaterialInstance*>* dest) {
+    void flush(FixedCapacityVector<MaterialInstance*>* dest) {
         size_t count = 0;
         for (const Entry& entry : mMaterialInstances) {
             if (entry.instance) {
@@ -233,7 +282,7 @@ public:
         }
     }
 
-    Entry* getEntry(const cgltf_material** mat, bool vertexColor) {
+    Entry* getEntry(const cgltf_material** mat, bool const vertexColor) {
         if (*mat) {
             EntryVector& entries = vertexColor ?
                     mMaterialInstancesWithVertexColor : mMaterialInstances;
@@ -245,7 +294,7 @@ public:
     }
 
 private:
-    using EntryVector = utils::FixedCapacityVector<Entry>;
+    using EntryVector = FixedCapacityVector<Entry>;
     const cgltf_data* mHierarchy = {};
     EntryVector mMaterialInstances;
     EntryVector mMaterialInstancesWithVertexColor;
@@ -253,14 +302,16 @@ private:
     Entry mDefaultMaterialInstanceWithVertexColor = {};
 };
 
-struct FAssetLoader : public AssetLoader {
-    FAssetLoader(AssetConfiguration const& config) :
+struct FAssetLoader : AssetLoader {
+    explicit FAssetLoader(AssetConfiguration const& config) :
             mEntityManager(config.entities ? *config.entities : EntityManager::get()),
             mRenderableManager(config.engine->getRenderableManager()),
             mNameManager(config.names),
             mTransformManager(config.engine->getTransformManager()),
             mMaterials(*config.materials),
             mEngine(*config.engine),
+            mNodeManager(mEntityManager),
+            mTrsTransformManager(mEntityManager),
             mDefaultNodeName(config.defaultNodeName) {
         if (config.ext) {
             FILAMENT_CHECK_POSTCONDITION(AssetConfigurationExtended::isSupported())
@@ -270,8 +321,8 @@ struct FAssetLoader : public AssetLoader {
         }
     }
 
-    FFilamentAsset* createAsset(const uint8_t* bytes, uint32_t nbytes);
-    FFilamentAsset* createInstancedAsset(const uint8_t* bytes, uint32_t numBytes,
+    FFilamentAsset* createAsset(const uint8_t* bytes, uint32_t byteCount);
+    FFilamentAsset* createInstancedAsset(const uint8_t* bytes, uint32_t byteCount,
             FilamentInstance** instances, size_t numInstances);
     FilamentInstance* createInstance(FFilamentAsset* fAsset);
 
@@ -280,8 +331,16 @@ struct FAssetLoader : public AssetLoader {
         *loader = nullptr;
     }
 
-    void destroyAsset(const FFilamentAsset* asset) {
+    static void destroyAsset(const FFilamentAsset* asset) {
         delete asset;
+    }
+
+    void gc() noexcept {
+        mNodeManager.gc();
+        mTrsTransformManager.gc();
+        if (mNameManager) {
+            mNameManager->gc();
+        }
     }
 
     size_t getMaterialsCount() const noexcept {
@@ -301,37 +360,36 @@ struct FAssetLoader : public AssetLoader {
     }
 
 private:
-    void importSkins(FFilamentInstance* instance, const cgltf_data* srcAsset);
+    static void importSkins(FFilamentInstance* instance, const cgltf_data* srcAsset);
 
     // Methods used during the first traveral (creation of VertexBuffer, IndexBuffer, etc)
     FFilamentAsset* createRootAsset(const cgltf_data* srcAsset);
-    void recursePrimitives(const cgltf_node* rootNode, FFilamentAsset* fAsset);
-    void createPrimitives(const cgltf_node* node, const char* name, FFilamentAsset* fAsset);
+    void traversePrimitives(const cgltf_node* rootNode, FFilamentAsset* fAsset);
+    void createPrimitives(const cgltf_node* node, const char* name, const mat4f& worldTransform,
+            FFilamentAsset* fAsset);
     bool createPrimitive(const cgltf_primitive& inPrim, const char* name, Primitive* outPrim,
             FFilamentAsset* fAsset);
 
     // Methods used during subsequent traverals (creation of entities, renderables, etc)
     void createInstances(size_t numInstances, FFilamentAsset* fAsset);
-    void recurseEntities(const cgltf_node* node, SceneMask scenes, Entity parent,
+     void traverseEntities(const cgltf_node* node, SceneMask scenes, Entity parent,
             FFilamentAsset* fAsset, FFilamentInstance* instance);
     void createRenderable(const cgltf_node* node, Entity entity, const char* name,
             FFilamentAsset* fAsset);
-    void createLight(const cgltf_light* light, Entity entity, FFilamentAsset* fAsset);
-    void createCamera(const cgltf_camera* camera, Entity entity, FFilamentAsset* fAsset);
-    void addTextureBinding(MaterialInstance* materialInstance, const char* parameterName,
-            const cgltf_texture* srcTexture, bool srgb);
+    void createLight(const cgltf_light* light, Entity entity, FFilamentAsset* fAsset) const;
+    void createCamera(const cgltf_camera* camera, Entity entity, FFilamentAsset* fAsset) const;
     void createMaterialVariants(const cgltf_mesh* mesh, Entity entity, FFilamentAsset* fAsset,
             FFilamentInstance* instance);
 
     // Utility methods that work with MaterialProvider.
-    Material* getMaterial(const cgltf_data* srcAsset, const cgltf_material* inputMat, UvMap* uvmap,
-            bool vertexColor);
+    Material* getMaterial(const cgltf_material* inputMat, UvMap* uvmap, bool vertexColor) const;
     MaterialInstance* createMaterialInstance(const cgltf_material* inputMat, UvMap* uvmap,
             bool vertexColor, FFilamentAsset* fAsset);
-    MaterialKey getMaterialKey(const cgltf_data* srcAsset,
-            const cgltf_material* inputMat, UvMap* uvmap, bool vertexColor,
+    MaterialKey getMaterialKey(const cgltf_material* inputMat, bool vertexColor,
             cgltf_texture_view* baseColorTexture,
             cgltf_texture_view* metallicRoughnessTexture) const;
+
+    FFilamentAsset* preresolveTextures(FFilamentAsset* fAsset, const cgltf_data* srcAsset) const;
 
 public:
     EntityManager& mEntityManager;
@@ -352,25 +410,25 @@ public:
     // Weak reference to the largest dummy buffer so far in the current loading phase.
     BufferObject* mDummyBufferObject = nullptr;
 
-public:
     std::unique_ptr<AssetLoaderExtended> mLoaderExtended;
 };
 
+} // anonymous
+
 FILAMENT_DOWNCAST(AssetLoader)
 
-FFilamentAsset* FAssetLoader::createAsset(const uint8_t* bytes, uint32_t byteCount) {
+FFilamentAsset* FAssetLoader::createAsset(const uint8_t* bytes, uint32_t const byteCount) {
     FilamentInstance* instances;
     return createInstancedAsset(bytes, byteCount, &instances, 1);
 }
 
-FFilamentAsset* FAssetLoader::createInstancedAsset(const uint8_t* bytes, uint32_t byteCount,
-        FilamentInstance** instances, size_t numInstances) {
+FFilamentAsset* FAssetLoader::createInstancedAsset(const uint8_t* bytes, uint32_t const byteCount,
+        FilamentInstance** instances, size_t const numInstances) {
     // This method can be used to load JSON or GLB. By using a default options struct, we are asking
     // cgltf to examine the magic identifier to determine which type of file is being loaded.
     cgltf_options options {};
 
     if constexpr (!GLTFIO_USE_FILESYSTEM) {
-
         // Provide a custom free callback for each buffer that was loaded from a "file", as opposed
         // to a data:// URL.
         //
@@ -386,12 +444,12 @@ FFilamentAsset* FAssetLoader::createInstancedAsset(const uint8_t* bytes, uint32_
     // Clients can free up their source blob immediately, but cgltf has pointers into the data that
     // need to stay valid. Therefore we create a copy of the source blob and stash it inside the
     // asset.
-    utils::FixedCapacityVector<uint8_t> glbdata(byteCount);
+    FixedCapacityVector<uint8_t> glbdata(byteCount);
     std::copy_n(bytes, byteCount, glbdata.data());
 
     // The ownership of an allocated `sourceAsset` will be moved to FFilamentAsset::mSourceAsset.
-    cgltf_data* sourceAsset;
-    cgltf_result result = cgltf_parse(&options, glbdata.data(), byteCount, &sourceAsset);
+    cgltf_data* sourceAsset = nullptr;
+    cgltf_result const result = cgltf_parse(&options, glbdata.data(), byteCount, &sourceAsset);
     if (result != cgltf_result_success) {
         slog.e << "Unable to parse glTF file." << io::endl;
         return nullptr;
@@ -443,12 +501,14 @@ FilamentInstance* FAssetLoader::createInstance(FFilamentAsset* fAsset) {
     // Check if the asset has variants.
     instance->mVariants.reserve(srcAsset->variants_count);
     for (cgltf_size i = 0, len = srcAsset->variants_count; i < len; ++i) {
-        instance->mVariants.push_back({ CString(srcAsset->variants[i].name) });
+        instance->mVariants.push_back({ .name = CString(srcAsset->variants[i].name) });
     }
+
+    instance->mEntities.reserve(srcAsset->nodes_count);
 
     // For each scene root, recursively create all entities.
     for (const auto& pair : fAsset->mRootNodes) {
-        recurseEntities(pair.first, pair.second, instanceRoot, fAsset, instance);
+        traverseEntities(pair.first, pair.second, instanceRoot, fAsset, instance);
     }
 
     importSkins(instance, srcAsset);
@@ -466,8 +526,6 @@ FilamentInstance* FAssetLoader::createInstance(FFilamentAsset* fAsset) {
 
     mMaterialInstanceCache.flush(&instance->mMaterialInstances);
 
-    fAsset->mDependencyGraph.commitEdges();
-
     return instance;
 }
 
@@ -484,7 +542,7 @@ FFilamentAsset* FAssetLoader::createRootAsset(const cgltf_data* srcAsset) {
 
     mDummyBufferObject = nullptr;
     FFilamentAsset* fAsset = new FFilamentAsset(&mEngine, mNameManager, &mEntityManager,
-            &mNodeManager, &mTrsTransformManager, srcAsset, (bool) mLoaderExtended);
+            &mNodeManager, &mTrsTransformManager, srcAsset, static_cast<bool>(mLoaderExtended));
 
     // It is not an error for a glTF file to have zero scenes.
     fAsset->mScenes.clear();
@@ -527,7 +585,7 @@ FFilamentAsset* FAssetLoader::createRootAsset(const cgltf_data* srcAsset) {
     }
 
     for (const auto& [node, sceneMask] : fAsset->mRootNodes) {
-        recursePrimitives(node, fAsset);
+        traversePrimitives(node, fAsset);
     }
 
     // Find every unique resource URI and store a pointer to any of the cgltf-owned cstrings
@@ -549,117 +607,167 @@ FFilamentAsset* FAssetLoader::createRootAsset(const cgltf_data* srcAsset) {
         fAsset->mResourceUris.push_back(uri.data());
     }
 
-    return fAsset;
+    return preresolveTextures(fAsset, srcAsset);
 }
 
-void FAssetLoader::recursePrimitives(const cgltf_node* node, FFilamentAsset* fAsset) {
-    auto nameStr = getNodeName(node, mDefaultNodeName);
-    const char* name = nameStr.c_str();
-    name = name ? name : "node";
-
-    if (node->mesh) {
-        createPrimitives(node, name, fAsset);
-        fAsset->mRenderableCount++;
+void FAssetLoader::traversePrimitives(const cgltf_node* rootNode, FFilamentAsset* fAsset) {
+    // Iterative pre-order traversal with an explicit stack. The node hierarchy can be
+    // arbitrarily deep, so recursion here risks stack exhaustion on hostile assets.
+    // Children are pushed in reverse order so they are visited in their original order.
+    struct WorkItem {
+        const cgltf_node* node;
+        mat4f parentWorld;
+    };
+    mat4f rootParentWorld;
+    if (UTILS_UNLIKELY(rootNode->parent != nullptr)) {
+        cgltf_node_transform_world(rootNode->parent, &rootParentWorld[0][0]);
     }
+    std::vector<WorkItem> stack;
+    stack.push_back({rootNode, rootParentWorld});
+    while (!stack.empty()) {
+        WorkItem const work = stack.back();
+        stack.pop_back();
+        const cgltf_node* node = work.node;
 
-    for (cgltf_size i = 0, len = node->children_count; i < len; ++i) {
-        recursePrimitives(node->children[i], fAsset);
+        if (node->mesh == nullptr && node->children_count == 0) {
+            continue;
+        }
+
+        mat4f localTransform;
+        cgltf_node_transform_local(node, &localTransform[0][0]);
+        const mat4f worldTransform = work.parentWorld * localTransform;
+
+        if (node->mesh) {
+            auto const nameStr = getNodeName(node, mDefaultNodeName);
+            const char* name = nameStr.c_str();
+            name = name ? name : "node";
+            createPrimitives(node, name, worldTransform, fAsset);
+            fAsset->mRenderableCount++;
+        }
+
+        for (cgltf_size i = node->children_count; i > 0; --i) {
+            stack.push_back({node->children[i - 1], worldTransform});
+        }
     }
 }
 
-void FAssetLoader::createInstances(size_t numInstances, FFilamentAsset* fAsset) {
+void FAssetLoader::createInstances(size_t const numInstances, FFilamentAsset* fAsset) {
     // Create a separate entity hierarchy for each instance. Note that MeshCache (vertex
     // buffers and index buffers) and MaterialInstanceCache (materials and textures) help avoid
     // needless duplication of resources.
+    const cgltf_data* srcAsset = fAsset->mSourceAsset ? fAsset->mSourceAsset->hierarchy : nullptr;
+    if (srcAsset && numInstances > 0) {
+        fAsset->mEntities.reserve(fAsset->mEntities.size() + numInstances * srcAsset->nodes_count);
+        fAsset->mInstances.reserve(fAsset->mInstances.size() + numInstances);
+    }
     for (size_t index = 0; index < numInstances; ++index) {
         if (createInstance(fAsset) == nullptr) {
             mError = true;
             break;
         }
     }
+    fAsset->mDependencyGraph.commitEdges();
 
     // Sort the entities so that the renderable ones come first. This allows us to expose
     // a "renderables only" pointer without storing a separate list.
     const auto& rm = mEngine.getRenderableManager();
-    std::partition(fAsset->mEntities.begin(), fAsset->mEntities.end(), [&rm](Entity a) {
+    std::ranges::partition(fAsset->mEntities, [&rm](Entity const a) {
         return rm.hasComponent(a);
     });
 }
 
-void FAssetLoader::recurseEntities(const cgltf_node* node, SceneMask scenes, Entity parent,
-        FFilamentAsset* fAsset, FFilamentInstance* instance) {
-    NodeManager& nm = mNodeManager;
-    const cgltf_data* srcAsset = fAsset->mSourceAsset->hierarchy;
-    const Entity entity = mEntityManager.create();
-    nm.create(entity);
-    const auto nodeInstance = nm.getInstance(entity);
-    nm.setSceneMembership(nodeInstance, scenes);
+void FAssetLoader::traverseEntities(const cgltf_node* node, SceneMask const scenes,
+        Entity const parent, FFilamentAsset* fAsset, FFilamentInstance* instance) {
+    // Iterative pre-order traversal with an explicit stack, for the same reason as
+    // traversePrimitives: no recursion, no depth limit. A child is only pushed after
+    // its parent entity exists, so the parent transform is always available, and
+    // children are pushed in reverse order to preserve the original visit order.
+    struct WorkItem {
+        const cgltf_node* node;
+        Entity parent;
+    };
+    std::vector<WorkItem> stack;
+    stack.push_back({node, parent});
+    while (!stack.empty()) {
+        WorkItem const work = stack.back();
+        stack.pop_back();
+        const cgltf_node* currentNode = work.node;
+        Entity const currentParent = work.parent;
 
-    // Always create a transform component to reflect the original hierarchy.
-    mat4f localTransform;
-    if (node->has_matrix) {
-        memcpy(&localTransform[0][0], &node->matrix[0], 16 * sizeof(float));
-    } else {
-        quatf* rotation = (quatf*) &node->rotation[0];
-        float3* scale = (float3*) &node->scale[0];
-        float3* translation = (float3*) &node->translation[0];
-        mTrsTransformManager.create(entity, *translation, *rotation, *scale);
-        localTransform = mTrsTransformManager.getTransform(
-                mTrsTransformManager.getInstance(entity));
-    }
+        NodeManager& nm = mNodeManager;
+        const cgltf_data* srcAsset = fAsset->mSourceAsset->hierarchy;
+        const Entity entity = mEntityManager.create();
+        nm.create(entity);
+        const auto nodeInstance = nm.getInstance(entity);
+        nm.setSceneMembership(nodeInstance, scenes);
 
-    auto parentTransform = mTransformManager.getInstance(parent);
-    mTransformManager.create(entity, parentTransform, localTransform);
-
-    // Check if this node has an extras string.
-    const cgltf_size extras_size = node->extras.end_offset - node->extras.start_offset;
-    if (extras_size > 0) {
-        mNodeManager.setExtras(mNodeManager.getInstance(entity),
-                {srcAsset->json + node->extras.start_offset, extras_size});
-    }
-
-    // Update the asset's entity list and private node mapping.
-    fAsset->mEntities.push_back(entity);
-    instance->mEntities.push_back(entity);
-    instance->mNodeMap[node - srcAsset->nodes] = entity;
-
-    auto nameStr = getNodeName(node, mDefaultNodeName);
-    const char* name = nameStr.c_str();
-
-    if (name) {
-        fAsset->mNameToEntity[name].push_back(entity);
-        if (mNameManager) {
-            mNameManager->addComponent(entity);
-            mNameManager->setName(mNameManager->getInstance(entity), name);
+        // Always create a transform component to reflect the original hierarchy.
+        mat4f localTransform;
+        if (currentNode->has_matrix) {
+            memcpy(&localTransform[0][0], &currentNode->matrix[0], 16 * sizeof(float));
+        } else {
+            quatf const* rotation = reinterpret_cast<quatf const*>(&currentNode->rotation[0]);
+            float3 const* scale = reinterpret_cast<float3 const*>(&currentNode->scale[0]);
+            float3 const* translation =
+                    reinterpret_cast<float3 const*>(&currentNode->translation[0]);
+            mTrsTransformManager.create(entity, *translation, *rotation, *scale);
+            localTransform = composeMatrix(*translation, *rotation, *scale);
         }
-    }
 
-    // If no name is provided in the glTF or AssetConfiguration, use "node" for error messages.
-    name = name ? name : "node";
+        auto const parentTransform = mTransformManager.getInstance(currentParent);
+        mTransformManager.create(entity, parentTransform, localTransform);
 
-    // If the node has a mesh, then create a renderable component.
-    if (node->mesh) {
-        createRenderable(node, entity, name, fAsset);
-        if (srcAsset->variants_count > 0) {
-            createMaterialVariants(node->mesh, entity, fAsset, instance);
+        // Check if this node has an extras string.
+        const cgltf_size extras_size =
+                currentNode->extras.end_offset - currentNode->extras.start_offset;
+        if (extras_size > 0) {
+            nm.setExtras(nodeInstance,
+                    {srcAsset->json + currentNode->extras.start_offset, extras_size});
         }
-    }
 
-    if (node->light) {
-        createLight(node->light, entity, fAsset);
-    }
+        // Update the asset's entity list and private node mapping.
+        fAsset->mEntities.push_back(entity);
+        instance->mEntities.push_back(entity);
+        instance->mNodeMap[currentNode - srcAsset->nodes] = entity;
 
-    if (node->camera) {
-        createCamera(node->camera, entity, fAsset);
-    }
+        auto const nameStr = getNodeName(currentNode, mDefaultNodeName);
+        const char* name = nameStr.c_str();
 
-    for (cgltf_size i = 0, len = node->children_count; i < len; ++i) {
-        recurseEntities(node->children[i], scenes, entity, fAsset, instance);
+        if (name) {
+            fAsset->mNameToEntity[name].push_back(entity);
+            if (mNameManager) {
+                mNameManager->addComponent(entity);
+                mNameManager->setName(mNameManager->getInstance(entity), name);
+            }
+        }
+
+        // If no name is provided in the glTF or AssetConfiguration, use "node" for error messages.
+        name = name ? name : "node";
+
+        // If the node has a mesh, then create a renderable component.
+        if (currentNode->mesh) {
+            createRenderable(currentNode, entity, name, fAsset);
+            if (srcAsset->variants_count > 0) {
+                createMaterialVariants(currentNode->mesh, entity, fAsset, instance);
+            }
+        }
+
+        if (currentNode->light) {
+            createLight(currentNode->light, entity, fAsset);
+        }
+
+        if (currentNode->camera) {
+            createCamera(currentNode->camera, entity, fAsset);
+        }
+
+        for (cgltf_size i = currentNode->children_count; i > 0; --i) {
+            stack.push_back({currentNode->children[i - 1], entity});
+        }
     }
 }
 
 void FAssetLoader::createPrimitives(const cgltf_node* node, const char* name,
-        FFilamentAsset* fAsset) {
+        const mat4f& worldTransform, FFilamentAsset* fAsset) {
     cgltf_data* gltf = fAsset->mSourceAsset->hierarchy;
     const cgltf_mesh* mesh = node->mesh;
     assert_invariant(gltf != nullptr);
@@ -680,6 +788,17 @@ void FAssetLoader::createPrimitives(const cgltf_node* node, const char* name,
         Primitive& outputPrim = prims[index];
         cgltf_primitive& inputPrim = mesh->primitives[index];
 
+        if (!primitiveHasPosition(inputPrim)) {
+            slog.w << "Skipping primitive without POSITION data in " << name << io::endl;
+            if (mLoaderExtended) {
+                // Preserve the URI data cache handle when skipping a primitive.
+                auto& resourceInfo =
+                        std::get<FFilamentAsset::ResourceInfoExtended>(fAsset->mResourceInfo);
+                resourceInfo.uriDataCache = mLoaderExtended->getUriDataCache();
+            }
+            continue;
+        }
+
         if (!outputPrim.vertices) {
             if (mLoaderExtended) {
                 auto& resourceInfo = std::get<FFilamentAsset::ResourceInfoExtended>(fAsset->mResourceInfo);
@@ -689,8 +808,8 @@ void FAssetLoader::createPrimitives(const cgltf_node* node, const char* name,
                         .prim = &inputPrim,
                         .name = name,
                         .dracoCache = &fAsset->mSourceAsset->dracoCache,
-                        .material = getMaterial(gltf, inputPrim.material, &outputPrim.uvmap,
-                                utility::primitiveHasVertexColor(&inputPrim)),
+                        .material = getMaterial(inputPrim.material, &outputPrim.uvmap,
+                            utility::primitiveHasVertexColor(&inputPrim)),
                 };
 
                 mError = !mLoaderExtended->createPrimitive(&input, &outputPrim, resourceInfo.slots);
@@ -717,15 +836,16 @@ void FAssetLoader::createPrimitives(const cgltf_node* node, const char* name,
         aabb.max = max(outputPrim.aabb.max, aabb.max);
     }
 
-    mat4f worldTransform;
-    cgltf_node_transform_world(node, &worldTransform[0][0]);
+    // The spec requires that min < max for the bounding box but since we can skip bounding boxes
+    // for empty primitives, the bounding box may not be valid and needs new validation here.
+    if (all(lessThanEqual(aabb.min, aabb.max))) {
+        const Aabb transformed = aabb.transform(worldTransform);
+        fAsset->mBoundingBox.min = min(fAsset->mBoundingBox.min, transformed.min);
+        fAsset->mBoundingBox.max = max(fAsset->mBoundingBox.max, transformed.max);
+    }
+}
 
-    const Aabb transformed = aabb.transform(worldTransform);
-    fAsset->mBoundingBox.min = min(fAsset->mBoundingBox.min, transformed.min);
-    fAsset->mBoundingBox.max = max(fAsset->mBoundingBox.max, transformed.max);
- }
-
-void FAssetLoader::createRenderable(const cgltf_node* node, Entity entity, const char* name,
+void FAssetLoader::createRenderable(const cgltf_node* node, Entity const entity, const char* name,
         FFilamentAsset* fAsset) {
     const cgltf_data* srcAsset = fAsset->mSourceAsset->hierarchy;
     const cgltf_mesh* mesh = node->mesh;
@@ -741,7 +861,8 @@ void FAssetLoader::createRenderable(const cgltf_node* node, Entity entity, const
     Aabb aabb;
 
     // glTF spec says that all primitives must have the same number of morph targets.
-    const cgltf_size numMorphTargets = inputPrim ? inputPrim->targets_count : 0;
+    const cgltf_size rawNumMorphTargets = inputPrim ? inputPrim->targets_count : 0;
+    const cgltf_size numMorphTargets = std::min(rawNumMorphTargets, (cgltf_size) MAX_MORPH_TARGETS);
     RenderableManager::Builder builder(primitiveCount);
 
     // For each prim, create a Filament VertexBuffer, IndexBuffer, and MaterialInstance.
@@ -754,16 +875,20 @@ void FAssetLoader::createRenderable(const cgltf_node* node, Entity entity, const
             slog.e << "Unsupported primitive type in " << name << io::endl;
         }
 
-        if (numMorphTargets != inputPrim->targets_count) {
+        if (rawNumMorphTargets != inputPrim->targets_count) {
             slog.e << "Sister primitives must all have the same number of morph targets."
                    << io::endl;
             mError = true;
             continue;
         }
 
+        if (!outputPrim->vertices) {
+            continue;
+        }
+
         // Create a material instance for this primitive or fetch one from the cache.
         UvMap uvmap {};
-        bool hasVertexColor = primitiveHasVertexColor(*inputPrim);
+        bool const hasVertexColor = primitiveHasVertexColor(*inputPrim);
         MaterialInstance* mi = createMaterialInstance(inputPrim->material, &uvmap, hasVertexColor,
                 fAsset);
         assert_invariant(mi);
@@ -774,8 +899,6 @@ void FAssetLoader::createRenderable(const cgltf_node* node, Entity entity, const
 
         fAsset->mDependencyGraph.addEdge(entity, mi);
         builder.material(index, mi);
-
-        assert_invariant(outputPrim->vertices);
 
         // Expand the object-space bounding box.
         aabb.min = min(outputPrim->aabb.min, aabb.min);
@@ -794,7 +917,7 @@ void FAssetLoader::createRenderable(const cgltf_node* node, Entity entity, const
         }
     }
 
-    if (numMorphTargets) {
+    if (numMorphTargets && morphingVertexCount > 0) {
         MorphTargetBuffer* morphTargetBuffer = MorphTargetBuffer::Builder()
                 .count(numMorphTargets)
                 .vertexCount(morphingVertexCount)
@@ -807,37 +930,73 @@ void FAssetLoader::createRenderable(const cgltf_node* node, Entity entity, const
         outputPrim = prims.data();
         inputPrim = &mesh->primitives[0];
         for (cgltf_size index = 0; index < primitiveCount; ++index, ++outputPrim, ++inputPrim) {
-            outputPrim->morphTargetBuffer = morphTargetBuffer;
+            if (!outputPrim->vertices) {
+                continue;
+            }
 
-            UTILS_UNUSED_IN_RELEASE cgltf_accessor const* previous = nullptr;
-            for (int tindex = 0; tindex < numMorphTargets; ++tindex) {
+            // The Primitive structs in mMeshCache are shared across all instances of the same
+            // mesh. Only the first call should populate morphTargetBuffer in the shared Primitive
+            // and write into the existing BufferSlots (which were allocated by createPrimitive).
+            // Subsequent instances must append NEW BufferSlots so that ResourceLoader uploads
+            // morph data to every instance's MorphTargetBuffer independently.
+            //
+            // NOTE: This fix covers morph position data only. Morph tangent recomputation in
+            // ResourceLoader::computeTangents() reads MorphTargetBuffer from the shared Primitive,
+            // so additional instances with lit morph targets may have incorrect tangent frames.
+            const bool isFirstMorphSetup = (outputPrim->morphTargetBuffer == nullptr);
+            if (isFirstMorphSetup) {
+                outputPrim->morphTargetBuffer = morphTargetBuffer;
+            }
+
+            // createPrimitives() caps the per-primitive morph-target count at MAX_MORPH_TARGETS and
+            // sizes slotIndices accordingly; iterate only over the slots that exist so a mesh with
+            // more morph targets than the cap does not index slotIndices out of bounds.
+            const size_t numSlots = outputPrim->slotIndices.size();
+            for (int tindex = 0; tindex < numMorphTargets && static_cast<size_t>(tindex) < numSlots; ++tindex) {
                 const cgltf_morph_target& inTarget = inputPrim->targets[tindex];
                 for (cgltf_size aindex = 0; aindex < inTarget.attributes_count; ++aindex) {
                     const cgltf_attribute& attribute = inTarget.attributes[aindex];
                     const cgltf_accessor* accessor = attribute.data;
                     const cgltf_attribute_type atype = attribute.type;
                     if (atype == cgltf_attribute_type_position) {
-                        // All position attributes must have the same number of components.
-                        assert_invariant(!previous || previous->type == accessor->type);
-                        previous = accessor;
-
-                        assert_invariant(outputPrim->morphTargetBuffer);
-
                         if (std::holds_alternative<FFilamentAsset::ResourceInfo>(
                                 fAsset->mResourceInfo)) {
+                            assert_invariant(accessor->type == cgltf_type_vec3 ||
+                                    accessor->type == cgltf_type_vec4);
                             using BufferSlot = FFilamentAsset::ResourceInfo::BufferSlot;
                             auto& slots = std::get<FFilamentAsset::ResourceInfo>(
                                     fAsset->mResourceInfo).mBufferSlots;
-                            BufferSlot& slot = slots[outputPrim->slotIndices[tindex]];
 
-                            assert_invariant(!slot.vertexBuffer);
-                            assert_invariant(!slot.indexBuffer);
+                            if (isFirstMorphSetup) {
+                                // First instance: write into the pre-allocated slot.
+                                BufferSlot& slot = slots[outputPrim->slotIndices[tindex]];
 
-                            slot.morphTargetBuffer = outputPrim->morphTargetBuffer;
-                            slot.morphTargetOffset = outputPrim->morphTargetOffset;
-                            slot.morphTargetCount = outputPrim->vertices->getVertexCount();
-                            slot.bufferIndex = tindex;
+                                assert_invariant(!slot.vertexBuffer);
+                                assert_invariant(!slot.indexBuffer);
+
+                                slot.morphTargetBuffer = morphTargetBuffer;
+                                slot.morphTargetOffset = outputPrim->morphTargetOffset;
+                                slot.morphTargetCount = outputPrim->vertices->getVertexCount();
+                                slot.bufferIndex = tindex;
+                            } else {
+                                // Additional instances: append a new slot so that
+                                // ResourceLoader uploads morph data to this instance's
+                                // MorphTargetBuffer without overwriting the original.
+                                BufferSlot newSlot = {};
+                                newSlot.accessor = accessor;
+                                newSlot.morphTargetBuffer = morphTargetBuffer;
+                                newSlot.morphTargetOffset = outputPrim->morphTargetOffset;
+                                newSlot.morphTargetCount = outputPrim->vertices->getVertexCount();
+                                newSlot.bufferIndex = tindex;
+                                slots.push_back(newSlot);
+                            }
                         }
+                        // NOTE: The ResourceInfoExtended path is not handled here for
+                        // additional instances because it requires CPU-side geometry
+                        // processing (targetData.positions, targetData.tbn) that is only
+                        // performed in AssetLoaderExtended::createPrimitive(). The extended
+                        // path is currently limited to desktop platforms and does not support
+                        // multi-instance morph targets.
                         else if (std::holds_alternative<FFilamentAsset::ResourceInfoExtended>(
                                 fAsset->mResourceInfo))
                         {
@@ -845,15 +1004,19 @@ void FAssetLoader::createRenderable(const cgltf_node* node, Entity entity, const
                             auto& slots = std::get<FFilamentAsset::ResourceInfoExtended>(
                                     fAsset->mResourceInfo).slots;
 
-                            BufferSlot& slot = slots[outputPrim->slotIndices[tindex]];
+                            if (isFirstMorphSetup) {
+                                BufferSlot& slot = slots[outputPrim->slotIndices[tindex]];
 
-                            assert_invariant(slot.slot == tindex);
-                            assert_invariant(!slot.vertices);
-                            assert_invariant(!slot.indices);
+                                assert_invariant(slot.slot == tindex);
+                                assert_invariant(!slot.vertices);
+                                assert_invariant(!slot.indices);
 
-                            slot.target = outputPrim->morphTargetBuffer;
-                            slot.offset = outputPrim->morphTargetOffset;
-                            slot.count = outputPrim->vertices->getVertexCount();
+                                slot.target = morphTargetBuffer;
+                                slot.offset = outputPrim->morphTargetOffset;
+                                slot.count = outputPrim->vertices->getVertexCount();
+                            }
+                            // Additional instances: skip. The extended loader requires
+                            // targetData that is not available at createRenderable() time.
                         }
 
                         break;
@@ -864,7 +1027,11 @@ void FAssetLoader::createRenderable(const cgltf_node* node, Entity entity, const
     }
 
     FixedCapacityVector<CString> morphTargetNames(numMorphTargets);
-    for (cgltf_size i = 0, c = mesh->target_names_count; i < c; ++i) {
+    // A mesh's morph-target name count (mesh.extras.targetNames) is parsed independently of its
+    // morph-target count, and is not constrained when the mesh has no primitives (numMorphTargets
+    // is then 0). Bound the copy by the destination capacity so that a mesh declaring more target
+    // names than morph targets does not write past morphTargetNames.
+    for (cgltf_size i = 0, c = std::min(numMorphTargets, mesh->target_names_count); i < c; ++i) {
         morphTargetNames[i] = CString(mesh->target_names[i]);
     }
     auto& nm = mNodeManager;
@@ -893,7 +1060,7 @@ void FAssetLoader::createRenderable(const cgltf_node* node, Entity entity, const
     // it actually has morph targets. If it has morphing enabled then the default weights are 0. If
     // node weights are provided, they override the ones specified on the mesh.
     if (numMorphTargets > 0) {
-        RenderableManager::Instance renderable = mRenderableManager.getInstance(entity);
+        RenderableManager::Instance const renderable = mRenderableManager.getInstance(entity);
         const auto size = std::min(MAX_MORPH_TARGETS, numMorphTargets);
         FixedCapacityVector<float> weights(size, 0.0f);
         for (cgltf_size i = 0, c = std::min(size, mesh->weights_count); i < c; ++i) {
@@ -906,15 +1073,23 @@ void FAssetLoader::createRenderable(const cgltf_node* node, Entity entity, const
     }
 }
 
-void FAssetLoader::createMaterialVariants(const cgltf_mesh* mesh, Entity entity,
+void FAssetLoader::createMaterialVariants(const cgltf_mesh* mesh, Entity const entity,
         FFilamentAsset* fAsset, FFilamentInstance* instance) {
     UvMap uvmap {};
     for (cgltf_size prim = 0, n = mesh->primitives_count; prim < n; ++prim) {
         const cgltf_primitive& srcPrim = mesh->primitives[prim];
+        if (!primitiveHasPosition(srcPrim)) {
+            continue;
+        }
         for (size_t i = 0, m = srcPrim.mappings_count; i < m; i++) {
             const size_t variantIndex = srcPrim.mappings[i].variant;
+            if (variantIndex >= instance->mVariants.size()) {
+                LOG(WARNING) << "Material variant index " << variantIndex
+                             << " out of bounds in entity " << entity.getId();
+                continue;
+            }
             const cgltf_material* material = srcPrim.mappings[i].material;
-            bool hasVertexColor = primitiveHasVertexColor(srcPrim);
+            const bool hasVertexColor = primitiveHasVertexColor(srcPrim);
             MaterialInstance* mi =
                     createMaterialInstance(material, &uvmap, hasVertexColor, fAsset);
             assert_invariant(mi);
@@ -923,7 +1098,11 @@ void FAssetLoader::createMaterialVariants(const cgltf_mesh* mesh, Entity entity,
                 break;
             }
             fAsset->mDependencyGraph.addEdge(entity, mi);
-            instance->mVariants[variantIndex].mappings.push_back({entity, prim, mi});
+            instance->mVariants[variantIndex].mappings.push_back({
+                .renderable = entity,
+                .primitiveIndex = prim,
+                .material = mi
+            });
         }
     }
 }
@@ -933,18 +1112,18 @@ bool FAssetLoader::createPrimitive(const cgltf_primitive& inPrim, const char* na
 
     using BufferSlot = FFilamentAsset::ResourceInfo::BufferSlot;
 
-    Material* material = getMaterial(fAsset->mSourceAsset->hierarchy,
-                inPrim.material, &outPrim->uvmap, primitiveHasVertexColor(inPrim));
+    Material* material = getMaterial(inPrim.material,
+            &outPrim->uvmap, primitiveHasVertexColor(inPrim));
     AttributeBitset requiredAttributes = material->getRequiredAttributes();
 
     // TODO: populate a mapping of Texture Index => [MaterialInstance, const char*] slots.
-    // By creating this mapping during the "recursePrimitives" phase, we will can allow
+    // By creating this mapping during the "traversePrimitives" phase, we will can allow
     // zero-instance assets to exist. This will be useful for "preloading", which is a feature
     // request from Google.
 
     // Create a little lambda that appends to the asset's vertex buffer slots.
     auto* const slots = &std::get<FFilamentAsset::ResourceInfo>(fAsset->mResourceInfo).mBufferSlots;
-    auto addBufferSlot = [slots](FFilamentAsset::ResourceInfo::BufferSlot entry) {
+    auto addBufferSlot = [slots](FFilamentAsset::ResourceInfo::BufferSlot const& entry) {
         slots->push_back(entry);
     };
 
@@ -954,29 +1133,46 @@ bool FAssetLoader::createPrimitive(const cgltf_primitive& inPrim, const char* na
     if (accessor) {
         IndexBuffer::IndexType indexType;
         if (!getIndexType(accessor->component_type, &indexType)) {
-            utils::slog.e << "Unrecognized index type in " << name << utils::io::endl;
+            slog.e << "Unrecognized index type in " << name << io::endl;
+            return false;
+        }
+
+        // The capacity we are about to commit to is (count * componentSize). ResourceLoader
+        // computes the size of the upload from the accessor's stride and type, so reject here any
+        // accessor for which those two quantities can disagree.
+        if (!utility::isUploadableIndexAccessor(accessor)) {
+            slog.e << "Malformed index accessor in " << name
+                   << ": indices must be scalar, tightly packed and non-sparse." << io::endl;
             return false;
         }
 
         indices = IndexBuffer::Builder()
-            .indexCount(accessor->count)
+            .indexCount(uint32_t(accessor->count))
             .bufferType(indexType)
             .build(mEngine);
 
-        FFilamentAsset::ResourceInfo::BufferSlot slot = { accessor };
+        FFilamentAsset::ResourceInfo::BufferSlot slot = { .accessor = accessor };
         slot.indexBuffer = indices;
         addBufferSlot(slot);
     } else if (inPrim.attributes_count > 0) {
         // If a primitive does not have an index buffer, generate a trivial one now.
-        const uint32_t vertexCount = inPrim.attributes[0].data->count;
+        const cgltf_size vertexCount = inPrim.attributes[0].data->count;
+        if (vertexCount > IndexBuffer::MAX_INDEX_COUNT) {
+            slog.e << "Vertex count exceeds maximum index count in " << name << io::endl;
+            return false;
+        }
 
         indices = IndexBuffer::Builder()
-            .indexCount(vertexCount)
+            .indexCount(uint32_t(vertexCount))
             .bufferType(IndexBuffer::IndexType::UINT)
             .build(mEngine);
 
         const size_t indexDataSize = vertexCount * sizeof(uint32_t);
         uint32_t* indexData = (uint32_t*) malloc(indexDataSize);
+        if (!indexData) {
+            slog.e << "Out of memory allocating generated index buffer." << io::endl;
+            return false;
+        }
         for (size_t i = 0; i < vertexCount; ++i) {
             indexData[i] = i;
         }
@@ -999,7 +1195,7 @@ bool FAssetLoader::createPrimitive(const cgltf_primitive& inPrim, const char* na
         const cgltf_attribute& attribute = inPrim.attributes[aindex];
         const int index = attribute.index;
         const cgltf_attribute_type atype = attribute.type;
-        const cgltf_accessor* accessor = attribute.data;
+        const cgltf_accessor* innerAccessor = attribute.data;
         int8_t customIndex = -1;
 
         // The glTF tangent data is ignored here, but honored in ResourceLoader.
@@ -1010,10 +1206,14 @@ bool FAssetLoader::createPrimitive(const cgltf_primitive& inPrim, const char* na
         // At a minimum, surface orientation requires normals to be present in the source data.
         // Here we re-purpose the normals slot to point to the quats that get computed later.
         if (atype == cgltf_attribute_type_normal) {
-            vbb.attribute(VertexAttribute::TANGENTS, slot, VertexBuffer::AttributeType::SHORT4);
-            vbb.normalized(VertexAttribute::TANGENTS);
+            vbb.attribute(TANGENTS, slot, VertexBuffer::AttributeType::SHORT4);
+            vbb.normalized(TANGENTS);
             hasNormals = true;
-            addBufferSlot({&fAsset->mGenerateTangents, atype, slot++});
+            addBufferSlot({
+                .accessor = &fAsset->mGenerateTangents,
+                .attribute = atype,
+                .bufferIndex = slot++
+            });
             continue;
         }
 
@@ -1031,25 +1231,24 @@ bool FAssetLoader::createPrimitive(const cgltf_primitive& inPrim, const char* na
         VertexAttribute semantic;
         if (!getCustomVertexAttrType(customIndex, &semantic) &&
                 !getVertexAttrType(atype, &semantic)) {
-            utils::slog.e << "Unrecognized vertex semantic in " << name << utils::io::endl;
+            slog.e << "Unrecognized vertex semantic in " << name << io::endl;
             return false;
         }
         if (atype == cgltf_attribute_type_weights && index > 0) {
-            utils::slog.e << "Too many bone weights in " << name << utils::io::endl;
+            slog.e << "Too many bone weights in " << name << io::endl;
             continue;
         }
         if (atype == cgltf_attribute_type_joints && index > 0) {
-            utils::slog.e << "Too many joints in " << name << utils::io::endl;
+            slog.e << "Too many joints in " << name << io::endl;
             continue;
         }
 
         if (atype == cgltf_attribute_type_texcoord) {
-            if (index >= UvMapSize) {
-                utils::slog.e << "Too many texture coordinate sets in " << name << utils::io::endl;
+            if (index < 0 || index >= UvMapSize) {
+                slog.e << "Too many texture coordinate sets in " << name << io::endl;
                 continue;
             }
-            UvSet uvset = outPrim->uvmap[index];
-            switch (uvset) {
+            switch (UvSet uvset = outPrim->uvmap[index]) {
                 case UV0:
                     semantic = VertexAttribute::UV0;
                     hasUv0 = true;
@@ -1075,46 +1274,61 @@ bool FAssetLoader::createPrimitive(const cgltf_primitive& inPrim, const char* na
             }
         }
 
-        vertexCount = accessor->count;
+        if (innerAccessor->count > std::numeric_limits<uint32_t>::max()) {
+            slog.e << "Vertex count overflow in " << name << io::endl;
+            return false;
+        }
+        vertexCount = innerAccessor->count;
 
         // The positions accessor is required to have min/max properties, use them to expand
-        // the bounding box for this primitive.
+        // the bounding box for this primitive. Normalized (quantized) bounds must be decoded first.
         if (atype == cgltf_attribute_type_position) {
-            const float* minp = &accessor->min[0];
-            const float* maxp = &accessor->max[0];
-            outPrim->aabb.min = min(outPrim->aabb.min, float3(minp[0], minp[1], minp[2]));
-            outPrim->aabb.max = max(outPrim->aabb.max, float3(maxp[0], maxp[1], maxp[2]));
+            outPrim->aabb.min = min(outPrim->aabb.min,
+                    utility::dequantizeBounds(innerAccessor, innerAccessor->min));
+            outPrim->aabb.max = max(outPrim->aabb.max,
+                    utility::dequantizeBounds(innerAccessor, innerAccessor->max));
         }
 
         VertexBuffer::AttributeType fatype;
         VertexBuffer::AttributeType actualType;
-        if (!getElementType(accessor->type, accessor->component_type, &fatype, &actualType)) {
+        if (!getElementType(innerAccessor->type, innerAccessor->component_type, &fatype, &actualType)) {
             slog.e << "Unsupported accessor type in " << name << io::endl;
             return false;
         }
-        const int stride = (fatype == actualType) ? accessor->stride : 0;
+        if (fatype == actualType &&
+                (innerAccessor->stride > std::numeric_limits<uint8_t>::max() ||
+                        (innerAccessor->stride & 0x3u) != 0)) {
+            LOG(ERROR) << "Invalid vertex attribute stride (" << innerAccessor->stride << ") in "
+                       << name;
+            return false;
+        }
+        const uint8_t stride = (fatype == actualType) ? uint8_t(innerAccessor->stride) : 0;
 
         // The cgltf library provides a stride value for all accessors, even though they do not
         // exist in the glTF file. It is computed from the type and the stride of the buffer view.
         // As a convenience, cgltf also replaces zero (default) stride with the actual stride.
         vbb.attribute(semantic, slot, fatype, 0, stride);
-        vbb.normalized(semantic, accessor->normalized);
-        addBufferSlot({accessor, atype, slot++});
+        vbb.normalized(semantic, innerAccessor->normalized);
+        addBufferSlot({ .accessor = innerAccessor, .attribute = atype, .bufferIndex = slot++ });
     }
 
     // If the model is lit but does not have normals, we'll need to generate flat normals.
-    if (requiredAttributes.test(VertexAttribute::TANGENTS) && !hasNormals) {
-        vbb.attribute(VertexAttribute::TANGENTS, slot, VertexBuffer::AttributeType::SHORT4);
-        vbb.normalized(VertexAttribute::TANGENTS);
+    if (requiredAttributes.test(TANGENTS) && !hasNormals) {
+        vbb.attribute(TANGENTS, slot, VertexBuffer::AttributeType::SHORT4);
+        vbb.normalized(TANGENTS);
         cgltf_attribute_type atype = cgltf_attribute_type_normal;
-        addBufferSlot({&fAsset->mGenerateNormals, atype, slot++});
+        addBufferSlot({
+            .accessor = &fAsset->mGenerateNormals,
+            .attribute = atype,
+            .bufferIndex = slot++
+        });
     }
 
     cgltf_size targetsCount = inPrim.targets_count;
 
     if (targetsCount > MAX_MORPH_TARGETS) {
-        utils::slog.w << "WARNING: Exceeded max morph target count of "
-                << MAX_MORPH_TARGETS << utils::io::endl;
+        slog.w << "WARNING: Exceeded max morph target count of "
+                << MAX_MORPH_TARGETS << io::endl;
         targetsCount = MAX_MORPH_TARGETS;
     }
 
@@ -1123,41 +1337,51 @@ bool FAssetLoader::createPrimitive(const cgltf_primitive& inPrim, const char* na
         const cgltf_morph_target& morphTarget = inPrim.targets[targetIndex];
         for (cgltf_size aindex = 0; aindex < morphTarget.attributes_count; aindex++) {
             const cgltf_attribute& attribute = morphTarget.attributes[aindex];
-            const cgltf_accessor* accessor = attribute.data;
+            const cgltf_accessor* innerAccessor = attribute.data;
             const cgltf_attribute_type atype = attribute.type;
 
-            // The glTF normal and tangent data are ignored here, but honored in ResourceLoader.
+            // The glTF normal and tangent data are ignored here (honored in ResourceLoader), but
+            // we still validate the accessor's element type and dimension (VEC3).
             if (atype == cgltf_attribute_type_normal || atype == cgltf_attribute_type_tangent) {
+                VertexBuffer::AttributeType fatype;
+                VertexBuffer::AttributeType actualType;
+                if (!innerAccessor || innerAccessor->type != cgltf_type_vec3 ||
+                        !getElementType(innerAccessor->type, innerAccessor->component_type,
+                                &fatype, &actualType)) {
+                    LOG(ERROR) << "Unsupported morph target accessor type in " << name;
+                    return false;
+                }
                 continue;
             }
 
             if (atype != cgltf_attribute_type_position) {
-                utils::slog.e << "Only positions, normals, and tangents can be morphed."
-                        << utils::io::endl;
+                LOG(ERROR) << "Only positions, normals, and tangents can be morphed.";
                 return false;
             }
 
-            if (!accessor->has_min || !accessor->has_max) {
+            VertexBuffer::AttributeType fatype;
+            VertexBuffer::AttributeType actualType;
+            if (!innerAccessor ||
+                    (innerAccessor->type != cgltf_type_vec3 &&
+                            innerAccessor->type != cgltf_type_vec4) ||
+                    !getElementType(innerAccessor->type, innerAccessor->component_type, &fatype,
+                            &actualType)) {
+                LOG(ERROR) << "Unsupported morph target position accessor type in " << name;
+                return false;
+            }
+
+            if (!innerAccessor->has_min || !innerAccessor->has_max) {
                 continue;
             }
 
             Aabb targetAabb(baseAabb);
-            const float* minp = &accessor->min[0];
-            const float* maxp = &accessor->max[0];
 
             // We assume that the range of morph target weight is [0, 1].
-            targetAabb.min += float3(minp[0], minp[1], minp[2]);
-            targetAabb.max += float3(maxp[0], maxp[1], maxp[2]);
+            targetAabb.min += utility::dequantizeBounds(innerAccessor, innerAccessor->min);
+            targetAabb.max += utility::dequantizeBounds(innerAccessor, innerAccessor->max);
 
             outPrim->aabb.min = min(outPrim->aabb.min, targetAabb.min);
             outPrim->aabb.max = max(outPrim->aabb.max, targetAabb.max);
-
-            VertexBuffer::AttributeType fatype;
-            VertexBuffer::AttributeType actualType;
-            if (!getElementType(accessor->type, accessor->component_type, &fatype, &actualType)) {
-                slog.e << "Unsupported accessor type in " << name << io::endl;
-                return false;
-            }
         }
     }
 
@@ -1187,10 +1411,10 @@ bool FAssetLoader::createPrimitive(const cgltf_primitive& inPrim, const char* na
         vbb.normalized(VertexAttribute::UV1);
     }
 
-    if (mMaterials.needsDummyData(VertexAttribute::COLOR) && !hasVertexColor) {
+    if (mMaterials.needsDummyData(COLOR) && !hasVertexColor) {
         needsDummyData = true;
-        vbb.attribute(VertexAttribute::COLOR, slot, VertexBuffer::AttributeType::UBYTE4);
-        vbb.normalized(VertexAttribute::COLOR);
+        vbb.attribute(COLOR, slot, VertexBuffer::AttributeType::UBYTE4);
+        vbb.normalized(COLOR);
     }
 
     int numUvSets = getNumUvSets(outPrim->uvmap);
@@ -1223,21 +1447,19 @@ bool FAssetLoader::createPrimitive(const cgltf_primitive& inPrim, const char* na
     }
 
     if (targetsCount > 0) {
-        UTILS_UNUSED_IN_RELEASE cgltf_accessor const* previous = nullptr;
         outPrim->slotIndices.resize(targetsCount);
         for (int tindex = 0; tindex < targetsCount; ++tindex) {
             const cgltf_morph_target& inTarget = inPrim.targets[tindex];
             for (cgltf_size aindex = 0; aindex < inTarget.attributes_count; ++aindex) {
                 const cgltf_attribute& attribute = inTarget.attributes[aindex];
-                const cgltf_accessor* accessor = attribute.data;
+                const cgltf_accessor* innerAccessor = attribute.data;
                 const cgltf_attribute_type atype = attribute.type;
                 if (atype == cgltf_attribute_type_position) {
-                    // All position attributes must have the same number of components.
-                    assert_invariant(!previous || previous->type == accessor->type);
-                    previous = accessor;
-                    BufferSlot slot = { accessor };
+                    assert_invariant(innerAccessor->type == cgltf_type_vec3 ||
+                            innerAccessor->type == cgltf_type_vec4);
+                    BufferSlot innerSlot = { .accessor = innerAccessor };
                     outPrim->slotIndices[tindex] = slots->size();
-                    addBufferSlot(slot);
+                    addBufferSlot(innerSlot);
                     break;
                 }
             }
@@ -1245,12 +1467,21 @@ bool FAssetLoader::createPrimitive(const cgltf_primitive& inPrim, const char* na
     }
 
     if (needsDummyData) {
-        const uint32_t requiredSize = sizeof(ubyte4) * vertexCount;
+        const uint64_t requiredSize64 = static_cast<uint64_t>(sizeof(ubyte4)) * vertexCount;
+        if (requiredSize64 > std::numeric_limits<uint32_t>::max()) {
+            slog.e << "Dummy buffer size overflow in " << name << io::endl;
+            return false;
+        }
+        const uint32_t requiredSize = static_cast<uint32_t>(requiredSize64);
         if (mDummyBufferObject == nullptr || requiredSize > mDummyBufferObject->getByteCount()) {
+            uint32_t* dummyData = static_cast<uint32_t*>(malloc(requiredSize));
+            if (!dummyData) {
+                slog.e << "Out of memory allocating dummy vertex data." << io::endl;
+                return false;
+            }
+            memset(dummyData, 0xff, requiredSize);
             mDummyBufferObject = BufferObject::Builder().size(requiredSize).build(mEngine);
             fAsset->mBufferObjects.push_back(mDummyBufferObject);
-            uint32_t* dummyData = (uint32_t*) malloc(requiredSize);
-            memset(dummyData, 0xff, requiredSize);
             VertexBuffer::BufferDescriptor bd(dummyData, requiredSize, FREE_CALLBACK);
             mDummyBufferObject->setBuffer(mEngine, std::move(bd));
         }
@@ -1260,8 +1491,9 @@ bool FAssetLoader::createPrimitive(const cgltf_primitive& inPrim, const char* na
     return true;
 }
 
-void FAssetLoader::createLight(const cgltf_light* light, Entity entity, FFilamentAsset* fAsset) {
-    LightManager::Type type = getLightType(light->type);
+void FAssetLoader::createLight(const cgltf_light* light, Entity const entity,
+        FFilamentAsset* fAsset) const {
+    LightManager::Type const type = getLightType(light->type);
     LightManager::Builder builder(type);
 
     builder.direction({0.0f, 0.0f, -1.0f});
@@ -1286,8 +1518,29 @@ void FAssetLoader::createLight(const cgltf_light* light, Entity entity, FFilamen
     }
 
     if (light->range == 0.0f) {
-        // Use 10.0f units as a resonable default falloff value.
-        builder.falloff(10.0f);
+        // The spec calls for an infinite range in this case, but it's extremely inefficient
+        // for our clustered forward rendering system. Instead, attempt to compute a reasonable
+        // range that aims fo 0.05 candela at a certain distance.
+        //
+        // The light formula is:
+        //   E = I / distance^2 * saturate(1 - distance^4 / range^4)^2
+        //
+        // Ignoring the windowing function:
+        //   E = I / distance^2
+        //
+        // Solving for a known intensity:
+        //   0.05 = I / distance^2
+        //   distance = sqrt(I / 0.05)
+        //
+        // The resulting range is however way too large so we aggressively tune it down by
+        // using ^(1/4) instead of a square root. This still gives good results and compares
+        // favorably to hand-picked ranges.
+        //
+        // Note: this is a best effort guess since we don't take the camera's exposure into
+        // account. A target of 0.05 candela is ~0.6 lumen for a point light (4pi steradians),
+        // so it's extremely dim.
+        float const range = std::pow(light->intensity / 0.05f, 0.25f);
+        builder.falloff(range);
     } else {
         builder.falloff(light->range);
     }
@@ -1296,7 +1549,8 @@ void FAssetLoader::createLight(const cgltf_light* light, Entity entity, FFilamen
     fAsset->mLightEntities.push_back(entity);
 }
 
-void FAssetLoader::createCamera(const cgltf_camera* camera, Entity entity, FFilamentAsset* fAsset) {
+void FAssetLoader::createCamera(const cgltf_camera* camera, Entity const entity,
+        FFilamentAsset* fAsset) const {
     Camera* filamentCamera = mEngine.createCamera(entity);
 
     if (camera->type == cgltf_camera_type_perspective) {
@@ -1309,7 +1563,7 @@ void FAssetLoader::createCamera(const cgltf_camera* camera, Entity entity, FFila
 
         filamentCamera->setProjection(yfovDegrees, 1.0,
                 projection.znear, far,
-                filament::Camera::Fov::VERTICAL);
+                Camera::Fov::VERTICAL);
 
         // Use a default aspect ratio of 1.0 if the provided one is missing.
         const double aspect = projection.aspect_ratio > 0.0 ? projection.aspect_ratio : 1.0;
@@ -1334,8 +1588,7 @@ void FAssetLoader::createCamera(const cgltf_camera* camera, Entity entity, FFila
     fAsset->mCameraEntities.push_back(entity);
 }
 
-MaterialKey FAssetLoader::getMaterialKey(const cgltf_data* srcAsset,
-        const cgltf_material* inputMat, UvMap* uvmap, bool vertexColor,
+MaterialKey FAssetLoader::getMaterialKey(const cgltf_material* inputMat, bool vertexColor,
         cgltf_texture_view* baseColorTexture, cgltf_texture_view* metallicRoughnessTexture) const {
     auto mrConfig = inputMat->pbr_metallic_roughness;
     auto sgConfig = inputMat->pbr_specular_glossiness;
@@ -1344,8 +1597,24 @@ MaterialKey FAssetLoader::getMaterialKey(const cgltf_data* srcAsset,
     auto shConfig = inputMat->sheen;
     auto vlConfig = inputMat->volume;
     auto spConfig = inputMat->specular;
+    auto rrConfig = inputMat->retroreflection;
+    auto irConfig = inputMat->iridescence;
+    auto anConfig = inputMat->anisotropy;
+    auto dtConfig = inputMat->diffuse_transmission;
     *baseColorTexture = mrConfig.base_color_texture;
     *metallicRoughnessTexture = mrConfig.metallic_roughness_texture;
+
+    bool const hasRetroreflection = inputMat->has_retroreflection &&
+            !inputMat->unlit && !inputMat->has_pbr_specular_glossiness;
+
+    bool const hasIridescence = inputMat->has_iridescence &&
+            !inputMat->unlit && !inputMat->has_pbr_specular_glossiness;
+
+    bool const hasAnisotropy = inputMat->has_anisotropy &&
+            !inputMat->unlit && !inputMat->has_pbr_specular_glossiness;
+
+    bool const hasDiffuseTransmission = inputMat->has_diffuse_transmission &&
+            !inputMat->unlit && !inputMat->has_pbr_specular_glossiness;
 
     bool hasTextureTransforms =
         sgConfig.diffuse_texture.has_transform ||
@@ -1362,7 +1631,17 @@ MaterialKey FAssetLoader::getMaterialKey(const cgltf_data* srcAsset,
         shConfig.sheen_roughness_texture.has_transform ||
         trConfig.transmission_texture.has_transform ||
         spConfig.specular_color_texture.has_transform ||
-        spConfig.specular_texture.has_transform;
+        spConfig.specular_texture.has_transform ||
+        (hasRetroreflection && rrConfig.retroreflection_texture.has_transform) ||
+        (hasIridescence && irConfig.iridescence_texture.has_transform) ||
+        (hasIridescence && irConfig.iridescence_thickness_texture.has_transform) ||
+        (hasAnisotropy && anConfig.anisotropy_texture.has_transform) ||
+        (hasDiffuseTransmission && dtConfig.diffuse_transmission_texture.has_transform) ||
+        (hasDiffuseTransmission && dtConfig.diffuse_transmission_color_texture.has_transform);
+
+    auto const clampTexCoord = [](cgltf_int texcoord) -> uint8_t {
+        return uint8_t(std::clamp(texcoord, 0, cgltf_int(UvMapSize - 1)));
+    };
 
     MaterialKey matkey {
         .doubleSided = !!inputMat->double_sided,
@@ -1373,35 +1652,58 @@ MaterialKey FAssetLoader::getMaterialKey(const cgltf_data* srcAsset,
         .hasOcclusionTexture = inputMat->occlusion_texture.texture != nullptr,
         .hasEmissiveTexture = inputMat->emissive_texture.texture != nullptr,
         .enableDiagnostics = mDiagnosticsEnabled,
-        .baseColorUV = (uint8_t) baseColorTexture->texcoord,
+        .baseColorUV = clampTexCoord(baseColorTexture->texcoord),
         .hasClearCoatTexture = ccConfig.clearcoat_texture.texture != nullptr,
-        .clearCoatUV = (uint8_t) ccConfig.clearcoat_texture.texcoord,
+        .clearCoatUV = clampTexCoord(ccConfig.clearcoat_texture.texcoord),
         .hasClearCoatRoughnessTexture = ccConfig.clearcoat_roughness_texture.texture != nullptr,
-        .clearCoatRoughnessUV = (uint8_t) ccConfig.clearcoat_roughness_texture.texcoord,
+        .clearCoatRoughnessUV = clampTexCoord(ccConfig.clearcoat_roughness_texture.texcoord),
         .hasClearCoatNormalTexture = ccConfig.clearcoat_normal_texture.texture != nullptr,
-        .clearCoatNormalUV = (uint8_t) ccConfig.clearcoat_normal_texture.texcoord,
+        .clearCoatNormalUV = clampTexCoord(ccConfig.clearcoat_normal_texture.texcoord),
         .hasClearCoat = !!inputMat->has_clearcoat,
         .hasTransmission = !!inputMat->has_transmission,
         .hasTextureTransforms = hasTextureTransforms,
-        .emissiveUV = (uint8_t) inputMat->emissive_texture.texcoord,
-        .aoUV = (uint8_t) inputMat->occlusion_texture.texcoord,
-        .normalUV = (uint8_t) inputMat->normal_texture.texcoord,
+        .emissiveUV = clampTexCoord(inputMat->emissive_texture.texcoord),
+        .aoUV = clampTexCoord(inputMat->occlusion_texture.texcoord),
+        .normalUV = clampTexCoord(inputMat->normal_texture.texcoord),
         .hasTransmissionTexture = trConfig.transmission_texture.texture != nullptr,
-        .transmissionUV = (uint8_t) trConfig.transmission_texture.texcoord,
+        .transmissionUV = clampTexCoord(trConfig.transmission_texture.texcoord),
         .hasSheenColorTexture = shConfig.sheen_color_texture.texture != nullptr,
-        .sheenColorUV = (uint8_t) shConfig.sheen_color_texture.texcoord,
+        .sheenColorUV = clampTexCoord(shConfig.sheen_color_texture.texcoord),
         .hasSheenRoughnessTexture = shConfig.sheen_roughness_texture.texture != nullptr,
-        .sheenRoughnessUV = (uint8_t) shConfig.sheen_roughness_texture.texcoord,
+        .sheenRoughnessUV = clampTexCoord(shConfig.sheen_roughness_texture.texcoord),
         .hasVolumeThicknessTexture = vlConfig.thickness_texture.texture != nullptr,
-        .volumeThicknessUV = (uint8_t) vlConfig.thickness_texture.texcoord,
+        .volumeThicknessUV = clampTexCoord(vlConfig.thickness_texture.texcoord),
         .hasSheen = !!inputMat->has_sheen,
         .hasIOR = !!inputMat->has_ior,
         .hasVolume = !!inputMat->has_volume,
+        .hasDispersion = !!inputMat->has_dispersion,
         .hasSpecular = !!inputMat->has_specular,
         .hasSpecularTexture = spConfig.specular_texture.texture != nullptr,
         .hasSpecularColorTexture = spConfig.specular_color_texture.texture != nullptr,
-        .specularTextureUV = (uint8_t) spConfig.specular_texture.texcoord,
-        .specularColorTextureUV = (uint8_t) spConfig.specular_color_texture.texcoord,
+        .hasRetroreflection = hasRetroreflection,
+        .specularTextureUV = clampTexCoord(spConfig.specular_texture.texcoord),
+        .specularColorTextureUV = clampTexCoord(spConfig.specular_color_texture.texcoord),
+        .hasRetroreflectionTexture =
+                hasRetroreflection && rrConfig.retroreflection_texture.texture != nullptr,
+        .retroreflectionUV = clampTexCoord(rrConfig.retroreflection_texture.texcoord),
+        .hasIridescenceTexture =
+                hasIridescence && irConfig.iridescence_texture.texture != nullptr,
+        .iridescenceUV = clampTexCoord(irConfig.iridescence_texture.texcoord),
+        .hasIridescenceThicknessTexture =
+                hasIridescence && irConfig.iridescence_thickness_texture.texture != nullptr,
+        .iridescenceThicknessUV = clampTexCoord(irConfig.iridescence_thickness_texture.texcoord),
+        .hasIridescence = hasIridescence,
+        .anisotropyUV = clampTexCoord(anConfig.anisotropy_texture.texcoord),
+        .hasAnisotropyTexture = hasAnisotropy && anConfig.anisotropy_texture.texture != nullptr,
+        .diffuseTransmissionUV = clampTexCoord(dtConfig.diffuse_transmission_texture.texcoord),
+        .hasAnisotropy = hasAnisotropy,
+        .diffuseTransmissionColorUV =
+                clampTexCoord(dtConfig.diffuse_transmission_color_texture.texcoord),
+        .hasDiffuseTransmissionTexture = hasDiffuseTransmission &&
+                dtConfig.diffuse_transmission_texture.texture != nullptr,
+        .hasDiffuseTransmissionColorTexture = hasDiffuseTransmission &&
+                dtConfig.diffuse_transmission_color_texture.texture != nullptr,
+        .hasDiffuseTransmission = hasDiffuseTransmission,
     };
 
     if (inputMat->has_pbr_specular_glossiness) {
@@ -1409,16 +1711,16 @@ MaterialKey FAssetLoader::getMaterialKey(const cgltf_data* srcAsset,
         if (sgConfig.diffuse_texture.texture) {
             *baseColorTexture = sgConfig.diffuse_texture;
             matkey.hasBaseColorTexture = true;
-            matkey.baseColorUV = (uint8_t) baseColorTexture->texcoord;
+            matkey.baseColorUV = clampTexCoord(baseColorTexture->texcoord);
         }
         if (sgConfig.specular_glossiness_texture.texture) {
             *metallicRoughnessTexture = sgConfig.specular_glossiness_texture;
             matkey.hasSpecularGlossinessTexture = true;
-            matkey.specularGlossinessUV = (uint8_t) metallicRoughnessTexture->texcoord;
+            matkey.specularGlossinessUV = clampTexCoord(metallicRoughnessTexture->texcoord);
         }
     } else {
         matkey.hasMetallicRoughnessTexture = metallicRoughnessTexture->texture != nullptr;
-        matkey.metallicRoughnessUV = (uint8_t) metallicRoughnessTexture->texcoord;
+        matkey.metallicRoughnessUV = clampTexCoord(metallicRoughnessTexture->texcoord);
     }
 
     switch (inputMat->alpha_mode) {
@@ -1438,15 +1740,14 @@ MaterialKey FAssetLoader::getMaterialKey(const cgltf_data* srcAsset,
     return matkey;
 }
 
-Material* FAssetLoader::getMaterial(const cgltf_data* srcAsset,
-        const cgltf_material* inputMat, UvMap* uvmap, bool vertexColor) {
+Material* FAssetLoader::getMaterial(const cgltf_material* inputMat,
+        UvMap* uvmap, bool const vertexColor) const {
     cgltf_texture_view baseColorTexture;
     cgltf_texture_view metallicRoughnessTexture;
     if (UTILS_UNLIKELY(inputMat == nullptr)) {
         inputMat = &kDefaultMat;
     }
-    MaterialKey matkey = getMaterialKey(srcAsset, inputMat, uvmap, vertexColor,
-            &baseColorTexture, &metallicRoughnessTexture);
+    MaterialKey matkey = getMaterialKey(inputMat, vertexColor, &baseColorTexture, &metallicRoughnessTexture);
     const char* label = inputMat->name ? inputMat->name : "material";
     Material* material = mMaterials.getMaterial(&matkey, uvmap, label);
     assert_invariant(material);
@@ -1465,8 +1766,7 @@ MaterialInstance* FAssetLoader::createMaterialInstance(const cgltf_material* inp
 
     cgltf_texture_view baseColorTexture;
     cgltf_texture_view metallicRoughnessTexture;
-    MaterialKey matkey = getMaterialKey(srcAsset, inputMat, uvmap, vertexColor, &baseColorTexture,
-            &metallicRoughnessTexture);
+    MaterialKey matkey = getMaterialKey(inputMat, vertexColor, &baseColorTexture, &metallicRoughnessTexture);
 
     // Check if this material has an extras string.
     CString extras;
@@ -1488,13 +1788,18 @@ MaterialInstance* FAssetLoader::createMaterialInstance(const cgltf_material* inp
     auto sgConfig = inputMat->pbr_specular_glossiness;
     auto ccConfig = inputMat->clearcoat;
     auto trConfig = inputMat->transmission;
+    auto dpConfig = inputMat->dispersion;
     auto shConfig = inputMat->sheen;
     auto vlConfig = inputMat->volume;
     auto spConfig = inputMat->specular;
+    auto rrConfig = inputMat->retroreflection;
+    auto irConfig = inputMat->iridescence;
+    auto anConfig = inputMat->anisotropy;
+    auto dtConfig = inputMat->diffuse_transmission;
 
     // Check the material blending mode, not the cgltf blending mode, because the provider
     // might have selected an alternative blend mode (e.g. to support transmission).
-    if (mi->getMaterial()->getBlendingMode() == filament::BlendingMode::MASKED) {
+    if (mi->getMaterial()->getBlendingMode() == BlendingMode::MASKED) {
         mi->setMaskThreshold(inputMat->alpha_cutoff);
     }
 
@@ -1518,8 +1823,8 @@ MaterialInstance* FAssetLoader::createMaterialInstance(const cgltf_material* inp
         mi->setParameter("glossinessFactor", sgConfig.glossiness_factor);
     }
 
-    const TextureProvider::TextureFlags sRGB = TextureProvider::TextureFlags::sRGB;
-    const TextureProvider::TextureFlags LINEAR = TextureProvider::TextureFlags::NONE;
+    constexpr TextureProvider::TextureFlags sRGB = TextureProvider::TextureFlags::sRGB;
+    constexpr TextureProvider::TextureFlags LINEAR = TextureProvider::TextureFlags::NONE;
 
     if (matkey.hasBaseColorTexture) {
         fAsset->addTextureBinding(mi, "baseColorMap", baseColorTexture.texture, sRGB);
@@ -1671,6 +1976,10 @@ MaterialInstance* FAssetLoader::createMaterialInstance(const cgltf_material* inp
         }
     }
 
+    if (matkey.hasDispersion) {
+        mi->setParameter("dispersion", dpConfig.dispersion);
+    }
+
     // IOR can be implemented as either IOR or reflectance because of ubershaders
     if (matkey.hasIOR) {
         if (mi->getMaterial()->hasParameter("ior")) {
@@ -1714,32 +2023,243 @@ MaterialInstance* FAssetLoader::createMaterialInstance(const cgltf_material* inp
         }
     }
 
-    *cacheEntry = { mi, *uvmap };
+    if (matkey.hasRetroreflection && mi->getMaterial()->hasParameter("retroreflectionFactor")) {
+        mi->setParameter("retroreflectionFactor", rrConfig.retroreflection_factor);
+
+        if (matkey.hasRetroreflectionTexture) {
+            fAsset->addTextureBinding(mi, "retroreflectionMap",
+                    rrConfig.retroreflection_texture.texture, LINEAR);
+            if (matkey.hasTextureTransforms) {
+                const cgltf_texture_transform& uvt = rrConfig.retroreflection_texture.transform;
+                auto uvmat = matrixFromUvTransform(uvt.offset, uvt.rotation, uvt.scale);
+                mi->setParameter("retroreflectionUvMatrix", uvmat);
+            }
+        }
+    }
+
+    if (matkey.hasIridescence && mi->getMaterial()->hasParameter("iridescenceFactor")) {
+        mi->setParameter("iridescenceFactor", irConfig.iridescence_factor);
+        mi->setParameter("iridescenceIor", irConfig.iridescence_ior);
+        mi->setParameter("iridescenceThicknessMaximum", irConfig.iridescence_thickness_max);
+
+        if (matkey.hasIridescenceTexture) {
+            fAsset->addTextureBinding(mi, "iridescenceMap",
+                    irConfig.iridescence_texture.texture, LINEAR);
+            if (matkey.hasTextureTransforms) {
+                const cgltf_texture_transform& uvt = irConfig.iridescence_texture.transform;
+                auto uvmat = matrixFromUvTransform(uvt.offset, uvt.rotation, uvt.scale);
+                mi->setParameter("iridescenceUvMatrix", uvmat);
+            }
+        }
+        if (matkey.hasIridescenceThicknessTexture) {
+            mi->setParameter("iridescenceThicknessMinimum", irConfig.iridescence_thickness_min);
+            fAsset->addTextureBinding(mi, "iridescenceThicknessMap",
+                    irConfig.iridescence_thickness_texture.texture, LINEAR);
+            if (matkey.hasTextureTransforms) {
+                const cgltf_texture_transform& uvt = irConfig.iridescence_thickness_texture.transform;
+                auto uvmat = matrixFromUvTransform(uvt.offset, uvt.rotation, uvt.scale);
+                mi->setParameter("iridescenceThicknessUvMatrix", uvmat);
+            }
+        }
+    }
+
+    if (matkey.hasAnisotropy && mi->getMaterial()->hasParameter("anisotropyStrength")) {
+        mi->setParameter("anisotropyStrength", anConfig.anisotropy_strength);
+        mi->setParameter("anisotropyRotation", anConfig.anisotropy_rotation);
+
+        if (matkey.hasAnisotropyTexture) {
+            fAsset->addTextureBinding(mi, "anisotropyMap",
+                    anConfig.anisotropy_texture.texture, LINEAR);
+            if (matkey.hasTextureTransforms) {
+                const cgltf_texture_transform& uvt = anConfig.anisotropy_texture.transform;
+                auto uvmat = matrixFromUvTransform(uvt.offset, uvt.rotation, uvt.scale);
+                mi->setParameter("anisotropyUvMatrix", uvmat);
+            }
+        }
+    }
+
+    if (matkey.hasDiffuseTransmission &&
+            mi->getMaterial()->hasParameter("diffuseTransmissionFactor")) {
+        const float* c = dtConfig.diffuse_transmission_color_factor;
+        mi->setParameter("diffuseTransmissionFactor", dtConfig.diffuse_transmission_factor);
+        mi->setParameter("diffuseTransmissionColorFactor", float3{ c[0], c[1], c[2] });
+
+        if (matkey.hasDiffuseTransmissionColorTexture) {
+            fAsset->addTextureBinding(mi, "diffuseTransmissionColorMap",
+                    dtConfig.diffuse_transmission_color_texture.texture, sRGB);
+            if (matkey.hasTextureTransforms) {
+                const cgltf_texture_transform& uvt =
+                        dtConfig.diffuse_transmission_color_texture.transform;
+                auto uvmat = matrixFromUvTransform(uvt.offset, uvt.rotation, uvt.scale);
+                mi->setParameter("diffuseTransmissionColorUvMatrix", uvmat);
+            }
+        }
+        if (matkey.hasDiffuseTransmissionTexture) {
+            bool sameTexture = dtConfig.diffuse_transmission_color_texture.texture ==
+                               dtConfig.diffuse_transmission_texture.texture;
+            fAsset->addTextureBinding(mi, "diffuseTransmissionMap",
+                    dtConfig.diffuse_transmission_texture.texture, sameTexture ? sRGB : LINEAR);
+            if (matkey.hasTextureTransforms) {
+                const cgltf_texture_transform& uvt =
+                        dtConfig.diffuse_transmission_texture.transform;
+                auto uvmat = matrixFromUvTransform(uvt.offset, uvt.rotation, uvt.scale);
+                mi->setParameter("diffuseTransmissionUvMatrix", uvmat);
+            }
+        }
+    }
+
+    *cacheEntry = { .instance = mi, .uvmap = *uvmap };
     return mi;
 }
 
-void FAssetLoader::importSkins(FFilamentInstance* instance, const cgltf_data* gltf) {
-    instance->mSkins.reserve(gltf->skins_count);
-    instance->mSkins.resize(gltf->skins_count);
+void FAssetLoader::importSkins(FFilamentInstance* instance, const cgltf_data* srcAsset) {
+    instance->mSkins.reserve(srcAsset->skins_count);
+    instance->mSkins.resize(srcAsset->skins_count);
     const auto& nodeMap = instance->mNodeMap;
-    for (cgltf_size i = 0, len = gltf->nodes_count; i < len; ++i) {
-        const cgltf_node& node = gltf->nodes[i];
+    for (cgltf_size i = 0, len = srcAsset->nodes_count; i < len; ++i) {
+        const cgltf_node& node = srcAsset->nodes[i];
         Entity entity = nodeMap[i];
         if (node.skin && entity) {
-            int skinIndex = node.skin - &gltf->skins[0];
+            int const skinIndex = node.skin - &srcAsset->skins[0];
             instance->mSkins[skinIndex].targets.insert(entity);
         }
     }
-    for (cgltf_size i = 0, len = gltf->skins_count; i < len; ++i) {
+    for (cgltf_size i = 0, len = srcAsset->skins_count; i < len; ++i) {
         FFilamentInstance::Skin& dstSkin = instance->mSkins[i];
-        const cgltf_skin& srcSkin = gltf->skins[i];
+        const cgltf_skin& srcSkin = srcAsset->skins[i];
 
         // Build a list of transformables for this skin, one for each joint.
         dstSkin.joints = FixedCapacityVector<Entity>(srcSkin.joints_count);
-        for (cgltf_size i = 0, len = srcSkin.joints_count; i < len; ++i) {
-            dstSkin.joints[i] = nodeMap[srcSkin.joints[i] - gltf->nodes];
+        for (cgltf_size j = 0, jointsLen = srcSkin.joints_count; j < jointsLen; ++j) {
+            dstSkin.joints[j] = nodeMap[srcSkin.joints[j] - srcAsset->nodes];
         }
     }
+}
+
+FFilamentAsset* FAssetLoader::preresolveTextures(FFilamentAsset* fAsset,
+        const cgltf_data* srcAsset) const {
+    // This part fills out FFilamentAsset::mTextures so that even if we started with num instance=0
+    // for createInstancedAsset, later calls to createInstance will still succeed. (mTextures needs
+    // to have the proper flags set before ResourceLoader creates the actual Filament textures).
+
+    // Pre-resolve textures for all materials so that they can be loaded even if no instances are
+    // created.
+    auto resolveTexture = [&](const cgltf_texture* texture, TextureProvider::TextureFlags const flags) {
+        if (texture) {
+            const size_t gltfTextureIndex = static_cast<size_t>(texture - srcAsset->textures);
+            fAsset->obtainAssetTextureIndex(gltfTextureIndex, flags);
+        }
+    };
+    for (size_t i = 0; i < srcAsset->materials_count; ++i) {
+        const cgltf_material* inputMat = &srcAsset->materials[i];
+        cgltf_texture_view baseColorTexture;
+        cgltf_texture_view metallicRoughnessTexture;
+        MaterialKey matkey = getMaterialKey(inputMat, false, &baseColorTexture, &metallicRoughnessTexture);
+
+        constexpr TextureProvider::TextureFlags sRGB = TextureProvider::TextureFlags::sRGB;
+        constexpr TextureProvider::TextureFlags LINEAR = TextureProvider::TextureFlags::NONE;
+
+        // This section has the exact same checks and flags as createMaterialInstance().
+        if (matkey.hasBaseColorTexture) {
+            resolveTexture(baseColorTexture.texture, sRGB);
+        }
+        if (matkey.hasMetallicRoughnessTexture) {
+            TextureProvider::TextureFlags srgb =
+                    inputMat->has_pbr_specular_glossiness ? sRGB : LINEAR;
+            resolveTexture(metallicRoughnessTexture.texture, srgb);
+        }
+        if (matkey.hasNormalTexture) {
+            resolveTexture(inputMat->normal_texture.texture, LINEAR);
+        }
+        if (matkey.hasOcclusionTexture) {
+            resolveTexture(inputMat->occlusion_texture.texture, LINEAR);
+        }
+        if (matkey.hasEmissiveTexture) {
+            resolveTexture(inputMat->emissive_texture.texture, sRGB);
+        }
+
+        if (matkey.hasClearCoat) {
+            auto ccConfig = inputMat->clearcoat;
+            if (matkey.hasClearCoatTexture) {
+                resolveTexture(ccConfig.clearcoat_texture.texture, LINEAR);
+            }
+            if (matkey.hasClearCoatRoughnessTexture) {
+                resolveTexture(ccConfig.clearcoat_roughness_texture.texture, LINEAR);
+            }
+            if (matkey.hasClearCoatNormalTexture) {
+                resolveTexture(ccConfig.clearcoat_normal_texture.texture, LINEAR);
+            }
+        }
+        if (matkey.hasSheen) {
+            auto shConfig = inputMat->sheen;
+            if (matkey.hasSheenColorTexture) {
+                resolveTexture(shConfig.sheen_color_texture.texture, sRGB);
+            }
+            if (matkey.hasSheenRoughnessTexture) {
+                bool sameTexture = shConfig.sheen_color_texture.texture ==
+                                   shConfig.sheen_roughness_texture.texture;
+                resolveTexture(shConfig.sheen_roughness_texture.texture,
+                        sameTexture ? sRGB : LINEAR);
+            }
+        }
+        if (matkey.hasVolume) {
+            auto vlConfig = inputMat->volume;
+            if (matkey.hasVolumeThicknessTexture) {
+                resolveTexture(vlConfig.thickness_texture.texture, LINEAR);
+            }
+        }
+        if (matkey.hasTransmission) {
+            auto trConfig = inputMat->transmission;
+            if (matkey.hasTransmissionTexture) {
+                resolveTexture(trConfig.transmission_texture.texture, LINEAR);
+            }
+        }
+        if (matkey.hasSpecular) {
+            auto spConfig = inputMat->specular;
+            if (matkey.hasSpecularColorTexture) {
+                resolveTexture(spConfig.specular_color_texture.texture, sRGB);
+            }
+            if (matkey.hasSpecularTexture) {
+                bool sameTexture = spConfig.specular_color_texture.texture ==
+                                   spConfig.specular_texture.texture;
+                resolveTexture(spConfig.specular_texture.texture, sameTexture ? sRGB : LINEAR);
+            }
+        }
+        if (matkey.hasRetroreflection) {
+            auto rrConfig = inputMat->retroreflection;
+            if (matkey.hasRetroreflectionTexture) {
+                resolveTexture(rrConfig.retroreflection_texture.texture, LINEAR);
+            }
+        }
+        if (matkey.hasIridescence) {
+            auto irConfig = inputMat->iridescence;
+            if (matkey.hasIridescenceTexture) {
+                resolveTexture(irConfig.iridescence_texture.texture, LINEAR);
+            }
+            if (matkey.hasIridescenceThicknessTexture) {
+                resolveTexture(irConfig.iridescence_thickness_texture.texture, LINEAR);
+            }
+        }
+        if (matkey.hasAnisotropy) {
+            auto anConfig = inputMat->anisotropy;
+            if (matkey.hasAnisotropyTexture) {
+                resolveTexture(anConfig.anisotropy_texture.texture, LINEAR);
+            }
+        }
+        if (matkey.hasDiffuseTransmission) {
+            auto dtConfig = inputMat->diffuse_transmission;
+            if (matkey.hasDiffuseTransmissionColorTexture) {
+                resolveTexture(dtConfig.diffuse_transmission_color_texture.texture, sRGB);
+            }
+            if (matkey.hasDiffuseTransmissionTexture) {
+                bool sameTexture = dtConfig.diffuse_transmission_color_texture.texture ==
+                                   dtConfig.diffuse_transmission_texture.texture;
+                resolveTexture(dtConfig.diffuse_transmission_texture.texture,
+                        sameTexture ? sRGB : LINEAR);
+            }
+        }
+    }
+    return fAsset;
 }
 
 bool AssetConfigurationExtended::isSupported() {
@@ -1760,25 +2280,34 @@ void AssetLoader::destroy(AssetLoader** loader) {
     *loader = temp;
 }
 
-FilamentAsset* AssetLoader::createAsset(uint8_t const* bytes, uint32_t nbytes) {
-    return downcast(this)->createAsset(bytes, nbytes);
+FilamentAsset* AssetLoader::createAsset(uint8_t const* bytes, uint32_t const numBytes) {
+    return downcast(this)->createAsset(bytes, numBytes);
 }
 
-FilamentAsset* AssetLoader::createInstancedAsset(const uint8_t* bytes, uint32_t numBytes,
-        FilamentInstance** instances, size_t numInstances) {
+FilamentAsset* AssetLoader::createInstancedAsset(const uint8_t* bytes, uint32_t const numBytes,
+        FilamentInstance** instances, size_t const numInstances) {
     return downcast(this)->createInstancedAsset(bytes, numBytes, instances, numInstances);
 }
 
 FilamentInstance* AssetLoader::createInstance(FilamentAsset* asset) {
-    return downcast(this)->createInstance(downcast(asset));
+    FFilamentAsset* fAsset = downcast(asset);
+    FilamentInstance* instance = downcast(this)->createInstance(fAsset);
+    if (instance) {
+        fAsset->mDependencyGraph.commitEdges();
+    }
+    return instance;
 }
 
-void AssetLoader::enableDiagnostics(bool enable) {
+void AssetLoader::enableDiagnostics(bool const enable) {
     downcast(this)->mDiagnosticsEnabled = enable;
 }
 
 void AssetLoader::destroyAsset(const FilamentAsset* asset) {
     downcast(this)->destroyAsset(downcast(asset));
+}
+
+void AssetLoader::gc() noexcept {
+    downcast(this)->gc();
 }
 
 size_t AssetLoader::getMaterialsCount() const noexcept {

@@ -2,13 +2,14 @@
 
 #include "Settings_generated.h"
 
+#include "jsonParseUtils.h"
+
 #include <filament/Options.h>
+
 #include <utils/Log.h>
 
-#include <ostream>
 #include <cstring>
-
-#include "jsonParseUtils.h"
+#include <ostream>
 
 using namespace utils;
 
@@ -33,6 +34,18 @@ std::ostream& writeJson(std::ostream& oss, const float* v, int count) {
     return oss;
 }
 
+std::ostream& writeJson(std::ostream& oss, const double* v, int count) {
+    oss << "[";
+    for (int i = 0; i < count; i++) {
+        oss << v[i];
+        if (i < count - 1) {
+            oss << ", ";
+        }
+    }
+    oss << "]";
+    return oss;
+}
+
 std::ostream& operator<<(std::ostream& out, math::float2 v) {
     return writeJson(out, v.v, 2);
 }
@@ -45,9 +58,19 @@ std::ostream& operator<<(std::ostream& out, math::float4 v) {
     return writeJson(out, v.v, 4);
 }
 
+std::ostream& operator<<(std::ostream& out, math::double4 v) {
+    return writeJson(out, v.v, 4);
+}
+
 const char* to_string(bool b) { return b ? "true" : "false"; }
 
 int parse(jsmntok_t const* tokens, int i, const char* jsonChunk, uint8_t* val) {
+    CHECK_TOKTYPE(tokens[i], JSMN_PRIMITIVE);
+    *val = strtol(jsonChunk + tokens[i].start, nullptr, 10);
+    return i + 1;
+}
+
+int parse(jsmntok_t const* tokens, int i, const char* jsonChunk, int8_t* val) {
     CHECK_TOKTYPE(tokens[i], JSMN_PRIMITIVE);
     *val = strtol(jsonChunk + tokens[i].start, nullptr, 10);
     return i + 1;
@@ -90,6 +113,25 @@ int parse(jsmntok_t const* tokens, int i, const char* jsonChunk, float* vals, in
     return i;
 }
 
+int parse(jsmntok_t const* tokens, int i, const char* jsonChunk, double* val) {
+    CHECK_TOKTYPE(tokens[i], JSMN_PRIMITIVE);
+    *val = strtod(jsonChunk + tokens[i].start, nullptr);
+    return i + 1;
+}
+
+int parse(jsmntok_t const* tokens, int i, const char* jsonChunk, double* vals, int size) {
+    CHECK_TOKTYPE(tokens[i], JSMN_ARRAY);
+    if (tokens[i].size != size) {
+        slog.w << "Expected " << size << " doubles, got " << tokens[i].size << io::endl;
+        return i + 1 + tokens[i].size;
+    }
+    ++i;
+    for (int j = 0; j < size; ++j) {
+        i = parse(tokens, i, jsonChunk, &vals[j]);
+    }
+    return i;
+}
+
 int parse(jsmntok_t const* tokens, int i, const char* jsonChunk, bool* val) {
     CHECK_TOKTYPE(tokens[i], JSMN_PRIMITIVE);
     if (0 == compare(tokens[i], jsonChunk, "true")) {
@@ -119,6 +161,13 @@ int parse(jsmntok_t const* tokens, int i, const char* jsonChunk, math::float3* v
 
 int parse(jsmntok_t const* tokens, int i, const char* jsonChunk, math::float4* val) {
     float values[4];
+    i = parse(tokens, i, jsonChunk, values, 4);
+    *val = {values[0], values[1], values[2], values[3]};
+    return i;
+}
+
+int parse(jsmntok_t const* tokens, int i, const char* jsonChunk, math::double4* val) {
+    double values[4];
     i = parse(tokens, i, jsonChunk, values, 4);
     *val = {values[0], values[1], values[2], values[3]};
     return i;
@@ -717,7 +766,6 @@ std::ostream& operator<<(std::ostream& out, const MultiSampleAntiAliasingOptions
 
 int parse(jsmntok_t const* tokens, int i, const char* jsonChunk, TemporalAntiAliasingOptions::BoxType* out) {
     if (0 == compare(tokens[i], jsonChunk, "AABB")) { *out = TemporalAntiAliasingOptions::BoxType::AABB; }
-    else if (0 == compare(tokens[i], jsonChunk, "VARIANCE")) { *out = TemporalAntiAliasingOptions::BoxType::VARIANCE; }
     else if (0 == compare(tokens[i], jsonChunk, "AABB_VARIANCE")) { *out = TemporalAntiAliasingOptions::BoxType::AABB_VARIANCE; }
     else {
         slog.w << "Invalid TemporalAntiAliasingOptions::BoxType: '" << STR(tokens[i], jsonChunk) << "'" << io::endl;
@@ -728,7 +776,6 @@ int parse(jsmntok_t const* tokens, int i, const char* jsonChunk, TemporalAntiAli
 std::ostream& operator<<(std::ostream& out, TemporalAntiAliasingOptions::BoxType in) {
     switch (in) {
         case TemporalAntiAliasingOptions::BoxType::AABB: return out << "\"AABB\"";
-        case TemporalAntiAliasingOptions::BoxType::VARIANCE: return out << "\"VARIANCE\"";
         case TemporalAntiAliasingOptions::BoxType::AABB_VARIANCE: return out << "\"AABB_VARIANCE\"";
     }
     return out << "\"INVALID\"";
@@ -759,6 +806,7 @@ int parse(jsmntok_t const* tokens, int i, const char* jsonChunk, TemporalAntiAli
     else if (0 == compare(tokens[i], jsonChunk, "HALTON_23_X8")) { *out = TemporalAntiAliasingOptions::JitterPattern::HALTON_23_X8; }
     else if (0 == compare(tokens[i], jsonChunk, "HALTON_23_X16")) { *out = TemporalAntiAliasingOptions::JitterPattern::HALTON_23_X16; }
     else if (0 == compare(tokens[i], jsonChunk, "HALTON_23_X32")) { *out = TemporalAntiAliasingOptions::JitterPattern::HALTON_23_X32; }
+    else if (0 == compare(tokens[i], jsonChunk, "HALTON_23_SCALED")) { *out = TemporalAntiAliasingOptions::JitterPattern::HALTON_23_SCALED; }
     else {
         slog.w << "Invalid TemporalAntiAliasingOptions::JitterPattern: '" << STR(tokens[i], jsonChunk) << "'" << io::endl;
     }
@@ -772,6 +820,7 @@ std::ostream& operator<<(std::ostream& out, TemporalAntiAliasingOptions::JitterP
         case TemporalAntiAliasingOptions::JitterPattern::HALTON_23_X8: return out << "\"HALTON_23_X8\"";
         case TemporalAntiAliasingOptions::JitterPattern::HALTON_23_X16: return out << "\"HALTON_23_X16\"";
         case TemporalAntiAliasingOptions::JitterPattern::HALTON_23_X32: return out << "\"HALTON_23_X32\"";
+        case TemporalAntiAliasingOptions::JitterPattern::HALTON_23_SCALED: return out << "\"HALTON_23_SCALED\"";
     }
     return out << "\"INVALID\"";
 }
@@ -800,6 +849,8 @@ int parse(jsmntok_t const* tokens, int i, const char* jsonChunk, TemporalAntiAli
             i = parse(tokens, i + 1, jsonChunk, &out->filterInput);
         } else if (compare(tok, jsonChunk, "useYCoCg") == 0) {
             i = parse(tokens, i + 1, jsonChunk, &out->useYCoCg);
+        } else if (compare(tok, jsonChunk, "hdr") == 0) {
+            i = parse(tokens, i + 1, jsonChunk, &out->hdr);
         } else if (compare(tok, jsonChunk, "boxType") == 0) {
             i = parse(tokens, i + 1, jsonChunk, &out->boxType);
         } else if (compare(tok, jsonChunk, "boxClipping") == 0) {
@@ -812,6 +863,26 @@ int parse(jsmntok_t const* tokens, int i, const char* jsonChunk, TemporalAntiAli
             i = parse(tokens, i + 1, jsonChunk, &out->preventFlickering);
         } else if (compare(tok, jsonChunk, "historyReprojection") == 0) {
             i = parse(tokens, i + 1, jsonChunk, &out->historyReprojection);
+        } else if (compare(tok, jsonChunk, "motionAdaptiveHistory") == 0) {
+            i = parse(tokens, i + 1, jsonChunk, &out->motionAdaptiveHistory);
+        } else if (compare(tok, jsonChunk, "motionDeltaThreshold") == 0) {
+            i = parse(tokens, i + 1, jsonChunk, &out->motionDeltaThreshold);
+        } else if (compare(tok, jsonChunk, "minBoxStrength") == 0) {
+            i = parse(tokens, i + 1, jsonChunk, &out->minBoxStrength);
+        } else if (compare(tok, jsonChunk, "minAlphaStrength") == 0) {
+            i = parse(tokens, i + 1, jsonChunk, &out->minAlphaStrength);
+        } else if (compare(tok, jsonChunk, "skyDepthThreshold") == 0) {
+            i = parse(tokens, i + 1, jsonChunk, &out->skyDepthThreshold);
+        } else if (compare(tok, jsonChunk, "motionHoldFrames") == 0) {
+            i = parse(tokens, i + 1, jsonChunk, &out->motionHoldFrames);
+        } else if (compare(tok, jsonChunk, "depthDisocclusion") == 0) {
+            i = parse(tokens, i + 1, jsonChunk, &out->depthDisocclusion);
+        } else if (compare(tok, jsonChunk, "disocclusionDepthThreshold") == 0) {
+            i = parse(tokens, i + 1, jsonChunk, &out->disocclusionDepthThreshold);
+        } else if (compare(tok, jsonChunk, "disocclusionHistoryNeighborhood") == 0) {
+            i = parse(tokens, i + 1, jsonChunk, &out->disocclusionHistoryNeighborhood);
+        } else if (compare(tok, jsonChunk, "exactLanczosSupport") == 0) {
+            i = parse(tokens, i + 1, jsonChunk, &out->exactLanczosSupport);
         } else {
             slog.w << "Invalid TemporalAntiAliasingOptions key: '" << STR(tok, jsonChunk) << "'" << io::endl;
             i = parse(tokens, i + 1);
@@ -831,16 +902,27 @@ std::ostream& operator<<(std::ostream& out, const TemporalAntiAliasingOptions& i
         << "\"lodBias\": " << (in.lodBias) << ",\n"
         << "\"sharpness\": " << (in.sharpness) << ",\n"
         << "\"enabled\": " << to_string(in.enabled) << ",\n"
-        << "\"upscaling\": " << to_string(in.upscaling) << ",\n"
+        << "\"upscaling\": " << (in.upscaling) << ",\n"
         << "\"filterHistory\": " << to_string(in.filterHistory) << ",\n"
         << "\"filterInput\": " << to_string(in.filterInput) << ",\n"
         << "\"useYCoCg\": " << to_string(in.useYCoCg) << ",\n"
+        << "\"hdr\": " << to_string(in.hdr) << ",\n"
         << "\"boxType\": " << (in.boxType) << ",\n"
         << "\"boxClipping\": " << (in.boxClipping) << ",\n"
         << "\"jitterPattern\": " << (in.jitterPattern) << ",\n"
         << "\"varianceGamma\": " << (in.varianceGamma) << ",\n"
         << "\"preventFlickering\": " << to_string(in.preventFlickering) << ",\n"
-        << "\"historyReprojection\": " << to_string(in.historyReprojection) << "\n"
+        << "\"historyReprojection\": " << to_string(in.historyReprojection) << ",\n"
+        << "\"motionAdaptiveHistory\": " << to_string(in.motionAdaptiveHistory) << ",\n"
+        << "\"motionDeltaThreshold\": " << (in.motionDeltaThreshold) << ",\n"
+        << "\"minBoxStrength\": " << (in.minBoxStrength) << ",\n"
+        << "\"minAlphaStrength\": " << (in.minAlphaStrength) << ",\n"
+        << "\"skyDepthThreshold\": " << (in.skyDepthThreshold) << ",\n"
+        << "\"motionHoldFrames\": " << (in.motionHoldFrames) << ",\n"
+        << "\"depthDisocclusion\": " << to_string(in.depthDisocclusion) << ",\n"
+        << "\"disocclusionDepthThreshold\": " << (in.disocclusionDepthThreshold) << ",\n"
+        << "\"disocclusionHistoryNeighborhood\": " << to_string(in.disocclusionHistoryNeighborhood) << ",\n"
+        << "\"exactLanczosSupport\": " << to_string(in.exactLanczosSupport) << "\n"
         << "}";
 }
 
@@ -903,6 +985,32 @@ int parse(jsmntok_t const* tokens, int i, const char* jsonChunk, GuardBandOption
 }
 
 std::ostream& operator<<(std::ostream& out, const GuardBandOptions& in) {
+    return out << "{\n"
+        << "\"enabled\": " << to_string(in.enabled) << "\n"
+        << "}";
+}
+
+int parse(jsmntok_t const* tokens, int i, const char* jsonChunk, MotionVectorsOptions* out) {
+    CHECK_TOKTYPE(tokens[i], JSMN_OBJECT);
+    int size = tokens[i++].size;
+    for (int j = 0; j < size; ++j) {
+        const jsmntok_t tok = tokens[i];
+        CHECK_KEY(tok);
+        if (compare(tok, jsonChunk, "enabled") == 0) {
+            i = parse(tokens, i + 1, jsonChunk, &out->enabled);
+        } else {
+            slog.w << "Invalid MotionVectorsOptions key: '" << STR(tok, jsonChunk) << "'" << io::endl;
+            i = parse(tokens, i + 1);
+        }
+        if (i < 0) {
+            slog.e << "Invalid MotionVectorsOptions value: '" << STR(tok, jsonChunk) << "'" << io::endl;
+            return i;
+        }
+    }
+    return i;
+}
+
+std::ostream& operator<<(std::ostream& out, const MotionVectorsOptions& in) {
     return out << "{\n"
         << "\"enabled\": " << to_string(in.enabled) << "\n"
         << "}";
@@ -1016,6 +1124,10 @@ int parse(jsmntok_t const* tokens, int i, const char* jsonChunk, SoftShadowOptio
             i = parse(tokens, i + 1, jsonChunk, &out->penumbraScale);
         } else if (compare(tok, jsonChunk, "penumbraRatioScale") == 0) {
             i = parse(tokens, i + 1, jsonChunk, &out->penumbraRatioScale);
+        } else if (compare(tok, jsonChunk, "maxPenumbraRatio") == 0) {
+            i = parse(tokens, i + 1, jsonChunk, &out->maxPenumbraRatio);
+        } else if (compare(tok, jsonChunk, "maxSearchRadius") == 0) {
+            i = parse(tokens, i + 1, jsonChunk, &out->maxSearchRadius);
         } else {
             slog.w << "Invalid SoftShadowOptions key: '" << STR(tok, jsonChunk) << "'" << io::endl;
             i = parse(tokens, i + 1);
@@ -1031,7 +1143,9 @@ int parse(jsmntok_t const* tokens, int i, const char* jsonChunk, SoftShadowOptio
 std::ostream& operator<<(std::ostream& out, const SoftShadowOptions& in) {
     return out << "{\n"
         << "\"penumbraScale\": " << (in.penumbraScale) << ",\n"
-        << "\"penumbraRatioScale\": " << (in.penumbraRatioScale) << "\n"
+        << "\"penumbraRatioScale\": " << (in.penumbraRatioScale) << ",\n"
+        << "\"maxPenumbraRatio\": " << (in.maxPenumbraRatio) << ",\n"
+        << "\"maxSearchRadius\": " << (in.maxSearchRadius) << "\n"
         << "}";
 }
 

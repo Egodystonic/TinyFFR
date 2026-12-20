@@ -31,15 +31,14 @@
 #include <optional>
 #include <vector>
 
-#include "dawn/native/Error.h"
-
 #include "dawn/native/DawnNative.h"
-#include "dawn/native/IntegerTypes.h"
-#include "dawn/native/PassResourceUsage.h"
-#include "dawn/native/Texture.h"
-#include "dawn/native/d3d12/IntegerTypes.h"
-#include "dawn/native/d3d12/ResourceHeapAllocationD3D12.h"
-#include "dawn/native/d3d12/d3d12_platform.h"
+#include "src/dawn/native/Error.h"
+#include "src/dawn/native/IntegerTypes.h"
+#include "src/dawn/native/PassResourceUsage.h"
+#include "src/dawn/native/Texture.h"
+#include "src/dawn/native/d3d12/IntegerTypes.h"
+#include "src/dawn/native/d3d12/ResourceHeapAllocationD3D12.h"
+#include "src/dawn/native/d3d12/d3d12_platform.h"
 
 namespace dawn::native {
 namespace d3d {
@@ -86,9 +85,9 @@ class Texture final : public TextureBase {
 
     MaybeError SynchronizeTextureBeforeUse(CommandRecordingContext* commandContext);
 
-    void NotifySwapChainPresentToPIX();
+    void NotifySwapChainPresent();
 
-    void SetIsSwapchainTexture(bool isSwapChainTexture);
+    void SetIsExternalSwapchainTexture(bool isSwapChainTexture);
 
     void TrackUsageAndGetResourceBarrierForPass(CommandRecordingContext* commandContext,
                                                 std::vector<D3D12_RESOURCE_BARRIER>* barrier,
@@ -127,7 +126,7 @@ class Texture final : public TextureBase {
 
     // Dawn API
     void SetLabelImpl() override;
-    void DestroyImpl() override;
+    void DestroyImpl(DestroyReason reason) override;
 
     MaybeError ClearTexture(CommandRecordingContext* commandContext,
                             const SubresourceRange& range,
@@ -152,7 +151,7 @@ class Texture final : public TextureBase {
                                     const SubresourceRange& range,
                                     StateAndDecay* state,
                                     D3D12_RESOURCE_STATES subresourceNewState,
-                                    ExecutionSerial pendingCommandSerial) const;
+                                    ExecutionSerial pendingCommandSerial);
     void HandleTransitionSpecialCases(CommandRecordingContext* commandContext);
 
     D3D12_RESOURCE_FLAGS mD3D12ResourceFlags;
@@ -164,7 +163,7 @@ class Texture final : public TextureBase {
     // SharedTextureMemory.
     std::vector<FenceAndSignalValue> mWaitFences;
 
-    bool mSwapChainTexture = false;
+    bool mIsExternalSwapChainTexture = false;
 
     SubresourceStorage<StateAndDecay> mSubresourceStateAndDecay;
 };

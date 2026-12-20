@@ -30,9 +30,9 @@
 
 #include <string>
 
-#include "dawn/native/BindGroupLayoutInternal.h"
-#include "dawn/native/IntegerTypes.h"
-#include "dawn/native/ObjectBase.h"
+#include "src/dawn/native/BindGroupLayoutInternal.h"
+#include "src/dawn/native/IntegerTypes.h"
+#include "src/dawn/native/ObjectBase.h"
 
 namespace dawn::native {
 
@@ -60,7 +60,8 @@ class BindGroupLayoutBase final : public ApiObjectBase {
     bool IsEmpty() const;
 
   protected:
-    void DestroyImpl() override;
+    void DestroyImpl(DestroyReason reason) override;
+    void SetLabelImpl() override;
 
   private:
     BindGroupLayoutBase(DeviceBase* device, ObjectBase::ErrorTag tag, StringView label);

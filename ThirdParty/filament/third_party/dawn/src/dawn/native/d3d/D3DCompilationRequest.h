@@ -33,11 +33,10 @@
 #include <string_view>
 #include <unordered_map>
 
-#include "dawn/native/Adapter.h"
-#include "dawn/native/CacheRequest.h"
-#include "dawn/native/Serializable.h"
-#include "dawn/native/d3d/d3d_platform.h"
-
+#include "src/dawn/native/Adapter.h"
+#include "src/dawn/native/CacheRequest.h"
+#include "src/dawn/native/Serializable.h"
+#include "src/dawn/native/d3d/d3d_platform.h"
 #include "tint/tint.h"
 
 namespace dawn::native::stream {
@@ -58,12 +57,10 @@ namespace dawn::native::d3d {
 enum class Compiler { FXC, DXC };
 
 using InterStageShaderVariablesMask = std::bitset<tint::hlsl::writer::kMaxInterStageLocations>;
-using SubstituteOverrideConfig = std::unordered_map<tint::OverrideId, double>;
 
 #define HLSL_COMPILATION_REQUEST_MEMBERS(X)                                          \
     X(ShaderModuleBase::ShaderModuleHash, shaderModuleHash)                          \
     X(UnsafeUnserializedValue<ShaderModuleBase::ScopedUseTintProgram>, inputProgram) \
-    X(std::string_view, entryPointName)                                              \
     X(SingleShaderStage, stage)                                                      \
     X(uint32_t, shaderModel)                                                         \
     X(uint32_t, compileFlags)                                                        \
@@ -73,10 +70,13 @@ using SubstituteOverrideConfig = std::unordered_map<tint::OverrideId, double>;
     X(uint32_t, firstIndexOffsetShaderRegister)                                      \
     X(uint32_t, firstIndexOffsetRegisterSpace)                                       \
     X(tint::hlsl::writer::Options, tintOptions)                                      \
-    X(SubstituteOverrideConfig, substituteOverrideConfig)                            \
     X(LimitsForCompilationRequest, limits)                                           \
     X(UnsafeUnserializedValue<LimitsForCompilationRequest>, adapterSupportedLimits)  \
+    X(uint32_t, minSubgroupSize)                                                     \
     X(uint32_t, maxSubgroupSize)                                                     \
+    X(uint32_t, waveLaneCountMin)                                                    \
+    X(uint32_t, waveLaneCountMax)                                                    \
+    X(bool, usesSubgroupMatrix)                                                      \
     X(bool, disableSymbolRenaming)                                                   \
     X(bool, dumpShaders)                                                             \
     X(bool, dumpShadersOnFailure)

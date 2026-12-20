@@ -25,7 +25,7 @@
 // OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-#include "dawn/native/opengl/PhysicalDeviceGL.h"
+#include "src/dawn/native/opengl/PhysicalDeviceGL.h"
 
 #include <algorithm>
 #include <memory>
@@ -33,15 +33,16 @@
 #include <string_view>
 #include <utility>
 
-#include "dawn/common/GPUInfo.h"
-#include "dawn/native/ChainUtils.h"
-#include "dawn/native/Instance.h"
-#include "dawn/native/opengl/ContextEGL.h"
-#include "dawn/native/opengl/DeviceGL.h"
-#include "dawn/native/opengl/DisplayEGL.h"
-#include "dawn/native/opengl/SwapChainEGL.h"
-#include "dawn/native/opengl/UtilsGL.h"
 #include "dawn/platform/DawnPlatform.h"
+#include "src/dawn/common/GPUInfo.h"
+#include "src/dawn/native/ChainUtils.h"
+#include "src/dawn/native/Instance.h"
+#include "src/dawn/native/opengl/ContextEGL.h"
+#include "src/dawn/native/opengl/DeviceGL.h"
+#include "src/dawn/native/opengl/DisplayEGL.h"
+#include "src/dawn/native/opengl/SwapChainEGL.h"
+#include "src/dawn/native/opengl/UtilsGL.h"
+#include "src/utils/compiler.h"
 
 namespace dawn::native::opengl {
 
@@ -57,13 +58,14 @@ const Vendor kVendors[] = {{"ATI", gpu_info::kVendorID_AMD},
                            {"Imagination", gpu_info::kVendorID_ImgTec},
                            {"Intel", gpu_info::kVendorID_Intel},
                            {"NVIDIA", gpu_info::kVendorID_Nvidia},
-                           {"Qualcomm", gpu_info::kVendorID_Qualcomm_PCI}};
+                           {"Qualcomm", gpu_info::kVendorID_QualcommPCI},
+                           {"Samsung", gpu_info::kVendorID_Samsung}};
 
 uint32_t GetVendorIdFromVendors(const char* vendor) {
     uint32_t vendorId = 0;
     for (const auto& it : kVendors) {
         // Matching vendor name with vendor string
-        if (strstr(vendor, it.vendorName) != nullptr) {
+        if (DAWN_UNSAFE_TODO(strstr(vendor, it.vendorName)) != nullptr) {
             vendorId = it.vendorId;
             break;
         }
@@ -106,40 +108,39 @@ bool IsSwiftShader(std::string_view renderer) {
 // static
 ResultOrError<Ref<PhysicalDevice>> PhysicalDevice::Create(wgpu::BackendType backendType,
                                                           Ref<DisplayEGL> display,
-                                                          bool forceES31AndMinExtensions) {
-    const EGLFunctions& egl = display->egl;
-    EGLDisplay eglDisplay = display->GetDisplay();
-
+                                                          bool forceES31AndMinExtensions,
+                                                          EGLint angleVirtualizationGroup) {
     // Create a temporary context and make it current during the creation of the PhysicalDevice so
     // that we can query the limits and other properties. Assumes that the limit are the same
     // irrespective of the context creation options.
     std::unique_ptr<ContextEGL> context;
-    DAWN_TRY_ASSIGN(context,
-                    ContextEGL::Create(display, backendType, /*useRobustness*/ false,
-                                       /*useANGLETextureSharing*/ false,
-                                       /*forceES31AndMinExtensions*/ forceES31AndMinExtensions));
+    DAWN_TRY_ASSIGN(
+        context, ContextEGL::Create(display, backendType, /*useRobustness*/ false,
+                                    /*disableEGL15Robustness */ false,
+                                    /*useANGLETextureSharing*/ false,
+                                    /*forceES31AndMinExtensions*/ forceES31AndMinExtensions,
+                                    /*bindContextOnlyDuringUse*/ true, angleVirtualizationGroup));
 
-    EGLSurface prevDrawSurface = egl.GetCurrentSurface(EGL_DRAW);
-    EGLSurface prevReadSurface = egl.GetCurrentSurface(EGL_READ);
-    EGLContext prevContext = egl.GetCurrentContext();
-
-    context->MakeCurrent();
+    ContextEGL::ScopedMakeCurrent scopedCurrentContext;
+    DAWN_TRY_ASSIGN(scopedCurrentContext, context->MakeCurrent());
     // Needed to request extensions here to initialize supported gl extensions set
     context->RequestRequiredExtensionsExplicitly();
 
     Ref<PhysicalDevice> physicalDevice =
-        AcquireRef(new PhysicalDevice(backendType, std::move(display)));
-    DAWN_TRY_WITH_CLEANUP(physicalDevice->Initialize(), {
-        egl.MakeCurrent(eglDisplay, prevDrawSurface, prevReadSurface, prevContext);
-    });
+        AcquireRef(new PhysicalDevice(backendType, std::move(display), angleVirtualizationGroup));
+    DAWN_TRY(physicalDevice->Initialize());
 
-    egl.MakeCurrent(eglDisplay, prevDrawSurface, prevReadSurface, prevContext);
+    DAWN_TRY(scopedCurrentContext.End());
 
     return physicalDevice;
 }
 
-PhysicalDevice::PhysicalDevice(wgpu::BackendType backendType, Ref<DisplayEGL> display)
-    : PhysicalDeviceBase(backendType), mDisplay(std::move(display)) {}
+PhysicalDevice::PhysicalDevice(wgpu::BackendType backendType,
+                               Ref<DisplayEGL> display,
+                               EGLint angleVirtualizationGroup)
+    : PhysicalDeviceBase(backendType),
+      mDisplay(std::move(display)),
+      mAngleVirtualizationGroup(angleVirtualizationGroup) {}
 
 DisplayEGL* PhysicalDevice::GetDisplay() const {
     return mDisplay.Get();
@@ -151,13 +152,16 @@ bool PhysicalDevice::SupportsExternalImages() const {
 }
 
 MaybeError PhysicalDevice::InitializeImpl() {
-    DAWN_TRY(mFunctions.Initialize(mDisplay->egl.GetProcAddress));
+    DAWN_TRY(mFunctions.Initialize(mDisplay->egl->GetProcAddress));
 
     // In some cases (like like of EGL_KHR_create_context) we don't know before this point that we
     // got a GL context that supports the required version. Check it now.
     switch (GetBackendType()) {
         case wgpu::BackendType::OpenGLES:
             DAWN_INVALID_IF(!mFunctions.IsAtLeastGLES(3, 1), "OpenGL ES 3.1 is required.");
+            DAWN_INVALID_IF(!mFunctions.IsAtLeastGLES(3, 2) &&
+                                !mFunctions.IsGLExtensionSupported("GL_EXT_color_buffer_float"),
+                            "GL_EXT_color_buffer_float is required for OpenGL ES 3.1.");
             break;
         case wgpu::BackendType::OpenGL:
             DAWN_INVALID_IF(!mFunctions.IsAtLeastGL(4, 4), "Desktop OpenGL 4.4 is required.");
@@ -252,18 +256,18 @@ void PhysicalDevice::InitializeSupportedFeaturesImpl() {
         EnableFeature(Feature::TextureCompressionETC2);
     }
 
-    if (mDisplay->egl.HasExt(EGLExt::DisplayTextureShareGroup)) {
+    if (mDisplay->egl->HasExt(EGLExt::DisplayTextureShareGroup)) {
         EnableFeature(dawn::native::Feature::ANGLETextureSharing);
     }
 
-    if (mDisplay->egl.HasExt(EGLExt::ImageNativeBuffer) &&
-        mDisplay->egl.HasExt(EGLExt::GetNativeClientBuffer)) {
+    if (mDisplay->egl->HasExt(EGLExt::ImageNativeBuffer) &&
+        mDisplay->egl->HasExt(EGLExt::GetNativeClientBuffer)) {
         EnableFeature(dawn::native::Feature::SharedTextureMemoryAHardwareBuffer);
     }
 
-    if (mDisplay->egl.HasExt(EGLExt::WaitSync) &&
+    if (mDisplay->egl->HasExt(EGLExt::WaitSync) &&
         mFunctions.IsGLExtensionSupported("GL_OES_EGL_sync")) {
-        if (mDisplay->egl.HasExt(EGLExt::NativeFenceSync)) {
+        if (mDisplay->egl->HasExt(EGLExt::NativeFenceSync)) {
             EnableFeature(dawn::native::Feature::SharedFenceSyncFD);
         }
         EnableFeature(dawn::native::Feature::SharedFenceEGLSync);
@@ -279,7 +283,9 @@ void PhysicalDevice::InitializeSupportedFeaturesImpl() {
     }
 
     // ShaderF16
-    if (mFunctions.IsGLExtensionSupported("GL_AMD_gpu_shader_half_float")) {
+    // Int16 required to support buffer_view conversions
+    if (mFunctions.IsGLExtensionSupported("GL_AMD_gpu_shader_half_float") &&
+        mFunctions.IsGLExtensionSupported("GL_AMD_gpu_shader_int16")) {
         EnableFeature(Feature::ShaderF16);
     }
 
@@ -289,11 +295,11 @@ void PhysicalDevice::InitializeSupportedFeaturesImpl() {
         EnableFeature(Feature::DualSourceBlending);
     }
 
-    // Unorm16TextureFormats, Snorm16TextureFormats and Norm16TextureFormats
+    // Unorm16TextureFormats
     if (mFunctions.IsGLExtensionSupported("GL_EXT_texture_norm16")) {
         EnableFeature(Feature::Unorm16TextureFormats);
-        EnableFeature(Feature::Snorm16TextureFormats);
-        EnableFeature(Feature::Norm16TextureFormats);
+        EnableFeature(Feature::Unorm16Filterable);
+        EnableFeature(Feature::Unorm16FormatsForExternalTexture);
     }
 
     // Float32Blendable
@@ -302,8 +308,13 @@ void PhysicalDevice::InitializeSupportedFeaturesImpl() {
     }
 
     // TextureComponentSwizzle
-    if (mFunctions.IsAtLeastGLES(3, 0) || mFunctions.IsAtLeastGL(3, 3)) {
+    if (SupportTextureComponentSwizzle()) {
         EnableFeature(Feature::TextureComponentSwizzle);
+    }
+
+    EnableFeature(Feature::TransientAttachments);
+    if (mFunctions.IsGLExtensionSupported("GL_EXT_multisampled_render_to_texture")) {
+        EnableFeature(Feature::MSAARenderToSingleSampled);
     }
 }
 
@@ -390,8 +401,9 @@ MaybeError PhysicalDevice::InitializeSupportedLimitsImpl(CombinedLimits* limits)
     DAWN_TRY_ASSIGN(maxDrawBuffers, Get(gl, GL_MAX_DRAW_BUFFERS));
     limits->v1.maxColorAttachments = std::min(maxColorAttachments, maxDrawBuffers);
 
-    // TODO(crbug.com/dawn/1834): determine if GL has an equivalent value here.
-    //    limits->v1.maxColorAttachmentBytesPerSample = WGPU_LIMIT_U32_UNDEFINED;
+    // OpenGL has no such limit; set it to 16 (the byte width of the largest format) multiplied by
+    // the maximum number of attachments in order to make it a no-op.
+    limits->v1.maxColorAttachmentBytesPerSample = 16 * maxColorAttachments;
 
     DAWN_TRY_ASSIGN(limits->v1.maxComputeWorkgroupStorageSize,
                     Get(gl, GL_MAX_COMPUTE_SHARED_MEMORY_SIZE));
@@ -408,11 +420,16 @@ MaybeError PhysicalDevice::InitializeSupportedLimitsImpl(CombinedLimits* limits)
     DAWN_TRY_ASSIGN(v[1], GetIndexed(gl, GL_MAX_COMPUTE_WORK_GROUP_COUNT, 1));
     DAWN_TRY_ASSIGN(v[2], GetIndexed(gl, GL_MAX_COMPUTE_WORK_GROUP_COUNT, 2));
     limits->v1.maxComputeWorkgroupsPerDimension = std::min({v[0], v[1], v[2]});
+    limits->v1.maxImmediateSize = kMaxImmediateDataBytes;
     return {};
 }
 
 void PhysicalDevice::SetupBackendAdapterToggles(dawn::platform::Platform* platform,
-                                                TogglesState* adapterToggles) const {}
+                                                TogglesState* adapterToggles) const {
+    adapterToggles->Default(
+        Toggle::DecomposeUniformBuffers,
+        platform->IsFeatureEnabled(platform::Features::kWebGPUDecomposeUniformBuffers));
+}
 
 void PhysicalDevice::SetupBackendDeviceToggles(dawn::platform::Platform* platform,
                                                TogglesState* deviceToggles) const {
@@ -435,11 +452,11 @@ void PhysicalDevice::SetupBackendDeviceToggles(dawn::platform::Platform* platfor
     bool supportsStencilWriteTexture =
         gl.GetVersion().IsDesktop() || gl.IsGLExtensionSupported("GL_OES_texture_stencil8");
 
-    bool isFloat32Renderable = gl.GetVersion().IsDesktop() || gl.IsAtLeastGLES(3, 2) ||
-                               gl.IsGLExtensionSupported("GL_EXT_color_buffer_float");
-    bool isFloat16Renderable =
-        isFloat32Renderable || gl.IsGLExtensionSupported("GL_EXT_color_buffer_half_float");
-    bool isRG11B10UfloatRenderable = isFloat32Renderable;
+    DAWN_ASSERT(gl.GetVersion().IsDesktop() || gl.IsAtLeastGLES(3, 2) ||
+                gl.IsGLExtensionSupported("GL_EXT_color_buffer_float"));
+    bool isFloat32Renderable = true;
+    bool isFloat16Renderable = true;
+    bool isRG11B10UfloatRenderable = true;
 
     // TODO(crbug.com/dawn/343): Investigate emulation.
     deviceToggles->Default(Toggle::DisableIndexedDrawBuffers, !supportsIndexedDrawBuffers);
@@ -514,18 +531,26 @@ ResultOrError<Ref<DeviceBase>> PhysicalDevice::CreateDeviceImpl(
     const TogglesState& deviceToggles,
     Ref<DeviceBase::DeviceLostEvent>&& lostEvent) {
     bool useANGLETextureSharing = false;
-    for (size_t i = 0; i < descriptor->requiredFeatureCount; ++i) {
-        if (descriptor->requiredFeatures[i] == wgpu::FeatureName::ANGLETextureSharing) {
+    for (wgpu::FeatureName feature : descriptor->requiredFeatures) {
+        if (feature == wgpu::FeatureName::ANGLETextureSharing) {
             useANGLETextureSharing = true;
         }
     }
 
     bool useRobustness = !deviceToggles.IsEnabled(Toggle::DisableRobustness);
+
+    // Workaround: Imagination EGL 1.5 drivers do not support the new robustness enum.
+    // Use the pre-1.5 extension enum instead.
+    bool disableEGL15Robustness = mVendorId == gpu_info::kVendorID_ImgTec;
     bool forceES31AndMinExtensions = deviceToggles.IsEnabled(Toggle::GLForceES31AndNoExtensions);
+    bool bindContextOnlyDuringUse = deviceToggles.IsEnabled(Toggle::GLAllowContextOnMultiThreads) ||
+                                    deviceToggles.IsEnabled(Toggle::GLDefer);
 
     std::unique_ptr<ContextEGL> context;
     DAWN_TRY_ASSIGN(context, ContextEGL::Create(mDisplay, GetBackendType(), useRobustness,
-                                                useANGLETextureSharing, forceES31AndMinExtensions));
+                                                disableEGL15Robustness, useANGLETextureSharing,
+                                                forceES31AndMinExtensions, bindContextOnlyDuringUse,
+                                                mAngleVirtualizationGroup));
 
     return Device::Create(adapter, descriptor, mFunctions, std::move(context), deviceToggles,
                           std::move(lostEvent));
@@ -570,6 +595,13 @@ FeatureValidationResult PhysicalDevice::ValidateFeatureSupportedWithTogglesImpl(
     return {};
 }
 
-void PhysicalDevice::PopulateBackendProperties(UnpackedPtr<AdapterInfo>& info) const {}
+void PhysicalDevice::PopulateBackendProperties(UnpackedPtr<AdapterInfo>& info,
+                                               const TogglesState&) const {}
+
+bool PhysicalDevice::SupportTextureComponentSwizzle() const {
+    // Texture component swizzle requires GLES 3.0 / GL 3.3+ and is known to be incomplete or
+    // unsupported on the ANGLE D3D11 backend (as D3D11 lacks native support).
+    return (mFunctions.IsAtLeastGLES(3, 0) || mFunctions.IsAtLeastGL(3, 3));
+}
 
 }  // namespace dawn::native::opengl

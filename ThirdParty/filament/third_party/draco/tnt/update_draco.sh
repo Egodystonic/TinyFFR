@@ -5,7 +5,7 @@ set -euo pipefail
 function usage() {
   echo "Usage: $0 [-h] <version_tag>"
   echo "  -h: Display this help message"
-  echo "  <version_tag>: The draco version to download (e.g., 1.4.1)"
+  echo "  <version_tag>: The draco version to download (e.g., 1.5.7)"
   exit 1
 }
 
@@ -74,7 +74,7 @@ echo "Replacing existing draco with new version..."
 rm -rf draco_new
 mv "${EXTRACTED_DIR}" draco_new
 
-rsync -a --delete --exclude=tnt/ --exclude=testdata/ --exclude=unity/ --exclude=maya/ draco_new/ draco/
+rsync -a --delete --exclude=tnt/ --exclude=testdata/ --exclude=unity/ --exclude=maya/ --exclude=docs/ draco_new/ draco/
 
 echo "Applying patch..."
 patch -p2 < draco/tnt/ply_property_reader.patch

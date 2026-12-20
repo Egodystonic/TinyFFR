@@ -25,26 +25,69 @@
 // OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-#include "dawn/native/d3d11/CommandRecordingContextD3D11.h"
+#include "src/dawn/native/d3d11/CommandRecordingContextD3D11.h"
 
 #include <string>
 #include <utility>
 
 #include "dawn/native/D3DBackend.h"
-#include "dawn/native/d3d/D3DError.h"
-#include "dawn/native/d3d11/BufferD3D11.h"
-#include "dawn/native/d3d11/DeviceD3D11.h"
-#include "dawn/native/d3d11/Forward.h"
-#include "dawn/native/d3d11/PhysicalDeviceD3D11.h"
-#include "dawn/native/d3d11/PipelineLayoutD3D11.h"
 #include "dawn/platform/DawnPlatform.h"
-#include "dawn/platform/tracing/TraceEvent.h"
+#include "src/dawn/native/d3d/D3DError.h"
+#include "src/dawn/native/d3d11/BufferD3D11.h"
+#include "src/dawn/native/d3d11/DeviceD3D11.h"
+#include "src/dawn/native/d3d11/Forward.h"
+#include "src/dawn/native/d3d11/PhysicalDeviceD3D11.h"
+#include "src/dawn/native/d3d11/PipelineLayoutD3D11.h"
+#include "src/dawn/platform/tracing/TraceEvent.h"
+#include "src/utils/compiler.h"
 
 namespace dawn::native::d3d11 {
 
-ScopedCommandRecordingContext::ScopedCommandRecordingContext(CommandRecordingContext::Guard&& guard)
-    : CommandRecordingContext::Guard(std::move(guard)) {
+ScopedCommandRecordingContext::ScopedCommandRecordingContext(CommandRecordingContext::Guard&& guard,
+                                                             bool lockD3D11Scope)
+    : mGuard(std::move(guard)),
+      mLockD3D11Scope(lockD3D11Scope && this->Get() && this->Get()->mD3D11Multithread) {
+    if (mLockD3D11Scope) {
+        DAWN_ASSERT(this->Get());
+        DAWN_ASSERT(this->Get()->mD3D11Multithread);
+        this->Get()->mD3D11Multithread->Enter();
+    }
+
     DAWN_ASSERT(Get()->mIsOpen);
+}
+
+ScopedCommandRecordingContext::ScopedCommandRecordingContext(ScopedCommandRecordingContext&& other)
+    : mGuard(std::move(other.mGuard)),
+      mLockD3D11Scope(other.mLockD3D11Scope),
+      mUniformBufferInUse(std::move(other.mUniformBufferInUse)) {
+    other.mLockD3D11Scope = false;
+}
+
+ScopedCommandRecordingContext& ScopedCommandRecordingContext::operator=(
+    ScopedCommandRecordingContext&& other) {
+    if (this != &other) {
+        // Release the current lock if we hold one
+        if (mLockD3D11Scope) {
+            DAWN_ASSERT(this->Get());
+            DAWN_ASSERT(this->Get()->mD3D11Multithread);
+            this->Get()->mD3D11Multithread->Leave();
+        }
+
+        // Move the guard and lock state
+        mGuard = std::move(other.mGuard);
+        mLockD3D11Scope = other.mLockD3D11Scope;
+        mUniformBufferInUse = std::move(other.mUniformBufferInUse);
+        other.mLockD3D11Scope = false;
+    }
+    return *this;
+}
+
+ScopedCommandRecordingContext::~ScopedCommandRecordingContext() {
+    if (mLockD3D11Scope) {
+        DAWN_ASSERT(this->Get());
+        DAWN_ASSERT(this->Get()->mD3D11Multithread);
+        this->Get()->mD3D11Multithread->Leave();
+    }
 }
 
 Device* ScopedCommandRecordingContext::GetDevice() const {
@@ -137,14 +180,18 @@ void ScopedCommandRecordingContext::Flush1(D3D11_CONTEXT_TYPE ContextType, HANDL
 void ScopedCommandRecordingContext::WriteUniformBufferRange(uint32_t offset,
                                                             const void* data,
                                                             size_t size) const {
-    DAWN_ASSERT(offset < kMaxImmediateConstantsPerPipeline);
-    DAWN_ASSERT(size <= sizeof(uint32_t) * (kMaxImmediateConstantsPerPipeline - offset));
-    std::memcpy(&Get()->mUniformBufferData[offset], data, size);
+    DAWN_ASSERT(offset < CommandRecordingContext::kMaxImmediateSlotsD3D11);
+    DAWN_ASSERT(size <=
+                sizeof(uint32_t) * (CommandRecordingContext::kMaxImmediateSlotsD3D11 - offset));
+    DAWN_UNSAFE_TODO(std::memcpy(&Get()->mUniformBufferData[offset], data, size));
     Get()->mUniformBufferDirty = true;
 }
 
 MaybeError ScopedCommandRecordingContext::FlushUniformBuffer() const {
     if (Get()->mUniformBufferDirty) {
+        if (!mUniformBufferInUse) {
+            mUniformBufferInUse = Get()->mUniformBuffer->UseInternal();
+        }
         DAWN_TRY(Get()->mUniformBuffer->Write(this, 0, Get()->mUniformBufferData.data(),
                                               Get()->mUniformBufferData.size() * sizeof(uint32_t)));
         Get()->mUniformBufferDirty = false;
@@ -176,15 +223,41 @@ MaybeError ScopedCommandRecordingContext::FlushBuffersForSyncingWithCPU() const 
     return {};
 }
 
+// Since the states are changed in this scope, we need to lock D3D11 to ensure states are set
+// together correctly.
 ScopedSwapStateCommandRecordingContext::ScopedSwapStateCommandRecordingContext(
-    CommandRecordingContextGuard&& guard)
-    : ScopedCommandRecordingContext(std::move(guard)) {
+    CommandRecordingContext::Guard&& guard)
+    : ScopedCommandRecordingContext(std::move(guard), /*lockD3D11Scope*/ true) {
     Get()->mD3D11DeviceContext3->SwapDeviceContextState(Get()->mD3D11DeviceContextState.Get(),
                                                         &mPreviousState);
 }
 
+ScopedSwapStateCommandRecordingContext::ScopedSwapStateCommandRecordingContext(
+    ScopedSwapStateCommandRecordingContext&& other)
+    : ScopedCommandRecordingContext(std::move(other)),
+      mPreviousState(std::move(other.mPreviousState)) {}
+
+ScopedSwapStateCommandRecordingContext& ScopedSwapStateCommandRecordingContext::operator=(
+    ScopedSwapStateCommandRecordingContext&& other) {
+    if (this != &other) {
+        // Restore previous state if we have one
+        if (mPreviousState) {
+            Get()->mD3D11DeviceContext3->SwapDeviceContextState(mPreviousState.Get(), nullptr);
+        }
+
+        // Call base class move assignment
+        ScopedCommandRecordingContext::operator=(std::move(other));
+
+        // Move the previous state
+        mPreviousState = std::move(other.mPreviousState);
+    }
+    return *this;
+}
+
 ScopedSwapStateCommandRecordingContext::~ScopedSwapStateCommandRecordingContext() {
-    Get()->mD3D11DeviceContext3->SwapDeviceContextState(mPreviousState.Get(), nullptr);
+    if (mPreviousState) {
+        Get()->mD3D11DeviceContext3->SwapDeviceContextState(mPreviousState.Get(), nullptr);
+    }
 }
 
 ID3D11Device* ScopedSwapStateCommandRecordingContext::GetD3D11Device() const {
@@ -283,11 +356,8 @@ bool CommandRecordingContext::IsValid() const {
 
 void CommandRecordingContext::Destroy() {
     // mDevice could be null due to failure of initialization.
-    if (!mDevice) {
-        return;
-    }
+    DAWN_ASSERT(!mDevice || mDevice->IsLockedByCurrentThreadIfNeeded());
 
-    DAWN_ASSERT(mDevice->IsLockedByCurrentThreadIfNeeded());
     mIsOpen = false;
     mUniformBuffer = nullptr;
     mDevice = nullptr;
@@ -311,12 +381,12 @@ void CommandRecordingContext::Destroy() {
 // static
 ResultOrError<Ref<BufferBase>> CommandRecordingContext::CreateInternalUniformBuffer(
     DeviceBase* device) {
-    // Create a uniform buffer for user and internal ImmediateConstants.
+    // Create a uniform buffer for user and internal Immediates.
     BufferDescriptor descriptor;
-    descriptor.size = sizeof(uint32_t) * kMaxImmediateConstantsPerPipeline;
+    descriptor.size = sizeof(uint32_t) * kMaxImmediateSlotsD3D11;
     descriptor.usage = wgpu::BufferUsage::Uniform | wgpu::BufferUsage::CopyDst;
     descriptor.mappedAtCreation = false;
-    descriptor.label = "ImmediateConstantsInternalBuffer";
+    descriptor.label = "ImmediatesInternalBuffer";
 
     Ref<BufferBase> uniformBuffer;
     // Lock the device to protect the clearing of the built-in uniform buffer.

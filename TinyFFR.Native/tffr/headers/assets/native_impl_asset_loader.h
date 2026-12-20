@@ -65,7 +65,7 @@ public:
 		AssetMaterialParam* OpacityParamsPtr;
 	};
 	PopSafeStructPacking
-	static_assert(sizeof(AssetMaterialParamGroup) == 16 * 8);
+	static_assert(sizeof(AssetMaterialParamGroup) == 16 * sizeof(void*));
 	PushSafeStructPacking
 	struct NodeHandle
 	{
@@ -75,7 +75,7 @@ public:
 		int32_t _;
 	};
 	PopSafeStructPacking
-	static_assert(sizeof(NodeHandle) == 3 * 8);
+	static_assert(sizeof(NodeHandle) == 2 * sizeof(void*) + 8);
 	
 	static void load_asset_stream_in_to_memory(const char* data, int32_t dataLengthBytes, const char* fileTypeHint, int32_t fileTypeHintLengthBytes, interop_bool fixCommonExporterErrors, interop_bool optimize, MemoryLoadedAssetHandle* outAssetHandle);
 	static void load_asset_file_in_to_memory(const char* filePath, interop_bool fixCommonExporterErrors, interop_bool optimize, MemoryLoadedAssetHandle* outAssetHandle);

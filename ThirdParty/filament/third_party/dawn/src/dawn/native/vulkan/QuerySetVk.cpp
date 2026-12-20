@@ -25,16 +25,16 @@
 // OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-#include "dawn/native/vulkan/QuerySetVk.h"
+#include "src/dawn/native/vulkan/QuerySetVk.h"
 
 #include <algorithm>
 #include <vector>
 
-#include "dawn/native/vulkan/DeviceVk.h"
-#include "dawn/native/vulkan/FencedDeleter.h"
-#include "dawn/native/vulkan/UtilsVulkan.h"
-#include "dawn/native/vulkan/VulkanError.h"
 #include "dawn/platform/DawnPlatform.h"
+#include "src/dawn/native/vulkan/DeviceVk.h"
+#include "src/dawn/native/vulkan/FencedDeleter.h"
+#include "src/dawn/native/vulkan/UtilsVulkan.h"
+#include "src/dawn/native/vulkan/VulkanError.h"
 
 namespace dawn::native::vulkan {
 
@@ -64,7 +64,7 @@ MaybeError QuerySet::Initialize() {
     createInfo.pNext = nullptr;
     createInfo.flags = 0;
     createInfo.queryType = VulkanQueryType(GetQueryType());
-    createInfo.queryCount = std::max(GetQueryCount(), uint32_t(1u));
+    createInfo.queryCount = std::max(uint32_t{GetQueryCount()}, 1u);
 
     Device* device = ToBackend(GetDevice());
     DAWN_TRY(CheckVkOOMThenSuccess(
@@ -82,7 +82,7 @@ VkQueryPool QuerySet::GetHandle() const {
 
 QuerySet::~QuerySet() = default;
 
-void QuerySet::DestroyImpl() {
+void QuerySet::DestroyImpl(DestroyReason reason) {
     // TODO(crbug.com/dawn/831): DestroyImpl is called from two places.
     // - It may be called if the query set is explicitly destroyed with APIDestroy.
     //   This case is NOT thread-safe and needs proper synchronization with other
@@ -90,7 +90,7 @@ void QuerySet::DestroyImpl() {
     // - It may be called when the last ref to the query set is dropped and it
     //   is implicitly destroyed. This case is thread-safe because there are no
     //   other threads using the query set since there are no other live refs.
-    QuerySetBase::DestroyImpl();
+    QuerySetBase::DestroyImpl(reason);
     if (mHandle != VK_NULL_HANDLE) {
         ToBackend(GetDevice())->GetFencedDeleter()->DeleteWhenUnused(mHandle);
         mHandle = VK_NULL_HANDLE;

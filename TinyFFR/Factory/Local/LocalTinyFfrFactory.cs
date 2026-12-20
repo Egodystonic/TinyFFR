@@ -170,7 +170,7 @@ public sealed class LocalTinyFfrFactory : ILocalTinyFfrFactory, ILocalGpuHolding
 				},
 				factoryConfig.MemoryUsageRubric == MemoryUsageRubric.UseSignificantlyLessMemory,
 				(int) rendererBuilderConfig.GetActualRenderingApi(),
-				&LocalRendererBuilder.RenewSwapchains
+				(void*) (delegate* unmanaged<void>) &LocalRendererBuilder.RenewSwapchains
 			).ThrowIfFailure();
 
 			TextureCompressor.AscertainCompressionSupport();
@@ -310,7 +310,7 @@ public sealed class LocalTinyFfrFactory : ILocalTinyFfrFactory, ILocalGpuHolding
 
 	#region Native Methods
 	[DllImport(LocalNativeUtils.NativeLibName, EntryPoint = "on_factory_build")]
-	static extern unsafe InteropResult OnFactoryBuild(InteropBool enableVSync, uint commandBufferSizeMb, InteropBool furtherReduceMemoryUsage, int renderingApiIndex, delegate* unmanaged<void> swapchainRenewalHintDelegate);
+	static extern unsafe InteropResult OnFactoryBuild(InteropBool enableVSync, uint commandBufferSizeMb, InteropBool furtherReduceMemoryUsage, int renderingApiIndex, void* swapchainRenewalHintDelegate);
 
 	[DllImport(LocalNativeUtils.NativeLibName, EntryPoint = "on_factory_teardown")]
 	static extern InteropResult OnFactoryTeardown();

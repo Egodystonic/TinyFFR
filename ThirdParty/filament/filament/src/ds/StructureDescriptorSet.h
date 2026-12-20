@@ -17,7 +17,6 @@
 #pragma once
 
 #include "DescriptorSet.h"
-
 #include "TypedUniformBuffer.h"
 
 #include <private/filament/UibStructs.h>
@@ -65,7 +64,7 @@ public:
 private:
     DescriptorSetLayout const* mDescriptorSetLayout = nullptr;
     mutable DescriptorSet mDescriptorSet;
-    TypedUniformBuffer<PerViewUib> mUniforms;
+    mutable TypedUniformBuffer<PerViewUib> mUniforms;
 };
 
 } // namespace filament

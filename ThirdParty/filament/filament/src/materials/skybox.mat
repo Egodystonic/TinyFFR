@@ -26,7 +26,9 @@ material {
     depthWrite : false,
     shadingModel : unlit,
     variantFilter : [ skinning, shadowReceiver, vsm ],
-    culling: none
+    culling: none,
+    apiLevel: 2,
+    featureLevel: 0
 }
 
 fragment {
@@ -37,12 +39,13 @@ fragment {
             sky = materialParams.color;
         } else {
 #if MATERIAL_FEATURE_LEVEL == 0
-            sky = vec4(textureCube(materialParams_skybox, variable_eyeDirection.xyz).rgb, 1.0);
+            sky = vec4(texture(materialParams_skybox, variable_eyeDirection.xyz).rgb, 1.0);
 #else
             sky = vec4(textureLod(materialParams_skybox, variable_eyeDirection.xyz, 0.0).rgb, 1.0);
-#endif
             sky.rgb *= frameUniforms.iblLuminance;
+#endif  // MATERIAL_FEATURE_LEVEL == 0
         }
+#if MATERIAL_FEATURE_LEVEL > 0
         if (materialParams.showSun != 0 && frameUniforms.sun.w >= 0.0) {
             vec3 direction = normalize(variable_eyeDirection.xyz);
             // Assume the sun is a sphere
@@ -53,21 +56,15 @@ fragment {
             float gradient = pow(1.0 - saturate(x), frameUniforms.sun.w);
             sky.rgb = sky.rgb + gradient * sun;
         }
+#endif  // MATERIAL_FEATURE_LEVEL > 0
         material.baseColor = sky;
     }
 }
 
 vertex {
     void materialVertex(inout MaterialVertexInputs material) {
-        // This code is taken from computeWorldPosition and assumes the vertex domain is 'device'.
-        vec4 p = getPosition();
-        // GL convention to inverted DX convention
-        p.z = p.z * -0.5 + 0.5;
-        vec4 worldPosition = getWorldFromClipMatrix() * p;
-        // Getting the true world position would require dividing by w, but since this is a skybox
-        // at inifinity, this results in very large numbers for material.eyeDirection.
-        // Since the eyeDirection is only used as a direction vector in the fragment shader, we can
-        // skip that step to improve precision.
-        material.eyeDirection.xyz = worldPosition.xyz;
+        // === Begin TinyFFR Alteration ===
+        material.eyeDirection.xyz = mat3(getWorldFromViewMatrix()) * (getViewFromClipMatrix() * vec4(getPosition().xy, 0.0, 1.0)).xyz;
+        // === End TinyFFR Alteration ===
     }
 }

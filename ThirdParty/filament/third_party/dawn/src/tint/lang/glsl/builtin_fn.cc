@@ -34,6 +34,8 @@
 //                       Do not modify this file directly
 ////////////////////////////////////////////////////////////////////////////////
 
+// clang-format off
+
 #include "src/tint/lang/glsl/builtin_fn.h"
 
 namespace tint::glsl {
@@ -58,10 +60,14 @@ const char* str(BuiltinFn i) {
             return "floatBitsToInt";
         case BuiltinFn::kFloatBitsToUint:
             return "floatBitsToUint";
+        case BuiltinFn::kFloat16BitsToUint16:
+            return "float16BitsToUint16";
         case BuiltinFn::kIntBitsToFloat:
             return "intBitsToFloat";
         case BuiltinFn::kUintBitsToFloat:
             return "uintBitsToFloat";
+        case BuiltinFn::kUint16BitsToFloat16:
+            return "uint16BitsToFloat16";
         case BuiltinFn::kBitCount:
             return "bitCount";
         case BuiltinFn::kBitfieldExtract:
@@ -128,19 +134,20 @@ const char* str(BuiltinFn i) {
             return "equal";
         case BuiltinFn::kNotEqual:
             return "notEqual";
+        case BuiltinFn::kUaddCarry:
+            return "uaddCarry";
     }
     return "<unknown>";
 }
 
 tint::core::ir::Instruction::Accesses GetSideEffects(BuiltinFn fn) {
-    switch (fn) {
+       switch (fn) {
         case BuiltinFn::kBarrier:
         case BuiltinFn::kMemoryBarrierBuffer:
         case BuiltinFn::kMemoryBarrierImage:
         case BuiltinFn::kAtomicCompSwap:
         case BuiltinFn::kAtomicSub:
-            return core::ir::Instruction::Accesses{core::ir::Instruction::Access::kLoad,
-                                                   core::ir::Instruction::Access::kStore};
+            return core::ir::Instruction::Accesses{core::ir::Instruction::Access::kLoad, core::ir::Instruction::Access::kStore};
 
         case BuiltinFn::kTexture:
         case BuiltinFn::kTextureOffset:
@@ -157,13 +164,16 @@ tint::core::ir::Instruction::Accesses GetSideEffects(BuiltinFn fn) {
             return core::ir::Instruction::Accesses{core::ir::Instruction::Access::kLoad};
 
         case BuiltinFn::kImageStore:
+        case BuiltinFn::kUaddCarry:
             return core::ir::Instruction::Accesses{core::ir::Instruction::Access::kStore};
 
         case BuiltinFn::kLength:
         case BuiltinFn::kFloatBitsToInt:
         case BuiltinFn::kFloatBitsToUint:
+        case BuiltinFn::kFloat16BitsToUint16:
         case BuiltinFn::kIntBitsToFloat:
         case BuiltinFn::kUintBitsToFloat:
+        case BuiltinFn::kUint16BitsToFloat16:
         case BuiltinFn::kBitCount:
         case BuiltinFn::kBitfieldExtract:
         case BuiltinFn::kBitfieldInsert:
@@ -191,3 +201,5 @@ tint::core::ir::Instruction::Accesses GetSideEffects(BuiltinFn fn) {
 }
 
 }  // namespace tint::glsl
+
+// clang-format on

@@ -12,11 +12,13 @@ module Google
       attach_function :add_serialized_file,   :upb_DefPool_AddFile,            [:DefPool, :FileDescriptorProto, Status.by_ref], :FileDef
       attach_function :free_descriptor_pool,  :upb_DefPool_Free,               [:DefPool], :void
       attach_function :create_descriptor_pool,:upb_DefPool_New,                [], :DefPool
+      attach_function :disable_closed_enum_checking, :upb_DefPool_DisableClosedEnumChecking, [:DefPool], :void
       attach_function :get_extension_registry,:upb_DefPool_ExtensionRegistry,  [:DefPool],  :ExtensionRegistry
       attach_function :lookup_enum,           :upb_DefPool_FindEnumByName,     [:DefPool, :string], EnumDescriptor
       attach_function :lookup_extension,      :upb_DefPool_FindExtensionByName,[:DefPool, :string], FieldDescriptor
       attach_function :lookup_msg,            :upb_DefPool_FindMessageByName,  [:DefPool, :string], Descriptor
       attach_function :lookup_service,        :upb_DefPool_FindServiceByName,  [:DefPool, :string], ServiceDescriptor
+      attach_function :lookup_file,           :upb_DefPool_FindFileByName,     [:DefPool, :string], FileDescriptor
 
         # FileDescriptorProto
       attach_function :parse,                 :FileDescriptorProto_parse,      [:binary_string, :size_t, Internal::Arena], :FileDescriptorProto
@@ -28,6 +30,9 @@ module Google
       def initialize
         @descriptor_pool = ::FFI::AutoPointer.new(Google::Protobuf::FFI.create_descriptor_pool, Google::Protobuf::FFI.method(:free_descriptor_pool))
         @descriptor_class_by_def = {}
+
+        # Ruby treats all enums as open.
+        Google::Protobuf::FFI.disable_closed_enum_checking(@descriptor_pool)
 
         # Should always be the last expression of the initializer to avoid
         # leaking references to this object before construction is complete.
@@ -56,7 +61,8 @@ module Google
         Google::Protobuf::FFI.lookup_msg(@descriptor_pool, name) ||
           Google::Protobuf::FFI.lookup_enum(@descriptor_pool, name) ||
           Google::Protobuf::FFI.lookup_extension(@descriptor_pool, name) ||
-          Google::Protobuf::FFI.lookup_service(@descriptor_pool, name)
+          Google::Protobuf::FFI.lookup_service(@descriptor_pool, name) ||
+          Google::Protobuf::FFI.lookup_file(@descriptor_pool, name)
       end
 
       def self.generated_pool

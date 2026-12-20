@@ -25,6 +25,7 @@
 # OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 # OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
+import("//build/config/sanitizers/sanitizers.gni")
 import("//build_overrides/tint.gni")
 
 # This file contains Tint-related build flags.
@@ -36,12 +37,6 @@ if (!defined(tint_standalone)) {
     tint_standalone = false
   }
 }
-
-if (!defined(tint_has_build)) {
-  tint_has_build = true
-}
-
-tint_has_fuzzers = tint_has_build
 
 declare_args() {
   # Is protobuf support present
@@ -68,7 +63,7 @@ declare_args() {
 
   # Path to googletest checkout
   if (!defined(tint_googletest_dir)) {
-    tint_googletest_dir = "//third_party/googletest"
+    tint_googletest_dir = "//third_party/googletest/src"
   }
 
   # Path to spirv-headers checkout
@@ -81,8 +76,21 @@ declare_args() {
     tint_lpm_dir = "//third_party/libprotobuf-mutator"
   }
 
+  # Path to mesa checkout
+  if (!defined(tint_mesa_dir)) {
+    tint_mesa_dir = "//third_party/mesa"
+  }
+
   if (!defined(tint_build_cmds)) {
     tint_build_cmds = tint_standalone
+  }
+
+  if (!defined(tint_enable_ir_dumping)) {
+    tint_enable_ir_dumping = tint_standalone
+  }
+
+  if (!defined(tint_enable_ir_validation_asserts)) {
+    tint_enable_ir_validation_asserts = tint_standalone
   }
 
   # Build the SPIR-V input reader
@@ -125,14 +133,14 @@ declare_args() {
     tint_build_glsl_validator = true
   }
 
+  # Build the NULL output writer
+  if (!defined(tint_build_null_writer)) {
+    tint_build_null_writer = true
+  }
+
   # Build IR binary format support
   if (!defined(tint_build_ir_binary)) {
     tint_build_ir_binary = tint_has_protobuf
-  }
-
-  # Build the tintd language server
-  if (!defined(tint_build_tintd)) {
-    tint_build_tintd = false
   }
 
   # Build unittests
@@ -145,9 +153,32 @@ declare_args() {
     tint_build_benchmarks = true
   }
 
-  # Enable Tint IR validation for backend codegen.
-  if (!defined(tint_enable_ir_validation)) {
-    tint_enable_ir_validation = is_debug
+  # Build fuzzers
+  if (!defined(tint_build_fuzzers)) {
+    tint_build_fuzzers = use_fuzzing_engine
+  }
+
+  # Enable building Mesa as part of Tint fuzzers
+  if (!defined(tint_build_mesa)) {
+    tint_build_mesa = false
+  }
+}
+
+# Intentionally not allowing is_wasm, even though it is Linux like,
+# because it uses a different toolchain
+if (tint_build_mesa && (!is_linux || is_android || is_chromeos)) {
+  assert(false, "Building Mesa is only supported on Linux")
+}
+if (tint_build_mesa && is_msan) {
+  assert(
+      false,
+      "Building Mesa with MSAN is not supported, due to pre-built dependencies not being instrumented for MSAN")
+}
+
+declare_args() {
+  # Enable Vulkan support in Tint fuzzers
+  if (!defined(tint_build_fuzzer_vulkan_support)) {
+    tint_build_fuzzer_vulkan_support = tint_build_mesa
   }
 }
 

@@ -22,13 +22,11 @@
 #include <filament/FilamentAPI.h>
 
 #include <utils/compiler.h>
+#include <utils/Entity.h>
 #include <utils/Invocable.h>
+#include <utils/Slice.h>
 
 #include <stddef.h>
-
-namespace utils {
-    class Entity;
-} // namespace utils
 
 namespace filament {
 
@@ -106,7 +104,9 @@ public:
     /**
      * Adds an Entity to the Scene.
      *
-     * @param entity The entity is ignored if it doesn't have a Renderable or Light component.
+     * @param entity The entity is ignored for rendering purposes if it doesn't have a Renderable or Light component.
+     *
+     * Adding an Entity that has already been destroyed with EntityManager::destroy() is a no-op.
      *
      * \attention
      *  A given Entity object can only be added once to a Scene.
@@ -117,10 +117,16 @@ public:
     /**
      * Adds a list of entities to the Scene.
      *
-     * @param entities Array containing entities to add to the scene.
-     * @param count Size of the entity array.
+     * Entities that have already been destroyed with EntityManager::destroy() are skipped.
+     *
+     * @param entities Slice containing entities to add to the scene.
      */
-    void addEntities(const utils::Entity* UTILS_NONNULL entities, size_t count);
+    void addEntities(utils::Slice<const utils::Entity> entities);
+
+    UTILS_NOAPIGEN
+    inline void addEntities(const utils::Entity* UTILS_NONNULL entities, size_t count) {
+        addEntities({ entities, count });
+    }
 
     /**
      * Removes the Renderable from the Scene.
@@ -136,10 +142,14 @@ public:
      * This is equivalent to calling remove in a loop.
      * If any of the specified entities do not exist in the scene, they are skipped.
      *
-     * @param entities Array containing entities to remove from the scene.
-     * @param count Size of the entity array.
+     * @param entities Slice containing entities to remove from the scene.
      */
-    void removeEntities(const utils::Entity* UTILS_NONNULL entities, size_t count);
+    void removeEntities(utils::Slice<const utils::Entity> entities);
+
+    UTILS_NOAPIGEN
+    inline void removeEntities(const utils::Entity* UTILS_NONNULL entities, size_t count) {
+        removeEntities({ entities, count });
+    }
 
     /**
      * Remove all entities to the Scene.
@@ -147,7 +157,12 @@ public:
     void removeAllEntities() noexcept;
 
     /**
-     * Returns the total number of Entities in the Scene, whether alive or not.
+     * Returns the number of Entities in the Scene.
+     *
+     * Entities destroyed with EntityManager::destroy() are removed lazily after a subsequent
+     * garbage collection or the next time a View attached to this Scene is rendered or detached;
+     * until then they may still be counted.
+     *
      * @return Total number of Entities in the Scene.
      */
     size_t getEntityCount() const noexcept;
@@ -169,14 +184,22 @@ public:
     /**
      * Returns true if the given entity is in the Scene.
      *
+     * Entities destroyed with EntityManager::destroy() are removed lazily after a subsequent
+     * garbage collection or the next time a View attached to this Scene is rendered or detached;
+     * until then they may still be reported as present.
+     *
      * @return Whether the given entity is in the Scene.
      */
     bool hasEntity(utils::Entity entity) const noexcept;
 
     /**
-     * Invokes user functor on each entity in the scene.
+     * Invokes user functor on each entity in the scene in unspecified order.
      *
      * It is not allowed to add or remove an entity from the scene within the functor.
+     *
+     * Entities destroyed with EntityManager::destroy() are removed lazily after a subsequent
+     * garbage collection or the next time a View attached to this Scene is rendered or detached;
+     * until then they may still be visited.
      *
      * @param functor User provided functor called for each entity in the scene
      */

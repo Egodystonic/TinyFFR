@@ -25,15 +25,15 @@
 // OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-#include "dawn/native/d3d12/RenderPassBuilderD3D12.h"
+#include "src/dawn/native/d3d12/RenderPassBuilderD3D12.h"
 
 #include <algorithm>
 
-#include "dawn/native/Format.h"
-#include "dawn/native/d3d12/CommandBufferD3D12.h"
-#include "dawn/native/d3d12/Forward.h"
-#include "dawn/native/d3d12/TextureD3D12.h"
-#include "dawn/native/dawn_platform.h"
+#include "src/dawn/native/Format.h"
+#include "src/dawn/native/d3d12/CommandBufferD3D12.h"
+#include "src/dawn/native/d3d12/Forward.h"
+#include "src/dawn/native/d3d12/TextureD3D12.h"
+#include "src/dawn/native/dawn_platform.h"
 
 namespace dawn::native::d3d12 {
 
@@ -48,8 +48,8 @@ D3D12_RENDER_PASS_BEGINNING_ACCESS_TYPE D3D12BeginningAccessType(wgpu::LoadOp lo
             return D3D12_RENDER_PASS_BEGINNING_ACCESS_TYPE_PRESERVE;
 
         case wgpu::LoadOp::Undefined:
+        default:
             DAWN_UNREACHABLE();
-            break;
     }
 }
 
@@ -60,8 +60,8 @@ D3D12_RENDER_PASS_ENDING_ACCESS_TYPE D3D12EndingAccessType(wgpu::StoreOp storeOp
         case wgpu::StoreOp::Store:
             return D3D12_RENDER_PASS_ENDING_ACCESS_TYPE_PRESERVE;
         case wgpu::StoreOp::Undefined:
+        default:
             DAWN_UNREACHABLE();
-            break;
     }
 }
 
@@ -167,7 +167,9 @@ bool RenderPassBuilder::HasDepthOrStencil() const {
 
 ityp::span<ColorAttachmentIndex, const D3D12_RENDER_PASS_RENDER_TARGET_DESC>
 RenderPassBuilder::GetRenderPassRenderTargetDescriptors() const {
-    return {mRenderPassRenderTargetDescriptors.data(), mHighestColorAttachmentIndexPlusOne};
+    return ityp::span<ColorAttachmentIndex, const D3D12_RENDER_PASS_RENDER_TARGET_DESC>(
+               mRenderPassRenderTargetDescriptors)
+        .first(mHighestColorAttachmentIndexPlusOne);
 }
 
 const D3D12_RENDER_PASS_DEPTH_STENCIL_DESC* RenderPassBuilder::GetRenderPassDepthStencilDescriptor()

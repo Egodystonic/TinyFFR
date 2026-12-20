@@ -17,11 +17,12 @@
 #ifndef TNT_FILAMENT_BACKEND_PRIVATE_PROGRAM_H
 #define TNT_FILAMENT_BACKEND_PRIVATE_PROGRAM_H
 
+#include <backend/DriverEnums.h>
+
 #include <utils/CString.h>
 #include <utils/FixedCapacityVector.h>
 #include <utils/Invocable.h>
-
-#include <backend/DriverEnums.h>
+#include <utils/Slice.h>
 
 #include <array>
 #include <tuple>
@@ -50,7 +51,13 @@ public:
         descriptor_binding_t binding;
     };
 
+    struct DescriptorSetLayoutBinding {
+        descriptor_set_t set;
+        DescriptorSetLayout layout;
+    };
+
     using SpecializationConstant = std::variant<int32_t, float, bool>;
+    using DescriptorSetLayoutArray = utils::FixedCapacityVector<DescriptorSetLayoutBinding>;
 
     struct Uniform { // For ES2 support
         utils::CString name;    // full qualified name of the uniform field
@@ -91,6 +98,7 @@ public:
     // string-based shaders are null terminated, consequently the size parameter must include the
     // null terminating character.
     Program& shader(ShaderStage shader, void const* data, size_t size);
+    Program& shader(ShaderStage shader, ShaderBlob&& blob) noexcept;
 
     // Sets the language of the shader sources provided with shader() (defaults to ESSL3)
     Program& shaderLanguage(ShaderLanguage shaderLanguage);
@@ -108,8 +116,6 @@ public:
 
     Program& pushConstants(ShaderStage stage,
             utils::FixedCapacityVector<PushConstant> constants) noexcept;
-
-    Program& cacheId(uint64_t cacheId) noexcept;
 
     Program& multiview(bool multiview) noexcept;
 
@@ -129,8 +135,6 @@ public:
 
     auto const& getShaderLanguage() const { return mShaderLanguage; }
 
-    uint64_t getCacheId() const noexcept { return mCacheId; }
-
     bool isMultiview() const noexcept { return mMultiview; }
 
     CompilerPriorityQueue getPriorityQueue() const noexcept { return mPriorityQueue; }
@@ -139,12 +143,23 @@ public:
         return mSpecializationConstants;
     }
 
-    SpecializationConstantsInfo& getSpecializationConstants() noexcept {
-        return mSpecializationConstants;
-    }
-
+    // Populated by MaterialDefinition for Backend::OPENGL only.
     DescriptorSetInfo& getDescriptorBindings() noexcept {
         return mDescriptorBindings;
+    }
+
+    inline Program& descriptorLayout(backend::descriptor_set_t set,
+            DescriptorSetLayout descriptorLayout) noexcept {
+        mDescriptorLayouts.push_back({
+            .set = set,
+            .layout = std::move(descriptorLayout),
+        });
+        return *this;
+    }
+
+    // Populated by MaterialDefinition for Backend::VULKAN only.
+    const DescriptorSetLayoutArray& getDescriptorSetLayouts() const noexcept {
+        return mDescriptorLayouts;
     }
 
     utils::FixedCapacityVector<PushConstant> const& getPushConstants(
@@ -168,13 +183,17 @@ private:
     ShaderSource mShadersSource;
     ShaderLanguage mShaderLanguage = ShaderLanguage::ESSL3;
     utils::CString mName;
-    uint64_t mCacheId{};
     CompilerPriorityQueue mPriorityQueue = CompilerPriorityQueue::HIGH;
     utils::Invocable<utils::io::ostream&(utils::CString const& name, utils::io::ostream& out)>
             mLogger;
     SpecializationConstantsInfo mSpecializationConstants;
     std::array<utils::FixedCapacityVector<PushConstant>, SHADER_TYPE_COUNT> mPushConstants;
     DescriptorSetInfo mDescriptorBindings;
+
+    // Descriptions for descriptor set layouts that may be used for this Program, which
+    // can be useful for attempting to compile the pipeline ahead of time.
+    DescriptorSetLayoutArray mDescriptorLayouts =
+        DescriptorSetLayoutArray::with_capacity(MAX_DESCRIPTOR_SET_COUNT);
 
     // For ES2 support only
     AttributesInfo mAttributes;

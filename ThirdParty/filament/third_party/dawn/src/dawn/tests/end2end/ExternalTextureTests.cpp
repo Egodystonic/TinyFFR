@@ -25,12 +25,15 @@
 // OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
+#include <algorithm>
 #include <string>
 #include <vector>
 
-#include "dawn/tests/DawnTest.h"
-#include "dawn/utils/ComboRenderPipelineDescriptor.h"
-#include "dawn/utils/WGPUHelpers.h"
+#include "src/dawn/common/Enumerator.h"
+#include "src/dawn/common/ExternalTextureParams.h"
+#include "src/dawn/tests/DawnTest.h"
+#include "src/dawn/utils/ComboRenderPipelineDescriptor.h"
+#include "src/dawn/utils/WGPUHelpers.h"
 
 namespace dawn {
 namespace {
@@ -71,11 +74,11 @@ static const YUVTestData kGreen = {
 static const YUVTestData kBlue = {
     0.0722, 1.0, 0.4937, {0.0, 0.0, 1.0, 1.0}, utils::RGBA8::kBlue,
 };
-static const YUVTestData kColor1 = {0.6382,
-                                    0.3232,
-                                    0.6644,
-                                    {246 / 255.0, 169 / 255.0, 90 / 255.0, 1},
-                                    {246, 169, 90, 255}};
+static const YUVTestData kColor1 = {0.6402,
+                                    0.3214,
+                                    0.6624,
+                                    {246 / 255.0, 169 / 255.0, 89 / 255.0, 1},
+                                    {246, 169, 89, 255}};
 
 template <typename Parent>
 class ExternalTextureTestsBase : public Parent {
@@ -86,12 +89,9 @@ class ExternalTextureTestsBase : public Parent {
         vsModule = utils::CreateShaderModule(this->device, R"(
             @vertex fn main(@builtin(vertex_index) VertexIndex : u32) -> @builtin(position) vec4f {
                 var positions = array(
-                    vec4f(-1.0, 1.0, 0.0, 1.0),
-                    vec4f(-1.0, -1.0, 0.0, 1.0),
-                    vec4f(1.0, 1.0, 0.0, 1.0),
-                    vec4f(1.0, -1.0, 0.0, 1.0),
-                    vec4f(-1.0, -1.0, 0.0, 1.0),
-                    vec4f(1.0, 1.0, 0.0, 1.0)
+                    vec4f(-3, -1, 0, 1),
+                    vec4f( 3, -1, 0, 1),
+                    vec4f( 0,  2, 0, 1),
                 );
                 return positions[VertexIndex];
             })");
@@ -104,6 +104,17 @@ class ExternalTextureTestsBase : public Parent {
                                      -> @location(0) vec4f {
                 return textureSampleBaseClampToEdge(t, s, FragCoord.xy / vec2f(4.0, 4.0));
             })");
+
+        // Set up the BT709 to sRGB color space conversion.
+        wgpu::Status status = ComputeExternalTextureParams(
+            {
+                .primaries = wgpu::ColorSpacePrimariesDawn::Rec709,
+                .transfer = wgpu::ColorSpaceTransferDawn::SMPTE_170M,
+                .yCbCrRange = wgpu::ColorSpaceYCbCrRangeDawn::Narrow,
+                .yCbCrMatrix = wgpu::ColorSpaceYCbCrMatrixDawn::Rec709,
+            },
+            wgpu::PredefinedColorSpace::SRGB, &bt709ColorSpaceParams);
+        DAWN_ASSERT(status == wgpu::Status::Success);
     }
 
     wgpu::ExternalTextureDescriptor InitExternalTextureDescriptor(wgpu::Texture plane0,
@@ -112,11 +123,12 @@ class ExternalTextureTestsBase : public Parent {
         desc.plane0 = plane0.CreateView();
         desc.plane1 = plane1 != nullptr ? plane1.CreateView() : nullptr;
 
-        const auto& conversion = plane1 == nullptr ? noopRGBConversion : bt709Conversion;
-        desc.yuvToRgbConversionMatrix = conversion.yuvToRgbConversionMatrix.data();
-        desc.gamutConversionMatrix = conversion.gamutConversionMatrix.data();
-        desc.srcTransferFunctionParameters = conversion.srcTransferFunctionParameters.data();
-        desc.dstTransferFunctionParameters = conversion.dstTransferFunctionParameters.data();
+        const auto& params = plane1 == nullptr ? noopRGBColorSpaceParams : bt709ColorSpaceParams;
+
+        desc.yuvToRgbConversionMatrix = params.yuvToRgbConversionMatrix.data();
+        desc.gamutConversionMatrix = params.gamutConversionMatrix.data();
+        desc.srcTransferFunctionParameters = params.srcTransferFunction.data();
+        desc.dstTransferFunctionParameters = params.dstTransferFunction.data();
         desc.cropOrigin = {0, 0};
         desc.cropSize = {plane0.GetWidth(), plane0.GetHeight()};
         desc.apparentSize = {plane0.GetWidth(), plane0.GetHeight()};
@@ -203,6 +215,107 @@ class ExternalTextureTestsBase : public Parent {
         this->queue.Submit(1, &commands);
     }
 
+    wgpu::Texture MakeTestTexture(wgpu::TextureFormat format,
+                                  uint32_t width,
+                                  uint32_t height,
+                                  wgpu::Color color) {
+        wgpu::TextureDescriptor tDesc = {
+            .usage = wgpu::TextureUsage::RenderAttachment | wgpu::TextureUsage::TextureBinding,
+            .size = {width, height},
+            .format = format,
+        };
+        wgpu::Texture texture = this->device.CreateTexture(&tDesc);
+
+        // Use a render pass clear to set the value for the texture so that it works whatever the
+        // format.
+        wgpu::RenderPassColorAttachment attachment = {
+            .view = texture.CreateView(),
+            .loadOp = wgpu::LoadOp::Clear,
+            .storeOp = wgpu::StoreOp::Store,
+            .clearValue = color,
+        };
+        wgpu::RenderPassDescriptor rpDesc = {
+            .colorAttachmentCount = 1,
+            .colorAttachments = &attachment,
+        };
+
+        wgpu::CommandEncoder encoder = this->device.CreateCommandEncoder();
+        wgpu::RenderPassEncoder pass = encoder.BeginRenderPass(&rpDesc);
+        pass.End();
+        wgpu::CommandBuffer commands = encoder.Finish();
+        this->queue.Submit(1, &commands);
+
+        return texture;
+    }
+
+    void CheckColorSpaceConversion(wgpu::ColorSpaceDawn srcColorSpace,
+                                   wgpu::PredefinedColorSpace dstColorSpace,
+                                   wgpu::Color srcColor,
+                                   std::array<float, 3> expectedColor) {
+        // Create the external texture from the color spaces and srcColor.
+        wgpu::Texture srcTexture =
+            MakeTestTexture(wgpu::TextureFormat::RGBA16Float, 1, 1, srcColor);
+
+        ExternalTextureColorSpaceParams colorSpaceParams;
+        wgpu::Status status =
+            ComputeExternalTextureParams(srcColorSpace, dstColorSpace, &colorSpaceParams);
+        DAWN_ASSERT(status == wgpu::Status::Success);
+
+        wgpu::ExternalTextureDescriptor etDesc;
+        etDesc.plane0 = srcTexture.CreateView();
+        etDesc.yuvToRgbConversionMatrix = colorSpaceParams.yuvToRgbConversionMatrix.data();
+        etDesc.gamutConversionMatrix = colorSpaceParams.gamutConversionMatrix.data();
+        etDesc.srcTransferFunctionParameters = colorSpaceParams.srcTransferFunction.data();
+        etDesc.dstTransferFunctionParameters = colorSpaceParams.dstTransferFunction.data();
+        etDesc.cropOrigin = {0, 0};
+        etDesc.cropSize = {srcTexture.GetWidth(), srcTexture.GetHeight()};
+        etDesc.apparentSize = {srcTexture.GetWidth(), srcTexture.GetHeight()};
+        wgpu::ExternalTexture externalTexture = this->device.CreateExternalTexture(&etDesc);
+
+        // Create the test pipeline that will just load the single texel of the ExternalTexture.
+        wgpu::ComputePipelineDescriptor csDesc;
+        csDesc.compute.module = utils::CreateShaderModule(this->device, R"(
+            @group(0) @binding(0) var t : texture_external;
+            @group(0) @binding(1) var<storage, read_write> results : vec4f;
+
+            @compute @workgroup_size(1) fn main() {
+                results = textureLoad(t, vec2(0));
+            }
+        )");
+        wgpu::ComputePipeline pipeline = this->device.CreateComputePipeline(&csDesc);
+
+        // Run the pipeline and store results in a buffer.
+        wgpu::BufferDescriptor resultDesc = {
+            .usage = wgpu::BufferUsage::Storage | wgpu::BufferUsage::CopySrc,
+            .size = sizeof(uint32_t) + 256,
+        };
+        wgpu::Buffer resultBuffer = this->device.CreateBuffer(&resultDesc);
+
+        wgpu::BindGroup bindGroup =
+            utils::MakeBindGroup(this->device, pipeline.GetBindGroupLayout(0),
+                                 {{0, externalTexture}, {1, resultBuffer}});
+
+        wgpu::CommandEncoder encoder = this->device.CreateCommandEncoder();
+        wgpu::ComputePassEncoder pass = encoder.BeginComputePass();
+        pass.SetBindGroup(0, bindGroup);
+        pass.SetPipeline(pipeline);
+        pass.DispatchWorkgroups(1);
+        pass.End();
+
+        wgpu::CommandBuffer commands = encoder.Finish();
+        this->queue.Submit(1, &commands);
+
+        // Check that we got the expected values. Make the tolerance 1% of the maximum expected
+        // value as some of them can get somewhat large. (so a hardcoded .01 is too small).
+        float tolerance = 0;
+        for (auto [_, value] : Enumerate(expectedColor)) {
+            tolerance = std::max(tolerance, std::abs(value) * 0.01f);
+        }
+
+        EXPECT_BUFFER_FLOAT_RANGE_TOLERANCE_EQ(expectedColor.data(), resultBuffer, 0, 3, tolerance);
+        EXPECT_BUFFER_FLOAT_EQ(1.0, resultBuffer, 12);
+    }
+
     static constexpr uint32_t kWidth = 4;
     static constexpr uint32_t kHeight = 4;
     static constexpr wgpu::TextureFormat kFormat = wgpu::TextureFormat::RGBA8Unorm;
@@ -211,9 +324,8 @@ class ExternalTextureTestsBase : public Parent {
     wgpu::ShaderModule vsModule;
     wgpu::ShaderModule fsSampleExternalTextureModule;
 
-    utils::ColorSpaceConversionInfo noopRGBConversion = utils::GetNoopRGBColorSpaceConversionInfo();
-    utils::ColorSpaceConversionInfo bt709Conversion =
-        utils::GetYUVBT709ToRGBSRGBColorSpaceConversionInfo();
+    ExternalTextureColorSpaceParams noopRGBColorSpaceParams = GetNoopColorSpaceParams();
+    ExternalTextureColorSpaceParams bt709ColorSpaceParams;
 };
 
 class ExternalTextureTests : public ExternalTextureTestsBase<DawnTest> {
@@ -245,6 +357,9 @@ TEST_P(ExternalTextureTests, CreateExternalTextureSuccess) {
 TEST_P(ExternalTextureTests, SampleExternalTexture) {
     // TODO(crbug.com/dawn/2295): diagnose this failure on Pixel 4 OpenGLES
     DAWN_SUPPRESS_TEST_IF(IsOpenGLES() && IsAndroid() && IsQualcomm());
+
+    // TODO(crbug.com/522868202): Produces incorrect result on Pixel 10.
+    DAWN_SUPPRESS_TEST_IF(IsAndroid() && IsImgTec() && IsVulkan());
 
     wgpu::Texture sampledTexture =
         Create2DTexture(device, kWidth, kHeight, kFormat,
@@ -303,6 +418,9 @@ TEST_P(ExternalTextureTests, SampleExternalTexture) {
 
 // Tests that a texture view can be used for an externalTexture binding.
 TEST_P(ExternalTextureTests, SampleTextureView) {
+    // TODO(crbug.com/522868202): Produces incorrect result on Pixel 10.
+    DAWN_SUPPRESS_TEST_IF(IsAndroid() && IsImgTec() && IsVulkan());
+
     wgpu::Texture sampledTexture =
         Create2DTexture(device, kWidth, kHeight, kFormat,
                         wgpu::TextureUsage::TextureBinding | wgpu::TextureUsage::RenderAttachment);
@@ -360,6 +478,9 @@ TEST_P(ExternalTextureTests, SampleTextureView) {
 // externalTexture binding.
 TEST_P(ExternalTextureTests, TextureDimensionsWithTextureView) {
     DAWN_SUPPRESS_TEST_IF(IsWARP());  // Flaky on WARP
+
+    // TODO(crbug.com/522868202): Produces incorrect result on Pixel 10.
+    DAWN_SUPPRESS_TEST_IF(IsAndroid() && IsImgTec() && (IsVulkan() || IsOpenGLES()));
 
     wgpu::TextureDescriptor descriptor;
     descriptor.size = {kWidth, kHeight, 1};
@@ -426,22 +547,19 @@ TEST_P(ExternalTextureTests, TextureDimensionsWithTextureView) {
 // externalTexture binding.
 TEST_P(ExternalTextureTests, TextureLoadWithTextureView) {
     wgpu::Texture texture =
-        Create2DTexture(device, kWidth, kHeight, kFormat,
-                        wgpu::TextureUsage::TextureBinding | wgpu::TextureUsage::RenderAttachment);
+        MakeTestTexture(kFormat, kWidth, kHeight, {1.0 / 255.0, 2.0 / 255.0, 3.0 / 255.0, 1.0});
 
     // Create buffer that will store textureLoad result
-    std::vector<float> data = {42, 42, 42, 42};
-    std::vector<float> expected = {0, 0, 0, 0};
-    uint64_t bufferSize = static_cast<uint64_t>(data.size() * sizeof(float));
+    uint32_t kZero = 0;
     wgpu::Buffer buffer = utils::CreateBufferFromData(
-        device, data.data(), bufferSize, wgpu::BufferUsage::Storage | wgpu::BufferUsage::CopySrc);
+        device, &kZero, sizeof(uint32_t), wgpu::BufferUsage::Storage | wgpu::BufferUsage::CopySrc);
 
     wgpu::ShaderModule module = utils::CreateShaderModule(device, R"(
         @group(0) @binding(0) var texture : texture_external;
-        @group(0) @binding(1) var<storage, read_write> buffer: vec4f;
+        @group(0) @binding(1) var<storage, read_write> buffer: u32;
 
         @compute @workgroup_size(1) fn main() {
-            buffer = textureLoad(texture, vec2(0, 0));
+            buffer = pack4x8unorm(textureLoad(texture, vec2(0, 0)));
         })");
 
     // Pipeline Creation
@@ -450,9 +568,8 @@ TEST_P(ExternalTextureTests, TextureLoadWithTextureView) {
     wgpu::ComputePipeline pipeline = device.CreateComputePipeline(&csDesc);
 
     // Set up bind group that uses a TextureView for the external_texture in WGSL
-    wgpu::BindGroup bindGroup =
-        utils::MakeBindGroup(device, pipeline.GetBindGroupLayout(0),
-                             {{0, texture.CreateView()}, {1, buffer, 0, bufferSize}});
+    wgpu::BindGroup bindGroup = utils::MakeBindGroup(device, pipeline.GetBindGroupLayout(0),
+                                                     {{0, texture.CreateView()}, {1, buffer}});
 
     // Issue dispatch
     wgpu::CommandBuffer commands;
@@ -465,16 +582,16 @@ TEST_P(ExternalTextureTests, TextureLoadWithTextureView) {
     commands = encoder.Finish();
     queue.Submit(1, &commands);
 
-    EXPECT_BUFFER_FLOAT_EQ(expected[0], buffer, 0);
-    EXPECT_BUFFER_FLOAT_EQ(expected[1], buffer, 4);
-    EXPECT_BUFFER_FLOAT_EQ(expected[2], buffer, 8);
-    EXPECT_BUFFER_FLOAT_EQ(expected[3], buffer, 12);
+    EXPECT_BUFFER_RGBA8_EQ(utils::RGBA8(1, 2, 3, 255), buffer, 0);
 }
 
 // https://crbug.com/1515439
 TEST_P(ExternalTextureTests, SampleExternalTextureDifferingGroup) {
     // TODO(crbug.com/dawn/2295): diagnose this failure on Pixel 4 OpenGLES
     DAWN_SUPPRESS_TEST_IF(IsOpenGLES() && IsAndroid() && IsQualcomm());
+
+    // TODO(crbug.com/522868202): Produces incorrect result on Pixel 10.
+    DAWN_SUPPRESS_TEST_IF(IsAndroid() && IsImgTec() && IsVulkan());
 
     wgpu::Texture sampledTexture =
         Create2DTexture(device, kWidth, kHeight, kFormat,
@@ -546,6 +663,18 @@ TEST_P(ExternalTextureTests, SampleExternalTextureDifferingGroup) {
 TEST_P(ExternalTextureTests, SampleMultiplanarExternalTexture) {
     // TODO(crbug.com/dawn/2295): diagnose this failure on Pixel 4 OpenGLES
     DAWN_SUPPRESS_TEST_IF(IsOpenGLES() && IsAndroid() && IsQualcomm());
+
+    // TODO(https://crbug.com/468988322): Fails because of precision issues on Mac AMD.
+    DAWN_SUPPRESS_TEST_IF(IsMetal() && IsAMD());
+
+    // TODO(crbug.com/500766620): Fails on Windows 11/AMD RX 5500 XT.
+    DAWN_SUPPRESS_TEST_IF(IsWindows11() && IsAMD());
+
+    // TODO(crbug.com/522868202): Produces incorrect result on Pixel 10.
+    DAWN_SUPPRESS_TEST_IF(IsAndroid() && IsImgTec() && IsVulkan());
+
+    // Fails on Xclipse GPUs.
+    DAWN_SUPPRESS_TEST_IF(IsSamsung());
 
     wgpu::Texture sampledTexturePlane0 =
         Create2DTexture(device, kWidth, kHeight, wgpu::TextureFormat::R8Unorm,
@@ -622,6 +751,9 @@ TEST_P(ExternalTextureTests, SampleMultiplanarExternalTextureNorm16) {
     // TODO(crbug.com/dawn/2295): diagnose this failure on Pixel 4 OpenGLES
     DAWN_SUPPRESS_TEST_IF(IsOpenGLES() && IsAndroid() && IsQualcomm());
 
+    // TODO(crbug.com/522868202): Produces incorrect result on Pixel 10.
+    DAWN_SUPPRESS_TEST_IF(IsAndroid() && IsImgTec() && IsVulkan());
+
     wgpu::Texture sampledTexturePlane0 =
         Create2DTexture(device, kWidth, kHeight, wgpu::TextureFormat::R16Unorm,
                         wgpu::TextureUsage::TextureBinding | wgpu::TextureUsage::RenderAttachment);
@@ -697,9 +829,8 @@ TEST_P(ExternalTextureTests, RotateAndOrFlipSampleSinglePlane) {
     // TODO(crbug.com/dawn/2295): diagnose this failure on Pixel 4 OpenGLES
     DAWN_SUPPRESS_TEST_IF(IsOpenGLES() && IsAndroid() && IsQualcomm());
 
-    // TODO(41487285): Fails on OpenGL ANGLE D3D11 Intel (but not other configs). Suppress since we
-    // don't want to ship that configuration.
-    DAWN_SUPPRESS_TEST_IF(IsANGLED3D11() && IsIntel());
+    // TODO(crbug.com/522868202): Produces incorrect result on Pixel 10.
+    DAWN_SUPPRESS_TEST_IF(IsAndroid() && IsImgTec() && IsVulkan());
 
     wgpu::Texture sourceTexture =
         Create2DTexture(device, kWidth, kHeight, kFormat,
@@ -739,7 +870,7 @@ TEST_P(ExternalTextureTests, RotateAndOrFlipSampleSinglePlane) {
         {
             pass.SetPipeline(pipeline);
             pass.SetBindGroup(0, bindGroup);
-            pass.Draw(6);
+            pass.Draw(3);
             pass.End();
         }
 
@@ -808,7 +939,7 @@ TEST_P(ExternalTextureTests, RotateAndOrFlipSampleSinglePlane) {
         {
             pass.SetPipeline(pipeline);
             pass.SetBindGroup(0, bindGroup);
-            pass.Draw(6);
+            pass.Draw(3);
             pass.End();
         }
 
@@ -832,6 +963,9 @@ TEST_P(ExternalTextureTests, RotateAndOrFlipSampleSinglePlane) {
 TEST_P(ExternalTextureTests, RotateAndOrFlipTextureLoadSinglePlaneNotSquare) {
     // TODO(crbug.com/dawn/2295): diagnose this failure on Pixel 4 OpenGLES
     DAWN_SUPPRESS_TEST_IF(IsOpenGLES() && IsAndroid() && IsQualcomm());
+
+    // TODO(crbug.com/522868202): Produces incorrect result on Pixel 10.
+    DAWN_SUPPRESS_TEST_IF(IsAndroid() && IsImgTec() && IsVulkan());
 
     wgpu::Texture sourceTexture =
         Create2DTexture(device, 2, 16, kFormat,
@@ -918,7 +1052,7 @@ TEST_P(ExternalTextureTests, RotateAndOrFlipTextureLoadSinglePlaneNotSquare) {
         wgpu::RenderPassEncoder pass = encoder.BeginRenderPass(&renderPass);
         pass.SetPipeline(pipeline);
         pass.SetBindGroup(0, bindGroup);
-        pass.Draw(6);
+        pass.Draw(3);
         pass.End();
 
         {
@@ -956,9 +1090,8 @@ TEST_P(ExternalTextureTests, RotateAndOrFlipSampleMultiplanar) {
     // TODO(crbug.com/dawn/2295): diagnose this failure on Pixel 4 OpenGLES
     DAWN_SUPPRESS_TEST_IF(IsOpenGLES() && IsAndroid() && IsQualcomm());
 
-    // TODO(41487285): Fails on OpenGL ANGLE D3D11 Intel (but not other configs). Suppress since we
-    // don't want to ship that configuration.
-    DAWN_SUPPRESS_TEST_IF(IsANGLED3D11() && IsIntel());
+    // TODO(crbug.com/522868202): Produces incorrect result on Pixel 10.
+    DAWN_SUPPRESS_TEST_IF(IsAndroid() && IsImgTec() && IsVulkan());
 
     wgpu::Texture sourceTexturePlane0 =
         Create2DTexture(device, kWidth, kHeight, wgpu::TextureFormat::R8Unorm,
@@ -1005,7 +1138,7 @@ TEST_P(ExternalTextureTests, RotateAndOrFlipSampleMultiplanar) {
         {
             pass.SetPipeline(pipeline);
             pass.SetBindGroup(0, bindGroup);
-            pass.Draw(6);
+            pass.Draw(3);
             pass.End();
         }
 
@@ -1075,7 +1208,7 @@ TEST_P(ExternalTextureTests, RotateAndOrFlipSampleMultiplanar) {
         {
             pass.SetPipeline(pipeline);
             pass.SetBindGroup(0, bindGroup);
-            pass.Draw(6);
+            pass.Draw(3);
             pass.End();
         }
 
@@ -1098,6 +1231,9 @@ TEST_P(ExternalTextureTests, RotateAndOrFlipSampleMultiplanar) {
 TEST_P(ExternalTextureTests, CropSinglePlane) {
     // TODO(crbug.com/dawn/2295): diagnose this failure on Pixel 4 OpenGLES
     DAWN_SUPPRESS_TEST_IF(IsOpenGLES() && IsAndroid() && IsQualcomm());
+
+    // TODO(crbug.com/522868202): Produces incorrect result on Pixel 10.
+    DAWN_SUPPRESS_TEST_IF(IsAndroid() && IsImgTec() && IsVulkan());
 
     wgpu::Texture sourceTexture =
         Create2DTexture(device, kWidth, kHeight, kFormat,
@@ -1216,7 +1352,7 @@ TEST_P(ExternalTextureTests, CropSinglePlane) {
         {
             pass.SetPipeline(pipeline);
             pass.SetBindGroup(0, bindGroup);
-            pass.Draw(6);
+            pass.Draw(3);
             pass.End();
         }
 
@@ -1232,6 +1368,9 @@ TEST_P(ExternalTextureTests, CropSinglePlane) {
 
 // Test that the apparentSize takes effect by using it to scale a texture and "blitting" it.
 TEST_P(ExternalTextureTests, ApparentSizeEffect) {
+    // TODO(crbug.com/522868202): Produces incorrect result on Pixel 10.
+    DAWN_SUPPRESS_TEST_IF(IsAndroid() && IsImgTec() && IsVulkan());
+
     // Create the test pipeline
     wgpu::ShaderModule blitAndOutputSize = utils::CreateShaderModule(this->device, R"(
         @group(0) @binding(0) var t : texture_external;
@@ -1292,7 +1431,7 @@ TEST_P(ExternalTextureTests, ApparentSizeEffect) {
     {
         pass.SetPipeline(pipeline);
         pass.SetBindGroup(0, bindGroup);
-        pass.Draw(6);
+        pass.Draw(3);
         pass.End();
     }
 
@@ -1324,6 +1463,18 @@ TEST_P(ExternalTextureTests, ApparentSizeEffect) {
 TEST_P(ExternalTextureTests, CropMultiplanar) {
     // TODO(crbug.com/dawn/2295): diagnose this failure on Pixel 4 OpenGLES
     DAWN_SUPPRESS_TEST_IF(IsOpenGLES() && IsAndroid() && IsQualcomm());
+
+    // TODO(https://crbug.com/468988322): Fails because of precision issues on Mac AMD.
+    DAWN_SUPPRESS_TEST_IF(IsMetal() && IsAMD());
+
+    // TODO(crbug.com/500766620): Fails on Windows 11/AMD RX 5500 XT.
+    DAWN_SUPPRESS_TEST_IF(IsWindows11() && IsAMD());
+
+    // TODO(crbug.com/522868202): Produces incorrect result on Pixel 10.
+    DAWN_SUPPRESS_TEST_IF(IsAndroid() && IsImgTec() && IsVulkan());
+
+    // Fails on Xclipse GPUs.
+    DAWN_SUPPRESS_TEST_IF(IsSamsung());
 
     wgpu::Texture sourceTexturePlane0 =
         Create2DTexture(device, kWidth, kHeight, wgpu::TextureFormat::R8Unorm,
@@ -1451,7 +1602,7 @@ TEST_P(ExternalTextureTests, CropMultiplanar) {
         {
             pass.SetPipeline(pipeline);
             pass.SetBindGroup(0, bindGroup);
-            pass.Draw(6);
+            pass.Draw(3);
             pass.End();
         }
 
@@ -1469,6 +1620,9 @@ TEST_P(ExternalTextureTests, CropMultiplanar) {
 TEST_P(ExternalTextureTests, SampleExternalTextureAlpha) {
     // TODO(crbug.com/dawn/2295): diagnose this failure on Pixel 4 OpenGLES
     DAWN_SUPPRESS_TEST_IF(IsOpenGLES() && IsAndroid() && IsQualcomm());
+
+    // TODO(crbug.com/522868202): Produces incorrect result on Pixel 10.
+    DAWN_SUPPRESS_TEST_IF(IsAndroid() && IsImgTec() && IsVulkan());
 
     wgpu::Texture sampledTexture =
         Create2DTexture(device, kWidth, kHeight, kFormat,
@@ -1601,6 +1755,419 @@ TEST_P(ExternalTextureTests, MultipleBindings) {
     ASSERT_NE(pipeline.Get(), nullptr);
 }
 
+// Tests using multiple textures in the same pipeline and checks that sampling them returns the
+// expected result. It rolls the RGBA and multiplanar external textures to check that the Vulkan
+// pipeline specialization works correctly (and doesn't reuse when it shouldn't).
+//
+// Case with all in the same bindgroup layout.
+TEST_P(ExternalTextureTests, SampleDifferentKindsSameBindGroup) {
+    DAWN_SUPPRESS_TEST_IF(IsWARP());
+
+    // Create our three test external of different kinds as well as the expected data.
+    std::vector<wgpu::ExternalTexture> externalTextures;
+    std::vector<utils::RGBA8> colors;
+
+    // The RGBA external textures.
+    externalTextures.push_back(utils::MakePassthroughExternalTexture(
+        device, MakeTestTexture(wgpu::TextureFormat::RGBA8Unorm, 1, 1,
+                                {1.0 / 255.0, 2.0 / 255.0, 3.0 / 255.0, 4.0 / 255.0})));
+    colors.push_back(utils::RGBA8(1, 2, 3, 4));
+
+    externalTextures.push_back(utils::MakePassthroughExternalTexture(
+        device, MakeTestTexture(wgpu::TextureFormat::RGBA8Unorm, 1, 1,
+                                {2.0 / 255.0, 4.0 / 255.0, 6.0 / 255.0, 8.0 / 255.0})));
+    colors.push_back(utils::RGBA8(2, 4, 6, 8));
+
+    // The multiplanar external texture.
+    externalTextures.push_back(utils::MakePassthroughExternalTexture(
+        device, MakeTestTexture(wgpu::TextureFormat::R8Unorm, 2, 2, {10.0 / 255.0, 0, 0, 0}),
+        MakeTestTexture(wgpu::TextureFormat::RG8Unorm, 1, 1, {20.0 / 255.0, 30.0 / 255.0, 0, 0})));
+    colors.push_back(utils::RGBA8(10, 20, 30, 255));
+
+    // Create the pipeline that copies from the three external texture to a buffer.
+    wgpu::ComputePipelineDescriptor csDesc;
+    csDesc.compute.module = utils::CreateShaderModule(device, R"(
+        @group(0) @binding(0) var s : sampler;
+        @group(0) @binding(1) var<storage, read_write> results : array<u32, 3>;
+
+        @group(0) @binding(2) var t0 : texture_external;
+        @group(0) @binding(3) var t1 : texture_external;
+        @group(0) @binding(4) var t2 : texture_external;
+        @compute @workgroup_size(1) fn main() {
+            results[0] = pack4x8unorm(textureSampleBaseClampToEdge(t0, s, vec2(0)));
+            results[1] = pack4x8unorm(textureSampleBaseClampToEdge(t1, s, vec2(0)));
+            results[2] = pack4x8unorm(textureSampleBaseClampToEdge(t2, s, vec2(0)));
+        }
+    )");
+    wgpu::ComputePipeline pipeline = device.CreateComputePipeline(&csDesc);
+
+    wgpu::BufferDescriptor resultDesc = {
+        .usage = wgpu::BufferUsage::Storage | wgpu::BufferUsage::CopySrc,
+        .size = 3 * sizeof(uint32_t),
+    };
+    wgpu::Buffer resultBuffer = device.CreateBuffer(&resultDesc);
+
+    // Run the pipeline, rolling the external textures in the bindgroup such that a new
+    // specialization of the shader should be created each time.
+    for (size_t roll = 0; roll < externalTextures.size(); roll++) {
+        wgpu::BindGroup bg = utils::MakeBindGroup(device, pipeline.GetBindGroupLayout(0),
+                                                  {
+                                                      {0, device.CreateSampler()},
+                                                      {1, resultBuffer},
+                                                      {2, externalTextures[(0 + roll) % 3]},
+                                                      {3, externalTextures[(1 + roll) % 3]},
+                                                      {4, externalTextures[(2 + roll) % 3]},
+                                                  });
+        wgpu::CommandEncoder encoder = device.CreateCommandEncoder();
+        wgpu::ComputePassEncoder pass = encoder.BeginComputePass();
+        pass.SetBindGroup(0, bg);
+        pass.SetPipeline(pipeline);
+        pass.DispatchWorkgroups(1);
+        pass.End();
+
+        wgpu::CommandBuffer commands = encoder.Finish();
+        queue.Submit(1, &commands);
+
+        EXPECT_BUFFER_RGBA8_EQ(colors[(0 + roll) % 3], resultBuffer, 0);
+        EXPECT_BUFFER_RGBA8_EQ(colors[(1 + roll) % 3], resultBuffer, 4);
+        EXPECT_BUFFER_RGBA8_EQ(colors[(2 + roll) % 3], resultBuffer, 8);
+    }
+}
+
+// Case with all in different bind group layouts.
+TEST_P(ExternalTextureTests, SampleDifferentKindsDifferentBindGroups) {
+    DAWN_SUPPRESS_TEST_IF(IsWARP());
+
+    // Create our three test external of different kinds as well as the expected data.
+    std::vector<wgpu::ExternalTexture> externalTextures;
+    std::vector<utils::RGBA8> colors;
+
+    // The RGBA external textures.
+    externalTextures.push_back(utils::MakePassthroughExternalTexture(
+        device, MakeTestTexture(wgpu::TextureFormat::RGBA8Unorm, 1, 1,
+                                {1.0 / 255.0, 2.0 / 255.0, 3.0 / 255.0, 4.0 / 255.0})));
+    colors.push_back(utils::RGBA8(1, 2, 3, 4));
+
+    externalTextures.push_back(utils::MakePassthroughExternalTexture(
+        device, MakeTestTexture(wgpu::TextureFormat::RGBA8Unorm, 1, 1,
+                                {2.0 / 255.0, 4.0 / 255.0, 6.0 / 255.0, 8.0 / 255.0})));
+    colors.push_back(utils::RGBA8(2, 4, 6, 8));
+
+    // The multiplanar external texture.
+    externalTextures.push_back(utils::MakePassthroughExternalTexture(
+        device, MakeTestTexture(wgpu::TextureFormat::R8Unorm, 2, 2, {10.0 / 255.0, 0, 0, 0}),
+        MakeTestTexture(wgpu::TextureFormat::RG8Unorm, 1, 1, {20.0 / 255.0, 30.0 / 255.0, 0, 0})));
+    colors.push_back(utils::RGBA8(10, 20, 30, 255));
+
+    // Create the pipeline that copies from the three external texture to a buffer.
+    wgpu::ComputePipelineDescriptor csDesc;
+    csDesc.compute.module = utils::CreateShaderModule(device, R"(
+        @group(0) @binding(0) var s : sampler;
+        @group(0) @binding(1) var<storage, read_write> results : array<u32, 3>;
+
+        @group(1) @binding(0) var t0 : texture_external;
+        @group(2) @binding(0) var t1 : texture_external;
+        @group(3) @binding(0) var t2 : texture_external;
+        @compute @workgroup_size(1) fn main() {
+            results[0] = pack4x8unorm(textureSampleBaseClampToEdge(t0, s, vec2(0)));
+            results[1] = pack4x8unorm(textureSampleBaseClampToEdge(t1, s, vec2(0)));
+            results[2] = pack4x8unorm(textureSampleBaseClampToEdge(t2, s, vec2(0)));
+        }
+    )");
+    wgpu::ComputePipeline pipeline = device.CreateComputePipeline(&csDesc);
+
+    wgpu::BufferDescriptor resultDesc = {
+        .usage = wgpu::BufferUsage::Storage | wgpu::BufferUsage::CopySrc,
+        .size = 3 * sizeof(uint32_t),
+    };
+    wgpu::Buffer resultBuffer = device.CreateBuffer(&resultDesc);
+
+    // Run the pipeline, rolling the external textures in the bindgroup such that a new
+    // specialization of the shader should be created each time.
+    for (size_t roll = 0; roll < externalTextures.size(); roll++) {
+        wgpu::BindGroup bg0 = utils::MakeBindGroup(device, pipeline.GetBindGroupLayout(0),
+                                                   {
+                                                       {0, device.CreateSampler()},
+                                                       {1, resultBuffer},
+                                                   });
+
+        wgpu::BindGroup bg1 = utils::MakeBindGroup(device, pipeline.GetBindGroupLayout(1),
+                                                   {{0, externalTextures[(0 + roll) % 3]}});
+        wgpu::BindGroup bg2 = utils::MakeBindGroup(device, pipeline.GetBindGroupLayout(2),
+                                                   {{0, externalTextures[(1 + roll) % 3]}});
+        wgpu::BindGroup bg3 = utils::MakeBindGroup(device, pipeline.GetBindGroupLayout(3),
+                                                   {{0, externalTextures[(2 + roll) % 3]}});
+
+        wgpu::CommandEncoder encoder = device.CreateCommandEncoder();
+        wgpu::ComputePassEncoder pass = encoder.BeginComputePass();
+        pass.SetBindGroup(0, bg0);
+        pass.SetBindGroup(1, bg1);
+        pass.SetBindGroup(2, bg2);
+        pass.SetBindGroup(3, bg3);
+        pass.SetPipeline(pipeline);
+        pass.DispatchWorkgroups(1);
+        pass.End();
+
+        wgpu::CommandBuffer commands = encoder.Finish();
+        queue.Submit(1, &commands);
+
+        EXPECT_BUFFER_RGBA8_EQ(colors[(0 + roll) % 3], resultBuffer, 0);
+        EXPECT_BUFFER_RGBA8_EQ(colors[(1 + roll) % 3], resultBuffer, 4);
+        EXPECT_BUFFER_RGBA8_EQ(colors[(2 + roll) % 3], resultBuffer, 8);
+    }
+}
+
+// Test using a pipeline with two external textures in the layout, one of which is unused.
+TEST_P(ExternalTextureTests, LayoutWithUnusedExternalTexture) {
+    // Make the two external textures.
+    wgpu::ExternalTexture usedET = utils::MakePassthroughExternalTexture(
+        device, MakeTestTexture(wgpu::TextureFormat::RGBA8Unorm, 1, 1,
+                                {1.0 / 255.0, 2.0 / 255.0, 3.0 / 255.0, 4.0 / 255.0}));
+
+    wgpu::ExternalTexture unusedET = utils::MakePassthroughExternalTexture(
+        device, MakeTestTexture(wgpu::TextureFormat::RGBA8Unorm, 1, 1,
+                                {2.0 / 255.0, 4.0 / 255.0, 6.0 / 255.0, 8.0 / 255.0}));
+
+    // Create the layout using both external textures.
+    wgpu::BindGroupLayout bgl = utils::MakeBindGroupLayout(
+        device, {
+                    {0, wgpu::ShaderStage::Compute, wgpu::SamplerBindingType::Filtering},
+                    {1, wgpu::ShaderStage::Compute, wgpu::BufferBindingType::Storage},
+                    {2, wgpu::ShaderStage::Compute, &utils::kExternalTextureBindingLayout},
+                    {3, wgpu::ShaderStage::Compute, &utils::kExternalTextureBindingLayout},
+                });
+
+    wgpu::PipelineLayout pl = utils::MakePipelineLayout(device, {bgl});
+
+    // Create the pipeline that samples only one of the external textures that's in the layout.
+    wgpu::ComputePipelineDescriptor csDesc;
+    csDesc.compute.module = utils::CreateShaderModule(device, R"(
+        @group(0) @binding(0) var s : sampler;
+        @group(0) @binding(1) var<storage, read_write> results : u32;
+        @group(0) @binding(2) var t : texture_external;
+
+        @compute @workgroup_size(1) fn main() {
+            results = pack4x8unorm(textureSampleBaseClampToEdge(t, s, vec2(0)));
+        }
+    )");
+    csDesc.layout = pl;
+    wgpu::ComputePipeline pipeline = device.CreateComputePipeline(&csDesc);
+
+    // Run the pipeline and check the results.
+    wgpu::BufferDescriptor resultDesc = {
+        .usage = wgpu::BufferUsage::Storage | wgpu::BufferUsage::CopySrc,
+        .size = sizeof(uint32_t),
+    };
+    wgpu::Buffer resultBuffer = device.CreateBuffer(&resultDesc);
+
+    wgpu::BindGroup bg = utils::MakeBindGroup(device, pipeline.GetBindGroupLayout(0),
+                                              {
+                                                  {0, device.CreateSampler()},
+                                                  {1, resultBuffer},
+                                                  {2, usedET},
+                                                  {3, unusedET},
+                                              });
+    wgpu::CommandEncoder encoder = device.CreateCommandEncoder();
+    wgpu::ComputePassEncoder pass = encoder.BeginComputePass();
+    pass.SetBindGroup(0, bg);
+    pass.SetPipeline(pipeline);
+    pass.DispatchWorkgroups(1);
+    pass.End();
+
+    wgpu::CommandBuffer commands = encoder.Finish();
+    queue.Submit(1, &commands);
+
+    EXPECT_BUFFER_RGBA8_EQ(utils::RGBA8(1, 2, 3, 4), resultBuffer, 0);
+}
+
+// Test that using a dynamic offset works when there is an external texture in the same
+// BindGroupLayout
+TEST_P(ExternalTextureTests, UseExternalTextureWithDynamicOffset) {
+    // TODO(42242119): fail on Qualcomm Adreno X1.
+    DAWN_SUPPRESS_TEST_IF(IsD3D11() && IsQualcomm());
+
+    // Make the two external textures.
+    wgpu::ExternalTexture et = utils::MakePassthroughExternalTexture(
+        device, MakeTestTexture(wgpu::TextureFormat::RGBA8Unorm, 1, 1,
+                                {1.0 / 255.0, 2.0 / 255.0, 3.0 / 255.0, 4.0 / 255.0}));
+
+    // Create the layout using both external textures.
+    wgpu::BindGroupLayout bgl = utils::MakeBindGroupLayout(
+        device, {
+                    {0, wgpu::ShaderStage::Compute, wgpu::SamplerBindingType::Filtering},
+                    {1, wgpu::ShaderStage::Compute, wgpu::BufferBindingType::Storage, true},
+                    {2, wgpu::ShaderStage::Compute, &utils::kExternalTextureBindingLayout},
+                });
+
+    wgpu::PipelineLayout pl = utils::MakePipelineLayout(device, {bgl});
+
+    // Create the pipeline that samples only one of the external textures that's in the layout.
+    wgpu::ComputePipelineDescriptor csDesc;
+    csDesc.compute.module = utils::CreateShaderModule(device, R"(
+        @group(0) @binding(0) var s : sampler;
+        @group(0) @binding(1) var<storage, read_write> results : u32;
+        @group(0) @binding(2) var t : texture_external;
+
+        @compute @workgroup_size(1) fn main() {
+            results = pack4x8unorm(textureSampleBaseClampToEdge(t, s, vec2(0)));
+        }
+    )");
+    csDesc.layout = pl;
+    wgpu::ComputePipeline pipeline = device.CreateComputePipeline(&csDesc);
+
+    for (uint32_t offset : {0, 256}) {
+        // Run the pipeline and check the results.
+        wgpu::BufferDescriptor resultDesc = {
+            .usage = wgpu::BufferUsage::Storage | wgpu::BufferUsage::CopySrc,
+            .size = sizeof(uint32_t) + 256,
+        };
+        wgpu::Buffer resultBuffer = device.CreateBuffer(&resultDesc);
+
+        wgpu::BindGroup bg = utils::MakeBindGroup(device, pipeline.GetBindGroupLayout(0),
+                                                  {
+                                                      {0, device.CreateSampler()},
+                                                      {1, resultBuffer, 0, 4},
+                                                      {2, et},
+                                                  });
+        wgpu::CommandEncoder encoder = device.CreateCommandEncoder();
+        wgpu::ComputePassEncoder pass = encoder.BeginComputePass();
+        pass.SetBindGroup(0, bg, 1, &offset);
+        pass.SetPipeline(pipeline);
+        pass.DispatchWorkgroups(1);
+        pass.End();
+
+        wgpu::CommandBuffer commands = encoder.Finish();
+        queue.Submit(1, &commands);
+
+        EXPECT_BUFFER_RGBA8_EQ(utils::RGBA8(1, 2, 3, 4), resultBuffer, offset);
+        EXPECT_BUFFER_RGBA8_EQ(utils::RGBA8(0, 0, 0, 0), resultBuffer, 256 - offset);
+    }
+}
+
+// Test that the color conversion from PQ to sRGBLinear works as expected.
+TEST_P(ExternalTextureTests, ColorSpaceConversion_PQ_sRGBLinear) {
+    // https://apps.colorjs.io/convert/?color=color(rec2100-pq%200.4%200.2%200.1)&precision=5
+    CheckColorSpaceConversion(
+        {
+            .primaries = wgpu::ColorSpacePrimariesDawn::Rec2020,
+            .transfer = wgpu::ColorSpaceTransferDawn::PQ,
+        },
+        wgpu::PredefinedColorSpace::SRGBLinear, {0.4, 0.2, 0.1, 1},
+        {0.25826747, -0.00636454, -0.00231619});
+
+    // https://apps.colorjs.io/convert/?color=color(rec2100-pq%200.5%200.6%200.9)&precision=5
+    CheckColorSpaceConversion(
+        {
+            .primaries = wgpu::ColorSpacePrimariesDawn::Rec2020,
+            .transfer = wgpu::ColorSpaceTransferDawn::PQ,
+        },
+        wgpu::PredefinedColorSpace::SRGBLinear, {0.5, 0.6, 0.9, 1}, {-1.3534, 1.1445, 21.395});
+
+    // Same test as above but using a different reference white luminance.
+    {
+        float factor = 203.0 / 100.0;
+        CheckColorSpaceConversion(
+            {
+                .primaries = wgpu::ColorSpacePrimariesDawn::Rec2020,
+                .transfer = wgpu::ColorSpaceTransferDawn::PQ,
+                .hdrReferenceWhiteLuminance = 100,
+            },
+            wgpu::PredefinedColorSpace::SRGBLinear, {0.5, 0.6, 0.9, 1},
+            {-1.3534f * factor, 1.1445f * factor, 21.395f * factor});
+    }
+}
+
+// Test that the color conversion from HLG to Rec2020Linear works as expected.
+TEST_P(ExternalTextureTests, ColorSpaceConversion_HLG_Rec2020Linear) {
+    struct TestVector {
+        wgpu::Color hlg;
+        std::array<float, 3> rec2020;
+    };
+    // Test vector were generated using Skia to convert between two SkColorSpaces.
+    auto testVectors = std::array<TestVector, 8>({
+        {{1.00, 1.00, 1.00, 1.0}, {4.926219, 4.926220, 4.926220}},
+        {{0.75, 0.75, 0.75, 1.0}, {1.000729, 1.000729, 1.000729}},
+        {{0.00, 0.00, 0.75, 1.0}, {0.000000, 0.000000, 0.568750}},
+        {{0.00, 0.75, 0.00, 1.0}, {0.000000, 0.925928, 0.000000}},
+        {{0.75, 0.00, 0.00, 1.0}, {0.765934, 0.000000, 0.000000}},
+        {{0.25, 0.50, 0.75, 1.0}, {0.061563, 0.246247, 0.782958}},
+        {{0.50, 0.75, 0.25, 1.0}, {0.298348, 0.948618, 0.074588}},
+        {{0.75, 0.25, 0.50, 1.0}, {0.803970, 0.063215, 0.252855}},
+    });
+
+    for (const auto& testVector : testVectors) {
+        CheckColorSpaceConversion(
+            {
+                .primaries = wgpu::ColorSpacePrimariesDawn::Rec2020,
+                .transfer = wgpu::ColorSpaceTransferDawn::HLG,
+            },
+            wgpu::PredefinedColorSpace::Rec2020Linear, testVector.hlg, testVector.rec2020);
+    }
+}
+
+// Test that the color conversion from HLG to SRGB (non-linear) works as expected.
+TEST_P(ExternalTextureTests, ColorSpaceConversion_HLG_SRGB) {
+    struct TestVector {
+        wgpu::Color hlg;
+        std::array<float, 3> srgb;
+    };
+    // Test vector were generated using Skia to convert between two SkColorSpaces.
+    auto testVectors = std::array<TestVector, 8>({
+        {{1.00, 1.00, 1.00, 1.0}, {1.994927, 1.995262, 1.995293}},
+        {{0.75, 0.75, 0.75, 1.0}, {1.000107, 1.000290, 1.000305}},
+        {{0.00, 0.00, 0.75, 1.0}, {-0.224957, -0.058485, 0.818867}},
+        {{0.00, 0.75, 0.00, 1.0}, {-0.763752, 1.021187, -0.337370}},
+        {{0.75, 0.00, 0.00, 1.0}, {1.111084, -0.341290, -0.122559}},
+        {{0.25, 0.50, 0.75, 1.0}, {-0.348418, 0.551422, 0.930966}},
+        {{0.50, 0.75, 0.25, 1.0}, {-0.288479, 1.016007, -0.139914}},
+        {{0.75, 0.25, 0.50, 1.0}, {1.113976, -0.191790, 0.548725}},
+    });
+
+    for (const auto& testVector : testVectors) {
+        CheckColorSpaceConversion(
+            {
+                .primaries = wgpu::ColorSpacePrimariesDawn::Rec2020,
+                .transfer = wgpu::ColorSpaceTransferDawn::HLG,
+            },
+            wgpu::PredefinedColorSpace::SRGB, testVector.hlg, testVector.srgb);
+    }
+}
+
+// Test that PredefinedColorSpace::Rec2020Linear is the same color space as using primaries of
+// Rec2020 and an identity transfer function. (the Rec2020 primaries are tested as part of the PQ
+// and HLG tests above).
+TEST_P(ExternalTextureTests, ColorSpaceConversion_Rec2020_Rec2020Linear) {
+    CheckColorSpaceConversion(
+        {
+            .primaries = wgpu::ColorSpacePrimariesDawn::Rec2020,
+        },
+        wgpu::PredefinedColorSpace::Rec2020Linear, {0.4, 0.2, 0.1, 1}, {0.4, 0.2, 0.1});
+}
+
+// Test that ColorSpaceTransferDawn::BT_1886 is indeed Gamma 2.4.
+TEST_P(ExternalTextureTests, ColorSpaceConversion_BT1886) {
+    auto G = [](float f) -> float { return std::powf(f, 2.4); };
+
+    CheckColorSpaceConversion(
+        {
+            .primaries = wgpu::ColorSpacePrimariesDawn::Rec2020,
+            .transfer = wgpu::ColorSpaceTransferDawn::BT_1886,
+        },
+        wgpu::PredefinedColorSpace::Rec2020Linear, {0.4, 0.2, 0.1, 1}, {G(0.4), G(0.2), G(0.1)});
+
+    // Test with small values that would be in the linear ramp of sRGB (between 0 and 0.05).
+    CheckColorSpaceConversion(
+        {
+            .primaries = wgpu::ColorSpacePrimariesDawn::Rec2020,
+            .transfer = wgpu::ColorSpaceTransferDawn::BT_1886,
+        },
+        wgpu::PredefinedColorSpace::Rec2020Linear, {0.04, 0.02, 0.01, 1},
+        {G(0.04), G(0.02), G(0.01)});
+}
+
+// TODO(https://crbug.com/468988322): Add tests of ExternalTextures being used with a resource table
+// and with Vulkan's extended dynamic state as these are other interactions that could easily break.
+
 DAWN_INSTANTIATE_TEST(ExternalTextureTests,
                       D3D11Backend(),
                       D3D12Backend(),
@@ -1608,7 +2175,9 @@ DAWN_INSTANTIATE_TEST(ExternalTextureTests,
                       MetalBackend(),
                       OpenGLBackend(),
                       OpenGLESBackend(),
-                      VulkanBackend());
+                      VulkanBackend(),
+                      VulkanBackend({"vulkan_force_static_samplers_for_external_textures"}),
+                      WebGPUBackend());
 
 enum class AccessMode { Sample, Load };
 enum class OOBAccess { BelowBottomLeft, OverTopRight };
@@ -1670,6 +2239,10 @@ class ExternalTextureOOBTests : public ExternalTextureTestsBase<DawnTestWithPara
   protected:
     void SetUp() override {
         ExternalTextureTestsBase<DawnTestWithParams<OOBTestParams>>::SetUp();
+
+        // TODO(crbug.com/522872460): Produces incorrect result on Pixel 10.
+        DAWN_SUPPRESS_TEST_IF(IsAndroid() && IsImgTec() && IsVulkan());
+
         sourceTexturePlane0 = Create2DTexture(
             device, kPlaneWidth, kPlaneHeight, wgpu::TextureFormat::R8Unorm,
             wgpu::TextureUsage::TextureBinding | wgpu::TextureUsage::RenderAttachment);
@@ -1691,15 +2264,12 @@ class ExternalTextureOOBTests : public ExternalTextureTestsBase<DawnTestWithPara
 
         oobTestShaderModule = utils::CreateShaderModule(device, R"(
         @vertex fn main(@builtin(vertex_index) VertexIndex : u32) -> @builtin(position) vec4f {
-                var positions = array(
-                    vec4f(-1.0, 1.0, 0.0, 1.0),
-                    vec4f(-1.0, -1.0, 0.0, 1.0),
-                    vec4f(1.0, 1.0, 0.0, 1.0),
-                    vec4f(1.0, -1.0, 0.0, 1.0),
-                    vec4f(-1.0, -1.0, 0.0, 1.0),
-                    vec4f(1.0, 1.0, 0.0, 1.0)
-                );
-                return positions[VertexIndex];
+            var positions = array(
+                vec4f(-3, -1, 0, 1),
+                vec4f( 3, -1, 0, 1),
+                vec4f( 0,  2, 0, 1),
+            );
+            return positions[VertexIndex];
         }
 
         @group(0) @binding(0) var s : sampler;
@@ -1791,7 +2361,7 @@ class ExternalTextureOOBTests : public ExternalTextureTestsBase<DawnTestWithPara
         {
             pass.SetPipeline(pipeline);
             pass.SetBindGroup(0, bindGroup);
-            pass.Draw(6);
+            pass.Draw(3);
             pass.End();
         }
 
@@ -1821,7 +2391,8 @@ TEST_P(ExternalTextureOOBTests, ExternalTextureOOB) {
 DAWN_INSTANTIATE_TEST_P(
     ExternalTextureOOBTests,
     {D3D11Backend(), D3D12Backend(), D3D12Backend({}, {"d3d12_use_root_signature_version_1_1"}),
-     MetalBackend(), OpenGLBackend(), OpenGLESBackend(), VulkanBackend()},
+     MetalBackend(), OpenGLBackend(), OpenGLESBackend(), VulkanBackend(),
+     VulkanBackend({"vulkan_force_static_samplers_for_external_textures"}), WebGPUBackend()},
     std::vector<wgpu::ExternalTextureRotation>({wgpu::ExternalTextureRotation::Rotate0Degrees,
                                                 wgpu::ExternalTextureRotation::Rotate90Degrees,
                                                 wgpu::ExternalTextureRotation::Rotate180Degrees,

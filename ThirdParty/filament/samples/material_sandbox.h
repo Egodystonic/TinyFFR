@@ -17,6 +17,8 @@
 #ifndef TNT_FILAMENT_SAMPLES_MATERIAL_SANDBOX_H
 #define TNT_FILAMENT_SAMPLES_MATERIAL_SANDBOX_H
 
+#include "generated/resources/resources.h"
+
 #include <filament/Color.h>
 #include <filament/ColorGrading.h>
 #include <filament/Engine.h>
@@ -30,8 +32,6 @@
 
 #include <math/vec3.h>
 #include <math/vec4.h>
-
-#include "generated/resources/resources.h"
 
 constexpr uint8_t MATERIAL_MODEL_UNLIT =       0;
 constexpr uint8_t MATERIAL_MODEL_LIT =         1;
@@ -131,11 +131,20 @@ struct SandboxParameters {
     float specularAntiAliasingVariance = 0.0f;
     float specularAntiAliasingThreshold = 0.0f;
     float transmission = 1.0f;
+    float dispersion = 0.0f;
     float distance = 1.0f;
     float ior = 1.5;
     float emissiveExposureWeight = 1.0f;
     float emissiveEV = 0.0f;
     float sheenRoughness = 0.0f;
+    float secondRoughness = 0.0f;
+    float secondRoughnessWeight = 0.0f;
+    float iridescence = 0.0f;
+    float iridescenceIor = 1.3f;
+    float iridescenceThickness = 400.0f;
+    float retroreflection = 0.0f;
+    float diffuseTransmission = 0.0f;
+    sRGBColor diffuseTransmissionColor = { 1.0f, 1.0f, 1.0f };
     sRGBColor transmittanceColor =  { 1.0f };
     sRGBColor specularColor = { 0.0f };
     sRGBColor subsurfaceColor = { 0.0f };

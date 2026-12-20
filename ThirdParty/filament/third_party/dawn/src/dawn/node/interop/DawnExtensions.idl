@@ -28,12 +28,44 @@
 // An IDL file that adds support for Dawn extensions that are not part of the
 // upstream webgpu.idl.
 
-enum GPUFeatureName {
-    "multi-draw-indirect",
-    "chromium-experimental-subgroup-matrix",
-    "texture-component-swizzle",
-    "chromium-experimental-primitive-id",
+// ============================================================================
+// Language features, they are not defined in WebGPU's IDL.
+// ============================================================================
+enum WGSLLanguageFeatureName {
+    "readonly_and_readwrite_storage_textures",
+    "packed_4x8_integer_dot_product",
+    "unrestricted_pointer_parameters",
+    "pointer_composite_access",
+    "sized_binding_array",
+    "texel_buffers",
+    "fragment_depth",
+    "immediate_address_space",
+    "chromium_print",
+    "uniform_buffer_standard_layout",
+    "subgroup_id",
+    "subgroup_uniformity",
+    "texture_and_sampler_let",
+    "buffer_view",
+    "swizzle_assignment",
+    "linear_indexing",
+    "texture_formats_tier1",
 };
+
+// ============================================================================
+// Other extensions not in their own block below.
+// ============================================================================
+
+enum GPUFeatureName {
+    "atomic-vec2u-min-max",
+    "texture-compression-unaligned",
+}
+
+// ============================================================================
+// Subgroup matrices
+// ============================================================================
+enum GPUFeatureName {
+    "chromium-experimental-subgroup-matrix",
+}
 
 enum GPUSubgroupMatrixComponentType {
   "f32",
@@ -56,11 +88,13 @@ interface GPUAdapterInfo {
     [SameObject] readonly attribute FrozenArray<GPUSubgroupMatrixConfig> subgroupMatrixConfigs;
 };
 
-interface GPUCommandEncoder {
-    undefined writeTimestamp(GPUQuerySet querySet, GPUSize32 queryIndex);
+// ============================================================================
+// MultiDrawIndirect
+// ============================================================================
+enum GPUFeatureName {
+    "multi-draw-indirect",
 };
 
-// Not in webgpu.idl yet.
 interface GPURenderPassEncoder {
     undefined multiDrawIndirect(GPUBuffer indirectBuffer, GPUSize64 indirectOffset, GPUSize32 maxDrawCount,
         GPUBuffer? drawCountBuffer, optional GPUSize64 drawCountBufferOffset = 0);
@@ -69,47 +103,55 @@ interface GPURenderPassEncoder {
                                 optional GPUSize64 drawCountBufferOffset = 0);
 };
 
-dictionary GPUTextureDescriptor {
-    GPUTextureViewDimension textureBindingViewDimension;
+// ============================================================================
+// Write timestamp
+// ============================================================================
+interface GPUCommandEncoder {
+    undefined writeTimestamp(GPUQuerySet querySet, GPUSize32 queryIndex);
 };
 
-enum WGSLLanguageFeatureName {
-    "readonly_and_readwrite_storage_textures",
-    "packed_4x8_integer_dot_product",
-    "unrestricted_pointer_parameters",
-    "pointer_composite_access",
-    "sized_binding_array",
-    "texel_buffers",
-    "chromium_print",
-};
-
+// ============================================================================
+// Fixed-size binding arrays
+// ============================================================================
 dictionary GPUBindGroupLayoutEntry {
     GPUSize32 bindingArraySize = 1;
 };
 
-interface GPUSupportedLimits {
-    readonly attribute unsigned long maxStorageBuffersInFragmentStage;
-    readonly attribute unsigned long maxStorageTexturesInFragmentStage;
-    readonly attribute unsigned long maxStorageBuffersInVertexStage;
-    readonly attribute unsigned long maxStorageTexturesInVertexStage;
+// ============================================================================
+// Resource table
+// ============================================================================
+enum GPUFeatureName {
+    "chromium-experimental-sampling-resource-table",
 };
 
-dictionary GPUTextureViewDescriptor {
-    GPUTextureComponentSwizzle swizzle;
+dictionary GPUResourceTableDescriptor : GPUObjectDescriptorBase {
+    required GPUSize32 size;
+};
+interface GPUDevice {
+    GPUResourceTable createResourceTable(GPUResourceTableDescriptor descriptor);
 };
 
-dictionary GPUTextureComponentSwizzle {
-    GPUComponentSwizzle r = "r";
-    GPUComponentSwizzle g = "g";
-    GPUComponentSwizzle b = "b";
-    GPUComponentSwizzle a = "a";
+interface GPUResourceTable {
+    undefined destroy();
+
+    undefined update(GPUIndex32 slot, GPUBindingResource resource);
+    GPUIndex32 insert(GPUBindingResource resource);
+    undefined remove(GPUIndex32 slot);
+
+    readonly attribute GPUSize32Out size;
+};
+GPUResourceTable includes GPUObjectBase;
+
+dictionary GPUPipelineLayoutDescriptor {
+    bool usesResourceTable = false;
 };
 
-enum GPUComponentSwizzle {
-    "zero",
-    "one",
-    "r",
-    "g",
-    "b",
-    "a",
+interface GPUComputePassEncoder {
+    undefined setResourceTable(GPUResourceTable? table);
+};
+dictionary GPURenderPassDescriptor {
+    GPUResourceTable resourceTable;
+}
+dictionary GPURenderBundleEncoderDescriptor {
+    bool usesResourceTable = false;
 };

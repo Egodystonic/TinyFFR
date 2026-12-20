@@ -17,17 +17,19 @@
 #ifndef TNT_FILAMENT_BACKEND_PRIVATE_JOBQUEUE_H
 #define TNT_FILAMENT_BACKEND_PRIVATE_JOBQUEUE_H
 
+#include <utils/compiler.h>
+#include <utils/Condition.h>
 #include <utils/FixedCapacityVector.h>
 #include <utils/Invocable.h>
 #include <utils/JobSystem.h>
+#include <utils/Mutex.h>
 
-#include <mutex>
-#include <condition_variable>
-#include <thread>
-#include <memory>
-#include <unordered_map>
+#include <chrono>
 #include <limits>
+#include <memory>
 #include <queue>
+#include <thread>
+#include <unordered_map>
 
 namespace filament::backend {
 
@@ -83,11 +85,15 @@ public:
 
     explicit JobQueue(PassKey); // This can be created only via `create()`
 
+    // Debug builds assert that every id issued by `issueJobId()` was pushed or canceled.
+    ~JobQueue();
+
     /**
      * Pushes a new job into queue.
      *
-     * If the queue is in the process of shutting down (via a call to `stop`), this method does
-     * nothing (a no-op) and returns an invalid job ID.
+     * If the queue is in the process of shutting down (via a call to `stop`), the job is not
+     * queued but destroyed on the calling thread. Also, this method returns `InvalidJobId`, and a
+     * placeholder for a valid `preIssuedJobId` is cleaned up internally.
      *
      * @param job The function/lambda to be executed.
      * @param preIssuedJobId The previously issued job ID where this job is assigned to.
@@ -136,6 +142,10 @@ public:
     /**
      * Cancels a job by its ID.
      *
+     * The canceled job is destroyed on the calling thread, without the queue's lock held, so it is
+     * safe for the job (or anything it captured) to call back into this queue while being
+     * destroyed.
+     *
      * @param jobId The job ID to cancel.
      * @return true if the job was found and cancelled, false otherwise.
      */
@@ -147,18 +157,25 @@ public:
      */
     void stop() noexcept;
 
+    /**
+     * Checks if the queue has any pending jobs.
+     *
+     * @return true if the queue is empty, false otherwise.
+     */
+    bool empty() const noexcept;
+
 private:
     JobQueue(const JobQueue&) = delete;
     JobQueue& operator=(const JobQueue&) = delete;
 
-    JobId genNextJobId() noexcept;
+    JobId genNextJobId() noexcept UTILS_REQUIRES(mQueueMutex);
 
-    std::mutex mQueueMutex;
-    std::condition_variable mQueueCondition;
-    std::unordered_map<JobId, Job> mJobsMap;
-    std::queue<JobId> mJobOrder;
-    JobId mNextJobId = 0;
-    bool mIsStopping = false;
+    mutable utils::Mutex mQueueMutex;
+    utils::Condition mQueueCondition;
+    std::unordered_map<JobId, Job> mJobsMap UTILS_GUARDED_BY(mQueueMutex);
+    std::queue<JobId> mJobOrder UTILS_GUARDED_BY(mQueueMutex);
+    JobId mNextJobId UTILS_GUARDED_BY(mQueueMutex) = 0;
+    bool mIsStopping UTILS_GUARDED_BY(mQueueMutex) = false;
 };
 
 /**
@@ -175,6 +192,16 @@ public:
      * @param jobCount Max jobs to process (<= 0 for all).
      */
     virtual void process(int jobCount) {}
+
+    /**
+     * Processes jobs within one frame's time budget. (For non-threaded workers)
+     */
+    virtual void processFrame() {}
+
+    /**
+     * Drains pending jobs and waits for currently running work to finish.
+     */
+    virtual void drain() = 0;
 
     /**
      * Terminates the worker.
@@ -200,13 +227,15 @@ class AmortizationWorker final : public JobWorker {
 public:
     /**
      * Creates an instance of AmortizationWorker. Users should call this to create one.
+     * @param frameBudget Time each `processFrame()` call may spend on jobs.
      * @return An instance of AmortizationWorker
      */
-    static Ptr create(JobQueue::Ptr queue) {
-        return std::make_unique<AmortizationWorker>(std::move(queue), PassKey{});
+    static Ptr create(JobQueue::Ptr queue, std::chrono::nanoseconds frameBudget) {
+        return std::make_unique<AmortizationWorker>(std::move(queue), frameBudget, PassKey{});
     }
 
-    explicit AmortizationWorker(JobQueue::Ptr queue, PassKey); // This can be created only via `create()`
+    // This can be created only via `create()`
+    AmortizationWorker(JobQueue::Ptr queue, std::chrono::nanoseconds frameBudget, PassKey);
 
     ~AmortizationWorker() override;
 
@@ -222,10 +251,24 @@ public:
     void process(int jobCount) override;
 
     /**
+     * Runs jobs until the frame budget is spent, measured with std::chrono::steady_clock. Call it
+     * once per frame. At least one job runs per call, whatever the budget.
+     */
+    void processFrame() override;
+
+    /**
+     * Drains all pending jobs in the queue.
+     */
+    void drain() override;
+
+    /**
      * Signals the queue to stop and drain all pending jobs.
      * This is safe to call multiple times.
      */
     void terminate() override;
+
+private:
+    std::chrono::nanoseconds const mFrameBudget;
 };
 
 
@@ -245,6 +288,12 @@ public:
         Priority priority = Priority::NORMAL;
         utils::Invocable<void()> onBegin;  // Executed when the thread worker begins
         utils::Invocable<void()> onEnd;    // Executed when the thread worker ends
+        // Wraps the call of each job, so the owner decides how jobs run, with setup before and
+        // cleanup after if needed. For example, Metal runs each job in an autorelease pool.
+        // It must call `job`. Resetting it to nullptr inside the wrapper destroys the captures
+        // there too, otherwise the job is destroyed after the wrapper returns. Jobs run directly
+        // when this is empty.
+        utils::Invocable<void(JobQueue::Job& job)> wrapJob;
     };
 
     /**
@@ -258,6 +307,11 @@ public:
     ThreadWorker(JobQueue::Ptr queue, Config config, PassKey); // This can be created only via `create()`
 
     ~ThreadWorker() override;
+
+    /**
+     * Drains pending jobs and waits for in-flight work to complete.
+     */
+    void drain() override;
 
     /**
      * Signals the queue to stop and joins the worker thread.

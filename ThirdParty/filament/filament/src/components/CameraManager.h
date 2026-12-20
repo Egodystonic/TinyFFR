@@ -22,8 +22,8 @@
 #include <filament/FilamentAPI.h>
 
 #include <utils/compiler.h>
-#include <utils/SingleInstanceComponentManager.h>
 #include <utils/Entity.h>
+#include <utils/SingleInstanceComponentManager.h>
 
 namespace filament {
 
@@ -46,7 +46,7 @@ public:
     // free-up all resources
     void terminate(FEngine& engine) noexcept;
 
-    void gc(FEngine& engine, utils::EntityManager& em) noexcept;
+    void gc(FEngine& engine) noexcept;
 
     /*
     * Component Manager APIs
@@ -80,9 +80,17 @@ public:
         return mManager.elementAt<CAMERA>(i);
     }
 
+    FCamera const* getCamera(Instance const i) const noexcept {
+        return mManager.elementAt<CAMERA>(i);
+    }
+
     FCamera* create(FEngine& engine, utils::Entity entity);
 
-    void destroy(FEngine& engine, utils::Entity e) noexcept;
+    void destroyComponents(utils::Entity const* entities, size_t count, FEngine& engine) noexcept;
+
+    void destroy(utils::Entity e, FEngine& engine) noexcept {
+        destroyComponents(&e, 1, engine);
+    }
 
 private:
 
@@ -94,6 +102,7 @@ private:
     using Base = utils::SingleInstanceComponentManager<FCamera*, bool>;
 
     struct CameraManagerImpl : public Base {
+        explicit CameraManagerImpl(utils::EntityManager& em) noexcept : Base(em, "CameraManager") {}
         using Base::gc;
         using Base::swap;
         using Base::hasComponent;

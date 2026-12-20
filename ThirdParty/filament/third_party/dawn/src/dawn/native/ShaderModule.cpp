@@ -25,32 +25,33 @@
 // OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-#include "dawn/native/ShaderModule.h"
+#include "src/dawn/native/ShaderModule.h"
 
 #include <algorithm>
 #include <limits>
-#include <set>
 #include <sstream>
 #include <utility>
 
-#include "dawn/common/Constants.h"
-#include "dawn/common/MatchVariant.h"
-#include "dawn/common/Sha3.h"
-#include "dawn/native/BindGroupLayoutInternal.h"
-#include "dawn/native/ChainUtils.h"
-#include "dawn/native/CompilationMessages.h"
-#include "dawn/native/Device.h"
-#include "dawn/native/Instance.h"
-#include "dawn/native/ObjectContentHasher.h"
-#include "dawn/native/Pipeline.h"
-#include "dawn/native/PipelineLayout.h"
-#include "dawn/native/RenderPipeline.h"
-#include "dawn/native/Sampler.h"
-#include "dawn/native/ShaderModuleParseRequest.h"
-#include "dawn/native/TintUtils.h"
+#include "src/dawn/common/Constants.h"
+#include "src/dawn/common/MatchVariant.h"
+#include "src/dawn/common/Sha3.h"
+#include "src/dawn/native/BindGroupLayoutInternal.h"
+#include "src/dawn/native/ChainUtils.h"
+#include "src/dawn/native/CompilationMessages.h"
+#include "src/dawn/native/Device.h"
+#include "src/dawn/native/Error.h"
+#include "src/dawn/native/Instance.h"
+#include "src/dawn/native/ObjectContentHasher.h"
+#include "src/dawn/native/Pipeline.h"
+#include "src/dawn/native/PipelineLayout.h"
+#include "src/dawn/native/RenderPipeline.h"
+#include "src/dawn/native/Sampler.h"
+#include "src/dawn/native/ShaderModuleParseRequest.h"
+#include "src/dawn/native/TintUtils.h"
+#include "src/utils/compiler.h"
 
 #ifdef DAWN_ENABLE_SPIRV_VALIDATION
-#include "dawn/native/SpirvValidation.h"
+#include "src/dawn/native/SpirvValidation.h"
 #endif
 
 #include "tint/tint.h"
@@ -79,7 +80,6 @@ BindingInfoType TintResourceTypeToBindingInfoType(
         case tint::inspector::ResourceBinding::ResourceType::kReadOnlyStorageBuffer:
             return BindingInfoType::Buffer;
         case tint::inspector::ResourceBinding::ResourceType::kSampler:
-        case tint::inspector::ResourceBinding::ResourceType::kComparisonSampler:
             return BindingInfoType::Sampler;
         case tint::inspector::ResourceBinding::ResourceType::kSampledTexture:
         case tint::inspector::ResourceBinding::ResourceType::kMultisampledTexture:
@@ -90,6 +90,9 @@ BindingInfoType TintResourceTypeToBindingInfoType(
         case tint::inspector::ResourceBinding::ResourceType::kReadOnlyStorageTexture:
         case tint::inspector::ResourceBinding::ResourceType::kReadWriteStorageTexture:
             return BindingInfoType::StorageTexture;
+        case tint::inspector::ResourceBinding::ResourceType::kReadOnlyTexelBuffer:
+        case tint::inspector::ResourceBinding::ResourceType::kReadWriteTexelBuffer:
+            return BindingInfoType::TexelBuffer;
         case tint::inspector::ResourceBinding::ResourceType::kExternalTexture:
             return BindingInfoType::ExternalTexture;
         case tint::inspector::ResourceBinding::ResourceType::kInputAttachment:
@@ -222,10 +225,27 @@ wgpu::TextureSampleType TintSampledKindToSampleType(
         case tint::inspector::ResourceBinding::SampledKind::kUInt:
             return wgpu::TextureSampleType::Uint;
         case tint::inspector::ResourceBinding::SampledKind::kFloat:
-            // Note that Float is compatible with both Float and UnfilterableFloat.
+        case tint::inspector::ResourceBinding::SampledKind::kFilterable:
             return wgpu::TextureSampleType::Float;
-        case tint::inspector::ResourceBinding::SampledKind::kUnknown:
-            return wgpu::TextureSampleType::BindingNotUsed;
+        case tint::inspector::ResourceBinding::SampledKind::kUnfilterable:
+            return wgpu::TextureSampleType::UnfilterableFloat;
+        case tint::inspector::ResourceBinding::SampledKind::kUnknownFilterable:
+            return kUnknownFilterableFloatSampleType;
+    }
+    DAWN_UNREACHABLE();
+}
+
+wgpu::SamplerBindingType TintSamplerTypeToSamplerBindingType(
+    tint::inspector::ResourceBinding::SamplerType type) {
+    switch (type) {
+        case tint::inspector::ResourceBinding::SamplerType::kComparison:
+            return wgpu::SamplerBindingType::Comparison;
+        case tint::inspector::ResourceBinding::SamplerType::kFiltering:
+            return wgpu::SamplerBindingType::Filtering;
+        case tint::inspector::ResourceBinding::SamplerType::kNonFiltering:
+            return wgpu::SamplerBindingType::NonFiltering;
+        case tint::inspector::ResourceBinding::SamplerType::kUnknownFiltering:
+            return kUnknownFilteringSamplerBindingType;
     }
     DAWN_UNREACHABLE();
 }
@@ -292,6 +312,19 @@ ResultOrError<wgpu::StorageTextureAccess> TintResourceTypeToStorageTextureAccess
     DAWN_UNREACHABLE();
 }
 
+ResultOrError<wgpu::TexelBufferAccess> TintResourceTypeToTexelBufferAccess(
+    tint::inspector::ResourceBinding::ResourceType resource_type) {
+    switch (resource_type) {
+        case tint::inspector::ResourceBinding::ResourceType::kReadOnlyTexelBuffer:
+            return wgpu::TexelBufferAccess::ReadOnly;
+        case tint::inspector::ResourceBinding::ResourceType::kReadWriteTexelBuffer:
+            return wgpu::TexelBufferAccess::ReadWrite;
+        default:
+            return DAWN_VALIDATION_ERROR("Attempted to convert non-texel buffer resource type");
+    }
+    DAWN_UNREACHABLE();
+}
+
 ResultOrError<InterStageComponentType> TintComponentTypeToInterStageComponentType(
     tint::inspector::ComponentType type) {
     switch (type) {
@@ -309,7 +342,7 @@ ResultOrError<InterStageComponentType> TintComponentTypeToInterStageComponentTyp
     DAWN_UNREACHABLE();
 }
 
-ResultOrError<uint32_t> TintCompositionTypeToInterStageComponentCount(
+ResultOrError<uint8_t> TintCompositionTypeToInterStageComponentCount(
     tint::inspector::CompositionType type) {
     switch (type) {
         case tint::inspector::CompositionType::kScalar:
@@ -433,18 +466,18 @@ MaybeError ParseWGSL(std::unique_ptr<tint::Source::File> file,
     tint::Program program = tint::wgsl::reader::Parse(file.get(), options);
 
     // Store the compilation messages into outputParseResult.
-    DAWN_TRY(outputParseResult->compilationMessages.AddMessages(program.Diagnostics()));
+    outputParseResult->compilationMessages.AddMessages(program.Diagnostics());
 
     // If WGSL parsing succeed, store the generated Tint program with no validation error.
     if (program.IsValid()) {
         outputParseResult->tintProgram = UnsafeUnserializedValue<std::optional<Ref<TintProgram>>>(
             AcquireRef(new TintProgram(std::move(program), std::move(file))));
-        DAWN_ASSERT(outputParseResult->HasTintProgram() && !outputParseResult->HasError());
+        DAWN_CHECK(outputParseResult->HasTintProgram() && !outputParseResult->HasError());
     } else {
         // Otherwise, store the validation error messages to outputParseResult.
         outputParseResult->SetValidationError(
             DAWN_VALIDATION_ERROR("Error while parsing WGSL: %s\n", program.Diagnostics().Str()));
-        DAWN_ASSERT(!outputParseResult->HasTintProgram() && outputParseResult->HasError());
+        DAWN_CHECK(!outputParseResult->HasTintProgram() && outputParseResult->HasError());
     }
 
     return {};
@@ -461,12 +494,13 @@ MaybeError ParseSPIRV(const std::vector<uint32_t>& spirv,
     if (irResult != tint::Success) {
         outputParseResult->SetValidationError(
             DAWN_VALIDATION_ERROR("Error while parsing SPIR-V: %s\n", irResult.Failure().reason));
-        DAWN_ASSERT(!outputParseResult->HasTintProgram() && outputParseResult->HasError());
+        DAWN_CHECK(!outputParseResult->HasTintProgram() && outputParseResult->HasError());
         return {};
     }
 
-    tint::wgsl::writer::ProgramOptions options;
+    tint::wgsl::writer::Options options;
     options.allow_non_uniform_derivatives = allowNonUniformDerivatives;
+    options.disable_unreachable_code_warning = true;
     options.allowed_features = allowedFeatures.ToTint();
     auto wgslResult = tint::wgsl::writer::ProgramFromIR(irResult.Get(), options);
 
@@ -475,16 +509,16 @@ MaybeError ParseSPIRV(const std::vector<uint32_t>& spirv,
         tint::Program program = wgslResult.Move();
 
         // Store the compilation messages into outputParseResult.
-        DAWN_TRY(outputParseResult->compilationMessages.AddMessages(program.Diagnostics()));
+        outputParseResult->compilationMessages.AddMessages(program.Diagnostics());
 
         outputParseResult->tintProgram = UnsafeUnserializedValue<std::optional<Ref<TintProgram>>>(
             AcquireRef(new TintProgram(std::move(program), nullptr)));
-        DAWN_ASSERT(outputParseResult->HasTintProgram() && !outputParseResult->HasError());
+        DAWN_CHECK(outputParseResult->HasTintProgram() && !outputParseResult->HasError());
     } else {
         // Otherwise, store the validation error messages to outputParseResult.
         outputParseResult->SetValidationError(DAWN_VALIDATION_ERROR(
             "Error while generating WGSL: %s\n", wgslResult.Failure().reason));
-        DAWN_ASSERT(!outputParseResult->HasTintProgram() && outputParseResult->HasError());
+        DAWN_CHECK(!outputParseResult->HasTintProgram() && outputParseResult->HasError());
     }
 
     return {};
@@ -496,16 +530,16 @@ std::vector<uint64_t> GetBindGroupMinBufferSizes(const BindingGroupInfoMap& shad
     std::vector<uint64_t> requiredBufferSizes(layout->GetUnverifiedBufferCount());
     uint32_t packedIdx = 0;
 
-    for (BindingIndex bindingIndex{0}; bindingIndex < layout->GetBufferCount(); ++bindingIndex) {
+    for (BindingIndex bindingIndex : layout->GetBufferIndices()) {
         const BindingInfo& bindingInfo = layout->GetBindingInfo(bindingIndex);
-        const auto* bufferBindingLayout =
-            std::get_if<BufferBindingInfo>(&bindingInfo.bindingLayout);
-        if (bufferBindingLayout == nullptr || bufferBindingLayout->minBindingSize > 0) {
+        const auto& bufferBindingLayout = std::get<BufferBindingInfo>(bindingInfo.bindingLayout);
+
+        if (bufferBindingLayout.minBindingSize > 0) {
             // Skip bindings that have minimum buffer size set in the layout
             continue;
         }
 
-        DAWN_ASSERT(packedIdx < requiredBufferSizes.size());
+        DAWN_CHECK(packedIdx < requiredBufferSizes.size());
         const auto& shaderInfo = shaderBindings.find(bindingInfo.binding);
         if (shaderInfo != shaderBindings.end()) {
             auto* shaderBufferInfo =
@@ -541,6 +575,7 @@ BindingInfoType GetShaderBindingType(const ShaderBindingInfo& shaderInfo) {
         [](const SamplerBindingInfo&) { return BindingInfoType::Sampler; },
         [](const TextureBindingInfo&) { return BindingInfoType::Texture; },
         [](const StorageTextureBindingInfo&) { return BindingInfoType::StorageTexture; },
+        [](const TexelBufferBindingInfo&) { return BindingInfoType::TexelBuffer; },
         [](const ExternalTextureBindingInfo&) { return BindingInfoType::ExternalTexture; },
         [](const InputAttachmentBindingInfo&) { return BindingInfoType::InputAttachment; });
 }
@@ -550,119 +585,132 @@ MaybeError ValidateCompatibilityOfSingleBindingWithLayout(const DeviceBase* devi
                                                           SingleShaderStage entryPointStage,
                                                           BindingNumber bindingNumber,
                                                           const ShaderBindingInfo& shaderInfo) {
+    // Check that the binding exists.
     const BindGroupLayoutInternalBase::BindingMap& layoutBindings = layout->GetBindingMap();
-
-    // An external texture binding found in the shader will later be expanded into multiple
-    // bindings at compile time. This expansion will have already happened in the bgl - so
-    // the shader and bgl will always mismatch at this point. Expansion info is contained in
-    // the bgl object, so we can still verify the bgl used to have an external texture in
-    // the slot corresponding to the shader reflection.
-    if (std::holds_alternative<ExternalTextureBindingInfo>(shaderInfo.bindingInfo)) {
-        // If an external texture binding used to exist in the bgl, it will be found as a
-        // key in the ExternalTextureBindingExpansions map.
-        // TODO(dawn:563): Provide info about the binding types.
-        DAWN_INVALID_IF(!layout->GetExternalTextureBindingExpansionMap().contains(bindingNumber),
-                        "Binding type in the shader (texture_external) doesn't match the "
-                        "type in the layout.");
-
-        return {};
-    }
 
     const auto& bindingIt = layoutBindings.find(bindingNumber);
     DAWN_INVALID_IF(bindingIt == layoutBindings.end(), "Binding doesn't exist in %s.", layout);
 
-    BindingIndex bindingIndex(bindingIt->second);
-    const BindingInfo& layoutInfo = layout->GetBindingInfo(bindingIndex);
+    APIBindingIndex bindingIndex(bindingIt->second);
+    const BindingInfo& layoutInfo = layout->GetAPIBindingInfo(bindingIndex);
 
-    BindingInfoType bindingLayoutType = GetBindingInfoType(layoutInfo);
+    // Check that it is of the same type as in the layout.
     BindingInfoType shaderBindingType = GetShaderBindingType(shaderInfo);
-
-    if (bindingLayoutType == BindingInfoType::StaticSampler) {
-        DAWN_INVALID_IF(shaderBindingType != BindingInfoType::Sampler,
-                        "Binding type in the shader (%s) doesn't match the required type of %s for "
-                        "the %s type in the layout.",
-                        shaderBindingType, BindingInfoType::Sampler, bindingLayoutType);
-        return {};
+    BindingInfoType bglBindingType = GetBindingInfoType(layoutInfo);
+    if (bglBindingType == BindingInfoType::StaticSampler) {
+        bglBindingType = BindingInfoType::Sampler;
     }
-
-    DAWN_INVALID_IF(bindingLayoutType != shaderBindingType,
+    DAWN_INVALID_IF(bglBindingType != shaderBindingType,
                     "Binding type in the shader (%s) doesn't match the type in the layout (%s).",
-                    shaderBindingType, bindingLayoutType);
-
-    ExternalTextureBindingExpansionMap expansions = layout->GetExternalTextureBindingExpansionMap();
-    DAWN_INVALID_IF(expansions.contains(bindingNumber),
-                    "Binding type (buffer vs. texture vs. sampler vs. external) doesn't "
-                    "match the type in the layout.");
+                    shaderBindingType, bglBindingType);
 
     DAWN_INVALID_IF((layoutInfo.visibility & StageBit(entryPointStage)) == 0,
                     "Entry point's stage (%s) is not in the binding visibility in the layout (%s).",
                     StageBit(entryPointStage), layoutInfo.visibility);
 
+    // Check the arraySize matches the layout and that the shader has the start of the array.
     DAWN_INVALID_IF(layoutInfo.arraySize < shaderInfo.arraySize,
                     "Binding type in the shader is a binding_array with %u elements but the "
                     "layout only provides %u elements",
                     shaderInfo.arraySize, layoutInfo.arraySize);
-    DAWN_INVALID_IF(layoutInfo.indexInArray != BindingIndex(0),
+    DAWN_INVALID_IF(layoutInfo.indexInArray != BindingIndex(0u),
                     "@binding(%u) in the shader is element %u of the layout's binding which is an "
                     "array starting at binding %u.",
                     shaderInfo.binding, layoutInfo.indexInArray,
-                    uint32_t(layoutInfo.binding) - uint32_t(layoutInfo.indexInArray));
+                    uint32_t{layoutInfo.binding} - uint32_t{layoutInfo.indexInArray});
 
+    // Validation specific to each type of binding.
     return MatchVariant(
         shaderInfo.bindingInfo,
-        [&](const TextureBindingInfo& bindingInfo) -> MaybeError {
+        [&](const TextureBindingInfo& shaderBindingInfo) -> MaybeError {
             const TextureBindingInfo& bindingLayout =
                 std::get<TextureBindingInfo>(layoutInfo.bindingLayout);
             DAWN_INVALID_IF(
-                bindingLayout.multisampled != bindingInfo.multisampled,
+                bindingLayout.multisampled != shaderBindingInfo.multisampled,
                 "Binding multisampled flag (%u) doesn't match the layout's multisampled "
                 "flag (%u)",
-                bindingLayout.multisampled, bindingInfo.multisampled);
+                bindingLayout.multisampled, shaderBindingInfo.multisampled);
 
-            wgpu::TextureSampleType requiredShaderType = bindingLayout.sampleType;
-            // Both UnfilterableFloat and kInternalResolveAttachmentSampleType are compatible with
-            // texture_Nd<f32> instead of having a specific WGSL type.
-            if (requiredShaderType == kInternalResolveAttachmentSampleType ||
-                requiredShaderType == wgpu::TextureSampleType::UnfilterableFloat) {
-                requiredShaderType = wgpu::TextureSampleType::Float;
+            wgpu::TextureSampleType bglSampleType = bindingLayout.sampleType;
+            // `kInternalResolveAttachmentSampleType` is compatible with texture_Nd<f32> instead of
+            // having a specific WGSL type.
+            if (bglSampleType == kInternalResolveAttachmentSampleType) {
+                bglSampleType = wgpu::TextureSampleType::Float;
             }
-            DAWN_INVALID_IF(bindingInfo.sampleType != requiredShaderType,
+
+            wgpu::TextureSampleType shaderSampleType = shaderBindingInfo.sampleType;
+
+            bool isSameSampleType = shaderSampleType == bglSampleType;
+            bool unknownFloatSampleTypeInShader =
+                shaderSampleType == kUnknownFilterableFloatSampleType &&
+                (bglSampleType == wgpu::TextureSampleType::Float ||
+                 bglSampleType == wgpu::TextureSampleType::UnfilterableFloat);
+            bool shaderSampleTypeConvertsFromRequiredFloat =
+                shaderSampleType == wgpu::TextureSampleType::UnfilterableFloat &&
+                bglSampleType == wgpu::TextureSampleType::Float;
+
+            bool bglConvertsToShaderSampleType = isSameSampleType ||
+                                                 unknownFloatSampleTypeInShader ||
+                                                 shaderSampleTypeConvertsFromRequiredFloat;
+            // kUnknownFilterableFloatSampleType has no named enum value; describe it as both
+            // possible public types since it is compatible with either Float or UnfilterableFloat.
+            DAWN_INVALID_IF(!bglConvertsToShaderSampleType,
                             "The shader's texture sample type (%s) isn't compatible with the "
                             "layout's texture sample type (%s) (it is only compatible with %s for "
                             "the shader texture sample type).",
-                            bindingInfo.sampleType, bindingLayout.sampleType, requiredShaderType);
+                            shaderSampleType == kUnknownFilterableFloatSampleType
+                                ? "TextureSampleType::Float or TextureSampleType::UnfilterableFloat"
+                                : absl::StrFormat("%s", shaderSampleType),
+                            bindingLayout.sampleType, bglSampleType);
 
             DAWN_INVALID_IF(
-                bindingLayout.viewDimension != bindingInfo.viewDimension,
+                bindingLayout.viewDimension != shaderBindingInfo.viewDimension,
                 "The shader's binding dimension (%s) doesn't match the layout's binding "
                 "dimension (%s).",
-                bindingLayout.viewDimension, bindingInfo.viewDimension);
+                bindingLayout.viewDimension, shaderBindingInfo.viewDimension);
             return {};
         },
-        [&](const StorageTextureBindingInfo& bindingInfo) -> MaybeError {
+        [&](const StorageTextureBindingInfo& shaderBindingInfo) -> MaybeError {
             const StorageTextureBindingInfo& bindingLayout =
                 std::get<StorageTextureBindingInfo>(layoutInfo.bindingLayout);
-            DAWN_ASSERT(bindingLayout.format != wgpu::TextureFormat::Undefined);
-            DAWN_ASSERT(bindingInfo.format != wgpu::TextureFormat::Undefined);
+            DAWN_CHECK(bindingLayout.format != wgpu::TextureFormat::Undefined);
+            DAWN_CHECK(shaderBindingInfo.format != wgpu::TextureFormat::Undefined);
 
             DAWN_INVALID_IF(!IsShaderCompatibleWithPipelineLayoutOnStorageTextureAccess(
-                                bindingLayout, bindingInfo),
+                                bindingLayout, shaderBindingInfo),
                             "The layout's binding access (%s) isn't compatible with the shader's "
                             "binding access (%s).",
-                            bindingLayout.access, bindingInfo.access);
+                            bindingLayout.access, shaderBindingInfo.access);
 
-            DAWN_INVALID_IF(bindingLayout.format != bindingInfo.format,
+            DAWN_INVALID_IF(bindingLayout.format != shaderBindingInfo.format,
                             "The layout's binding format (%s) doesn't match the shader's binding "
                             "format (%s).",
-                            bindingLayout.format, bindingInfo.format);
+                            bindingLayout.format, shaderBindingInfo.format);
 
-            DAWN_INVALID_IF(bindingLayout.viewDimension != bindingInfo.viewDimension,
+            DAWN_INVALID_IF(bindingLayout.viewDimension != shaderBindingInfo.viewDimension,
                             "The layout's binding dimension (%s) doesn't match the "
                             "shader's binding dimension (%s).",
-                            bindingLayout.viewDimension, bindingInfo.viewDimension);
+                            bindingLayout.viewDimension, shaderBindingInfo.viewDimension);
             return {};
         },
-        [&](const BufferBindingInfo& bindingInfo) -> MaybeError {
+        [&](const TexelBufferBindingInfo& shaderBindingInfo) -> MaybeError {
+            const TexelBufferBindingInfo& bindingLayout =
+                std::get<TexelBufferBindingInfo>(layoutInfo.bindingLayout);
+            DAWN_CHECK(bindingLayout.format != wgpu::TextureFormat::Undefined);
+            DAWN_CHECK(shaderBindingInfo.format != wgpu::TextureFormat::Undefined);
+
+            DAWN_INVALID_IF(bindingLayout.access != shaderBindingInfo.access,
+                            "The layout's binding access (%s) doesn't match the shader's binding "
+                            "access (%s).",
+                            bindingLayout.access, shaderBindingInfo.access);
+
+            DAWN_INVALID_IF(bindingLayout.format != shaderBindingInfo.format,
+                            "The layout's binding format (%s) doesn't match the shader's binding "
+                            "format (%s).",
+                            bindingLayout.format, shaderBindingInfo.format);
+            return {};
+        },
+        [&](const BufferBindingInfo& shaderBindingInfo) -> MaybeError {
             const BufferBindingInfo& bindingLayout =
                 std::get<BufferBindingInfo>(layoutInfo.bindingLayout);
             // Binding mismatch between shader and bind group is invalid. For example, a
@@ -672,45 +720,58 @@ MaybeError ValidateCompatibilityOfSingleBindingWithLayout(const DeviceBase* devi
             // layout is also valid.
             bool validBindingConversion =
                 (bindingLayout.type == kInternalStorageBufferBinding &&
-                 bindingInfo.type == wgpu::BufferBindingType::Storage) ||
+                 shaderBindingInfo.type == wgpu::BufferBindingType::Storage) ||
                 (bindingLayout.type == kInternalReadOnlyStorageBufferBinding &&
-                 bindingInfo.type == wgpu::BufferBindingType::ReadOnlyStorage);
+                 shaderBindingInfo.type == wgpu::BufferBindingType::ReadOnlyStorage);
 
             DAWN_INVALID_IF(
-                bindingLayout.type != bindingInfo.type && !validBindingConversion,
+                bindingLayout.type != shaderBindingInfo.type && !validBindingConversion,
                 "The buffer type in the shader (%s) is not compatible with the type in the "
                 "layout (%s).",
-                bindingInfo.type, bindingLayout.type);
+                shaderBindingInfo.type, bindingLayout.type);
 
             DAWN_INVALID_IF(bindingLayout.minBindingSize != 0 &&
-                                bindingInfo.minBindingSize > bindingLayout.minBindingSize,
+                                shaderBindingInfo.minBindingSize > bindingLayout.minBindingSize,
                             "The shader uses more bytes of the buffer (%u) than the layout's "
                             "minBindingSize (%u).",
-                            bindingInfo.minBindingSize, bindingLayout.minBindingSize);
+                            shaderBindingInfo.minBindingSize, bindingLayout.minBindingSize);
             return {};
         },
-        [&](const SamplerBindingInfo& bindingInfo) -> MaybeError {
-            const SamplerBindingInfo& bindingLayout =
-                std::get<SamplerBindingInfo>(layoutInfo.bindingLayout);
-            DAWN_INVALID_IF(
-                (bindingLayout.type == wgpu::SamplerBindingType::Comparison) !=
-                    (bindingInfo.type == wgpu::SamplerBindingType::Comparison),
-                "The sampler type in the shader (comparison: %u) doesn't match the type in "
-                "the layout (comparison: %u).",
-                bindingInfo.type == wgpu::SamplerBindingType::Comparison,
-                bindingLayout.type == wgpu::SamplerBindingType::Comparison);
+        [&](const SamplerBindingInfo& shaderBindingInfo) -> MaybeError {
+            wgpu::SamplerBindingType shaderSamplerType = shaderBindingInfo.type;
+
+            wgpu::SamplerBindingType bglSamplerType;
+            if (auto* staticBindingLayout =
+                    std::get_if<StaticSamplerBindingInfo>(&layoutInfo.bindingLayout)) {
+                bglSamplerType = staticBindingLayout->sampler->GetBindingType();
+            } else {
+                bglSamplerType = std::get<SamplerBindingInfo>(layoutInfo.bindingLayout).type;
+            }
+
+            bool isSameSamplerType = shaderSamplerType == bglSamplerType;
+            bool unknownFilteringTypeInShader =
+                shaderSamplerType == kUnknownFilteringSamplerBindingType &&
+                (bglSamplerType == wgpu::SamplerBindingType::Filtering ||
+                 bglSamplerType == wgpu::SamplerBindingType::NonFiltering);
+
+            bool bglConvertsToShaderSamplerType = isSameSamplerType || unknownFilteringTypeInShader;
+            DAWN_INVALID_IF(!bglConvertsToShaderSamplerType,
+                            "The sampler type in the shader (%s) doesn't match the type in "
+                            "the layout (%s).",
+                            shaderSamplerType, bglSamplerType);
+
             return {};
         },
         [](const ExternalTextureBindingInfo&) -> MaybeError {
-            DAWN_UNREACHABLE();
+            // There are no other things to validate for the external textures.
             return {};
         },
-        [&](const InputAttachmentBindingInfo& bindingInfo) -> MaybeError {
+        [&](const InputAttachmentBindingInfo& shaderBindingInfo) -> MaybeError {
             // Internal use only, no validation, only assertions.
             const InputAttachmentBindingInfo& bindingLayout =
                 std::get<InputAttachmentBindingInfo>(layoutInfo.bindingLayout);
 
-            DAWN_ASSERT(bindingLayout.sampleType == bindingInfo.sampleType);
+            DAWN_CHECK(bindingLayout.sampleType == shaderBindingInfo.sampleType);
 
             return {};
         });
@@ -764,11 +825,11 @@ ResultOrError<std::unique_ptr<EntryPointMetadata>> ReflectEntryPointUsingTint(
                 auto [_, inserted] =
                     metadata->uninitializedOverrides.emplace(std::move(identifier));
                 // The insertion should have taken place
-                DAWN_ASSERT(inserted);
+                DAWN_CHECK(inserted);
             } else {
                 auto [_, inserted] = metadata->initializedOverrides.emplace(std::move(identifier));
                 // The insertion should have taken place
-                DAWN_ASSERT(inserted);
+                DAWN_CHECK(inserted);
             }
         }
     }
@@ -792,6 +853,8 @@ ResultOrError<std::unique_ptr<EntryPointMetadata>> ReflectEntryPointUsingTint(
 
     if (metadata->stage == SingleShaderStage::Compute) {
         metadata->usesNumWorkgroups = entryPoint.num_workgroups_used;
+        metadata->usesGlobalInvocationIndex = entryPoint.global_invocation_index_used;
+        metadata->usesWorkgroupIndex = entryPoint.workgroup_index_used;
     }
 
     metadata->usesTextureLoadWithDepthTexture = entryPoint.has_texture_load_with_depth_texture;
@@ -807,8 +870,19 @@ ResultOrError<std::unique_ptr<EntryPointMetadata>> ReflectEntryPointUsingTint(
 
     // Immediate data byte size must be 4-byte aligned.
     if (entryPoint.immediate_data_size) {
-        DAWN_ASSERT(IsAligned(entryPoint.immediate_data_size, 4u));
+        DAWN_CHECK(IsAligned(entryPoint.immediate_data_size, 4u));
         metadata->immediateDataRangeByteSize = entryPoint.immediate_data_size;
+
+        // Avoid calling GetImmediateBlockInfo if the size exceeds the limit,
+        // as it might cause an assertion in Tint. The error is recorded
+        // to be caught at pipeline creation time.
+        if (!DelayedInvalidIf(
+                entryPoint.immediate_data_size > kMaxExternalImmediatesPerPipeline * 4,
+                "Immediate data size (%u) exceeds the maximum allowed size (%u).",
+                entryPoint.immediate_data_size, kMaxExternalImmediatesPerPipeline * 4)) {
+            auto immediateBlockInfo = inspector->GetImmediateBlockInfo(entryPoint.name);
+            metadata->immediateDataUsedSlots = ImmediateMask(immediateBlockInfo.to_ullong());
+        }
     }
 
     // Vertex shader specific reflection.
@@ -832,7 +906,7 @@ ResultOrError<std::unique_ptr<EntryPointMetadata>> ReflectEntryPointUsingTint(
         // Vertex output (inter-stage variables) reflection.
         uint32_t clipDistancesSlots = 0;
         if (entryPoint.clip_distances_size.has_value()) {
-            clipDistancesSlots = RoundUp(*entryPoint.clip_distances_size, 4) / 4;
+            clipDistancesSlots = uint32_t(RoundUp(*entryPoint.clip_distances_size, 4) / 4);
         }
         uint32_t minInvalidLocation = maxInterStageShaderVariables - clipDistancesSlots;
         for (const auto& outputVar : entryPoint.output_variables) {
@@ -871,7 +945,7 @@ ResultOrError<std::unique_ptr<EntryPointMetadata>> ReflectEntryPointUsingTint(
 
         // Other vertex metadata.
         metadata->totalInterStageShaderVariables =
-            entryPoint.output_variables.size() + clipDistancesSlots;
+            uint32_t(entryPoint.output_variables.size()) + clipDistancesSlots;
         if (metadata->totalInterStageShaderVariables > maxInterStageShaderVariables) {
             size_t userDefinedOutputVariables = entryPoint.output_variables.size();
 
@@ -898,7 +972,7 @@ ResultOrError<std::unique_ptr<EntryPointMetadata>> ReflectEntryPointUsingTint(
         for (const auto& inputVar : entryPoint.input_variables) {
             // Skip over @color framebuffer fetch, it is handled below.
             if (!inputVar.attributes.location.has_value()) {
-                DAWN_ASSERT(inputVar.attributes.color.has_value());
+                DAWN_CHECK(inputVar.attributes.color.has_value());
                 continue;
             }
 
@@ -924,18 +998,39 @@ ResultOrError<std::unique_ptr<EntryPointMetadata>> ReflectEntryPointUsingTint(
 
             metadata->usedInterStageVariables[location] = true;
             metadata->interStageVariables[location] = variable;
+            if (inputVar.interpolation_sampling ==
+                tint::inspector::InterpolationSampling::kSample) {
+                metadata->usesSampleInterpolants = true;
+            }
         }
 
-        uint32_t totalInterStageShaderVariables = entryPoint.input_variables.size();
+        uint32_t totalInterStageShaderVariables = uint32_t(entryPoint.input_variables.size());
 
         // Other fragment metadata
         metadata->usesSampleMaskOutput = entryPoint.output_sample_mask_used;
         metadata->usesSampleIndex = entryPoint.sample_index_used;
-        if (entryPoint.front_facing_used || entryPoint.input_sample_mask_used ||
-            entryPoint.sample_index_used) {
-            ++totalInterStageShaderVariables;
+
+        struct BoolName {
+            raw_ptr<const bool> value;
+            const char* name;
+        };
+        BoolName boolNames[] = {
+            {&entryPoint.front_facing_used, "front_facing"},
+            {&entryPoint.input_sample_mask_used, "sample_mask"},
+            {&entryPoint.sample_index_used, "sample_index_used"},
+            {&entryPoint.primitive_index_used, "primitive_index_used"},
+            {&entryPoint.subgroup_invocation_id_used, "subgroup_invocation_id"},
+            {&entryPoint.subgroup_size_used, "subgroup_size"},
+        };
+        for (const auto& boolName : boolNames) {
+            if (*boolName.value) {
+                ++totalInterStageShaderVariables;
+            }
         }
+
         metadata->usesFragDepth = entryPoint.frag_depth_used;
+        metadata->usesFragPosition = entryPoint.frag_position_used;
+        metadata->usesFineDerivativeBuiltin = entryPoint.fine_derivative_builtin_used;
 
         metadata->totalInterStageShaderVariables = totalInterStageShaderVariables;
         if (metadata->totalInterStageShaderVariables > maxInterStageShaderVariables) {
@@ -944,24 +1039,13 @@ ResultOrError<std::unique_ptr<EntryPointMetadata>> ReflectEntryPointUsingTint(
             std::ostringstream builtinInfo;
             if (metadata->totalInterStageShaderVariables > userDefinedInputVariables) {
                 builtinInfo << " + 1 (";
-                bool isFirst = true;
-                if (entryPoint.front_facing_used) {
-                    builtinInfo << "front_facing";
-                    isFirst = false;
-                }
-                if (entryPoint.input_sample_mask_used) {
-                    if (!isFirst) {
-                        builtinInfo << "|";
+
+                const char* separator = "";
+                for (const auto& boolName : boolNames) {
+                    if (*boolName.value) {
+                        builtinInfo << separator << boolName.name;
+                        separator = "|";
                     }
-                    builtinInfo << "sample_mask";
-                    isFirst = false;
-                }
-                if (entryPoint.sample_index_used) {
-                    if (!isFirst) {
-                        builtinInfo << "|";
-                    }
-                    builtinInfo << "sample_index";
-                    isFirst = false;
                 }
             }
 
@@ -996,7 +1080,7 @@ ResultOrError<std::unique_ptr<EntryPointMetadata>> ReflectEntryPointUsingTint(
             // `metadata->fragmentOutputVariables[0].blendSrc` is always 1.
             bool isBlendSrc0 = false;
             if (outputVar.attributes.blend_src.has_value()) {
-                variable.blendSrc = *outputVar.attributes.blend_src;
+                variable.blendSrc = checked_cast<uint8_t>(*outputVar.attributes.blend_src);
                 isBlendSrc0 = variable.blendSrc == 0;
             } else {
                 variable.blendSrc = 0;
@@ -1068,7 +1152,7 @@ ResultOrError<std::unique_ptr<EntryPointMetadata>> ReflectEntryPointUsingTint(
         DAWN_INVALID_IF(
             resource.array_size.has_value() && !deviceInfo.toggles.Has(Toggle::AllowUnsafeAPIs),
             "Use of binding_array is disabled as an unsafe API.");
-        DAWN_INVALID_IF(info.arraySize == BindingIndex(0), "binding_array size is 0.");
+        DAWN_INVALID_IF(info.arraySize == BindingIndex(0u), "binding_array size is 0.");
         if (DelayedInvalidIf(
                 info.arraySize >= BindingIndex(kMaxBindingsPerBindGroup),
                 "binding_array size (%u) exceeds the maxBindingsPerBindGroup (%u) - 1.",
@@ -1088,16 +1172,10 @@ ResultOrError<std::unique_ptr<EntryPointMetadata>> ReflectEntryPointUsingTint(
 
             case BindingInfoType::Sampler: {
                 SamplerBindingInfo bindingInfo = {};
-                switch (resource.resource_type) {
-                    case tint::inspector::ResourceBinding::ResourceType::kSampler:
-                        bindingInfo.type = wgpu::SamplerBindingType::Filtering;
-                        break;
-                    case tint::inspector::ResourceBinding::ResourceType::kComparisonSampler:
-                        bindingInfo.type = wgpu::SamplerBindingType::Comparison;
-                        break;
-                    default:
-                        DAWN_UNREACHABLE();
-                }
+                DAWN_ASSERT(resource.resource_type ==
+                            tint::inspector::ResourceBinding::ResourceType::kSampler);
+
+                bindingInfo.type = TintSamplerTypeToSamplerBindingType(resource.sampler_type);
                 info.bindingInfo = bindingInfo;
                 break;
             }
@@ -1135,6 +1213,16 @@ ResultOrError<std::unique_ptr<EntryPointMetadata>> ReflectEntryPointUsingTint(
                 break;
             }
 
+            case BindingInfoType::TexelBuffer: {
+                TexelBufferBindingInfo bindingInfo = {};
+                DAWN_TRY_ASSIGN(bindingInfo.access,
+                                TintResourceTypeToTexelBufferAccess(resource.resource_type));
+                bindingInfo.format = TintImageFormatToTextureFormat(resource.image_format);
+
+                info.bindingInfo = bindingInfo;
+                break;
+            }
+
             case BindingInfoType::ExternalTexture: {
                 info.bindingInfo.emplace<ExternalTextureBindingInfo>();
                 break;
@@ -1164,7 +1252,7 @@ ResultOrError<std::unique_ptr<EntryPointMetadata>> ReflectEntryPointUsingTint(
         if (DelayedInvalidIf(
                 bindingNumber >= kMaxBindingsPerBindGroupTyped,
                 "Binding number (%u) exceeds the maxBindingsPerBindGroup limit (%u) - 1.",
-                uint32_t(bindingNumber), kMaxBindingsPerBindGroup)) {
+                uint32_t{bindingNumber}, kMaxBindingsPerBindGroup)) {
             continue;
         }
 
@@ -1175,11 +1263,20 @@ ResultOrError<std::unique_ptr<EntryPointMetadata>> ReflectEntryPointUsingTint(
                         resource.binding, resource.bind_group);
     }
 
+    // Resource table reflection.
+    // TODO(https://issues.chromium.org/473354064): Check that the list of uses of the resource
+    // table are:
+    // 1) compatible with the bindless feature enabled (sampling vs. full)
+    // 2) potentially that each type used is enabled by whatever feature enables it (for example
+    // texel buffers might require an extension)
+    auto resourceTableInfo = inspector->GetResourceTableInfo(entryPoint.name);
+    metadata->usesResourceTable = !resourceTableInfo.empty();
+
     // Sampler binding point placeholder for non-sampler texture usage. Make it
     // ToTint(EntryPointMetadata::nonSamplerBindingPoint), so that we have
     // FromTint(tintNonSamplerBindingPoint) == EntryPointMetadata::nonSamplerBindingPoint, and we
     // don't need to explicitly check if a tint BindingPoint is tintNonSamplerBindingPoint when
-    // converting them to BindingSlot.
+    // converting them to WGSLBindPoint.
     constexpr tint::BindingPoint tintNonSamplerBindingPoint =
         ToTint(EntryPointMetadata::nonSamplerBindingPoint);
     static_assert(FromTint(tintNonSamplerBindingPoint) ==
@@ -1209,44 +1306,6 @@ ResultOrError<std::unique_ptr<EntryPointMetadata>> ReflectEntryPointUsingTint(
                    std::back_inserter(metadata->textureQueries), FromTintLevelSampleInfo);
 
     metadata->usesSubgroupMatrix = entryPoint.uses_subgroup_matrix;
-
-    // Compute the texture+sampler combination count.
-    if (deviceInfo.isCompatibilityMode) {
-        // separate sampled from non-sampled and put sampled in set
-        std::set<tint::BindingPoint> sampledTextures;
-        std::set<tint::BindingPoint> sampledExternalTextures;
-        std::vector<tint::BindingPoint> nonSampled;
-        uint32_t numSamplerTexturePairs = 0;
-        uint32_t numSamplerExternalTexturePairs = 0;
-
-        for (const auto& pair : samplerAndNonSamplerTextureUses) {
-            const auto& bindingGroupInfoMap =
-                metadata->bindings[BindGroupIndex(pair.texture_binding_point.group)];
-            const auto it =
-                bindingGroupInfoMap.find(BindingNumber(pair.texture_binding_point.binding));
-            auto isExternalTexture =
-                std::holds_alternative<ExternalTextureBindingInfo>(it->second.bindingInfo);
-            if (isExternalTexture) {
-                ++numSamplerExternalTexturePairs;
-                sampledExternalTextures.insert(pair.texture_binding_point);
-            } else if (pair.sampler_binding_point == tintNonSamplerBindingPoint) {
-                nonSampled.push_back(pair.texture_binding_point);
-            } else {
-                ++numSamplerTexturePairs;
-                sampledTextures.insert(pair.texture_binding_point);
-            }
-        }
-
-        // count the number of non-sampled that are not referenced by sampled pairs.
-        auto numNonSampled =
-            std::count_if(nonSampled.begin(), nonSampled.end(),
-                          [&](const tint::BindingPoint& nonSampledBindingPoint) {
-                              return !sampledTextures.contains(nonSampledBindingPoint);
-                          });
-        metadata->numTextureSamplerCombinations = numSamplerTexturePairs + numNonSampled +
-                                                  numSamplerExternalTexturePairs * 3 +
-                                                  sampledExternalTextures.size();
-    }
 
 #undef DelayedInvalidIf
     return std::move(metadata);
@@ -1294,30 +1353,29 @@ void ReflectShaderUsingTint(const ShaderModuleParseDeviceInfo& deviceInfo,
 }  // anonymous namespace
 
 ResultOrError<Extent3D> ValidateComputeStageWorkgroupSize(
-    uint32_t x,
-    uint32_t y,
-    uint32_t z,
-    size_t workgroupStorageSize,
+    const tint::WorkgroupInfo& workgroupInfo,
     bool usesSubgroupMatrix,
     uint32_t maxSubgroupSize,
     const LimitsForCompilationRequest& limits,
-    const LimitsForCompilationRequest& adaterSupportedlimits) {
-    DAWN_INVALID_IF(x < 1 || y < 1 || z < 1,
+    const LimitsForCompilationRequest& adapterSupportedlimits) {
+    DAWN_INVALID_IF(workgroupInfo.x < 1 || workgroupInfo.y < 1 || workgroupInfo.z < 1,
                     "Entry-point uses workgroup_size(%u, %u, %u) that are below the "
                     "minimum allowed (1, 1, 1).",
-                    x, y, z);
+                    workgroupInfo.x, workgroupInfo.y, workgroupInfo.z);
 
-    if (x > limits.maxComputeWorkgroupSizeX || y > limits.maxComputeWorkgroupSizeY ||
-        z > limits.maxComputeWorkgroupSizeZ) [[unlikely]] {
+    if (workgroupInfo.x > limits.maxComputeWorkgroupSizeX ||
+        workgroupInfo.y > limits.maxComputeWorkgroupSizeY ||
+        workgroupInfo.z > limits.maxComputeWorkgroupSizeZ) [[unlikely]] {
         uint32_t maxComputeWorkgroupSizeXAdapterLimit =
-            adaterSupportedlimits.maxComputeWorkgroupSizeX;
+            adapterSupportedlimits.maxComputeWorkgroupSizeX;
         uint32_t maxComputeWorkgroupSizeYAdapterLimit =
-            adaterSupportedlimits.maxComputeWorkgroupSizeY;
+            adapterSupportedlimits.maxComputeWorkgroupSizeY;
         uint32_t maxComputeWorkgroupSizeZAdapterLimit =
-            adaterSupportedlimits.maxComputeWorkgroupSizeZ;
+            adapterSupportedlimits.maxComputeWorkgroupSizeZ;
         std::string increaseLimitAdvice =
-            (x <= maxComputeWorkgroupSizeXAdapterLimit &&
-             y <= maxComputeWorkgroupSizeYAdapterLimit && z <= maxComputeWorkgroupSizeZAdapterLimit)
+            (workgroupInfo.x <= maxComputeWorkgroupSizeXAdapterLimit &&
+             workgroupInfo.y <= maxComputeWorkgroupSizeYAdapterLimit &&
+             workgroupInfo.z <= maxComputeWorkgroupSizeZAdapterLimit)
                 ? absl::StrFormat(
                       " This adapter supports higher maxComputeWorkgroupSizeX of %u, "
                       "maxComputeWorkgroupSizeY of %u, and maxComputeWorkgroupSizeZ of %u, which "
@@ -1330,50 +1388,60 @@ ResultOrError<Extent3D> ValidateComputeStageWorkgroupSize(
         return DAWN_VALIDATION_ERROR(
             "Entry-point uses workgroup_size(%u, %u, %u) that exceeds the "
             "maximum allowed (%u, %u, %u).%s",
-            x, y, z, limits.maxComputeWorkgroupSizeX, limits.maxComputeWorkgroupSizeY,
-            limits.maxComputeWorkgroupSizeZ, increaseLimitAdvice);
+            workgroupInfo.x, workgroupInfo.y, workgroupInfo.z, limits.maxComputeWorkgroupSizeX,
+            limits.maxComputeWorkgroupSizeY, limits.maxComputeWorkgroupSizeZ, increaseLimitAdvice);
     }
 
-    uint64_t numInvocations = static_cast<uint64_t>(x) * y * z;
+    uint64_t numInvocations =
+        static_cast<uint64_t>(workgroupInfo.x) * workgroupInfo.y * workgroupInfo.z;
     uint32_t maxComputeInvocationsPerWorkgroup = limits.maxComputeInvocationsPerWorkgroup;
     DAWN_INVALID_IF(numInvocations > maxComputeInvocationsPerWorkgroup,
                     "The total number of workgroup invocations (%u) exceeds the "
                     "maximum allowed (%u).%s",
                     numInvocations, maxComputeInvocationsPerWorkgroup,
-                    DAWN_INCREASE_LIMIT_MESSAGE(adaterSupportedlimits,
+                    DAWN_INCREASE_LIMIT_MESSAGE(adapterSupportedlimits,
                                                 maxComputeInvocationsPerWorkgroup, numInvocations));
 
     uint32_t maxComputeWorkgroupStorageSize = limits.maxComputeWorkgroupStorageSize;
     DAWN_INVALID_IF(
-        workgroupStorageSize > maxComputeWorkgroupStorageSize,
+        workgroupInfo.storage_size > maxComputeWorkgroupStorageSize,
         "The total use of workgroup storage (%u bytes) is larger than "
         "the maximum allowed (%u bytes).%s",
-        workgroupStorageSize, maxComputeWorkgroupStorageSize,
-        DAWN_INCREASE_LIMIT_MESSAGE(adaterSupportedlimits, maxComputeWorkgroupStorageSize,
-                                    workgroupStorageSize));
+        workgroupInfo.storage_size, maxComputeWorkgroupStorageSize,
+        DAWN_INCREASE_LIMIT_MESSAGE(adapterSupportedlimits, maxComputeWorkgroupStorageSize,
+                                    workgroupInfo.storage_size));
 
-    if (usesSubgroupMatrix) {
+    if (workgroupInfo.subgroup_size.has_value()) {
+        const uint32_t explicitSubgroupSize = workgroupInfo.subgroup_size.value();
+        DAWN_INVALID_IF(explicitSubgroupSize == 0,
+                        "The subgroup_size attribute must be greater than 0.");
+        DAWN_INVALID_IF((workgroupInfo.x % explicitSubgroupSize != 0),
+                        "The x-dimension of workgroup invocations (%u) is not a multiple of the "
+                        "subgroup_size attribute (%u)",
+                        workgroupInfo.x, explicitSubgroupSize);
+    } else if (usesSubgroupMatrix) {
+        // If no explicit subgroup size is specified, validate against the adapter maximum.
         // maxSubgroupSize must have a valid value if usesSubgroupMatrix is true and subgroups
         // feature is supported.
         DAWN_ASSERT(maxSubgroupSize > 0);
-        DAWN_INVALID_IF((x % maxSubgroupSize) != 0,
+        DAWN_INVALID_IF((workgroupInfo.x % maxSubgroupSize) != 0,
                         "The x-dimension of workgroup_size (%u) must be a multiple of the device "
                         "maxSubgroupSize (%u) when the shader uses a subgroup matrix",
-                        x, maxSubgroupSize);
+                        workgroupInfo.x, maxSubgroupSize);
     }
 
-    return Extent3D{x, y, z};
+    return Extent3D{workgroupInfo.x, workgroupInfo.y, workgroupInfo.z};
 }
 
 CachedValidationError::CachedValidationError(std::unique_ptr<ErrorData>&& errorData) {
     DAWN_ASSERT(errorData->GetType() == InternalErrorType::Validation);
     message = errorData->GetMessage();
     contexts = errorData->GetContexts();
-    DAWN_ASSERT(!message.empty());
+    DAWN_CHECK(!message.empty());
 }
 
 std::unique_ptr<ErrorData> CachedValidationError::ToErrorData() const {
-    DAWN_ASSERT(!message.empty());
+    DAWN_CHECK(!message.empty());
     auto error = std::make_unique<ErrorData>(InternalErrorType::Validation, message);
     std::for_each(contexts.begin(), contexts.end(), [&error](auto c) { error->AppendContext(c); });
     return error;
@@ -1407,16 +1475,24 @@ void ShaderModuleParseResult::SetValidationError(std::unique_ptr<ErrorData>&& er
 void DumpShaderFromDescriptor(LogEmitter* logEmitter,
                               const UnpackedPtr<ShaderModuleDescriptor>& shaderModuleDesc) {
 #if TINT_BUILD_SPV_READER
-    if ([[maybe_unused]] const auto* spirvDesc = shaderModuleDesc.Get<ShaderSourceSPIRV>()) {
+    [[maybe_unused]] Span<const uint32_t> spirv;
+    if (const auto* spirvDesc = shaderModuleDesc.Get<ShaderSourceSPIRV>()) {
+        spirv = ToSpirvSpan(spirvDesc);
+    } else if (const auto* dawnSpirvDesc = shaderModuleDesc.Get<DawnShaderSourceSPIRV>()) {
+        spirv = dawnSpirvDesc->code;
+    }
+
+    if (spirv.data() != nullptr) {
         // Dump SPIR-V if enabled.
 #ifdef DAWN_ENABLE_SPIRV_VALIDATION
-        DumpSpirv(logEmitter, spirvDesc->code, spirvDesc->codeSize);
+        DumpSpirv(logEmitter, spirv);
 #endif  // DAWN_ENABLE_SPIRV_VALIDATION
         return;
     }
 #else   // TINT_BUILD_SPV_READER
     // SPIR-V is not enabled, so the descriptor should not contain it.
     DAWN_ASSERT(!shaderModuleDesc.Has<ShaderSourceSPIRV>());
+    DAWN_ASSERT(!shaderModuleDesc.Has<DawnShaderSourceSPIRV>());
 #endif  // TINT_BUILD_SPV_READER
 
     // Dump WGSL.
@@ -1444,9 +1520,8 @@ ResultOrError<ShaderModuleParseResult> ParseShaderModule(ShaderModuleParseReques
         const std::vector<uint32_t>& spirvCode = spirvDesc.spirvCode.UnsafeGetValue();
 
 #ifdef DAWN_ENABLE_SPIRV_VALIDATION
-        MaybeError validationResult =
-            ValidateSpirv(req.logEmitter.UnsafeGetValue(), spirvCode.data(), spirvCode.size(),
-                          deviceInfo.toggles.Has(Toggle::UseSpirv14));
+        MaybeError validationResult = ValidateSpirv(req.logEmitter.UnsafeGetValue(), spirvCode,
+                                                    deviceInfo.toggles.Has(Toggle::UseSpirv14));
         // If SpirV validation error occurs, store it into outputParseResult and return.
         if (validationResult.IsError()) {
             outputParseResult.SetValidationError(validationResult.AcquireError());
@@ -1511,7 +1586,7 @@ MaybeError ValidateCompatibilityWithPipelineLayout(DeviceBase* device,
     for (BindGroupIndex group : ~layout->GetBindGroupLayoutsMask()) {
         DAWN_INVALID_IF(entryPoint.bindings[group].size() > 0,
                         "The entry-point uses bindings in group %u but %s doesn't have a "
-                        "BindGroupLayout for this index",
+                        "BindGroupLayout for this index.",
                         group, layout);
     }
 
@@ -1521,37 +1596,47 @@ MaybeError ValidateCompatibilityWithPipelineLayout(DeviceBase* device,
         if (pair.sampler == EntryPointMetadata::nonSamplerBindingPoint) {
             continue;
         }
-        const BindGroupLayoutInternalBase* samplerBGL =
-            layout->GetBindGroupLayout(pair.sampler.group);
-        const BindingInfo& samplerInfo =
-            samplerBGL->GetBindingInfo(samplerBGL->GetBindingIndex(pair.sampler.binding));
+
         bool samplerIsFiltering = false;
-        if (std::holds_alternative<StaticSamplerBindingInfo>(samplerInfo.bindingLayout)) {
-            const StaticSamplerBindingInfo& samplerLayout =
-                std::get<StaticSamplerBindingInfo>(samplerInfo.bindingLayout);
-            samplerIsFiltering = samplerLayout.sampler->IsFiltering();
-        } else {
-            const SamplerBindingInfo& samplerLayout =
-                std::get<SamplerBindingInfo>(samplerInfo.bindingLayout);
-            samplerIsFiltering = (samplerLayout.type == wgpu::SamplerBindingType::Filtering);
+        {
+            const BindGroupLayoutInternalBase* samplerBGL =
+                layout->GetBindGroupLayout(pair.sampler.group);
+            const BindingInfo& samplerInfo =
+                samplerBGL->GetAPIBindingInfo(samplerBGL->GetAPIBindingIndex(pair.sampler.binding));
+            if (std::holds_alternative<StaticSamplerBindingInfo>(samplerInfo.bindingLayout)) {
+                const StaticSamplerBindingInfo& samplerLayout =
+                    std::get<StaticSamplerBindingInfo>(samplerInfo.bindingLayout);
+                samplerIsFiltering = samplerLayout.sampler->IsFiltering();
+            } else {
+                const SamplerBindingInfo& samplerLayout =
+                    std::get<SamplerBindingInfo>(samplerInfo.bindingLayout);
+                samplerIsFiltering = (samplerLayout.type == wgpu::SamplerBindingType::Filtering);
+            }
         }
-        if (!samplerIsFiltering) {
-            continue;
+
+        wgpu::TextureSampleType sampleType = wgpu::TextureSampleType::Undefined;
+        {
+            const BindGroupLayoutInternalBase* textureBGL =
+                layout->GetBindGroupLayout(pair.texture.group);
+            const BindingInfo& textureInfo =
+                textureBGL->GetAPIBindingInfo(textureBGL->GetAPIBindingIndex(pair.texture.binding));
+
+            if (std::holds_alternative<ExternalTextureBindingInfo>(textureInfo.bindingLayout)) {
+                sampleType = wgpu::TextureSampleType::Float;
+            } else {
+                const TextureBindingInfo& sampledTextureBindingInfo =
+                    std::get<TextureBindingInfo>(textureInfo.bindingLayout);
+                sampleType = sampledTextureBindingInfo.sampleType;
+            }
         }
-        const BindGroupLayoutInternalBase* textureBGL =
-            layout->GetBindGroupLayout(pair.texture.group);
-        const BindingInfo& textureInfo =
-            textureBGL->GetBindingInfo(textureBGL->GetBindingIndex(pair.texture.binding));
-        const TextureBindingInfo& sampledTextureBindingInfo =
-            std::get<TextureBindingInfo>(textureInfo.bindingLayout);
 
         DAWN_INVALID_IF(
-            sampledTextureBindingInfo.sampleType != wgpu::TextureSampleType::Float &&
-                sampledTextureBindingInfo.sampleType != kInternalResolveAttachmentSampleType,
+            samplerIsFiltering && sampleType != wgpu::TextureSampleType::Float &&
+                sampleType != kInternalResolveAttachmentSampleType,
             "Texture binding (group:%u, binding:%u) is %s but used statically with a sampler "
             "(group:%u, binding:%u) that's %s",
-            pair.texture.group, pair.texture.binding, sampledTextureBindingInfo.sampleType,
-            pair.sampler.group, pair.sampler.binding, wgpu::SamplerBindingType::Filtering);
+            pair.texture.group, pair.texture.binding, sampleType, pair.sampler.group,
+            pair.sampler.binding, wgpu::SamplerBindingType::Filtering);
     }
 
     // Validate compatibility of the pixel local storage.
@@ -1606,6 +1691,11 @@ MaybeError ValidateCompatibilityWithPipelineLayout(DeviceBase* device,
                         "doesn't use a `pixel local` block.");
     }
 
+    // Validate resource table usage
+    DAWN_INVALID_IF(entryPoint.usesResourceTable && !layout->UsesResourceTable(),
+                    "The entry-point uses a resource table but the pipeline layout doesn't enable "
+                    "`usesResourceTable`.");
+
     // Validate that immediate data used by programmable state are smaller than pipelineLayout
     // immediate data range bytes.
     DAWN_INVALID_IF(entryPoint.immediateDataRangeByteSize > layout->GetImmediateDataRangeByteSize(),
@@ -1617,22 +1707,125 @@ MaybeError ValidateCompatibilityWithPipelineLayout(DeviceBase* device,
     return {};
 }
 
+MaybeError ValidateSubgroupMatrixConfiguration(const tint::SubgroupMatrixInfo& smInfo,
+                                               const std::vector<SubgroupMatrixConfig>& cfg) {
+    if (cfg.empty()) {
+        DAWN_INVALID_IF(!smInfo.configs.empty(),
+                        "Shader uses a subgroup matrix, but no subgroup matrix configuration "
+                        "found for the device");
+    }
+
+    auto compare = [](wgpu::SubgroupMatrixComponentType wgpu_type,
+                      tint::SubgroupMatrixType tint_type) -> bool {
+        return (wgpu_type == wgpu::SubgroupMatrixComponentType::F16 &&
+                tint_type == tint::SubgroupMatrixType::kF16) ||
+               (wgpu_type == wgpu::SubgroupMatrixComponentType::F32 &&
+                tint_type == tint::SubgroupMatrixType::kF32) ||
+               (wgpu_type == wgpu::SubgroupMatrixComponentType::I8 &&
+                tint_type == tint::SubgroupMatrixType::kI8) ||
+               (wgpu_type == wgpu::SubgroupMatrixComponentType::U8 &&
+                tint_type == tint::SubgroupMatrixType::kU8) ||
+               (wgpu_type == wgpu::SubgroupMatrixComponentType::I32 &&
+                tint_type == tint::SubgroupMatrixType::kI32) ||
+               (wgpu_type == wgpu::SubgroupMatrixComponentType::U32 &&
+                tint_type == tint::SubgroupMatrixType::kU32);
+    };
+
+    auto SubgroupTypeToString = [](tint::SubgroupMatrixType type) -> std::string {
+        switch (type) {
+            case tint::SubgroupMatrixType::kF16:
+                return "f16";
+            case tint::SubgroupMatrixType::kF32:
+                return "f32";
+            case tint::SubgroupMatrixType::kI8:
+                return "i8";
+            case tint::SubgroupMatrixType::kU8:
+                return "u8";
+            case tint::SubgroupMatrixType::kI32:
+                return "i32";
+            case tint::SubgroupMatrixType::kU32:
+                return "u32";
+            default:
+                DAWN_UNREACHABLE();
+        }
+    };
+
+    for (auto& info : smInfo.configs) {
+        bool found = false;
+        for (const auto& config : cfg) {
+            if (info.direction == tint::SubgroupMatrixDirection::kResult &&
+                compare(config.resultComponentType, info.type) && config.M == info.M &&
+                config.N == info.N) {
+                found = true;
+            } else if (compare(config.componentType, info.type)) {
+                if (info.direction == tint::SubgroupMatrixDirection::kLeft && info.M == config.M &&
+                    info.K == config.K) {
+                    found = true;
+                } else if (info.direction == tint::SubgroupMatrixDirection::kRight &&
+                           info.N == config.N && info.K == config.K) {
+                    found = true;
+                }
+            }
+        }
+        DAWN_INVALID_IF(!found,
+                        "Subgroup matrix usage found which is not supported by the device.\n"
+                        "Unknown configuration is M(%zu), N(%zu), K(%zu), %s",
+                        info.M, info.N, info.K, SubgroupTypeToString(info.type));
+    }
+
+    for (auto& info : smInfo.multiplies) {
+        bool found = false;
+        for (const auto& config : cfg) {
+            if (config.M == info.M && config.N == info.N && config.K == info.K &&
+                compare(config.resultComponentType, info.output_type) &&
+                compare(config.componentType, info.input_type)) {
+                found = true;
+                break;
+            }
+        }
+        DAWN_INVALID_IF(!found,
+                        "Subgroup matrix multiplication found which is not "
+                        "supported by the device.\n"
+                        "Unknown configuration is M(%zu) N(%zu) K(%zu) "
+                        "InputType(%s) OutputType(%s).",
+                        info.M, info.N, info.K, SubgroupTypeToString(info.input_type),
+                        SubgroupTypeToString(info.output_type));
+    }
+
+    return {};
+}
+
+Span<const uint32_t> ToSpirvSpan(const ShaderSourceSPIRV* spirvSource) {
+    // SAFETY: The application must ensure that `code` points at `codeSize` uint32_ts.
+    return DAWN_UNSAFE_BUFFERS({spirvSource->code, spirvSource->codeSize});
+}
+
 // ShaderModuleBase
 ShaderModuleBase::ShaderModuleBase(DeviceBase* device,
                                    const UnpackedPtr<ShaderModuleDescriptor>& descriptor,
                                    std::vector<tint::wgsl::Extension> internalExtensions,
                                    ApiObjectBase::UntrackedByDeviceTag tag)
-    : Base(device, descriptor->label),
-      mType(Type::Undefined),
+    : Base(device, ObjectBase::kDelayedInitialization, descriptor->label),
       mInternalExtensions(std::move(internalExtensions)) {
     size_t shaderCodeByteSize = 0;
     uint8_t* shaderCode = nullptr;
 
+    Span<const uint32_t> spirv;
     if (auto* spirvDesc = descriptor.Get<ShaderSourceSPIRV>()) {
+        spirv = ToSpirvSpan(spirvDesc);
+    } else if (auto* dawnSpirvDesc = descriptor.Get<DawnShaderSourceSPIRV>()) {
+        spirv = dawnSpirvDesc->code;
+    }
+
+    if (spirv.data() != nullptr) {
         mType = Type::Spirv;
-        mOriginalSpirv.assign(spirvDesc->code, spirvDesc->code + spirvDesc->codeSize);
+        mOriginalSpirv.assign(spirv.begin(), spirv.end());
         shaderCodeByteSize = mOriginalSpirv.size() * sizeof(decltype(mOriginalSpirv)::value_type);
         shaderCode = reinterpret_cast<uint8_t*>(mOriginalSpirv.data());
+        if (auto* spirvOptions = descriptor.Get<DawnShaderModuleSPIRVOptionsDescriptor>()) {
+            mAllowSpirvNonUniformDerivitives =
+                static_cast<bool>(spirvOptions->allowNonUniformDerivatives);
+        }
     } else if (auto* wgslDesc = descriptor.Get<ShaderSourceWGSL>()) {
         mType = Type::Wgsl;
         mWgsl = std::string(wgslDesc->code);
@@ -1649,6 +1842,7 @@ ShaderModuleBase::ShaderModuleBase(DeviceBase* device,
     ShaderModuleHasher hasher;
     // Hash the metadata.
     hasher.Update(mType);
+    hasher.Update(mAllowSpirvNonUniformDerivitives);
     // mStrictMath is a std::optional<bool>, and the bool value might not get initialized by default
     // constructor and thus contains dirty data.
     bool strictMathAssigned = mStrictMath.has_value();
@@ -1678,14 +1872,14 @@ ShaderModuleBase::ShaderModuleBase(DeviceBase* device,
                                    ObjectBase::ErrorTag tag,
                                    StringView label,
                                    ParsedCompilationMessages&& compilationMessages)
-    : Base(device, tag, label),
-      mType(Type::Undefined),
-      mCompilationMessages(
-          std::make_unique<OwnedCompilationMessages>(std::move(compilationMessages))) {}
+    : Base(device, tag, label) {
+    mCompiledState.compilationMessages =
+        std::make_unique<OwnedCompilationMessages>(std::move(compilationMessages));
+}
 
 ShaderModuleBase::~ShaderModuleBase() = default;
 
-void ShaderModuleBase::DestroyImpl() {
+void ShaderModuleBase::DestroyImpl(DestroyReason reason) {
     Uncache();
 }
 
@@ -1697,12 +1891,98 @@ Ref<ShaderModuleBase> ShaderModuleBase::MakeError(DeviceBase* device,
         new ShaderModuleBase(device, ObjectBase::kError, label, std::move(compilationMessages)));
 }
 
+void ShaderModuleBase::Initialize() {
+    auto task = [&, shaderModuleRef = Ref<ShaderModuleBase>(this)]() {
+        SCOPED_DAWN_HISTOGRAM_TIMER_MICROS(GetDevice()->GetPlatform(), "CreateShaderModuleUS");
+
+        CompiledState resultState;
+        auto taskMaybeError = [&resultState, shaderModule = static_cast<const ShaderModuleBase*>(
+                                                 this)]() -> MaybeError {
+            // Check blob cache first before calling ParseShaderModule. ShaderModuleParseResult
+            // returned from blob cache or ParseShaderModule will hold compilation messages and
+            // validation errors if any. ShaderModuleParseResult from ParseShaderModule also
+            // holds tint program.
+            CacheResult<ShaderModuleParseResult> cacheResult;
+            DAWN_TRY_LOAD_OR_RUN(cacheResult, shaderModule->GetDevice(),
+                                 shaderModule->GenerateShaderModuleParseRequest(true),
+                                 ShaderModuleParseResult::FromBlob, ParseShaderModule,
+                                 "ShaderModuleParsing");
+            shaderModule->GetDevice()->GetBlobCache()->EnsureStored(cacheResult);
+
+            ShaderModuleParseResult parseResult = cacheResult.Acquire();
+
+            // Move the compilation messages regardless of compilation success. Compilation messages
+            // should be inject only once for each shader module.
+            DAWN_CHECK(resultState.compilationMessages == nullptr);
+            // Move the compilationMessages into the shader module and emit the tint errors and
+            // warnings
+            resultState.compilationMessages = std::make_unique<OwnedCompilationMessages>(
+                std::move(parseResult.compilationMessages));
+
+            // If ShaderModuleParseResult has validation error, notify the caller that compilation
+            // failed. The compilation messages have already been stored.
+            if (parseResult.HasError()) {
+                return parseResult.cachedValidationError->ToErrorData();
+            }
+
+            DAWN_ASSERT(!parseResult.HasError());
+            if (parseResult.HasTintProgram()) {
+                resultState.tintData.Use([&](auto tintData) {
+                    tintData->tintProgram =
+                        std::move(parseResult.tintProgram.UnsafeGetValue().value());
+                });
+            }
+
+            // Gather the metadata and default entry point names
+            DAWN_ASSERT(parseResult.metadataTable.has_value());
+            resultState.entryPoints = std::move(parseResult.metadataTable.value());
+
+            for (auto stage : IterateStages(kAllStages)) {
+                resultState.entryPointCounts[stage] = 0;
+            }
+            for (auto& [name, metadata] : resultState.entryPoints) {
+                SingleShaderStage stage = metadata->stage;
+                if (resultState.entryPointCounts[stage] == 0) {
+                    resultState.defaultEntryPointNames[stage] = name;
+                }
+                resultState.entryPointCounts[stage]++;
+            }
+
+            return {};
+        }();
+
+        // Always set mCompiledState, even if the compilation failed. It contains error messages
+        // that are used regardless of success.
+        mCompiledState = std::move(resultState);
+
+        DAWN_HISTOGRAM_BOOLEAN(GetDevice()->GetPlatform(), "CreateShaderModuleSuccess",
+                               taskMaybeError.IsSuccess());
+        if (taskMaybeError.IsError()) {
+            SetInitializedError();
+            mInitializationError = CachedValidationError(taskMaybeError.AcquireError());
+        } else {
+            SetInitializedNoError();
+
+            // On successful compilation, emit the compilation log
+            GetDevice()->EmitCompilationLog(this);
+        }
+    };
+
+    task();
+    DAWN_ASSERT(IsInitialized());
+}
+
+std::unique_ptr<ErrorData> ShaderModuleBase::GetInitializationError() {
+    DAWN_ASSERT(mInitializationError.has_value());
+    return mInitializationError->ToErrorData();
+}
+
 ObjectType ShaderModuleBase::GetType() const {
     return ObjectType::ShaderModule;
 }
 
 bool ShaderModuleBase::HasEntryPoint(absl::string_view entryPoint) const {
-    return mEntryPoints.contains(entryPoint);
+    return mCompiledState.entryPoints.contains(entryPoint);
 }
 
 ShaderModuleEntryPoint ShaderModuleBase::ReifyEntryPointName(StringView entryPointName,
@@ -1710,7 +1990,7 @@ ShaderModuleEntryPoint ShaderModuleBase::ReifyEntryPointName(StringView entryPoi
     ShaderModuleEntryPoint entryPoint;
     if (entryPointName.IsUndefined()) {
         entryPoint.defaulted = true;
-        entryPoint.name = mDefaultEntryPointNames[stage];
+        entryPoint.name = mCompiledState.defaultEntryPointNames[stage];
     } else {
         entryPoint.defaulted = false;
         entryPoint.name = entryPointName;
@@ -1724,7 +2004,7 @@ std::optional<bool> ShaderModuleBase::GetStrictMath() const {
 
 const EntryPointMetadata& ShaderModuleBase::GetEntryPoint(absl::string_view entryPoint) const {
     DAWN_ASSERT(HasEntryPoint(entryPoint));
-    return *mEntryPoints.at(entryPoint);
+    return *mCompiledState.entryPoints.at(entryPoint);
 }
 
 size_t ShaderModuleBase::ComputeContentHash() {
@@ -1755,7 +2035,7 @@ ShaderModuleBase::ScopedUseTintProgram ShaderModuleBase::UseTintProgram() {
 }
 
 Ref<TintProgram> ShaderModuleBase::GetTintProgram() {
-    return mTintData.Use([&](auto tintData) {
+    return mCompiledState.tintData.Use([&](auto tintData) {
         // If the tintProgram is valid, just return it.
         if (tintData->tintProgram) {
             return tintData->tintProgram;
@@ -1767,29 +2047,9 @@ Ref<TintProgram> ShaderModuleBase::GetTintProgram() {
         // shader source code, Dawn will look up from the cache and return the same
         // ShaderModuleBase. In this case, we have to recreate the released mTintProgram for
         // initializing new pipelines.
-        ShaderModuleDescriptor descriptor;
-        ShaderSourceWGSL wgslDescriptor;
-        ShaderSourceSPIRV spirvDescriptor;
-
-        switch (mType) {
-            case Type::Spirv:
-                spirvDescriptor.codeSize = mOriginalSpirv.size();
-                spirvDescriptor.code = mOriginalSpirv.data();
-                descriptor.nextInChain = &spirvDescriptor;
-                break;
-            case Type::Wgsl:
-                wgslDescriptor.code = std::string_view(mWgsl);
-                descriptor.nextInChain = &wgslDescriptor;
-                break;
-            default:
-                DAWN_UNREACHABLE();
-        }
-
         // Assuming ParseShaderModule will not throw error for regenerating.
         ShaderModuleParseResult regeneratedParseResult =
-            ParseShaderModule(BuildShaderModuleParseRequest(GetDevice(), mHash, Unpack(&descriptor),
-                                                            mInternalExtensions,
-                                                            /* needReflection */ false))
+            ParseShaderModule(GenerateShaderModuleParseRequest(/* needReflection */ false))
                 .AcquireSuccess();
         DAWN_ASSERT(regeneratedParseResult.HasTintProgram() && !regeneratedParseResult.HasError());
 
@@ -1802,11 +2062,12 @@ Ref<TintProgram> ShaderModuleBase::GetTintProgram() {
 }
 
 Ref<TintProgram> ShaderModuleBase::GetNullableTintProgramForTesting() const {
-    return mTintData.Use([&](auto tintData) { return tintData->tintProgram; });
+    return mCompiledState.tintData.Use([&](auto tintData) { return tintData->tintProgram; });
 }
 
 int ShaderModuleBase::GetTintProgramRecreateCountForTesting() const {
-    return mTintData.Use([&](auto tintData) { return tintData->tintProgramRecreateCount; });
+    return mCompiledState.tintData.Use(
+        [&](auto tintData) { return tintData->tintProgramRecreateCount; });
 }
 
 Future ShaderModuleBase::APIGetCompilationInfo(
@@ -1836,7 +2097,7 @@ Future ShaderModuleBase::APIGetCompilationInfo(
             const CompilationInfo* compilationInfo = nullptr;
             if (completionType == EventCompletionType::Ready) {
                 status = WGPUCompilationInfoRequestStatus_Success;
-                compilationInfo = mShaderModule->mCompilationMessages->GetCompilationInfo();
+                compilationInfo = mShaderModule->GetCompilationMessages()->GetCompilationInfo();
             }
 
             mCallback(status, ToAPI(compilationInfo), mUserdata1.ExtractAsDangling(),
@@ -1849,19 +2110,19 @@ Future ShaderModuleBase::APIGetCompilationInfo(
 }
 
 const OwnedCompilationMessages* ShaderModuleBase::GetCompilationMessages() const {
-    return mCompilationMessages.get();
+    return mCompiledState.compilationMessages.get();
 }
 
 std::string ShaderModuleBase::GetCompilationLog() const {
-    DAWN_ASSERT(mCompilationMessages);
-    if (!mCompilationMessages->HasWarningsOrErrors()) {
+    DAWN_ASSERT(mCompiledState.compilationMessages);
+    if (!mCompiledState.compilationMessages->HasWarningsOrErrors()) {
         return "";
     }
 
     // Emit the formatted Tint errors and warnings.
     std::ostringstream t;
     t << absl::StrFormat("Compilation log for %s:\n", this);
-    for (const auto& pMessage : mCompilationMessages->GetFormattedTintMessages()) {
+    for (const auto& pMessage : mCompiledState.compilationMessages->GetFormattedTintMessages()) {
         t << "\n" << pMessage;
     }
 
@@ -1870,45 +2131,57 @@ std::string ShaderModuleBase::GetCompilationLog() const {
 
 void ShaderModuleBase::SetCompilationMessagesForTesting(
     std::unique_ptr<OwnedCompilationMessages>* compilationMessages) {
-    mCompilationMessages = std::move(*compilationMessages);
-}
-
-MaybeError ShaderModuleBase::InitializeBase(ShaderModuleParseResult* parseResult) {
-    DAWN_ASSERT(!parseResult->HasError());
-    if (parseResult->HasTintProgram()) {
-        mTintData.Use([&](auto tintData) {
-            tintData->tintProgram = std::move(parseResult->tintProgram.UnsafeGetValue().value());
-        });
-    }
-    DAWN_ASSERT(parseResult->metadataTable.has_value());
-    mEntryPoints = std::move(parseResult->metadataTable.value());
-
-    for (auto stage : IterateStages(kAllStages)) {
-        mEntryPointCounts[stage] = 0;
-    }
-    for (auto& [name, metadata] : mEntryPoints) {
-        SingleShaderStage stage = metadata->stage;
-        if (mEntryPointCounts[stage] == 0) {
-            mDefaultEntryPointNames[stage] = name;
-        }
-        mEntryPointCounts[stage]++;
-    }
-
-    // Move the compilation messages if initialized successfully. Compilation messages should be
-    // inject only once for each shader module.
-    DAWN_ASSERT(mCompilationMessages == nullptr);
-    // Move the compilationMessages into the shader module and emit the tint errors and warnings
-    mCompilationMessages =
-        std::make_unique<OwnedCompilationMessages>(std::move(parseResult->compilationMessages));
-
-    return {};
+    mCompiledState.compilationMessages = std::move(*compilationMessages);
 }
 
 void ShaderModuleBase::WillDropLastExternalRef() {
     // The last external ref being dropped indicates that the application is not currently using,
     // and no pending task will use the shader module. In this case we can free the memory for the
     // parsed module.
-    mTintData.Use([&](auto tintData) { tintData->tintProgram = nullptr; });
+    mCompiledState.tintData.Use([&](auto tintData) { tintData->tintProgram = nullptr; });
 }
 
+ShaderModuleParseRequest ShaderModuleBase::GenerateShaderModuleParseRequest(
+    bool needReflection) const {
+    ShaderModuleDescriptor descriptor;
+    ShaderSourceWGSL wgslDescriptor;
+    ShaderSourceSPIRV spirvDescriptor;
+    DawnShaderModuleSPIRVOptionsDescriptor spirvOptionsDescriptor;
+
+    switch (mType) {
+        case Type::Spirv:
+            spirvOptionsDescriptor.allowNonUniformDerivatives = mAllowSpirvNonUniformDerivitives;
+            spirvDescriptor.nextInChain = &spirvOptionsDescriptor;
+            spirvDescriptor.codeSize = checked_cast<uint32_t>(mOriginalSpirv.size());
+            spirvDescriptor.code = mOriginalSpirv.data();
+            descriptor.nextInChain = &spirvDescriptor;
+            break;
+        case Type::Wgsl:
+            wgslDescriptor.code = std::string_view(mWgsl);
+            descriptor.nextInChain = &wgslDescriptor;
+            break;
+        default:
+            DAWN_UNREACHABLE();
+    }
+
+    return BuildShaderModuleParseRequest(GetDevice(), mHash, Unpack(&descriptor),
+                                         mInternalExtensions, needReflection);
+}
+
+ShaderModuleBase::CompiledState& ShaderModuleBase::CompiledState::operator=(
+    ShaderModuleBase::CompiledState&& source) {
+    entryPoints = std::move(source.entryPoints);
+    defaultEntryPointNames = std::move(source.defaultEntryPointNames);
+    entryPointCounts = std::move(source.entryPointCounts);
+
+    TintData sourceTintData;
+    source.tintData.Use(
+        [&sourceTintData](auto tintData) { sourceTintData = std::move(*tintData); });
+    tintData.Use(
+        [&sourceTintData](auto destTintData) { *destTintData = std::move(sourceTintData); });
+
+    compilationMessages = std::move(source.compilationMessages);
+
+    return *this;
+}
 }  // namespace dawn::native

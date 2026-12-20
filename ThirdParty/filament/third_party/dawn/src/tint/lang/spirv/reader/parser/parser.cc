@@ -31,11 +31,17 @@
 #include <list>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
 #include <vector>
+
+#include "src/tint/utils/ice/ice.h"
+
+#define SPV_ENABLE_UTILITY_CODE
+#include "spirv/unified1/spirv.hpp11"
 
 // This header is in an external dependency, so warnings cannot be fixed without upstream changes.
 TINT_BEGIN_DISABLE_WARNING(NEWLINE_EOF);
@@ -43,9 +49,11 @@ TINT_BEGIN_DISABLE_WARNING(OLD_STYLE_CAST);
 TINT_BEGIN_DISABLE_WARNING(SIGN_CONVERSION);
 TINT_BEGIN_DISABLE_WARNING(WEAK_VTABLES);
 TINT_BEGIN_DISABLE_WARNING(UNSAFE_BUFFER_USAGE);
+TINT_BEGIN_DISABLE_WARNING(LIFETIME_SAFETY_INVALIDATION);
 #include "source/opt/build_module.h"
 #include "source/opt/resolve_binding_conflicts_pass.h"
 #include "source/opt/split_combined_image_sampler_pass.h"
+TINT_END_DISABLE_WARNING(LIFETIME_SAFETY_INVALIDATION);
 TINT_END_DISABLE_WARNING(UNSAFE_BUFFER_USAGE);
 TINT_END_DISABLE_WARNING(WEAK_VTABLES);
 TINT_END_DISABLE_WARNING(SIGN_CONVERSION);
@@ -60,6 +68,7 @@ TINT_END_DISABLE_WARNING(NEWLINE_EOF);
 #include "src/tint/lang/spirv/ir/builtin_call.h"
 #include "src/tint/lang/spirv/type/explicit_layout_array.h"
 #include "src/tint/lang/spirv/type/image.h"
+#include "src/tint/lang/spirv/type/literal.h"
 #include "src/tint/lang/spirv/type/sampled_image.h"
 #include "src/tint/lang/spirv/validate/validate.h"
 
@@ -94,17 +103,18 @@ class Parser {
 
     /// @param spirv the SPIR-V binary data
     /// @returns the generated SPIR-V IR module on success, or failure
-    Result<core::ir::Module> Run(Slice<const uint32_t> spirv) {
+    Result<core::ir::Module> Run(std::span<const uint32_t> spirv) {
         // Validate the incoming SPIR-V binary.
-        auto result = validate::Validate(spirv, kTargetEnv);
-        if (result != Success) {
-            return result.Failure();
-        }
+        validate::Options options{
+            .target_env = kTargetEnv,
+            .uniform_buffer_standard_layout = true,
+        };
+        TINT_CHECK_RESULT(validate::Validate(spirv, options));
 
         // Build the SPIR-V tools internal representation of the SPIR-V module.
         spvtools::Context context(kTargetEnv);
-        spirv_context_ =
-            spvtools::BuildModule(kTargetEnv, context.CContext()->consumer, spirv.data, spirv.len);
+        spirv_context_ = spvtools::BuildModule(kTargetEnv, context.CContext()->consumer,
+                                               spirv.data(), spirv.size());
         if (!spirv_context_) {
             return Failure("failed to build the internal representation of the module");
         }
@@ -130,12 +140,76 @@ class Parser {
             auto name = ext.GetOperand(0).AsString();
             if (name != "SPV_KHR_storage_buffer_storage_class" &&
                 name != "SPV_KHR_non_semantic_info" &&     //
+                name != "SPV_KHR_16bit_storage" &&         //
                 name != "SPV_KHR_terminate_invocation" &&  //
                 // TODO(423644565): We assume the barriers are correct. We should check for any
                 // operation that makes barrier assumptions that aren't consistent with WGSL and
                 // generate the needed barriers.
                 name != "SPV_KHR_vulkan_memory_model") {
                 return Failure("SPIR-V extension '" + name + "' is not supported");
+            }
+        }
+
+        // Check for unsupported capabilities.
+        for (auto it = spirv_context_->capability_begin(); it != spirv_context_->capability_end();
+             ++it) {
+            auto capability = static_cast<spv::Capability>(it->GetSingleWordInOperand(0));
+            switch (capability) {
+                case spv::Capability::ClipDistance:
+                case spv::Capability::DerivativeControl:
+                case spv::Capability::Float16:
+                case spv::Capability::Geometry:
+                case spv::Capability::GroupNonUniform:
+                case spv::Capability::GroupNonUniformArithmetic:
+                case spv::Capability::GroupNonUniformBallot:
+                case spv::Capability::GroupNonUniformQuad:
+                case spv::Capability::GroupNonUniformShuffle:
+                case spv::Capability::GroupNonUniformShuffleRelative:
+                case spv::Capability::GroupNonUniformVote:
+                case spv::Capability::Image1D:
+                case spv::Capability::ImageQuery:
+                case spv::Capability::InputAttachment:
+                case spv::Capability::Matrix:
+                case spv::Capability::Sampled1D:
+                case spv::Capability::SampledCubeArray:
+                case spv::Capability::SampleRateShading:
+                case spv::Capability::Shader:
+                case spv::Capability::StorageBuffer16BitAccess:
+                case spv::Capability::StorageImageExtendedFormats:
+                case spv::Capability::StorageInputOutput16:
+                case spv::Capability::StoragePushConstant16:
+                case spv::Capability::UniformAndStorageBuffer16BitAccess:
+                case spv::Capability::VulkanMemoryModel:
+                case spv::Capability::VulkanMemoryModelDeviceScope:
+                    // Supported
+                    break;
+                default:
+                    return Failure("SPIR-V capability '" +
+                                   std::string(spv::CapabilityToString(capability)) +
+                                   "' is not supported");
+            }
+        }
+
+        // Check for unsupported types.
+        for (const auto& type : *spirv_context_->get_type_mgr()) {
+            switch (type.second->kind()) {
+                case spvtools::opt::analysis::Type::kArray: {
+                    auto kind = type.second->AsArray()->element_type()->kind();
+                    if (kind == spvtools::opt::analysis::Type::kImage ||
+                        kind == spvtools::opt::analysis::Type::kSampler) {
+                        return Failure("arrays of handle types are not supported");
+                    }
+                    break;
+                }
+                case spvtools::opt::analysis::Type::kImage: {
+                    auto* img = type.second->AsImage();
+                    if (img->is_arrayed() && img->is_multisampled()) {
+                        return Failure("arrayed multisampled images are not supported");
+                    }
+                    break;
+                }
+                default:
+                    break;
             }
         }
 
@@ -152,17 +226,31 @@ class Parser {
             }
         }
 
+        // Set properties that are supported by the SPIR-V parser.
+        ir_.properties.Add(core::ir::Property::kAllowLocationForNumericComposites);
+        ir_.properties.Add(core::ir::Property::kAllowMultipleEntryPoints);
+        ir_.properties.Add(core::ir::Property::kAllowNonCoreTypes);
+        ir_.properties.Add(core::ir::Property::kAllowOverrides);
+        ir_.properties.Add(core::ir::Property::kAllowPhonyInstructions);
+        ir_.properties.Add(core::ir::Property::kAllowPointSizeBuiltin);
+        ir_.properties.Add(core::ir::Property::kAllowPointerToHandle);
+        ir_.properties.Add(core::ir::Property::kAllowStructMatrixDecorations);
+        ir_.properties.Add(core::ir::Property::kAllowUnannotatedModuleIOVariables);
+        ir_.properties.Add(core::ir::Property::kAllowVectorElementPointer);
+        ir_.properties.Add(core::ir::Property::kAllowBackendSpecificShaderIO);
+        ir_.properties.Add(core::ir::Property::kAllow16BitFloats);
+
         RegisterNames();
 
         id_stack_.emplace_back();
         {
             TINT_SCOPED_ASSIGNMENT(current_block_, ir_.root_block);
             EmitSpecConstants();
-            EmitModuleScopeVariables();
+            TINT_CHECK_RESULT(EmitModuleScopeVariables());
         }
 
-        EmitFunctions();
-        EmitEntryPointAttributes();
+        TINT_CHECK_RESULT(EmitFunctions());
+        TINT_CHECK_RESULT(EmitEntryPointAttributes());
 
         RemapSamplers();
         RemapBufferBlockAddressSpace();
@@ -199,6 +287,11 @@ class Parser {
             // Handle the case of the struct members all being marked as `NonWritable`
             if (consider_non_writable_.contains(str)) {
                 access_mode = core::Access::kRead;
+            }
+
+            // Storage buffer can not be `write` only
+            if (access_mode == core::Access::kWrite) {
+                access_mode = core::Access::kReadWrite;
             }
 
             var->Result()->SetType(ty_.ptr(core::AddressSpace::kStorage, str, access_mode));
@@ -325,7 +418,7 @@ class Parser {
                         spirv_context_->get_constant_mgr()->GetConstant(ty, std::vector{literal});
 
                     core::ir::Value* value = tint::Switch(
-                        Type(ty),  //
+                        Type(spirv_context_->get_type_mgr()->GetId(ty)),  //
                         [&](const core::type::I32*) {
                             return b_.Constant(i32(constant->GetS32()));
                         },
@@ -476,13 +569,11 @@ class Parser {
                                           "OpSpecConstantOp maps to a WGSL override declaration, "
                                           "but WGSL overrides must have scalar type";
                         case spv::Op::OpSelect:
-                            if (!Type(inst.type_id())->IsScalar()) {
-                                TINT_ICE()
-                                    << "can't translate OpSpecConstantOp with Select that returns "
-                                       "a vector: "
-                                       "OpSpecConstantOp maps to a WGSL override declaration, "
-                                       "but WGSL overrides must have scalar type";
-                            }
+                            TINT_ASSERT(Type(inst.type_id())->IsScalar())
+                                << "can't translate OpSpecConstantOp with Select that returns "
+                                   "a vector: "
+                                   "OpSpecConstantOp maps to a WGSL override declaration, "
+                                   "but WGSL overrides must have scalar type";
                             EmitSpirvBuiltinCall(inst, spirv::BuiltinFn::kSelect, 3);
                             break;
                         default:
@@ -500,10 +591,8 @@ class Parser {
                 }
                 case spv::Op::OpSpecConstantComposite: {
                     auto spec_id = GetSpecId(inst);
-                    if (spec_id.has_value()) {
-                        TINT_ICE()
-                            << "OpSpecConstantCompositeOp not supported when set with a SpecId";
-                    }
+                    TINT_ASSERT(!spec_id.has_value())
+                        << "OpSpecConstantCompositeOp not supported when set with a SpecId";
 
                     auto* cnst = SpvConstant(inst.result_id());
                     if (cnst != nullptr) {
@@ -585,6 +674,8 @@ class Parser {
                 return core::AddressSpace::kHandle;
             case spv::StorageClass::Workgroup:
                 return core::AddressSpace::kWorkgroup;
+            case spv::StorageClass::PushConstant:
+                return core::AddressSpace::kImmediate;
             default:
                 TINT_UNIMPLEMENTED()
                     << "unhandled SPIR-V storage class: " << static_cast<uint32_t>(sc);
@@ -593,7 +684,7 @@ class Parser {
 
     /// @param b a SPIR-V BuiltIn
     /// @returns the Tint builtin value for a SPIR-V BuiltIn decoration
-    core::BuiltinValue Builtin(spv::BuiltIn b) {
+    Result<core::BuiltinValue> Builtin(spv::BuiltIn b) {
         switch (b) {
             case spv::BuiltIn::FragCoord:
                 return core::BuiltinValue::kPosition;
@@ -625,6 +716,8 @@ class Parser {
                 return core::BuiltinValue::kSubgroupSize;
             case spv::BuiltIn::SubgroupLocalInvocationId:
                 return core::BuiltinValue::kSubgroupInvocationId;
+            case spv::BuiltIn::NumSubgroups:
+                return core::BuiltinValue::kNumSubgroups;
             case spv::BuiltIn::VertexIndex:
                 return core::BuiltinValue::kVertexIndex;
             case spv::BuiltIn::WorkgroupId:
@@ -633,16 +726,20 @@ class Parser {
                 return core::BuiltinValue::kClipDistances;
             case spv::BuiltIn::CullDistance:
                 return core::BuiltinValue::kCullDistance;
+            case spv::BuiltIn::PrimitiveId:
+                return core::BuiltinValue::kPrimitiveIndex;
             default:
-                TINT_UNIMPLEMENTED() << "unhandled SPIR-V BuiltIn: " << static_cast<uint32_t>(b);
+                return Failure("unhandled SPIR-V BuiltIn: " + std::string(spv::BuiltInToString(b)) +
+                               " (val = " + std::to_string(static_cast<uint32_t>(b)) + ")");
         }
     }
 
-    /// @param type a SPIR-V type object
+    /// @param id a SPIR-V result ID for a type declaration instruction
     /// @param access_mode an optional access mode (for pointers)
     /// @returns a Tint type object
-    const core::type::Type* Type(const spvtools::opt::analysis::Type* type,
-                                 core::Access access_mode = core::Access::kUndefined) {
+    const core::type::Type* Type(uint32_t id, core::Access access_mode = core::Access::kUndefined) {
+        auto* type = spirv_context_->get_type_mgr()->GetType(id);
+
         // Only use the access mode for the map key if it is used as part of the type in Tint IR.
         auto key_mode = core::Access::kUndefined;
         if (type->kind() == spvtools::opt::analysis::Type::kImage ||
@@ -650,7 +747,7 @@ class Parser {
             key_mode = access_mode;
         }
 
-        return types_.GetOrAdd(TypeKey{type, key_mode}, [&]() -> const core::type::Type* {
+        return types_.GetOrAdd(TypeKey{id, key_mode}, [&]() -> const core::type::Type* {
             uint32_t array_stride = 0;
             bool set_as_storage_buffer = false;
             for (auto& deco : type->decorations()) {
@@ -678,8 +775,11 @@ class Parser {
             }
             // ArrayStride is only handled on the array type for now
             if (array_stride > 0) {
-                TINT_ASSERT(type->kind() == spvtools::opt::analysis::Type::kArray ||
-                            type->kind() == spvtools::opt::analysis::Type::kRuntimeArray);
+                if (type->kind() != spvtools::opt::analysis::Type::kArray &&
+                    type->kind() != spvtools::opt::analysis::Type::kRuntimeArray) {
+                    TINT_UNREACHABLE()
+                        << "ArrayStride is only accepted on an Array or RuntimeArray";
+                }
             }
 
             switch (type->kind()) {
@@ -712,50 +812,33 @@ class Parser {
                 case spvtools::opt::analysis::Type::kVector: {
                     auto* vec_ty = type->AsVector();
                     TINT_ASSERT(vec_ty->element_count() <= 4);
-                    return ty_.vec(Type(vec_ty->element_type()), vec_ty->element_count());
+                    return ty_.vec(
+                        Type(spirv_context_->get_type_mgr()->GetId(vec_ty->element_type())),
+                        vec_ty->element_count());
                 }
                 case spvtools::opt::analysis::Type::kMatrix: {
                     auto* mat_ty = type->AsMatrix();
                     TINT_ASSERT(mat_ty->element_count() <= 4);
-                    return ty_.mat(As<core::type::Vector>(Type(mat_ty->element_type())),
-                                   mat_ty->element_count());
+                    return ty_.mat(
+                        As<core::type::Vector>(
+                            Type(spirv_context_->get_type_mgr()->GetId(mat_ty->element_type()))),
+                        mat_ty->element_count());
                 }
                 case spvtools::opt::analysis::Type::kArray: {
-                    return EmitArray(type->AsArray(), array_stride);
+                    return EmitArray(id, array_stride);
                 }
                 case spvtools::opt::analysis::Type::kRuntimeArray: {
-                    auto* arr_ty = type->AsRuntimeArray();
-
-                    auto* elem_ty = Type(arr_ty->element_type());
-                    uint32_t implicit_stride = tint::RoundUp(elem_ty->Align(), elem_ty->Size());
-                    if (array_stride == 0 || array_stride == implicit_stride) {
-                        return ty_.runtime_array(elem_ty);
-                    }
-
-                    return ty_.Get<spirv::type::ExplicitLayoutArray>(
-                        elem_ty, ty_.Get<core::type::RuntimeArrayCount>(), elem_ty->Align(),
-                        static_cast<uint32_t>(array_stride), array_stride);
+                    return EmitRuntimeArray(id, array_stride);
                 }
                 case spvtools::opt::analysis::Type::kStruct: {
-                    const core::type::Struct* str_ty = EmitStruct(type->AsStruct());
+                    const core::type::Struct* str_ty = EmitStruct(id);
                     if (set_as_storage_buffer) {
                         storage_buffer_types_.insert(str_ty);
                     }
                     return str_ty;
                 }
                 case spvtools::opt::analysis::Type::kPointer: {
-                    auto* ptr_ty = type->AsPointer();
-                    auto* subtype = Type(ptr_ty->pointee_type(), access_mode);
-
-                    // In a few cases we need to adjust the access mode.
-                    //
-                    // 1. Handle is always a read pointer
-                    // 2. If the SPIR-V type should be considered NonWritable
-                    if (subtype->IsHandle() || consider_non_writable_.contains(subtype)) {
-                        access_mode = core::Access::kRead;
-                    }
-
-                    return ty_.ptr(AddressSpace(ptr_ty->storage_class()), subtype, access_mode);
+                    return EmitPointer(id, access_mode);
                 }
                 case spvtools::opt::analysis::Type::kSampler: {
                     return ty_.sampler();
@@ -763,7 +846,8 @@ class Parser {
                 case spvtools::opt::analysis::Type::kImage: {
                     auto* img = type->AsImage();
 
-                    auto* sampled_ty = Type(img->sampled_type());
+                    auto* sampled_ty =
+                        Type(spirv_context_->get_type_mgr()->GetId(img->sampled_type()));
                     auto dim = static_cast<type::Dim>(img->dim());
                     auto depth = static_cast<type::Depth>(img->depth());
                     auto arrayed =
@@ -780,11 +864,15 @@ class Parser {
                     if (img->dim() != spv::Dim::Dim1D && img->dim() != spv::Dim::Dim2D &&
                         img->dim() != spv::Dim::Dim3D && img->dim() != spv::Dim::Cube &&
                         img->dim() != spv::Dim::SubpassData) {
-                        TINT_ICE() << "Unsupported texture dimension: "
-                                   << static_cast<uint32_t>(img->dim());
+                        TINT_ICE()
+                            << "Unsupported texture dimension: " << spv::DimToString(img->dim())
+                            << " (val = " << static_cast<uint32_t>(img->dim()) << ")";
                     }
-                    if (img->sampled() == 0) {
-                        TINT_ICE() << "Unsupported texture sample setting: Known at Runtime";
+                    TINT_ASSERT(img->sampled() != 0)
+                        << "Unsupported texture sample setting: Known at Runtime";
+
+                    if (depth == type::Depth::kDepth && !sampled_ty->Is<core::type::F32>()) {
+                        TINT_ICE() << "Unsupported depth texture sampled type (must be f32)";
                     }
 
                     return ty_.Get<spirv::type::Image>(sampled_ty, dim, depth, arrayed, ms, sampled,
@@ -792,7 +880,8 @@ class Parser {
                 }
                 case spvtools::opt::analysis::Type::kSampledImage: {
                     auto* sampled = type->AsSampledImage();
-                    return ty_.Get<spirv::type::SampledImage>(Type(sampled->image_type()));
+                    return ty_.Get<spirv::type::SampledImage>(
+                        Type(spirv_context_->get_type_mgr()->GetId(sampled->image_type())));
                 }
                 default: {
                     TINT_UNIMPLEMENTED() << "unhandled SPIR-V type: " << type->str();
@@ -817,14 +906,52 @@ class Parser {
                 return core::TexelFormat::kRgba8Sint;
             case spv::ImageFormat::R8:
                 return core::TexelFormat::kR8Unorm;
+            case spv::ImageFormat::R8i:
+                return core::TexelFormat::kR8Sint;
+            case spv::ImageFormat::R8ui:
+                return core::TexelFormat::kR8Uint;
+            case spv::ImageFormat::R8Snorm:
+                return core::TexelFormat::kR8Snorm;
+            case spv::ImageFormat::Rg8:
+                return core::TexelFormat::kRg8Unorm;
+            case spv::ImageFormat::Rg8Snorm:
+                return core::TexelFormat::kRg8Snorm;
+            case spv::ImageFormat::Rg8i:
+                return core::TexelFormat::kRg8Sint;
+            case spv::ImageFormat::Rg8ui:
+                return core::TexelFormat::kRg8Uint;
 
             // 16 bit channels
+            case spv::ImageFormat::R16:
+                return core::TexelFormat::kR16Unorm;
+            case spv::ImageFormat::R16f:
+                return core::TexelFormat::kR16Float;
+            case spv::ImageFormat::R16i:
+                return core::TexelFormat::kR16Sint;
+            case spv::ImageFormat::R16ui:
+                return core::TexelFormat::kR16Uint;
+            case spv::ImageFormat::R16Snorm:
+                return core::TexelFormat::kR16Snorm;
+            case spv::ImageFormat::Rgba16:
+                return core::TexelFormat::kRgba16Unorm;
             case spv::ImageFormat::Rgba16ui:
                 return core::TexelFormat::kRgba16Uint;
             case spv::ImageFormat::Rgba16i:
                 return core::TexelFormat::kRgba16Sint;
             case spv::ImageFormat::Rgba16f:
                 return core::TexelFormat::kRgba16Float;
+            case spv::ImageFormat::Rgba16Snorm:
+                return core::TexelFormat::kRgba16Snorm;
+            case spv::ImageFormat::Rg16:
+                return core::TexelFormat::kRg16Unorm;
+            case spv::ImageFormat::Rg16i:
+                return core::TexelFormat::kRg16Sint;
+            case spv::ImageFormat::Rg16ui:
+                return core::TexelFormat::kRg16Uint;
+            case spv::ImageFormat::Rg16f:
+                return core::TexelFormat::kRg16Float;
+            case spv::ImageFormat::Rg16Snorm:
+                return core::TexelFormat::kRg16Snorm;
 
             // 32 bit channels
             case spv::ImageFormat::R32ui:
@@ -845,23 +972,64 @@ class Parser {
                 return core::TexelFormat::kRgba32Sint;
             case spv::ImageFormat::Rgba32f:
                 return core::TexelFormat::kRgba32Float;
+            case spv::ImageFormat::Rgb10A2:
+                return core::TexelFormat::kRgb10A2Unorm;
+            case spv::ImageFormat::Rgb10a2ui:
+                return core::TexelFormat::kRgb10A2Uint;
+            case spv::ImageFormat::R11fG11fB10f:
+                return core::TexelFormat::kRg11B10Ufloat;
             default:
                 break;
         }
         TINT_ICE() << "invalid image format: " << int(fmt);
     }
 
-    /// @param id a SPIR-V result ID for a type declaration instruction
-    /// @param access_mode an optional access mode (for pointers)
-    /// @returns a Tint type object
-    const core::type::Type* Type(uint32_t id, core::Access access_mode = core::Access::kUndefined) {
-        return Type(spirv_context_->get_type_mgr()->GetType(id), access_mode);
+    /// @param type_id the pointer result_id
+    /// @param access_mode the access mode
+    /// @returns a Tint pointer object
+    const core::type::Type* EmitPointer(uint32_t type_id, core::Access access_mode) {
+        auto* inst = spirv_context_->get_def_use_mgr()->GetDef(type_id);
+
+        auto* subtype = Type(inst->GetInOperand(1).AsId(), access_mode);
+
+        // In a few cases we need to adjust the access mode.
+        //
+        // 1. Handle is always a read pointer
+        // 2. If the SPIR-V type should be considered NonWritable
+        if (subtype->IsHandle() || consider_non_writable_.contains(subtype)) {
+            access_mode = core::Access::kRead;
+        }
+
+        // Using the deduplicated pointer should be fine because the storage classes must have
+        // matched if it was a duplicate.
+        auto* ptr_ty = spirv_context_->get_type_mgr()->GetType(type_id)->AsPointer();
+        return ty_.ptr(AddressSpace(ptr_ty->storage_class()), subtype, access_mode);
     }
 
-    /// @param arr_ty a SPIR-V array object
+    /// @param type_id the spirv result_id
+    /// @returns a Tint runtime array object
+    const core::type::Type* EmitRuntimeArray(uint32_t type_id, uint32_t array_stride) {
+        auto* inst = spirv_context_->get_def_use_mgr()->GetDef(type_id);
+
+        auto* elem_ty = Type(inst->GetInOperand(0).AsId());
+        uint32_t implicit_stride = tint::RoundUp(elem_ty->Align(), elem_ty->Size());
+        if (array_stride == 0 || array_stride == implicit_stride) {
+            return ty_.runtime_array(elem_ty);
+        }
+
+        return ty_.Get<spirv::type::ExplicitLayoutArray>(
+            elem_ty, ty_.Get<core::type::RuntimeArrayCount>(), static_cast<uint32_t>(array_stride),
+            array_stride);
+    }
+
+    /// @param type_id the spirv result_id for the type
+    /// @param array_stride the stride
     /// @returns a Tint array object
-    const core::type::Type* EmitArray(const spvtools::opt::analysis::Array* arr_ty,
-                                      uint32_t array_stride) {
+    const core::type::Type* EmitArray(uint32_t type_id, uint32_t array_stride) {
+        auto* inst = spirv_context_->get_def_use_mgr()->GetDef(type_id);
+
+        // Even deduplicated the length info must match, so safe to use the type manager info here.
+        auto* arr_ty = spirv_context_->get_type_mgr()->GetType(type_id)->AsArray();
         const auto& length = arr_ty->length_info();
         TINT_ASSERT(!length.words.empty());
         if (length.words[0] != spvtools::opt::analysis::Array::LengthInfo::kConstant) {
@@ -875,7 +1043,7 @@ class Parser {
         const uint64_t count_val = count_const->GetZeroExtendedValue();
         TINT_ASSERT(count_val <= UINT32_MAX);
 
-        auto* elem_ty = Type(arr_ty->element_type());
+        auto* elem_ty = Type(inst->GetInOperand(0).AsId());
         uint32_t implicit_stride = tint::RoundUp(elem_ty->Align(), elem_ty->Size());
         if (array_stride == 0 || array_stride == implicit_stride) {
             return ty_.array(elem_ty, static_cast<uint32_t>(count_val));
@@ -883,7 +1051,7 @@ class Parser {
 
         return ty_.Get<spirv::type::ExplicitLayoutArray>(
             elem_ty, ty_.Get<core::type::ConstantArrayCount>(static_cast<uint32_t>(count_val)),
-            elem_ty->Align(), static_cast<uint32_t>(array_stride * count_val), array_stride);
+            static_cast<uint32_t>(array_stride * count_val), array_stride);
     }
 
     /// Calculate the size of a struct member type that has a matrix stride decoration.
@@ -907,29 +1075,30 @@ class Parser {
             TINT_ICE_ON_NO_MATCH);
     }
 
-    /// @param struct_ty a SPIR-V struct object
+    /// @param type_id the struct type id
     /// @returns a Tint struct object
-    const core::type::Struct* EmitStruct(const spvtools::opt::analysis::Struct* struct_ty) {
-        if (struct_ty->NumberOfComponents() == 0) {
-            TINT_ICE() << "empty structures are not supported";
-        }
+    const core::type::Struct* EmitStruct(uint32_t type_id) {
+        auto* inst = spirv_context_->get_def_use_mgr()->GetDef(type_id);
 
-        auto* type_mgr = spirv_context_->get_type_mgr();
-        auto struct_id = type_mgr->GetId(struct_ty);
+        uint32_t member_count = inst->NumInOperandWords();
+        TINT_ASSERT(member_count != 0) << "empty structures are not supported";
 
         std::vector<std::string>* member_names = nullptr;
-        auto struct_to_member_iter = struct_to_member_names_.find(struct_id);
+        auto struct_to_member_iter = struct_to_member_names_.find(type_id);
         if (struct_to_member_iter != struct_to_member_names_.end()) {
             member_names = &((*struct_to_member_iter).second);
         }
 
+        // We can use the struct type for the decorations, since even if it was deduplicated then
+        // the decorations must be the same.
+        auto* struct_ty = spirv_context_->get_type_mgr()->GetType(type_id)->AsStruct();
+
         // Build a list of struct members.
         uint32_t current_size = 0u;
-        uint32_t member_count = static_cast<uint32_t>(struct_ty->NumberOfComponents());
         uint32_t non_writable_members = 0;
         Vector<core::type::StructMember*, 4> members;
         for (uint32_t i = 0; i < member_count; i++) {
-            auto* member_ty = Type(struct_ty->element_types()[i]);
+            auto* member_ty = Type(inst->GetInOperand(i).AsId());
             uint32_t align = std::max<uint32_t>(member_ty->Align(), 1u);
             uint32_t offset = tint::RoundUp(align, current_size);
             core::IOAttributes attributes;
@@ -963,6 +1132,9 @@ class Parser {
                         case spv::Decoration::Coherent:
                             // Tint has coherent memory semantics, so this is a no-op.
                             break;
+                        case spv::Decoration::Restrict:
+                            // All Tint pointers are restrict. This is a no-op.
+                            break;
                         case spv::Decoration::RowMajor:
                             is_row_major = true;
                             break;
@@ -972,9 +1144,14 @@ class Parser {
                         case spv::Decoration::Offset:
                             offset = deco[1];
                             break;
-                        case spv::Decoration::BuiltIn:
-                            attributes.builtin = Builtin(spv::BuiltIn(deco[1]));
+                        case spv::Decoration::BuiltIn: {
+                            auto builtin_res = Builtin(spv::BuiltIn(deco[1]));
+                            if (builtin_res != Success) {
+                                TINT_ICE() << builtin_res.Failure().reason;
+                            }
+                            attributes.builtin = builtin_res.Get();
                             break;
+                        }
                         case spv::Decoration::Invariant:
                             attributes.invariant = true;
                             break;
@@ -1034,7 +1211,7 @@ class Parser {
             current_size = offset + size;
         }
 
-        Symbol name = GetUniqueSymbolFor(struct_id);
+        Symbol name = GetUniqueSymbolFor(type_id);
         if (!name.IsValid()) {
             name = ir_.symbols.New();
         }
@@ -1116,11 +1293,6 @@ class Parser {
     // @param id the spir-v ID to propagate up
     // @param src the source value being propagated
     core::ir::Value* Propagate(uint32_t id, core::ir::Value* src) {
-        // Function params are always in scope so we should never need to propagate.
-        if (src->Is<core::ir::FunctionParam>()) {
-            return src;
-        }
-
         auto* blk = tint::Switch(
             src,  //
             [&](core::ir::BlockParam* bp) { return bp->Block(); },
@@ -1197,6 +1369,12 @@ class Parser {
             // control as we're jumping over the control to its parent control. (This is an
             // `if` inside a `loop` where the `if` is doing a `break`).
             if (ctrl->Exits().IsEmpty()) {
+                if (ctrl->Is<core::ir::Loop>()) {
+                    TINT_UNREACHABLE()
+                        << "loop detected with no exits which means it's an infinite loop. "
+                           "Infinite loops are not supported in WGSL";
+                }
+
                 TINT_ASSERT(ctrl->Is<core::ir::If>());
                 blk = ctrl->Block();
                 continue;
@@ -1318,10 +1496,45 @@ class Parser {
             return *v;
         }
 
-        if (auto* c = SpvConstant(id)) {
-            auto* val = b_.Constant(Constant(c));
+        const spvtools::opt::Instruction* inst = spirv_context_->get_def_use_mgr()->GetDef(id);
+        const core::type::Type* inst_ty = Type(inst->type_id());
+
+        if (const spvtools::opt::analysis::Constant* c = SpvConstant(id)) {
+            core::ir::Constant* val = b_.Constant(Constant(c));
+            // SPIR-V opt will deduplicate structs with the same shape. We handle this in the type
+            // code below by using the specific instructions type, not the spirv-opt type. But, when
+            // we retrieve constants, then opt might have used the other type for the struct type.
+            // So, check the instructions type, if it doesn't match what opt returns, then we
+            // rebuild the struct below with our corrected type.
+            if (val->Type() == inst_ty) {
+                values_.Add(id, val);
+                return val;
+            }
+        }
+
+        // In the case of a deduplicated structure, we may need to re-create a null constant
+        if (inst->opcode() == spv::Op::OpConstantNull) {
+            TINT_ASSERT(inst_ty->Is<core::type::Struct>());
+            core::ir::Value* val = b_.Zero(inst_ty);
             values_.Add(id, val);
             return val;
+        }
+
+        // If we didn't have a value already, and this instruction is a constructed constant, then
+        // do the construction.
+        if (inst->opcode() == spv::Op::OpConstantComposite) {
+            Vector<const core::constant::Value*, 4> args;
+            args.Reserve(inst->NumInOperands());
+
+            for (uint32_t i = 0; i < inst->NumInOperands(); ++i) {
+                auto* cnst = Value(inst->GetSingleWordInOperand(i))->As<core::ir::Constant>();
+                TINT_ASSERT(cnst);
+                args.Push(cnst->Value());
+            }
+
+            auto* composite = b_.Composite(inst_ty, args);
+            AddValue(id, composite);
+            return composite;
         }
 
         // If this was a spec composite, then it currently isn't in scope, so we construct
@@ -1351,8 +1564,16 @@ class Parser {
         auto v = ValueNoPropagate(id);
         TINT_ASSERT(v.has_value());
 
-        if (v.value()->Is<core::ir::Constant>() || IdIsInScope(id)) {
+        if (v.value()->Is<core::ir::Constant>() || v.value()->Is<core::ir::FunctionParam>() ||
+            IdIsInScope(id)) {
             return v.value();
+        }
+
+        // A return values from a control instruction cannot be a pointer type
+        // without supporting variable pointers. We regenerate the value so it
+        // is in scope.
+        if (v.value()->Type()->Is<core::type::Pointer>()) {
+            return ReplicatePointer(id);
         }
 
         auto* new_v = Propagate(id, v.value());
@@ -1362,6 +1583,30 @@ class Parser {
         return new_v;
     }
 
+    /// Replicates a pointer instruction that is defined inside a control flow construct
+    /// but used outside of it.
+    /// @param id the SPIR-V result ID of the pointer instruction
+    /// @returns the replicated Tint IR value
+    core::ir::Value* ReplicatePointer(uint32_t id) {
+        auto* spv_inst = spirv_context_->get_def_use_mgr()->GetDef(id);
+        TINT_ASSERT(spv_inst);
+        switch (spv_inst->opcode()) {
+            case spv::Op::OpAccessChain:
+            case spv::Op::OpInBoundsAccessChain:
+                EmitAccess(*spv_inst);
+                break;
+            case spv::Op::OpCopyObject:
+                EmitCopyObject(*spv_inst);
+                break;
+            default:
+                TINT_UNREACHABLE() << "unhandled instruction for pointer replication: "
+                                   << spv::OpToString(spv_inst->opcode());
+        }
+        auto new_v = values_.Get(id);
+        TINT_ASSERT(new_v);
+        return *new_v;
+    }
+
     /// Creates the Tint IR constant for the SPIR-V `constant` value.
     ///
     /// @param constant a SPIR-V constant object
@@ -1369,7 +1614,8 @@ class Parser {
     const core::constant::Value* Constant(const spvtools::opt::analysis::Constant* constant) {
         // Handle OpConstantNull for all types.
         if (constant->AsNullConstant()) {
-            return ir_.constant_values.Zero(Type(constant->type()));
+            return ir_.constant_values.Zero(
+                Type(spirv_context_->get_type_mgr()->GetId(constant->type())));
         }
 
         if (auto* bool_ = constant->AsBoolConstant()) {
@@ -1391,7 +1637,8 @@ class Parser {
             } else if (float_ty->width() == 32) {
                 return b_.ConstantValue(f32(f->GetFloat()));
             } else {
-                TINT_UNREACHABLE() << "unsupported floating point type width";
+                TINT_UNREACHABLE()
+                    << "unsupported floating point type width: " << float_ty->width();
             }
         }
         if (auto* v = constant->AsVectorConstant()) {
@@ -1399,30 +1646,40 @@ class Parser {
             for (auto& el : v->GetComponents()) {
                 elements.Push(Constant(el));
             }
-            return ir_.constant_values.Composite(Type(v->type()), std::move(elements));
+            return ir_.constant_values.Composite(
+                Type(spirv_context_->get_type_mgr()->GetId(v->type())), std::move(elements));
         }
         if (auto* m = constant->AsMatrixConstant()) {
             Vector<const core::constant::Value*, 4> columns;
             for (auto& el : m->GetComponents()) {
                 columns.Push(Constant(el));
             }
-            return ir_.constant_values.Composite(Type(m->type()), std::move(columns));
+            return ir_.constant_values.Composite(
+                Type(spirv_context_->get_type_mgr()->GetId(m->type())), std::move(columns));
         }
         if (auto* a = constant->AsArrayConstant()) {
             Vector<const core::constant::Value*, 16> elements;
             for (auto& el : a->GetComponents()) {
                 elements.Push(Constant(el));
             }
-            return ir_.constant_values.Composite(Type(a->type()), std::move(elements));
+            return ir_.constant_values.Composite(
+                Type(spirv_context_->get_type_mgr()->GetId(a->type())), std::move(elements));
         }
         if (auto* s = constant->AsStructConstant()) {
             Vector<const core::constant::Value*, 16> elements;
             for (auto& el : s->GetComponents()) {
                 elements.Push(Constant(el));
             }
-            return ir_.constant_values.Composite(Type(s->type()), std::move(elements));
+            return ir_.constant_values.Composite(
+                Type(spirv_context_->get_type_mgr()->GetId(s->type())), std::move(elements));
         }
-        TINT_UNIMPLEMENTED() << "unhandled constant type";
+        TINT_ICE() << "unhandled constant type: " << constant->type()->str();
+    }
+
+    /// @returns a literal operand with the given value
+    core::ir::Value* Literal(uint32_t value) {
+        return b_.Constant(ir_.constant_values.Get<core::constant::Scalar<u32>>(
+            ty_.Get<type::Literal>(), u32(value)));
     }
 
     /// Register an IR value for a SPIR-V result ID.
@@ -1443,7 +1700,7 @@ class Parser {
         AddValue(result_id, inst->Result());
 
         Symbol name = GetSymbolFor(result_id);
-        if (name.IsValid()) {
+        if (name.IsValid() && !inst->Result()->Type()->Is<core::type::Void>()) {
             ir_.SetName(inst, name);
         }
     }
@@ -1463,23 +1720,30 @@ class Parser {
     }
 
     /// Emit the module-scope variables.
-    void EmitModuleScopeVariables() {
+    Result<SuccessType> EmitModuleScopeVariables() {
         for (auto& inst : spirv_context_->module()->types_values()) {
             switch (inst.opcode()) {
                 case spv::Op::OpVariable:
-                    EmitVar(inst);
+                    TINT_CHECK_RESULT(EmitVar(inst));
                     break;
-                case spv::Op::OpUndef:
-                    AddValue(inst.result_id(), b_.Zero(Type(inst.type_id())));
+                case spv::Op::OpUndef: {
+                    auto* ty = Type(inst.type_id());
+
+                    TINT_ASSERT(!ty->Is<core::type::MemoryView>())
+                        << "cannot create an undef memory view in WGSL";
+
+                    AddValue(inst.result_id(), b_.Zero(ty));
                     break;
+                }
                 default:
                     break;
             }
         }
+        return Success;
     }
 
     /// Emit the functions.
-    void EmitFunctions() {
+    Result<SuccessType> EmitFunctions() {
         // Add all the functions in a first pass and then fill in the function bodies. This means
         // the function will exist fixing an issues where calling a function that hasn't been seen
         // generates the wrong signature.
@@ -1516,7 +1780,7 @@ class Parser {
             current_spirv_function_ = &func;
 
             current_function_ = Function(func.result_id());
-            EmitBlockParent(current_function_->Block(), *func.entry());
+            TINT_CHECK_RESULT(EmitBlockParent(current_function_->Block(), *func.entry()));
 
             // No terminator was emitted, that means then end of block is
             // unreachable. Mark as such.
@@ -1525,10 +1789,11 @@ class Parser {
             }
             current_spirv_function_ = nullptr;
         }
+        return Success;
     }
 
     /// Emit entry point attributes.
-    void EmitEntryPointAttributes() {
+    Result<SuccessType> EmitEntryPointAttributes() {
         // Handle OpEntryPoint declarations.
         for (auto& entry_point : spirv_context_->module()->entry_points()) {
             auto model = entry_point.GetSingleWordInOperand(0);
@@ -1546,7 +1811,7 @@ class Parser {
                     func->SetStage(core::ir::Function::PipelineStage::kVertex);
                     break;
                 default:
-                    TINT_UNIMPLEMENTED() << "unhandled execution model: " << model;
+                    return Failure("unhandled execution model: " + std::to_string(model));
             }
 
             // Set the entry point name.
@@ -1602,47 +1867,46 @@ class Parser {
                         b_.Constant(u32(execution_mode.GetSingleWordInOperand(4))));
                     break;
                 case spv::ExecutionMode::DepthGreater:
-                    TINT_ICE() << "ExecutionMode DepthGreater is not supported in WGSL";
-                    /* Ice aborts, so this doesn't fallthrough */
+                    return Failure("ExecutionMode DepthGreater is not supported in WGSL");
                 case spv::ExecutionMode::DepthLess:
-                    TINT_ICE() << "ExecutionMode DepthLess is not supported in WGSL";
-                    /* Ice aborts, so this doesn't fallthrough */
+                    return Failure("ExecutionMode DepthLess is not supported in WGSL");
                 case spv::ExecutionMode::DepthUnchanged:
-                    TINT_ICE() << "ExecutionMode DepthUnchanged is not supported in WGSL";
-                    /* Ice aborts, so this doesn't fallthrough */
+                    return Failure("ExecutionMode DepthUnchanged is not supported in WGSL");
                 case spv::ExecutionMode::EarlyFragmentTests:
-                    TINT_ICE() << "ExecutionMode EarlyFragmentTests is not supported in WGSL";
-                    /* Ice aborts, so this doesn't fallthrough */
+                    return Failure("ExecutionMode EarlyFragmentTests is not supported in WGSL");
                 case spv::ExecutionMode::DepthReplacing:
                 case spv::ExecutionMode::OriginUpperLeft:
                     // These are ignored as they are implicitly supported by Tint IR.
                     break;
                 default:
-                    TINT_UNIMPLEMENTED() << "unhandled execution mode: " << mode;
+                    return Failure("unhandled execution mode: " + std::to_string(mode));
             }
         }
+        return Success;
     }
 
     bool InBlock(core::ir::Block* blk) { return current_blocks_.contains(blk); }
 
     // A block parent is a container for a scope, like a `{}`d section in code. It controls the
     // block addition to the current blocks and the ID stack entry for the block.
-    void EmitBlockParent(core::ir::Block* dst, spvtools::opt::BasicBlock& src) {
+    Result<SuccessType> EmitBlockParent(core::ir::Block* dst, spvtools::opt::BasicBlock& src) {
         TINT_ASSERT(!InBlock(dst));
 
         id_stack_.emplace_back();
         current_blocks_.insert(dst);
 
-        EmitBlock(dst, src);
+        auto res = EmitBlock(dst, src);
 
         current_blocks_.erase(dst);
         id_stack_.pop_back();
+
+        return res;
     }
 
     /// Emit the contents of SPIR-V block @p src into Tint IR block @p dst.
     /// @param dst the Tint IR block to append to
     /// @param src the SPIR-V block to emit
-    void EmitBlock(core::ir::Block* dst, spvtools::opt::BasicBlock& src) {
+    Result<SuccessType> EmitBlock(core::ir::Block* dst, spvtools::opt::BasicBlock& src) {
         TINT_SCOPED_ASSIGNMENT(current_block_, dst);
 
         // Register the merge if this is a header block
@@ -1677,7 +1941,7 @@ class Parser {
         // Note, this comes after the loop code since the current block is set to the loop body
         spirv_id_to_block_.insert({src.id(), current_block_});
 
-        ProcessInstructions(src);
+        TINT_CHECK_RESULT(ProcessInstructions(src));
 
         // Add the body terminator if necessary
         if (loop && !loop->Body()->Terminator()) {
@@ -1697,7 +1961,7 @@ class Parser {
         values_to_replace_.pop_back();
 
         if (!loop) {
-            return;
+            return Success;
         }
 
         // Emit the continuing block. The continue block is within the scope of the body block,
@@ -1718,7 +1982,7 @@ class Parser {
             }
         }
 
-        EmitContinueBlock(src.id(), continue_id, loop);
+        TINT_CHECK_RESULT(EmitContinueBlock(src.id(), continue_id, loop));
 
         // Remove the body block id stack before emitting the merge block.
         current_blocks_.erase(loop->Body());
@@ -1730,7 +1994,7 @@ class Parser {
             for (auto incoming : loop->Continuing()->InboundSiblingBranches()) {
                 TINT_ASSERT(incoming->Is<core::ir::Continue>());
 
-                if (incoming->Args().Length() == loop->Continuing()->Params().Length()) {
+                if (incoming->Args().size() == loop->Continuing()->Params().Length()) {
                     continue;
                 }
 
@@ -1768,10 +2032,19 @@ class Parser {
         // Emit the merge block
         auto merge_id = loop_merge_inst->GetSingleWordInOperand(0);
         const auto& merge_bb = current_spirv_function_->FindBlock(merge_id);
-        EmitBlock(dst, *merge_bb);
+        TINT_CHECK_RESULT(EmitBlock(dst, *merge_bb));
+        return Success;
     }
 
-    void EmitContinueBlock(uint32_t src_id, uint32_t continue_id, core::ir::Loop* loop) {
+    Result<SuccessType> EmitContinueBlock(uint32_t src_id,
+                                          uint32_t continue_id,
+                                          core::ir::Loop* loop) {
+        // We're emitting the continue block, so remove it from the continue targets as it can no
+        // longer be a target for this loop. This will allow it to be _reused_ as the continue
+        // target for a single block loop if needed (which may have this same block as the
+        // continue).
+        continue_targets_.erase(continue_id);
+
         // Push id stack entry for the continuing block. We don't use EmitBlockParent to do this
         // because we need the scope to exist until after we process any `continue_blk_phis_`.
         id_stack_.emplace_back();
@@ -1788,7 +2061,7 @@ class Parser {
             const auto& bb_continue = current_spirv_function_->FindBlock(continue_id);
 
             current_blocks_.insert(loop->Continuing());
-            EmitBlock(loop->Continuing(), *bb_continue);
+            TINT_CHECK_RESULT(EmitBlock(loop->Continuing(), *bb_continue));
             current_blocks_.erase(loop->Continuing());
         }
 
@@ -1812,9 +2085,9 @@ class Parser {
                         // TODO(dsinclair): Need to change the break-if insertion if there happens
                         // to be exit values, but those are rare, so leave this for when we have
                         // test case.
-                        TINT_ASSERT(bi->ExitValues().IsEmpty());
+                        TINT_ASSERT(bi->ExitValues().empty());
 
-                        auto len = bi->NextIterValues().Length();
+                        auto len = bi->NextIterValues().size();
                         bi->PushOperand(value);
                         bi->SetNumNextIterValues(len + 1);
                     },
@@ -1823,9 +2096,10 @@ class Parser {
         }
 
         id_stack_.pop_back();
+        return Success;
     }
 
-    void ProcessInstructions(spvtools::opt::BasicBlock& src) {
+    Result<SuccessType> ProcessInstructions(spvtools::opt::BasicBlock& src) {
         for (auto& inst : src) {
             switch (inst.opcode()) {
                 case spv::Op::OpNop:
@@ -1834,13 +2108,13 @@ class Parser {
                     AddValue(inst.result_id(), b_.Zero(Type(inst.type_id())));
                     break;
                 case spv::Op::OpBranch:
-                    EmitBranch(inst);
+                    TINT_CHECK_RESULT(EmitBranch(inst));
                     break;
                 case spv::Op::OpBranchConditional:
-                    EmitBranchConditional(src, inst);
+                    TINT_CHECK_RESULT(EmitBranchConditional(src, inst));
                     break;
                 case spv::Op::OpSwitch:
-                    EmitSwitch(src, inst);
+                    TINT_CHECK_RESULT(EmitSwitch(src, inst));
                     break;
                 case spv::Op::OpLoopMerge:
                     EmitLoopMerge(src, inst);
@@ -1850,7 +2124,7 @@ class Parser {
                     // OpBranchCondition or OpSwitch instruction
                     break;
                 case spv::Op::OpExtInst:
-                    EmitExtInst(inst);
+                    TINT_CHECK_RESULT(EmitExtInst(inst));
                     break;
                 case spv::Op::OpCopyObject:
                     EmitCopyObject(inst);
@@ -2022,7 +2296,7 @@ class Parser {
                     EmitCopyMemory(inst);
                     break;
                 case spv::Op::OpVariable:
-                    EmitVar(inst);
+                    TINT_CHECK_RESULT(EmitVar(inst));
                     break;
                 case spv::Op::OpUnreachable:
                     EmitWithoutResult(b_.Unreachable());
@@ -2322,11 +2596,19 @@ class Parser {
                 case spv::Op::OpGroupNonUniformBitwiseXor:
                     EmitSubgroupBitwise(inst, core::BuiltinFn::kSubgroupXor);
                     break;
+                case spv::Op::OpIsNan:
+                    return Failure(
+                        "IsNan is not supported because NaNs cannot be represented in WGSL");
+                case spv::Op::OpIsInf:
+                    return Failure(
+                        "IsInf is not supported because Infinities cannot be represented in WGSL");
                 default:
-                    TINT_UNIMPLEMENTED()
-                        << "unhandled SPIR-V instruction: " << static_cast<uint32_t>(inst.opcode());
+                    return Failure("unhandled SPIR-V instruction: " +
+                                   std::string(spv::OpToString(inst.opcode())) + " (val = " +
+                                   std::to_string(static_cast<uint32_t>(inst.opcode())) + ")");
             }
         }
+        return Success;
     }
 
     void ValidateScope(spvtools::opt::Instruction& inst) {
@@ -2335,18 +2617,16 @@ class Parser {
         TINT_ASSERT(cnst);
 
         uint32_t scope = cnst->Value()->ValueAs<uint32_t>();
-        if (static_cast<spv::Scope>(scope) != spv::Scope::Subgroup) {
-            TINT_ICE() << "subgroup scope required for GroupNonUniform instructions";
-        }
+        TINT_ASSERT(static_cast<spv::Scope>(scope) == spv::Scope::Subgroup)
+            << "subgroup scope required for GroupNonUniform instructions";
     }
 
     void EmitSubgroupBitwise(spvtools::opt::Instruction& inst, core::BuiltinFn fn) {
         ValidateScope(inst);
 
         auto group = inst.GetSingleWordInOperand(1);
-        if (static_cast<spv::GroupOperation>(group) != spv::GroupOperation::Reduce) {
-            TINT_ICE() << "GroupNonUniformBitwise operations require a Reduce group operation";
-        }
+        TINT_ASSERT(static_cast<spv::GroupOperation>(group) == spv::GroupOperation::Reduce)
+            << "GroupNonUniformBitwise operations require a Reduce group operation";
 
         Emit(b_.Call(Type(inst.type_id()), fn, Args(inst, 4)), inst.result_id());
     }
@@ -2395,9 +2675,8 @@ class Parser {
         ValidateScope(inst);
 
         auto group = inst.GetSingleWordInOperand(1);
-        if (static_cast<spv::GroupOperation>(group) != spv::GroupOperation::Reduce) {
-            TINT_ICE() << "group operand Reduce required for `Min`/`Max` instructions";
-        }
+        TINT_ASSERT(static_cast<spv::GroupOperation>(group) == spv::GroupOperation::Reduce)
+            << "group operand Reduce required for `Min`/`Max` instructions";
 
         Emit(b_.Call(Type(inst.type_id()), fn, Args(inst, 4)), inst.result_id());
     }
@@ -2406,9 +2685,8 @@ class Parser {
         ValidateScope(inst);
 
         auto group = inst.GetSingleWordInOperand(1);
-        if (static_cast<spv::GroupOperation>(group) != spv::GroupOperation::Reduce) {
-            TINT_ICE() << "group operand Reduce required for `Min`/`Max` instructions";
-        }
+        TINT_ASSERT(static_cast<spv::GroupOperation>(group) == spv::GroupOperation::Reduce)
+            << "group operand Reduce required for `Min`/`Max` instructions";
 
         Emit(
             b_.Call<spirv::ir::BuiltinCall>(Type(inst.type_id()), fn,                      //
@@ -2426,9 +2704,8 @@ class Parser {
         //
         // For QuadBroadcast this will remain an error as there is no WGSL equivalent.
         // For QuadSwap this will remain an error as there is no WGSL equivalent.
-        if (!id->Is<core::ir::Constant>()) {
-            TINT_ICE() << "non-constant GroupNonUniform `Invocation Id` not supported";
-        }
+        TINT_ASSERT(id->Is<core::ir::Constant>())
+            << "non-constant GroupNonUniform `Invocation Id` not supported";
 
         ValidateScope(inst);
         Emit(b_.Call<spirv::ir::BuiltinCall>(Type(inst.type_id()), fn, Args(inst, 2)),
@@ -2539,7 +2816,7 @@ class Parser {
         if (val) {
             // If we've already seen the value, and it's still in scope, then we can just emit as it
             // isn't referencing a later value.
-            if (IdIsInScope(id)) {
+            if (IdIsInScope(id) || (*val)->Is<core::ir::FunctionParam>()) {
                 term->PushOperand(Value(id, false));
                 return;
             }
@@ -2776,6 +3053,13 @@ class Parser {
                 block_phi_values_[blk_id] = {value_id};
             }
 
+            auto v = values_.Get(value_id);
+            if (v) {
+                // If the value exists, then try to get it to force the propagation. If it doesn't
+                // exist, then it will come later in the header and we'll deal with it later.
+                Value(value_id);
+            }
+
             core::ir::Terminator* term = nullptr;
             // The referenced block hasn't been emitted yet (continue blocks have this
             // behaviour). So, store the fact that it needs to return a given value away for
@@ -2792,7 +3076,7 @@ class Parser {
                     continue;
                 }
 
-                // The loop header is the terminator, so synthesize a continue blockhand append
+                // The loop header is the terminator, so synthesize a continue block and append
                 // to that a next iteration.
                 if (loop->Continuing()->IsEmpty()) {
                     b_.Append(loop->Continuing(), [&] { term = b_.NextIteration(loop); });
@@ -2978,16 +3262,22 @@ class Parser {
     void EmitImage(const spvtools::opt::Instruction& inst) {
         auto* si = Value(inst.GetSingleWordInOperand(0));
         Emit(b_.CallExplicit<spirv::ir::BuiltinCall>(
-                 Type(inst.type_id()), spirv::BuiltinFn::kImage,
-                 Vector{si->Type()->As<spirv::type::SampledImage>()->Image()}, Args(inst, 2)),
+                 Type(inst.type_id()), spirv::BuiltinFn::kOpImage,
+                 Vector<core::ir::TemplateParameter, 1>{
+                     si->Type()->As<spirv::type::SampledImage>()->Image()},
+                 Args(inst, 2)),
              inst.result_id());
     }
 
     void EmitSampledImage(const spvtools::opt::Instruction& inst) {
         auto* tex = Value(inst.GetSingleWordInOperand(0));
-        Emit(b_.CallExplicit<spirv::ir::BuiltinCall>(Type(inst.type_id()),
-                                                     spirv::BuiltinFn::kSampledImage,
-                                                     Vector{tex->Type()}, Args(inst, 2)),
+        auto* img_type = tex->Type()->As<type::Image>();
+        TINT_ASSERT(img_type);
+        TINT_ASSERT(img_type->GetMultisampled() != type::Multisampled::kMultisampled)
+            << "Creating an OpTypeSampledImage from a multisampled image is not supported";
+        Emit(b_.CallExplicit<spirv::ir::BuiltinCall>(
+                 Type(inst.type_id()), spirv::BuiltinFn::kOpSampledImage,
+                 Vector<core::ir::TemplateParameter, 1>{tex->Type()}, Args(inst, 2)),
              inst.result_id());
     }
 
@@ -2997,15 +3287,10 @@ class Parser {
 
         Vector<core::ir::Value*, 4> args = {sampled_image, coord};
 
-        if (inst.NumInOperands() > 2) {
-            uint32_t literal_mask = inst.GetSingleWordInOperand(2);
-            args.Push(b_.Constant(u32(literal_mask)));
-
-            if (literal_mask != 0) {
-                args.Push(Value(inst.GetSingleWordInOperand(3)));
-            }
-        } else {
-            args.Push(b_.Zero(ty_.u32()));
+        uint32_t literal_mask = inst.NumInOperands() > 2 ? inst.GetSingleWordInOperand(2) : 0u;
+        args.Push(Literal(literal_mask));
+        if (literal_mask != 0) {
+            args.Push(Value(inst.GetSingleWordInOperand(3)));
         }
 
         Emit(b_.Call<spirv::ir::BuiltinCall>(Type(inst.type_id()), fn, args), inst.result_id());
@@ -3018,18 +3303,13 @@ class Parser {
 
         Vector<core::ir::Value*, 4> args = {sampled_image, coord, dref};
 
-        if (inst.NumInOperands() > 3) {
-            uint32_t literal_mask = inst.GetSingleWordInOperand(3);
-            args.Push(b_.Constant(u32(literal_mask)));
-
-            if (literal_mask != 0) {
-                TINT_ASSERT(static_cast<spv::ImageOperandsMask>(literal_mask) ==
-                            spv::ImageOperandsMask::ConstOffset);
-                TINT_ASSERT(inst.NumInOperands() > 4);
-                args.Push(Value(inst.GetSingleWordInOperand(4)));
-            }
-        } else {
-            args.Push(b_.Zero(ty_.u32()));
+        uint32_t literal_mask = inst.NumInOperands() > 3 ? inst.GetSingleWordInOperand(3) : 0u;
+        args.Push(Literal(literal_mask));
+        if (literal_mask != 0) {
+            TINT_ASSERT(static_cast<spv::ImageOperandsMask>(literal_mask) ==
+                        spv::ImageOperandsMask::ConstOffset);
+            TINT_ASSERT(inst.NumInOperands() > 4);
+            args.Push(Value(inst.GetSingleWordInOperand(4)));
         }
 
         Emit(b_.Call<spirv::ir::BuiltinCall>(Type(inst.type_id()),
@@ -3044,18 +3324,13 @@ class Parser {
 
         Vector<core::ir::Value*, 4> args = {sampled_image, coord, comp};
 
-        if (inst.NumInOperands() > 3) {
-            uint32_t literal_mask = inst.GetSingleWordInOperand(3);
-            args.Push(b_.Constant(u32(literal_mask)));
-
-            if (literal_mask != 0) {
-                TINT_ASSERT(static_cast<spv::ImageOperandsMask>(literal_mask) ==
-                            spv::ImageOperandsMask::ConstOffset);
-                TINT_ASSERT(inst.NumInOperands() > 4);
-                args.Push(Value(inst.GetSingleWordInOperand(4)));
-            }
-        } else {
-            args.Push(b_.Zero(ty_.u32()));
+        uint32_t literal_mask = inst.NumInOperands() > 3 ? inst.GetSingleWordInOperand(3) : 0u;
+        args.Push(Literal(literal_mask));
+        if (literal_mask != 0) {
+            TINT_ASSERT(static_cast<spv::ImageOperandsMask>(literal_mask) ==
+                        spv::ImageOperandsMask::ConstOffset);
+            TINT_ASSERT(inst.NumInOperands() > 4);
+            args.Push(Value(inst.GetSingleWordInOperand(4)));
         }
 
         Emit(b_.Call<spirv::ir::BuiltinCall>(Type(inst.type_id()), spirv::BuiltinFn::kImageGather,
@@ -3069,19 +3344,11 @@ class Parser {
 
         Vector<core::ir::Value*, 4> args = {sampled_image, coord};
 
-        if (inst.NumInOperands() > 2) {
-            uint32_t literal_mask = inst.GetSingleWordInOperand(2);
-            args.Push(b_.Constant(u32(literal_mask)));
-
-            if (literal_mask != 0) {
-                TINT_ASSERT(inst.NumInOperands() > 3);
-            }
-
-            for (uint32_t i = 3; i < inst.NumInOperands(); ++i) {
-                args.Push(Value(inst.GetSingleWordInOperand(i)));
-            }
-        } else {
-            args.Push(b_.Zero(ty_.u32()));
+        uint32_t literal_mask = inst.NumInOperands() > 2 ? inst.GetSingleWordInOperand(2) : 0u;
+        args.Push(Literal(literal_mask));
+        TINT_ASSERT(literal_mask == 0 || inst.NumInOperands() > 3);
+        for (uint32_t i = 3; i < inst.NumInOperands(); ++i) {
+            args.Push(Value(inst.GetSingleWordInOperand(i)));
         }
 
         Emit(b_.Call<spirv::ir::BuiltinCall>(Type(inst.type_id()), fn, args), inst.result_id());
@@ -3098,30 +3365,20 @@ class Parser {
 
         Vector<core::ir::Value*, 4> args = {sampled_image, coord, dref};
 
-        if (inst.NumInOperands() > 3) {
-            uint32_t literal_mask = inst.GetSingleWordInOperand(3);
-            args.Push(b_.Constant(u32(literal_mask)));
+        uint32_t literal_mask = inst.NumInOperands() > 3 ? inst.GetSingleWordInOperand(3) : 0u;
+        args.Push(Literal(literal_mask));
+        TINT_ASSERT(literal_mask == 0 || inst.NumInOperands() > 4);
+        for (uint32_t i = 4; i < inst.NumInOperands(); ++i) {
+            args.Push(Value(inst.GetSingleWordInOperand(i)));
+        }
 
-            if (literal_mask != 0) {
-                TINT_ASSERT(inst.NumInOperands() > 4);
-            }
+        if (HasLod(literal_mask)) {
+            core::ir::Value* lod = args[4];
+            TINT_ASSERT(lod->Is<core::ir::Constant>());
+            TINT_ASSERT(lod->Type()->As<core::type::F32>());
 
-            for (uint32_t i = 4; i < inst.NumInOperands(); ++i) {
-                args.Push(Value(inst.GetSingleWordInOperand(i)));
-            }
-
-            if (HasLod(literal_mask)) {
-                core::ir::Value* lod = args[4];
-                TINT_ASSERT(lod->Is<core::ir::Constant>());
-                TINT_ASSERT(lod->Type()->As<core::type::F32>());
-
-                auto v = lod->As<core::ir::Constant>()->Value()->ValueAs<float>();
-                if (v != 0.0f) {
-                    TINT_ICE() << "Dref LOD values must be 0.0";
-                }
-            }
-        } else {
-            args.Push(b_.Zero(ty_.u32()));
+            auto v = lod->As<core::ir::Constant>()->Value()->ValueAs<float>();
+            TINT_ASSERT(v == 0.0f) << "Dref LOD values must be 0.0";
         }
 
         Emit(b_.Call<spirv::ir::BuiltinCall>(Type(inst.type_id()), fn, args), inst.result_id());
@@ -3155,15 +3412,9 @@ class Parser {
             }
         }
 
-        Vector<core::ir::Value*, 4> args = {image, coord, texel};
-        if (inst.NumInOperands() > 3) {
-            uint32_t literal_mask = inst.GetSingleWordInOperand(3);
-            args.Push(b_.Constant(u32(literal_mask)));
-            TINT_ASSERT(literal_mask == 0);
-        } else {
-            args.Push(b_.Zero(ty_.u32()));
-        }
-
+        uint32_t literal_mask = inst.NumInOperands() > 3 ? inst.GetSingleWordInOperand(3) : 0u;
+        TINT_ASSERT(literal_mask == 0);
+        Vector<core::ir::Value*, 4> args = {image, coord, texel, Literal(literal_mask)};
         Emit(b_.Call<spirv::ir::BuiltinCall>(ty_.void_(), spirv::BuiltinFn::kImageWrite, args),
              inst.result_id());
     }
@@ -3172,7 +3423,8 @@ class Parser {
         auto* image = Value(inst.GetSingleWordInOperand(0));
 
         auto* ty = Type(inst.type_id());
-        Emit(b_.CallExplicit<spirv::ir::BuiltinCall>(ty, fn, Vector{ty->DeepestElement()}, image),
+        Emit(b_.CallExplicit<spirv::ir::BuiltinCall>(
+                 ty, fn, Vector<core::ir::TemplateParameter, 1>{ty->DeepestElement()}, image),
              inst.result_id());
     }
 
@@ -3181,8 +3433,9 @@ class Parser {
         auto* level = Value(inst.GetSingleWordInOperand(1));
 
         auto* ty = Type(inst.type_id());
-        Emit(b_.CallExplicit<spirv::ir::BuiltinCall>(ty, spirv::BuiltinFn::kImageQuerySizeLod,
-                                                     Vector{ty->DeepestElement()}, image, level),
+        Emit(b_.CallExplicit<spirv::ir::BuiltinCall>(
+                 ty, spirv::BuiltinFn::kImageQuerySizeLod,
+                 Vector<core::ir::TemplateParameter, 1>{ty->DeepestElement()}, image, level),
              inst.result_id());
     }
 
@@ -3230,19 +3483,17 @@ class Parser {
         uint32_t memory = get_constant(1);
         uint32_t semantics = get_constant(2);
 
-        if (execution != uint32_t(spv::Scope::Workgroup)) {
-            TINT_ICE() << "unsupported control barrier execution scope: "
-                       << "expected Workgroup (2), got: " << execution;
-        }
+        TINT_ASSERT(execution == uint32_t(spv::Scope::Workgroup))
+            << "unsupported control barrier execution scope: "
+            << "expected Workgroup (2), got: " << execution;
 
         if (semantics & uint32_t(spv::MemorySemanticsMask::AcquireRelease)) {
             semantics &= ~static_cast<uint32_t>(spv::MemorySemanticsMask::AcquireRelease);
         } else {
             TINT_ICE() << "control barrier semantics requires acquire and release";
         }
-        if (memory != uint32_t(spv::Scope::Workgroup)) {
-            TINT_ICE() << "control barrier requires workgroup memory scope";
-        }
+        TINT_ASSERT(memory == uint32_t(spv::Scope::Workgroup))
+            << "control barrier requires workgroup memory scope";
 
         if (semantics & uint32_t(spv::MemorySemanticsMask::WorkgroupMemory)) {
             EmitWithoutSpvResult(b_.Call(ty_.void_(), core::BuiltinFn::kWorkgroupBarrier));
@@ -3259,24 +3510,20 @@ class Parser {
             semantics &= ~static_cast<uint32_t>(spv::MemorySemanticsMask::ImageMemory);
         }
 
-        if (semantics) {
-            TINT_ICE() << "unsupported control barrier semantics: " << semantics;
-        }
+        TINT_ASSERT(!semantics) << "unsupported control barrier semantics: " << semantics;
     }
 
     void CheckAtomicNotFloat(const spvtools::opt::Instruction& inst) {
         auto* ty = Type(inst.type_id());
-        if (ty->IsFloatScalar()) {
-            TINT_ICE() << "Atomic operations on floating point values not supported.";
-        }
+        TINT_ASSERT(!ty->UnwrapPtr()->IsFloatScalar())
+            << "Atomic operations on floating point values not supported.";
     }
 
     void EmitAtomicStore(const spvtools::opt::Instruction& inst) {
         auto* v = Value(inst.GetSingleWordInOperand(0));
         auto* ty = v->Type()->UnwrapPtr();
-        if (ty->IsFloatScalar()) {
-            TINT_ICE() << "Atomic operations on floating point values not supported.";
-        }
+        TINT_ASSERT(!ty->IsFloatScalar())
+            << "Atomic operations on floating point values not supported.";
 
         EmitWithoutSpvResult(b_.Call<spirv::ir::BuiltinCall>(
             ty_.void_(), spirv::BuiltinFn::kAtomicStore, Args(inst, 0)));
@@ -3304,13 +3551,13 @@ class Parser {
         return nullptr;
     }
 
-    void EmitBranch(spvtools::opt::Instruction& inst) {
+    Result<SuccessType> EmitBranch(spvtools::opt::Instruction& inst) {
         auto dest_id = inst.GetSingleWordInOperand(0);
 
         // Disallow fallthrough
         for (auto& switch_blocks : current_switch_blocks_) {
             if (switch_blocks.count(dest_id) != 0) {
-                TINT_ICE() << "switch fallthrough not supported by the SPIR-V reader";
+                return Failure("switch fallthrough not supported by the SPIR-V reader");
             }
         }
 
@@ -3320,7 +3567,7 @@ class Parser {
             auto id = spirv_context_->get_instr_block(&inst)->id();
             inst_to_spirv_block_[new_inst] = id;
             EmitWithoutResult(new_inst);
-            return;
+            return Success;
         }
         // If this is branching to a previous merge block then we're done. It can be a previous
         // merge block in the case of an `if` breaking out of a `switch` or `loop`.
@@ -3334,13 +3581,14 @@ class Parser {
             } else if (ctrl_inst->Is<core::ir::Switch>()) {
                 EmitWithoutResult(b_.Exit(ctrl_inst));
             }
-            return;
+            return Success;
         }
 
         TINT_ASSERT(current_spirv_function_);
         const auto& bb = current_spirv_function_->FindBlock(dest_id);
 
-        EmitBlock(current_block_, *bb);
+        TINT_CHECK_RESULT(EmitBlock(current_block_, *bb));
+        return Success;
     }
 
     // Given a true and false branch find if there is a common convergence point before the merge
@@ -3489,7 +3737,7 @@ class Parser {
                 return true;
             }
             if (false_id == merge_id && true_is_header) {
-                auto* val = b_.Not(cond->Type(), cond);
+                auto* val = b_.Not(cond);
                 EmitWithoutSpvResult(val);
                 EmitWithoutResult(b_.BreakIf(loop, val));
                 return true;
@@ -3498,9 +3746,9 @@ class Parser {
         return false;
     }
 
-    void EmitPremergeBlock(uint32_t merge_id,
-                           uint32_t premerge_start_id,
-                           core::ir::If* premerge_if_) {
+    Result<SuccessType> EmitPremergeBlock(uint32_t merge_id,
+                                          uint32_t premerge_start_id,
+                                          core::ir::If* premerge_if_) {
         auto iter = merge_to_premerge_.find(merge_id);
         TINT_ASSERT(iter != merge_to_premerge_.end());
 
@@ -3517,30 +3765,32 @@ class Parser {
         EmitWithoutResult(premerge_if_);
 
         const auto& bb_premerge = current_spirv_function_->FindBlock(premerge_start_id);
-        EmitBlockParent(premerge_if_->True(), *bb_premerge);
+        TINT_CHECK_RESULT(EmitBlockParent(premerge_if_->True(), *bb_premerge));
         if (!premerge_if_->True()->Terminator()) {
             premerge_if_->True()->Append(b_.Exit(premerge_if_));
         }
 
         premerge_if_->False()->Append(b_.Unreachable());
+        return Success;
     }
 
-    void EmitIfBranch(uint32_t id, core::ir::If* if_, core::ir::Block* blk) {
+    Result<SuccessType> EmitIfBranch(uint32_t id, core::ir::If* if_, core::ir::Block* blk) {
         const auto& bb = current_spirv_function_->FindBlock(id);
-        EmitBlockParent(blk, *bb);
+        TINT_CHECK_RESULT(EmitBlockParent(blk, *bb));
         if (!blk->Terminator()) {
             blk->Append(b_.Exit(if_));
         }
+        return Success;
     }
 
-    void EmitBranchConditional(const spvtools::opt::BasicBlock& bb,
-                               const spvtools::opt::Instruction& inst) {
+    Result<SuccessType> EmitBranchConditional(const spvtools::opt::BasicBlock& bb,
+                                              const spvtools::opt::Instruction& inst) {
         auto cond = Value(inst.GetSingleWordInOperand(0));
         auto true_id = inst.GetSingleWordInOperand(1);
         auto false_id = inst.GetSingleWordInOperand(2);
 
         if (ProcessBranchAsLoopHeader(cond, true_id, false_id)) {
-            return;
+            return Success;
         }
 
         // If the true and false block are the same, then we change the condition into
@@ -3587,7 +3837,7 @@ class Parser {
             auto* new_inst = EmitBranchStopBlock(ctrl, if_, if_->True(), true_id);
             inst_to_spirv_block_[new_inst] = bb.id();
         } else {
-            EmitIfBranch(true_id, if_, if_->True());
+            TINT_CHECK_RESULT(EmitIfBranch(true_id, if_, if_->True()));
         }
 
         // Pre-SPIRV 1.6 the true and false blocks could be the same. If that's the case then we
@@ -3598,21 +3848,23 @@ class Parser {
             auto* new_inst = EmitBranchStopBlock(ctrl, if_, if_->False(), false_id);
             inst_to_spirv_block_[new_inst] = bb.id();
         } else {
-            EmitIfBranch(false_id, if_, if_->False());
+            TINT_CHECK_RESULT(EmitIfBranch(false_id, if_, if_->False()));
         }
 
         // There was a premerge, remove it from the merge stack and then emit the premerge into an
         // `if true` block in order to maintain re-convergence guarantees. The premerge will contain
         // all the blocks up to the merge block.
         if (premerge_start_id.has_value()) {
-            EmitPremergeBlock(merge_id.value(), premerge_start_id.value(), premerge_if_);
+            TINT_CHECK_RESULT(
+                EmitPremergeBlock(merge_id.value(), premerge_start_id.value(), premerge_if_));
         }
 
         // Emit the merge block if it exists.
         if (merge_id.has_value()) {
             const auto& bb_merge = current_spirv_function_->FindBlock(merge_id.value());
-            EmitBlock(current_block_, *bb_merge);
+            TINT_CHECK_RESULT(EmitBlock(current_block_, *bb_merge));
         }
+        return Success;
     }
 
     void EmitLoop(const spvtools::opt::BasicBlock& bb) {
@@ -3658,7 +3910,8 @@ class Parser {
         // instructions in the loop header are emitted.
     }
 
-    void EmitSwitch(const spvtools::opt::BasicBlock& bb, const spvtools::opt::Instruction& inst) {
+    Result<SuccessType> EmitSwitch(const spvtools::opt::BasicBlock& bb,
+                                   const spvtools::opt::Instruction& inst) {
         auto* selector = Value(inst.GetSingleWordInOperand(0));
         auto default_id = inst.GetSingleWordInOperand(1);
 
@@ -3671,28 +3924,28 @@ class Parser {
         auto merge_id = merge_inst->GetSingleWordInOperand(0);
         walk_stop_blocks_.insert({merge_id, switch_});
 
+        size_t switch_blocks_id = current_switch_blocks_.size();
         current_switch_blocks_.push_back({});
-        auto& switch_blocks = current_switch_blocks_.back();
 
         auto* default_blk = b_.DefaultCase(switch_);
         if (default_id != merge_id) {
-            switch_blocks.emplace(default_id);
+            current_switch_blocks_[switch_blocks_id].emplace(default_id);
 
             const auto& bb_default = current_spirv_function_->FindBlock(default_id);
-            EmitBlockParent(default_blk, *bb_default);
+            TINT_CHECK_RESULT(EmitBlockParent(default_blk, *bb_default));
         }
         if (!default_blk->Terminator()) {
             default_blk->Append(b_.ExitSwitch(switch_));
         }
 
-        std::unordered_map<uint32_t, core::ir::Switch::Case*> block_id_to_case;
-        block_id_to_case[default_id] = &(switch_->Cases().Back());
+        std::unordered_map<uint32_t, size_t> block_id_to_case_index;
+        block_id_to_case_index[default_id] = switch_->Cases().Length() - 1;
 
         for (uint32_t i = 2; i < inst.NumInOperandWords(); i += 2) {
             auto blk_id = inst.GetSingleWordInOperand(i + 1);
 
             if (blk_id != merge_id) {
-                switch_blocks.emplace(blk_id);
+                current_switch_blocks_[switch_blocks_id].emplace(blk_id);
             }
         }
 
@@ -3709,27 +3962,29 @@ class Parser {
             }
 
             // Determine if we've seen this block and should combine selectors
-            auto iter = block_id_to_case.find(blk_id);
-            if (iter != block_id_to_case.end()) {
-                iter->second->selectors.Push(core::ir::Switch::CaseSelector{sel});
+            auto case_index_iter = block_id_to_case_index.find(blk_id);
+            if (case_index_iter != block_id_to_case_index.end()) {
+                switch_->Cases()[case_index_iter->second].selectors.Push(
+                    core::ir::Switch::CaseSelector{sel});
                 continue;
             }
 
             core::ir::Block* blk = b_.Case(switch_, Vector{sel});
             if (blk_id != merge_id) {
                 const auto& basic_block = current_spirv_function_->FindBlock(blk_id);
-                EmitBlockParent(blk, *basic_block);
+                TINT_CHECK_RESULT(EmitBlockParent(blk, *basic_block));
             }
             if (!blk->Terminator()) {
                 blk->Append(b_.ExitSwitch(switch_));
             }
-            block_id_to_case[blk_id] = &(switch_->Cases().Back());
+            block_id_to_case_index[blk_id] = switch_->Cases().Length() - 1;
         }
 
         current_switch_blocks_.pop_back();
 
         const auto& bb_merge = current_spirv_function_->FindBlock(merge_id);
-        EmitBlock(current_block_, *bb_merge);
+        TINT_CHECK_RESULT(EmitBlock(current_block_, *bb_merge));
+        return Success;
     }
 
     Vector<core::ir::Value*, 4> Args(const spvtools::opt::Instruction& inst, uint32_t start) {
@@ -3747,9 +4002,10 @@ class Parser {
     void EmitSpirvExplicitBuiltinCall(const spvtools::opt::Instruction& inst,
                                       spirv::BuiltinFn fn,
                                       uint32_t first_operand_idx = 2) {
-        Emit(b_.CallExplicit<spirv::ir::BuiltinCall>(Type(inst.type_id()), fn,
-                                                     Vector{Type(inst.type_id())->DeepestElement()},
-                                                     Args(inst, first_operand_idx)),
+        Emit(b_.CallExplicit<spirv::ir::BuiltinCall>(
+                 Type(inst.type_id()), fn,
+                 Vector<core::ir::TemplateParameter, 1>{Type(inst.type_id())->DeepestElement()},
+                 Args(inst, first_operand_idx)),
              inst.result_id());
     }
 
@@ -3763,9 +4019,9 @@ class Parser {
 
     void EmitBitCount(const spvtools::opt::Instruction& inst) {
         auto* res_ty = Type(inst.type_id());
-        Emit(b_.CallExplicit<spirv::ir::BuiltinCall>(res_ty, spirv::BuiltinFn::kBitCount,
-                                                     Vector{res_ty->DeepestElement()},
-                                                     Args(inst, 2)),
+        Emit(b_.CallExplicit<spirv::ir::BuiltinCall>(
+                 res_ty, spirv::BuiltinFn::kBitCount,
+                 Vector<core::ir::TemplateParameter, 1>{res_ty->DeepestElement()}, Args(inst, 2)),
              inst.result_id());
     }
 
@@ -3813,19 +4069,17 @@ class Parser {
     }
 
     /// @param inst the SPIR-V instruction for OpExtInst
-    void EmitExtInst(const spvtools::opt::Instruction& inst) {
+    Result<SuccessType> EmitExtInst(const spvtools::opt::Instruction& inst) {
         auto inst_set = inst.GetSingleWordInOperand(0);
         if (ignored_imports_.count(inst_set) > 0) {
             // Ignore it but don't error out.
-            return;
+            return Success;
         }
         if (glsl_std_450_imports_.count(inst_set) > 0) {
-            EmitGlslStd450ExtInst(inst);
-            return;
+            return EmitGlslStd450ExtInst(inst);
         }
-
-        TINT_UNIMPLEMENTED() << "unhandled extended instruction import with ID "
-                             << inst.GetSingleWordInOperand(0);
+        TINT_UNREACHABLE()
+            << "unrecognized extended instruction set should have been caught during registration";
     }
 
     // Returns the WGSL standard library function for the given GLSL.std.450 extended instruction
@@ -3994,8 +4248,9 @@ class Parser {
         return spirv::BuiltinFn::kNone;
     }
 
-    Vector<const core::type::Type*, 1> GlslStd450ExplicitParams(uint32_t ext_opcode,
-                                                                const core::type::Type* result_ty) {
+    Vector<core::ir::TemplateParameter, 1> GlslStd450ExplicitParams(
+        uint32_t ext_opcode,
+        const core::type::Type* result_ty) {
         if (ext_opcode == GLSLstd450SSign || ext_opcode == GLSLstd450SAbs ||
             ext_opcode == GLSLstd450SMax || ext_opcode == GLSLstd450SMin ||
             ext_opcode == GLSLstd450SClamp || ext_opcode == GLSLstd450UMax ||
@@ -4008,7 +4263,7 @@ class Parser {
     }
 
     /// @param inst the SPIR-V instruction for OpAccessChain
-    void EmitGlslStd450ExtInst(const spvtools::opt::Instruction& inst) {
+    Result<SuccessType> EmitGlslStd450ExtInst(const spvtools::opt::Instruction& inst) {
         const auto ext_opcode = inst.GetSingleWordInOperand(1);
         auto* spv_ty = Type(inst.type_id());
 
@@ -4039,7 +4294,7 @@ class Parser {
             EmitWithoutSpvResult(fract);
             EmitWithoutSpvResult(whole);
             Emit(b_.Construct(spv_ty, fract, whole), inst.result_id());
-            return;
+            return Success;
         }
         if (wgsl_fn == core::BuiltinFn::kFrexp) {
             // For `FrexpStruct`, which is, essentially, a WGSL `frexp`
@@ -4072,11 +4327,11 @@ class Parser {
             }
 
             Emit(b_.Construct(spv_ty, fract, exp_res), inst.result_id());
-            return;
+            return Success;
         }
         if (wgsl_fn != core::BuiltinFn::kNone) {
             Emit(b_.Call(spv_ty, wgsl_fn, operands), inst.result_id());
-            return;
+            return Success;
         }
 
         const auto spv_fn = GetGlslStd450SpirvEquivalentFuncName(ext_opcode);
@@ -4084,10 +4339,10 @@ class Parser {
             auto explicit_params = GlslStd450ExplicitParams(ext_opcode, spv_ty);
             Emit(b_.CallExplicit<spirv::ir::BuiltinCall>(spv_ty, spv_fn, explicit_params, operands),
                  inst.result_id());
-            return;
+            return Success;
         }
 
-        TINT_UNIMPLEMENTED() << "unhandled GLSL.std.450 instruction " << ext_opcode;
+        TINT_UNREACHABLE() << "unhandled GLSL.std.450 instruction " << ext_opcode;
     }
 
     /// @param inst the SPIR-V instruction for OpAccessChain
@@ -4117,7 +4372,7 @@ class Parser {
                    core::UnaryOp op,
                    uint32_t first_operand_idx = 2) {
         auto* val = Value(inst.GetSingleWordOperand(first_operand_idx));
-        auto* unary = b_.Unary(op, Type(inst.type_id()), val);
+        auto* unary = b_.Unary(op, val);
         Emit(unary, inst.result_id());
     }
 
@@ -4141,7 +4396,7 @@ class Parser {
         auto* binary = b_.Binary(op, Type(inst.type_id()), lhs, rhs);
         EmitWithoutSpvResult(binary);
 
-        auto* res = b_.Not(Type(inst.type_id()), binary);
+        auto* res = b_.Not(binary);
         Emit(res, inst.result_id());
     }
 
@@ -4270,7 +4525,7 @@ class Parser {
     }
 
     /// @param inst the SPIR-V instruction for OpVariable
-    void EmitVar(const spvtools::opt::Instruction& inst) {
+    Result<SuccessType> EmitVar(const spvtools::opt::Instruction& inst) {
         // Handle decorations.
         std::optional<uint32_t> group;
         std::optional<uint32_t> binding;
@@ -4304,9 +4559,12 @@ class Parser {
                 case spv::Decoration::Binding:
                     binding = deco->GetSingleWordOperand(2);
                     break;
-                case spv::Decoration::BuiltIn:
-                    io_attributes.builtin = Builtin(spv::BuiltIn(deco->GetSingleWordOperand(2)));
+                case spv::Decoration::BuiltIn: {
+                    TINT_CHECK_RESULT_UNWRAP(builtin_val,
+                                             Builtin(spv::BuiltIn(deco->GetSingleWordOperand(2))));
+                    io_attributes.builtin = builtin_val;
                     break;
+                }
                 case spv::Decoration::Invariant:
                     io_attributes.invariant = true;
                     break;
@@ -4331,8 +4589,11 @@ class Parser {
                 case spv::Decoration::Coherent:
                     // Tint has coherent memory semantics, so this is a no-op.
                     break;
+                case spv::Decoration::Restrict:
+                    // Hint to the compiler that it may compile as if there is no aliasing. Ignore.
+                    break;
                 default:
-                    TINT_UNIMPLEMENTED() << "unhandled decoration " << d;
+                    return Failure("unhandled decoration " + std::to_string(d));
             }
         }
 
@@ -4353,12 +4614,21 @@ class Parser {
         }
 
         auto* element_ty = Type(inst.type_id(), access_mode)->As<core::type::Pointer>();
-        if (element_ty->AddressSpace() == core::AddressSpace::kOut &&
-            element_ty->StoreType()->IsIntegerScalarOrVector()) {
-            io_attributes.interpolation = {
-                .type = core::InterpolationType::kFlat,
-                .sampling = core::InterpolationSampling::kUndefined,
-            };
+        if (element_ty->AddressSpace() == core::AddressSpace::kOut) {
+            if (element_ty->StoreType()->IsIntegerScalarOrVector()) {
+                io_attributes.interpolation = {
+                    .type = core::InterpolationType::kFlat,
+                    .sampling = core::InterpolationSampling::kUndefined,
+                };
+            } else if (auto* str = element_ty->StoreType()->As<core::type::Struct>()) {
+                for (auto* member : str->Members()) {
+                    if (member->Type()->IsIntegerScalarOrVector()) {
+                        const_cast<core::type::StructMember*>(member)->SetInterpolation(
+                            core::Interpolation{core::InterpolationType::kFlat,
+                                                core::InterpolationSampling::kUndefined});
+                    }
+                }
+            }
         }
 
         auto* var = b_.Var(element_ty);
@@ -4393,23 +4663,24 @@ class Parser {
         var_to_original_access_mode_.insert({var, access_mode});
 
         Emit(var, inst.result_id());
+        return Success;
     }
 
   private:
     /// TypeKey describes a SPIR-V type with an access mode.
     struct TypeKey {
         /// The SPIR-V type object.
-        const spvtools::opt::analysis::Type* type;
+        uint32_t type_id;
         /// The access mode.
         core::Access access_mode;
 
         // Equality operator for TypeKey.
         bool operator==(const TypeKey& other) const {
-            return type == other.type && access_mode == other.access_mode;
+            return type_id == other.type_id && access_mode == other.access_mode;
         }
 
         /// @returns the hash code of the TypeKey
-        tint::HashCode HashCode() const { return Hash(type, access_mode); }
+        tint::HashCode HashCode() const { return Hash(type_id, access_mode); }
     };
 
     /// The parser options
@@ -4526,7 +4797,7 @@ class Parser {
 
 }  // namespace
 
-Result<core::ir::Module> Parse(Slice<const uint32_t> spirv, const Options& options) {
+Result<core::ir::Module> Parse(std::span<const uint32_t> spirv, const Options& options) {
     return Parser(options).Run(spirv);
 }
 

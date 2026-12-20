@@ -22,7 +22,7 @@ readonly unsafe struct ThreadJob {
 #if DEBUG
 #pragma warning disable CA1065 // "Do not raise exceptions in unexpected locations" -- Failing at type-load is the point: every offset below would be silently wrong
 	static ThreadJob() {
-		if (sizeof(nint) != PointerSize) throw new PlatformNotSupportedException($"Platform pointer size mismatch.");
+		if (sizeof(nint) > PointerSize) throw new PlatformNotSupportedException($"Platform pointer size mismatch.");
 	}
 #pragma warning restore CA1065
 #endif

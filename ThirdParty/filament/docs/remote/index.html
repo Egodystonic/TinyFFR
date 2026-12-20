@@ -4,7 +4,7 @@
 <title>Filament Remote</title>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,user-scalable=no,initial-scale=1">
-<link href="../favicon.png" rel="icon" type="image/x-icon" />
+<link href="../web/assets/favicon.png" rel="icon" type="image/x-icon" />
 <link href="https://fonts.googleapis.com/css?family=Open+Sans:300,400,600,700" rel="stylesheet">
 <style>
 html, body {
@@ -110,7 +110,7 @@ a:visited { color: rgb(26, 65, 78); }
 </div>
 </div>
 
-<script src="filament.js"></script>
+<script src="../web/lib/filament.js"></script>
 
 <script>
 "use strict";
@@ -123,7 +123,19 @@ document.getElementById("copyButton").addEventListener("click", () => {
     dropbox.addEventListener(eventName, e => { e.preventDefault(); e.stopPropagation() }, false)
 })
 
-Filament.init([], () => window.app = new App() );
+const initFilament = (backend) => () => {
+    let options = {};
+    if (backend == 'webgpu') {
+        options = {backend: Filament.Backend.WEBGPU};
+    }
+    Filament.init([], () => window.app = new App(options));
+};
+
+if (location.search === '?backend=webgpu') {
+    Filament.initWebGPU().then(initFilament("webgpu"));
+} else {
+    initFilament()();
+}
 
 const debounce = (callback, delay) => {
     let timeout;
@@ -225,7 +237,7 @@ class Connection {
 
 
 class App {
-    constructor(canvas) {
+    constructor(options) {
         this.connection = new Connection();
         this.cachedFile = null;
 
@@ -233,7 +245,7 @@ class App {
         this.dropbox = document.getElementById("dropbox");
         this.canvas = document.getElementsByTagName("canvas")[0];
 
-        const engine = this.engine = Filament.Engine.create(this.canvas);
+        const engine = this.engine = Filament.Engine.create(this.canvas, options);
         const scene = this.scene = engine.createScene();
         const view = this.view = engine.createView();
         const uiview = this.uiview = engine.createView();

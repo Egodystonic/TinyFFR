@@ -28,6 +28,7 @@
 #include "src/dawn/node/binding/Converter.h"
 
 #include <cassert>
+#include <limits>
 #include <sstream>
 #include <string>
 
@@ -39,6 +40,7 @@
 #include "src/dawn/node/binding/GPUTexture.h"
 #include "src/dawn/node/binding/GPUTextureView.h"
 #include "src/dawn/node/utils/Debug.h"
+#include "src/utils/compiler.h"
 
 namespace wgpu::binding {
 
@@ -177,7 +179,7 @@ bool Converter::Convert(BufferSource& out, interop::BufferSource in) {
         std::visit(
             [&](auto&& v) {
                 auto arr = v.ArrayBuffer();
-                out.data = static_cast<uint8_t*>(arr.Data()) + v.ByteOffset();
+                out.data = DAWN_UNSAFE_TODO(static_cast<uint8_t*>(arr.Data()) + v.ByteOffset());
                 out.size = v.ByteLength();
                 out.bytesPerElement = v.ElementSize();
             },
@@ -543,11 +545,33 @@ bool Converter::Convert(wgpu::TextureFormat& out, const interop::GPUTextureForma
             out = wgpu::TextureFormat::ASTC12x12UnormSrgb;
             requiredFeature = wgpu::FeatureName::TextureCompressionASTC;
             break;
-
-        default:
-            std::stringstream err;
-            err << "unknown GPUTextureFormat(" << static_cast<int>(in) << ")";
-            return Throw(err.str());
+        case interop::GPUTextureFormat::kR16Unorm:
+            out = wgpu::TextureFormat::R16Unorm;
+            requiredFeature = wgpu::FeatureName::TextureFormatsTier1;
+            break;
+        case interop::GPUTextureFormat::kR16Snorm:
+            out = wgpu::TextureFormat::R16Snorm;
+            requiredFeature = wgpu::FeatureName::TextureFormatsTier1;
+            break;
+        case interop::GPUTextureFormat::kRg16Unorm:
+            out = wgpu::TextureFormat::RG16Unorm;
+            requiredFeature = wgpu::FeatureName::TextureFormatsTier1;
+            break;
+        case interop::GPUTextureFormat::kRg16Snorm:
+            out = wgpu::TextureFormat::RG16Snorm;
+            requiredFeature = wgpu::FeatureName::TextureFormatsTier1;
+            break;
+        case interop::GPUTextureFormat::kRgba16Unorm:
+            out = wgpu::TextureFormat::RGBA16Unorm;
+            requiredFeature = wgpu::FeatureName::TextureFormatsTier1;
+            break;
+        case interop::GPUTextureFormat::kRgba16Snorm:
+            out = wgpu::TextureFormat::RGBA16Snorm;
+            requiredFeature = wgpu::FeatureName::TextureFormatsTier1;
+            break;
+            // default is left off intentionally so we get an error if
+            // new formats are added and they are not handled here.
+            // Note: they need to be added below as well.
     }
 
     assert(requiredFeature != wgpu::FeatureName(0u));
@@ -662,10 +686,14 @@ bool Converter::Convert(interop::GPUTextureFormat& out, wgpu::TextureFormat in) 
         CASE(RGBA8Unorm, kRgba8Unorm);
         CASE(RGBA8UnormSrgb, kRgba8UnormSrgb);
         CASE(Stencil8, kStencil8);
+        CASE(R16Snorm, kR16Snorm);
+        CASE(R16Unorm, kR16Unorm);
+        CASE(RG16Snorm, kRg16Snorm);
+        CASE(RG16Unorm, kRg16Unorm);
+        CASE(RGBA16Snorm, kRgba16Snorm);
+        CASE(RGBA16Unorm, kRgba16Unorm);
 #undef CASE
 
-        case wgpu::TextureFormat::R16Snorm:
-        case wgpu::TextureFormat::R16Unorm:
         case wgpu::TextureFormat::R8BG8Biplanar420Unorm:
         case wgpu::TextureFormat::R8BG8Biplanar422Unorm:
         case wgpu::TextureFormat::R8BG8Biplanar444Unorm:
@@ -673,11 +701,7 @@ bool Converter::Convert(interop::GPUTextureFormat& out, wgpu::TextureFormat in) 
         case wgpu::TextureFormat::R10X6BG10X6Biplanar420Unorm:
         case wgpu::TextureFormat::R10X6BG10X6Biplanar422Unorm:
         case wgpu::TextureFormat::R10X6BG10X6Biplanar444Unorm:
-        case wgpu::TextureFormat::RG16Snorm:
-        case wgpu::TextureFormat::RG16Unorm:
-        case wgpu::TextureFormat::RGBA16Snorm:
-        case wgpu::TextureFormat::RGBA16Unorm:
-        case wgpu::TextureFormat::External:
+        case wgpu::TextureFormat::OpaqueYCbCrAndroid:
 
         case wgpu::TextureFormat::Undefined:
             return false;
@@ -691,35 +715,39 @@ bool Converter::Convert(wgpu::TextureUsage& out, const interop::GPUTextureUsageF
     return true;
 }
 
-bool Converter::Convert(wgpu::TextureComponentSwizzle& out,
-                        const interop::GPUTextureComponentSwizzle& in) {
-    return Convert(out.r, in.r) && Convert(out.g, in.g) && Convert(out.b, in.b) &&
-           Convert(out.a, in.a);
+bool Converter::Convert(wgpu::TextureComponentSwizzle& out, const std::string& in) {
+    if (in.length() != 4) {
+        return Throw(Napi::TypeError::New(
+            env, "TextureComponentSwizzle must be exactly a four-character string."));
+    }
+
+    return Convert(out.r, in[0]) && Convert(out.g, in[1]) && Convert(out.b, in[2]) &&
+           Convert(out.a, in[3]);
 }
 
-bool Converter::Convert(wgpu::ComponentSwizzle& out, const interop::GPUComponentSwizzle& in) {
+bool Converter::Convert(wgpu::ComponentSwizzle& out, const char& in) {
     out = wgpu::ComponentSwizzle::Undefined;
     switch (in) {
-        case interop::GPUComponentSwizzle::kZero:
-            out = wgpu::ComponentSwizzle::Zero;
-            return true;
-        case interop::GPUComponentSwizzle::kOne:
-            out = wgpu::ComponentSwizzle::One;
-            return true;
-        case interop::GPUComponentSwizzle::kR:
+        case 'r':
             out = wgpu::ComponentSwizzle::R;
             return true;
-        case interop::GPUComponentSwizzle::kG:
+        case 'g':
             out = wgpu::ComponentSwizzle::G;
             return true;
-        case interop::GPUComponentSwizzle::kB:
+        case 'b':
             out = wgpu::ComponentSwizzle::B;
             return true;
-        case interop::GPUComponentSwizzle::kA:
+        case 'a':
             out = wgpu::ComponentSwizzle::A;
             return true;
+        case '0':
+            out = wgpu::ComponentSwizzle::Zero;
+            return true;
+        case '1':
+            out = wgpu::ComponentSwizzle::One;
+            return true;
     }
-    return Throw("invalid value for ComponentSwizzle");
+    return Throw(Napi::TypeError::New(env, "invalid value for ComponentSwizzle."));
 }
 
 bool Converter::Convert(interop::GPUTextureUsageFlags& out, wgpu::TextureUsage in) {
@@ -811,6 +839,33 @@ bool Converter::Convert(wgpu::TextureViewDimension& out,
             break;
     }
     return Throw("invalid value for GPUTextureViewDimension");
+}
+
+bool Converter::Convert(interop::GPUTextureViewDimension& out,
+                        const wgpu::TextureViewDimension in) {
+    switch (in) {
+        case wgpu::TextureViewDimension::e1D:
+            out = interop::GPUTextureViewDimension::k1D;
+            return true;
+        case wgpu::TextureViewDimension::e2D:
+            out = interop::GPUTextureViewDimension::k2D;
+            return true;
+        case wgpu::TextureViewDimension::e2DArray:
+            out = interop::GPUTextureViewDimension::k2DArray;
+            return true;
+        case wgpu::TextureViewDimension::Cube:
+            out = interop::GPUTextureViewDimension::kCube;
+            return true;
+        case wgpu::TextureViewDimension::CubeArray:
+            out = interop::GPUTextureViewDimension::kCubeArray;
+            return true;
+        case wgpu::TextureViewDimension::e3D:
+            out = interop::GPUTextureViewDimension::k3D;
+            return true;
+        default:
+            break;
+    }
+    return false;
 }
 
 bool Converter::Convert(wgpu::ComputeState& out, const interop::GPUProgrammableStage& in) {
@@ -1148,7 +1203,7 @@ bool Converter::Convert(wgpu::VertexState& out, const interop::GPUVertexState& i
     out.buffers = outBuffers;
     for (size_t i = 0; i < in.buffers.size(); i++) {
         if (!in.buffers[i].has_value()) {
-            outBuffers[i].stepMode = wgpu::VertexStepMode::Undefined;
+            DAWN_UNSAFE_TODO(outBuffers[i].stepMode = wgpu::VertexStepMode::Undefined);
         }
     }
 
@@ -1297,6 +1352,9 @@ bool Converter::Convert(wgpu::VertexFormat& out, const interop::GPUVertexFormat&
         case interop::GPUVertexFormat::kUnorm1010102:
             out = wgpu::VertexFormat::Unorm10_10_10_2;
             return true;
+        case interop::GPUVertexFormat::kSnorm1010102:
+            out = wgpu::VertexFormat::Snorm10_10_10_2;
+            return true;
         case interop::GPUVertexFormat::kUnorm8X4Bgra:
             out = wgpu::VertexFormat::Unorm8x4BGRA;
             return true;
@@ -1437,9 +1495,47 @@ bool Converter::Convert(wgpu::BindGroupEntry& out, const interop::GPUBindGroupEn
     return Throw("invalid value for GPUBindGroupEntry.resource");
 }
 
+bool Converter::Convert(wgpu::BindingResource& out, const interop::GPUBindingResource& in) {
+    out = {};
+
+    if (auto* res = std::get_if<interop::Interface<interop::GPUSampler>>(&in)) {
+        return Convert(out.sampler, *res);
+    }
+    if (auto* res = std::get_if<interop::Interface<interop::GPUTexture>>(&in)) {
+        wgpu::Texture texture;
+        if (!Convert(texture, *res)) {
+            return false;
+        }
+        out.textureView = texture.CreateView();
+        return true;
+    }
+    if (auto* res = std::get_if<interop::Interface<interop::GPUTextureView>>(&in)) {
+        return Convert(out.textureView, *res);
+    }
+    if (auto* res = std::get_if<interop::Interface<interop::GPUBuffer>>(&in)) {
+        return Convert(out.buffer, *res);
+    }
+    if (auto* res = std::get_if<interop::GPUBufferBinding>(&in)) {
+        auto buffer = res->buffer.As<GPUBuffer>();
+        out.size = wgpu::kWholeSize;
+        if (!buffer || !Convert(out.offset, res->offset) || !Convert(out.size, res->size)) {
+            return false;
+        }
+        out.buffer = *buffer;
+        return true;
+    }
+    return Throw("invalid value for GPUBindGroupEntry.resource");
+}
+
 bool Converter::Convert(wgpu::BindGroupLayoutEntry& out,
                         const interop::GPUBindGroupLayoutEntry& in) {
-    // TODO(crbug.com/dawn/1129): External textures
+    // Chain the external texture binding layout if present in the dictionary.
+    if (in.externalTexture) {
+        auto etLayout = Allocate<wgpu::ExternalTextureBindingLayout>();
+        etLayout->nextInChain = out.nextInChain;
+        out.nextInChain = etLayout;
+    }
+
     return Convert(out.binding, in.binding) && Convert(out.visibility, in.visibility) &&
            Convert(out.bindingArraySize, in.bindingArraySize) && Convert(out.buffer, in.buffer) &&
            Convert(out.sampler, in.sampler) && Convert(out.texture, in.texture) &&
@@ -1627,8 +1723,20 @@ bool Converter::Convert(wgpu::FeatureName& out, interop::GPUFeatureName in) {
         case interop::GPUFeatureName::kTextureComponentSwizzle:
             out = wgpu::FeatureName::TextureComponentSwizzle;
             return true;
-        case interop::GPUFeatureName::kChromiumExperimentalPrimitiveId:
-            out = wgpu::FeatureName::ChromiumExperimentalPrimitiveId;
+        case interop::GPUFeatureName::kPrimitiveIndex:
+            out = wgpu::FeatureName::PrimitiveIndex;
+            return true;
+        case interop::GPUFeatureName::kChromiumExperimentalSamplingResourceTable:
+            out = wgpu::FeatureName::ChromiumExperimentalSamplingResourceTable;
+            return true;
+        case interop::GPUFeatureName::kAtomicVec2UMinMax:
+            out = wgpu::FeatureName::AtomicVec2uMinMax;
+            return true;
+        case interop::GPUFeatureName::kSubgroupSizeControl:
+            out = wgpu::FeatureName::SubgroupSizeControl;
+            return true;
+        case interop::GPUFeatureName::kTextureCompressionUnaligned:
+            out = wgpu::FeatureName::TextureCompressionUnaligned;
             return true;
     }
     return false;
@@ -1661,18 +1769,24 @@ bool Converter::Convert(interop::GPUFeatureName& out, wgpu::FeatureName in) {
         CASE(DualSourceBlending, kDualSourceBlending);
         CASE(ClipDistances, kClipDistances);
         CASE(ChromiumExperimentalSubgroupMatrix, kChromiumExperimentalSubgroupMatrix);
+        CASE(SubgroupSizeControl, kSubgroupSizeControl);
         CASE(TextureFormatsTier1, kTextureFormatsTier1);
         CASE(TextureFormatsTier2, kTextureFormatsTier2);
         CASE(TextureComponentSwizzle, kTextureComponentSwizzle);
-        CASE(ChromiumExperimentalPrimitiveId, kChromiumExperimentalPrimitiveId);
+        CASE(PrimitiveIndex, kPrimitiveIndex);
+        CASE(ChromiumExperimentalSamplingResourceTable, kChromiumExperimentalSamplingResourceTable);
+        CASE(AtomicVec2uMinMax, kAtomicVec2UMinMax);
+        CASE(TextureCompressionUnaligned, kTextureCompressionUnaligned);
 
 #undef CASE
 
         case wgpu::FeatureName::AdapterPropertiesD3D:
         case wgpu::FeatureName::AdapterPropertiesMemoryHeaps:
         case wgpu::FeatureName::AdapterPropertiesVk:
+        case wgpu::FeatureName::AdapterPropertiesDrm:
         case wgpu::FeatureName::ANGLETextureSharing:
         case wgpu::FeatureName::BufferMapExtendedUsages:
+        case wgpu::FeatureName::BufferMapWriteExtendedUsages:
         case wgpu::FeatureName::ChromiumExperimentalTimestampQueryInsidePasses:
         case wgpu::FeatureName::D3D11MultithreadProtected:
         case wgpu::FeatureName::DawnDeviceAllocatorControl:
@@ -1693,12 +1807,9 @@ bool Converter::Convert(interop::GPUFeatureName& out, wgpu::FeatureName in) {
         case wgpu::FeatureName::MultiPlanarFormatNv24:
         case wgpu::FeatureName::MultiPlanarFormatNv12a:
         case wgpu::FeatureName::MultiPlanarRenderTargets:
-        case wgpu::FeatureName::Norm16TextureFormats:
         case wgpu::FeatureName::Unorm16TextureFormats:
-        case wgpu::FeatureName::Snorm16TextureFormats:
         case wgpu::FeatureName::PixelLocalStorageCoherent:
         case wgpu::FeatureName::PixelLocalStorageNonCoherent:
-        case wgpu::FeatureName::R8UnormStorage:
         case wgpu::FeatureName::ShaderModuleCompilationOptions:
         case wgpu::FeatureName::SharedBufferMemoryD3D12Resource:
         case wgpu::FeatureName::SharedFenceDXGISharedHandle:
@@ -1723,6 +1834,14 @@ bool Converter::Convert(interop::GPUFeatureName& out, wgpu::FeatureName in) {
         case wgpu::FeatureName::DawnPartialLoadResolveTexture:
         case wgpu::FeatureName::DawnTexelCopyBufferRowAlignment:
         case wgpu::FeatureName::FlexibleTextureViews:
+        case wgpu::FeatureName::AdapterPropertiesWGPU:
+        case wgpu::FeatureName::SharedBufferMemoryFromWindowsHandle:
+        case wgpu::FeatureName::SharedTextureMemoryD3D12Resource:
+        case wgpu::FeatureName::Unorm16FormatsForExternalTexture:
+        case wgpu::FeatureName::OpaqueYCbCrAndroidForExternalTexture:
+        case wgpu::FeatureName::Unorm16Filterable:
+        case wgpu::FeatureName::RenderPassRenderArea:
+        case wgpu::FeatureName::DawnAllowUndefinedLoadStoreOp:
             return false;
     }
     return false;
@@ -1748,8 +1867,38 @@ bool Converter::Convert(wgpu::WGSLLanguageFeatureName& out, interop::WGSLLanguag
         case interop::WGSLLanguageFeatureName::kTexelBuffers:
             out = wgpu::WGSLLanguageFeatureName::TexelBuffers;
             return true;
+        case interop::WGSLLanguageFeatureName::kFragmentDepth:
+            out = wgpu::WGSLLanguageFeatureName::FragmentDepth;
+            return true;
+        case interop::WGSLLanguageFeatureName::kImmediateAddressSpace:
+            out = wgpu::WGSLLanguageFeatureName::ImmediateAddressSpace;
+            return true;
         case interop::WGSLLanguageFeatureName::kChromiumPrint:
             out = wgpu::WGSLLanguageFeatureName::ChromiumPrint;
+            return true;
+        case interop::WGSLLanguageFeatureName::kUniformBufferStandardLayout:
+            out = wgpu::WGSLLanguageFeatureName::UniformBufferStandardLayout;
+            return true;
+        case interop::WGSLLanguageFeatureName::kSubgroupId:
+            out = wgpu::WGSLLanguageFeatureName::SubgroupId;
+            return true;
+        case interop::WGSLLanguageFeatureName::kSubgroupUniformity:
+            out = wgpu::WGSLLanguageFeatureName::SubgroupUniformity;
+            return true;
+        case interop::WGSLLanguageFeatureName::kTextureAndSamplerLet:
+            out = wgpu::WGSLLanguageFeatureName::TextureAndSamplerLet;
+            return true;
+        case interop::WGSLLanguageFeatureName::kBufferView:
+            out = wgpu::WGSLLanguageFeatureName::BufferView;
+            return true;
+        case interop::WGSLLanguageFeatureName::kSwizzleAssignment:
+            out = wgpu::WGSLLanguageFeatureName::SwizzleAssignment;
+            return true;
+        case interop::WGSLLanguageFeatureName::kLinearIndexing:
+            out = wgpu::WGSLLanguageFeatureName::LinearIndexing;
+            return true;
+        case interop::WGSLLanguageFeatureName::kTextureFormatsTier1:
+            out = wgpu::WGSLLanguageFeatureName::TextureFormatsTier1;
             return true;
     }
     return false;
@@ -1775,8 +1924,38 @@ bool Converter::Convert(interop::WGSLLanguageFeatureName& out, wgpu::WGSLLanguag
         case wgpu::WGSLLanguageFeatureName::TexelBuffers:
             out = interop::WGSLLanguageFeatureName::kTexelBuffers;
             return true;
+        case wgpu::WGSLLanguageFeatureName::FragmentDepth:
+            out = interop::WGSLLanguageFeatureName::kFragmentDepth;
+            return true;
+        case wgpu::WGSLLanguageFeatureName::ImmediateAddressSpace:
+            out = interop::WGSLLanguageFeatureName::kImmediateAddressSpace;
+            return true;
         case wgpu::WGSLLanguageFeatureName::ChromiumPrint:
             out = interop::WGSLLanguageFeatureName::kChromiumPrint;
+            return true;
+        case wgpu::WGSLLanguageFeatureName::UniformBufferStandardLayout:
+            out = interop::WGSLLanguageFeatureName::kUniformBufferStandardLayout;
+            return true;
+        case wgpu::WGSLLanguageFeatureName::SubgroupId:
+            out = interop::WGSLLanguageFeatureName::kSubgroupId;
+            return true;
+        case wgpu::WGSLLanguageFeatureName::SubgroupUniformity:
+            out = interop::WGSLLanguageFeatureName::kSubgroupUniformity;
+            return true;
+        case wgpu::WGSLLanguageFeatureName::TextureAndSamplerLet:
+            out = interop::WGSLLanguageFeatureName::kTextureAndSamplerLet;
+            return true;
+        case wgpu::WGSLLanguageFeatureName::BufferView:
+            out = interop::WGSLLanguageFeatureName::kBufferView;
+            return true;
+        case wgpu::WGSLLanguageFeatureName::SwizzleAssignment:
+            out = interop::WGSLLanguageFeatureName::kSwizzleAssignment;
+            return true;
+        case wgpu::WGSLLanguageFeatureName::LinearIndexing:
+            out = interop::WGSLLanguageFeatureName::kLinearIndexing;
+            return true;
+        case wgpu::WGSLLanguageFeatureName::TextureFormatsTier1:
+            out = interop::WGSLLanguageFeatureName::kTextureFormatsTier1;
             return true;
 
         case wgpu::WGSLLanguageFeatureName::ChromiumTestingUnimplemented:
@@ -1892,13 +2071,13 @@ bool Converter::Convert(wgpu::OptionalBool& out, const std::optional<bool>& in) 
 
 char* Converter::ConvertStringReplacingNull(std::string_view in) {
     char* out = Allocate<char>(in.size() + 1);
-    out[in.size()] = '\0';
+    DAWN_UNSAFE_TODO(out[in.size()] = '\0');
 
     for (size_t i = 0; i < in.size(); i++) {
         if (in[i] == '\0') {
-            out[i] = '#';
+            DAWN_UNSAFE_TODO(out[i] = '#');
         } else {
-            out[i] = in[i];
+            DAWN_UNSAFE_TODO(out[i] = in[i]);
         }
     }
 
@@ -1920,6 +2099,51 @@ std::string CopyLabel(StringView label) {
     }
     size_t length = label.length == WGPU_STRLEN ? std::strlen(label.data) : label.length;
     return {label.data, length};
+}
+
+bool ConvertDataElementsToSpan(Napi::Env env,
+                               std::span<const uint8_t>* out,
+                               interop::AllowSharedBufferSource data,
+                               interop::GPUSize64 data_offset_elements,
+                               std::optional<interop::GPUSize64> size_elements) {
+    Converter::BufferSource src{};
+    Converter conv(env);
+    if (!conv(src, data)) {
+        return false;
+    }
+
+    // The offset is in elements.
+    if (data_offset_elements > uint64_t{src.size / src.bytesPerElement}) {
+        binding::Errors::OperationError(env, "dataOffset is larger than data's size.")
+            .ThrowAsJavaScriptException();
+        return false;
+    }
+    uint64_t data_offset = data_offset_elements * src.bytesPerElement;
+    src.data = DAWN_UNSAFE_TODO(reinterpret_cast<uint8_t*>(src.data) + data_offset);
+    src.size -= data_offset;
+
+    // Size defaults to dataSize - dataOffset. Instead of computing in elements, we directly
+    // use it in bytes, and convert the provided value, if any, in bytes.
+    uint64_t size64 = uint64_t{src.size};
+    if (size_elements.has_value()) {
+        if (size_elements.value() > std::numeric_limits<uint64_t>::max() / src.bytesPerElement) {
+            binding::Errors::OperationError(env, "size overflows.").ThrowAsJavaScriptException();
+            return false;
+        }
+        size64 = size_elements.value() * src.bytesPerElement;
+    }
+
+    if (size64 > uint64_t{src.size}) {
+        binding::Errors::OperationError(env, "size + dataOffset is larger than data's size.")
+            .ThrowAsJavaScriptException();
+        return false;
+    }
+
+    assert(size64 <= std::numeric_limits<size_t>::max());
+    *out = DAWN_UNSAFE_TODO(std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(src.data),
+                                                     static_cast<size_t>(size64)));
+
+    return true;
 }
 
 }  // namespace wgpu::binding

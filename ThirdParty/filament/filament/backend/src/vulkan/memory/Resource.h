@@ -18,6 +18,7 @@
 #define TNT_FILAMENT_BACKEND_VULKAN_MEMORY_RESOURCE_H
 
 #include <private/backend/HandleAllocator.h>
+
 #include <utils/Mutex.h>
 
 #include <atomic>
@@ -56,7 +57,9 @@ enum class ResourceType : uint8_t {
     MEMORY_MAPPED_BUFFER = 18,
     SEMAPHORE = 19,
     STREAM = 20,
-    UNDEFINED_TYPE = 21,    // Must be the last enum because we use it for iterating over the enums.
+    FRAMEBUFFER = 21,
+    RENDER_PASS = 22,
+    UNDEFINED_TYPE = 23,    // Must be the last enum because we use it for iterating over the enums.
 };
 
 template<typename D>
@@ -65,7 +68,11 @@ ResourceType getTypeEnum() noexcept;
 std::string_view getTypeStr(ResourceType type);
 
 inline bool isThreadSafeType(ResourceType type) {
-    return type == ResourceType::FENCE || type == ResourceType::TIMER_QUERY;
+    return type == ResourceType::PROGRAM ||
+           type == ResourceType::FENCE ||
+           type == ResourceType::TIMER_QUERY ||
+           type == ResourceType::SYNC ||
+           type == ResourceType::STREAM;
 }
 
 struct Resource {
@@ -80,6 +87,8 @@ struct Resource {
     bool isType() const {
         return getTypeEnum<D>() == restype;
     }
+
+    uint32_t getCount() const { return mCount; }
 
 private:
     inline void inc() noexcept {

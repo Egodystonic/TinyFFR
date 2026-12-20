@@ -31,29 +31,29 @@
 #include <bitset>
 #include <string>
 
-#include "dawn/common/Constants.h"
-#include "dawn/native/AttachmentState.h"
-#include "dawn/native/CommandAllocator.h"
-#include "dawn/native/Error.h"
-#include "dawn/native/Forward.h"
-#include "dawn/native/IndirectDrawMetadata.h"
-#include "dawn/native/ObjectBase.h"
-#include "dawn/native/PassResourceUsage.h"
-
-#include "dawn/native/dawn_platform.h"
+#include "src/dawn/common/Constants.h"
+#include "src/dawn/native/AttachmentState.h"
+#include "src/dawn/native/CommandAllocator.h"
+#include "src/dawn/native/Error.h"
+#include "src/dawn/native/Forward.h"
+#include "src/dawn/native/IndirectDrawMetadata.h"
+#include "src/dawn/native/ObjectBase.h"
+#include "src/dawn/native/PassResourceUsage.h"
+#include "src/dawn/native/dawn_platform.h"
 
 namespace dawn::native {
 
 struct RenderBundleDescriptor;
 class RenderBundleEncoder;
 
-class RenderBundleBase final : public ApiObjectBase {
+class RenderBundleBase : public ApiObjectBase {
   public:
     RenderBundleBase(RenderBundleEncoder* encoder,
                      const RenderBundleDescriptor* descriptor,
                      Ref<AttachmentState> attachmentState,
                      bool depthReadOnly,
                      bool stencilReadOnly,
+                     bool usesResourceTable,
                      RenderPassResourceUsage resourceUsage,
                      IndirectDrawMetadata indirectDrawMetadata);
 
@@ -70,21 +70,24 @@ class RenderBundleBase final : public ApiObjectBase {
     const AttachmentState* GetAttachmentState() const;
     bool IsDepthReadOnly() const;
     bool IsStencilReadOnly() const;
+    bool UsesResourceTable() const;
     uint64_t GetDrawCount() const;
     const RenderPassResourceUsage& GetResourceUsage() const;
     const IndirectDrawMetadata& GetIndirectDrawMetadata();
 
+  protected:
+    void DestroyImpl(DestroyReason reason) override;
+
   private:
     RenderBundleBase(DeviceBase* device, ErrorTag errorTag, StringView label);
-
-    void DestroyImpl() override;
 
     CommandIterator mCommands;
     IndirectDrawMetadata mIndirectDrawMetadata;
     Ref<AttachmentState> mAttachmentState;
-    bool mDepthReadOnly;
-    bool mStencilReadOnly;
-    uint64_t mDrawCount;
+    bool mDepthReadOnly = false;
+    bool mStencilReadOnly = false;
+    bool mUsesResourceTable = false;
+    uint64_t mDrawCount = 0;
     RenderPassResourceUsage mResourceUsage;
     std::string mEncoderLabel;
 };

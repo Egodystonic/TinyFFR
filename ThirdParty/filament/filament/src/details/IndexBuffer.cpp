@@ -15,10 +15,15 @@
  */
 
 #include "details/IndexBuffer.h"
-#include "details/Engine.h"
 
 #include "FilamentAPI-impl.h"
-#include "filament/FilamentAPI.h"
+
+#include "details/AsyncHelpers.h"
+#include "details/Engine.h"
+
+#include <filament/FilamentAPI.h>
+
+#include <private/backend/Driver.h>
 
 #include <backend/DriverEnums.h>
 
@@ -28,14 +33,18 @@
 
 #include <utility>
 
-#include <stdint.h>
 #include <stddef.h>
+#include <stdint.h>
 
 namespace filament {
 
 struct IndexBuffer::BuilderDetails {
     uint32_t mIndexCount = 0;
     IndexType mIndexType = IndexType::UINT;
+    bool mAsynchronous = false;
+    backend::CallbackHandler* mAsyncCreationHandler = nullptr;
+    AsyncCompletionCallback mAsyncCreationCallback;
+    void* mAsyncCreationUserData = nullptr;
 };
 
 using BuilderType = IndexBuffer;
@@ -64,7 +73,27 @@ IndexBuffer::Builder& IndexBuffer::Builder::name(utils::StaticString const& name
     return BuilderNameMixin::name(name);
 }
 
-IndexBuffer* IndexBuffer::Builder::build(Engine& engine) {
+IndexBuffer::Builder& IndexBuffer::Builder::name(utils::ImmutableCString const& name) noexcept {
+    return BuilderNameMixin::name(name);
+}
+
+IndexBuffer::Builder& IndexBuffer::Builder::async(backend::CallbackHandler* handler,
+        AsyncCompletionCallback callback, void* user) noexcept {
+    mImpl->mAsynchronous = true;
+    mImpl->mAsyncCreationHandler = handler;
+    mImpl->mAsyncCreationCallback = std::move(callback);
+    mImpl->mAsyncCreationUserData = user;
+    return *this;
+}
+
+IndexBuffer* IndexBuffer::Builder::build(Engine& engine) const {
+    FILAMENT_CHECK_PRECONDITION(!mImpl->mAsynchronous || engine.isAsynchronousModeEnabled())
+            << "Engine not configured for async operations";
+
+    FILAMENT_CHECK_PRECONDITION(mImpl->mIndexCount <= backend::MAX_INDEX_COUNT)
+            << "indexCount " << mImpl->mIndexCount << " exceeds the maximum of "
+            << backend::MAX_INDEX_COUNT;
+
     return downcast(engine).createIndexBuffer(*this);
 }
 
@@ -79,12 +108,48 @@ FIndexBuffer::FIndexBuffer(FEngine& engine, const Builder& builder)
             builder->mIndexType == IndexType::UINT || builder->mIndexType == IndexType::USHORT)
             << "Invalid index type " << static_cast<int>(builder->mIndexType) << ", tag=" << tag;
 
+    // Only set once the index type is known to be valid, so that getByteCount() never derives
+    // a capacity from an unsupported type.
+    mElementSize = uint8_t(backend::Driver::getElementTypeSize(
+            backend::ElementType(builder->mIndexType)));
+
     FEngine::DriverApi& driver = engine.getDriverApi();
-    mHandle = driver.createIndexBuffer(
-            backend::ElementType(builder->mIndexType),
-            uint32_t(builder->mIndexCount),
-            backend::BufferUsage::STATIC,
-            std::move(name));
+
+    if (builder->mAsynchronous) {
+        // Copy the callback instead of moving it because moving would leave the builder with an
+        // empty completion callback. If the builder were emptied, users would need to call `async`
+        // again to reuse the builder for an additional new object.
+        auto copiedCompletionCallback = builder->mAsyncCreationCallback;
+
+        using IndexBufferCountdownCallbackHandler = CountdownCallbackHandler<IndexBuffer>;
+        auto* cdHandler = IndexBufferCountdownCallbackHandler::make(
+                /* handler */ builder->mAsyncCreationHandler,
+                /* userCallback */ std::move(copiedCompletionCallback),
+                /* userParam1 */ this,
+                /* userParam2 */ builder->mAsyncCreationUserData,
+                /* onCountdownComplete */ [this](backend::AsyncCallStatus const status) {
+                    mCreationState.settle(status);
+                },
+                /* driver */ &engine.getDriver());
+
+        mHandle = driver.createIndexBufferAsync(
+                backend::ElementType(builder->mIndexType),
+                uint32_t(builder->mIndexCount),
+                backend::BufferUsage::STATIC,
+                cdHandler, &IndexBufferCountdownCallbackHandler::countdownCallback, cdHandler,
+                std::move(name));
+        cdHandler->increaseCountdown();
+    } else {
+        mHandle = driver.createIndexBuffer(
+                backend::ElementType(builder->mIndexType),
+                uint32_t(builder->mIndexCount),
+                backend::BufferUsage::STATIC,
+                std::move(name));
+        // In regular (non-asynchronous) mode, we know creation is complete as soon as all
+        // creation-relevant API calls are recorded into the command stream, because subsequent API
+        // calls will always be invoked after that (even including asynchronous version of APIs).
+        mCreationState.setCreated();
+    }
 }
 
 void FIndexBuffer::terminate(FEngine& engine) {
@@ -96,8 +161,41 @@ void FIndexBuffer::setBuffer(FEngine& engine, BufferDescriptor&& buffer, uint32_
 
     FILAMENT_CHECK_PRECONDITION((byteOffset & 0x3) == 0)
             << "byteOffset must be a multiple of 4";
+    FILAMENT_CHECK_PRECONDITION(buffer.buffer != nullptr)
+            << "buffer data cannot be null";
+    FILAMENT_CHECK_PRECONDITION(isCreationSuccessful())
+            << "IndexBuffer creation failed or is not complete";
+
+    // Written as two comparisons rather than `byteOffset + buffer.size <= capacity` so that a
+    // large byteOffset cannot wrap around and defeat the check.
+    size_t const capacity = getByteCount();
+    FILAMENT_CHECK_PRECONDITION(
+            buffer.size <= capacity && byteOffset <= capacity - buffer.size)
+            << "buffer overflow: byteOffset(" << byteOffset << ") + size(" << buffer.size
+            << ") > capacity(" << capacity << ")";
 
     engine.getDriverApi().updateIndexBuffer(mHandle, std::move(buffer), byteOffset);
+}
+
+backend::AsyncCallId FIndexBuffer::setBufferAsync(FEngine& engine, BufferDescriptor&& buffer,
+            uint32_t byteOffset, backend::CallbackHandler* handler,
+            AsyncCompletionCallback callback, void* user) {
+
+    FILAMENT_CHECK_PRECONDITION((byteOffset & 0x3) == 0)
+            << "byteOffset must be a multiple of 4";
+    FILAMENT_CHECK_PRECONDITION(buffer.buffer != nullptr)
+            << "buffer data cannot be null";
+
+    size_t const capacity = getByteCount();
+    FILAMENT_CHECK_PRECONDITION(
+            buffer.size <= capacity && byteOffset <= capacity - buffer.size)
+            << "buffer overflow: byteOffset(" << byteOffset << ") + size(" << buffer.size
+            << ") > capacity(" << capacity << ")";
+
+    using IndexBufferCallbackAdapter = CallbackAdapter<IndexBuffer>;
+    auto* const cbWrapper = IndexBufferCallbackAdapter::make(std::move(callback), this, user);
+    return engine.getDriverApi().updateIndexBufferAsync(mHandle, std::move(buffer), byteOffset,
+            handler, &IndexBufferCallbackAdapter::func, cbWrapper);
 }
 
 } // namespace filament

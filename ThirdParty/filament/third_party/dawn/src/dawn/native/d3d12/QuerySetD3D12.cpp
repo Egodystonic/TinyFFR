@@ -25,13 +25,13 @@
 // OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-#include "dawn/native/d3d12/QuerySetD3D12.h"
+#include "src/dawn/native/d3d12/QuerySetD3D12.h"
 
 #include <algorithm>
 
-#include "dawn/native/d3d/D3DError.h"
-#include "dawn/native/d3d12/DeviceD3D12.h"
-#include "dawn/native/d3d12/UtilsD3D12.h"
+#include "src/dawn/native/d3d/D3DError.h"
+#include "src/dawn/native/d3d12/DeviceD3D12.h"
+#include "src/dawn/native/d3d12/UtilsD3D12.h"
 
 namespace dawn::native::d3d12 {
 
@@ -42,6 +42,8 @@ D3D12_QUERY_HEAP_TYPE D3D12QueryHeapType(wgpu::QueryType type) {
             return D3D12_QUERY_HEAP_TYPE_OCCLUSION;
         case wgpu::QueryType::Timestamp:
             return D3D12_QUERY_HEAP_TYPE_TIMESTAMP;
+        default:
+            DAWN_UNREACHABLE();
     }
 }
 }  // anonymous namespace
@@ -57,7 +59,7 @@ ResultOrError<Ref<QuerySet>> QuerySet::Create(Device* device,
 MaybeError QuerySet::Initialize() {
     D3D12_QUERY_HEAP_DESC queryHeapDesc = {};
     queryHeapDesc.Type = D3D12QueryHeapType(GetQueryType());
-    queryHeapDesc.Count = std::max(GetQueryCount(), uint32_t(1u));
+    queryHeapDesc.Count = std::max(uint32_t{GetQueryCount()}, 1u);
 
     ID3D12Device* d3d12Device = ToBackend(GetDevice())->GetD3D12Device();
     DAWN_TRY(CheckOutOfMemoryHRESULT(
@@ -75,7 +77,7 @@ ID3D12QueryHeap* QuerySet::GetQueryHeap() const {
 
 QuerySet::~QuerySet() = default;
 
-void QuerySet::DestroyImpl() {
+void QuerySet::DestroyImpl(DestroyReason reason) {
     // TODO(crbug.com/dawn/831): DestroyImpl is called from two places.
     // - It may be called if the query set is explicitly destroyed with APIDestroy.
     //   This case is NOT thread-safe and needs proper synchronization with other
@@ -83,7 +85,7 @@ void QuerySet::DestroyImpl() {
     // - It may be called when the last ref to the query set is dropped and it
     //   is implicitly destroyed. This case is thread-safe because there are no
     //   other threads using the query set since there are no other live refs.
-    QuerySetBase::DestroyImpl();
+    QuerySetBase::DestroyImpl(reason);
     ToBackend(GetDevice())->ReferenceUntilUnused(mQueryHeap);
     mQueryHeap = nullptr;
 }

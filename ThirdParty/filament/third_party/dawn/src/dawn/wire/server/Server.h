@@ -31,10 +31,10 @@
 #include <memory>
 #include <utility>
 
-#include "dawn/common/MutexProtected.h"
-#include "dawn/wire/ChunkedCommandSerializer.h"
 #include "dawn/wire/server/ServerBase_autogen.h"
 #include "partition_alloc/pointers/raw_ptr.h"
+#include "src/dawn/common/MutexProtected.h"
+#include "src/dawn/wire/ChunkedCommandSerializer.h"
 
 namespace dawn::wire::server {
 
@@ -61,56 +61,61 @@ class MemoryTransferService;
 // userdata->foo = 2;
 //
 // callMyCallbackHandler(
-//      ForwardToServer<&Server::MyCallbackHandler>,
+//      ForwardToServer<&Server::MyCallbackHandler>::Callback,
 //      userdata.release());
 //
 // void Server::MyCallbackHandler(MyUserdata* userdata, Other args) { }
 struct CallbackUserdata {
     const std::weak_ptr<Server> server;
+    const std::shared_ptr<const DawnProcTable> procs;
 
     CallbackUserdata() = delete;
-    explicit CallbackUserdata(const std::weak_ptr<Server>& server);
+    CallbackUserdata(const std::weak_ptr<Server>& server,
+                     std::shared_ptr<const DawnProcTable>& procs);
 };
 
-template <auto F>
-struct ForwardToServerHelper {
-    template <typename _>
-    struct ExtractedTypes;
+template <auto F, typename _ = decltype(F)>
+struct ForwardToServerHelper;
 
-    // An internal structure used to unpack the various types that compose the type of F
-    template <typename Return, typename Class, typename Userdata, typename... Args>
-    struct ExtractedTypes<Return (Class::*)(Userdata*, Args...)> {
-        using UntypedCallback = Return (*)(Args..., void*, void*);
-        static Return Callback(Args... args, void* userdata, void*) {
-            // Acquire the userdata, and cast it to UserdataT.
-            std::unique_ptr<Userdata> data(static_cast<Userdata*>(userdata));
-            auto server = data->server.lock();
-            if (!server) {
-                // Do nothing if the server has already been destroyed.
-                return;
-            }
-            // Forward the arguments and the typed userdata to the Server:: member function.
-            (server.get()->*F)(data.get(), std::forward<decltype(args)>(args)...);
+template <auto F, typename UserdataT, typename... Args>
+struct ForwardToServerHelper<F, void (Server::*)(UserdataT*, Args...)> {
+    using Userdata = UserdataT;
+
+    static void Callback(Args... args, void* userdata, void*) {
+        // Acquire the userdata, and cast it to UserdataT.
+        std::unique_ptr<Userdata> data(static_cast<Userdata*>(userdata));
+        auto server = data->server.lock();
+        if (!server) {
+            // If the server is destroyed, release any callback owned results and return.
+            (
+                []<typename T>(const DawnProcTable& procs, T arg) {
+                    if constexpr (WGPUTraits<T>::Release != nullptr) {
+                        if (arg) {
+                            (procs.*WGPUTraits<T>::Release)(arg);
+                        }
+                    }
+                }(*(data->procs), std::forward<Args>(args)),
+                ...);
+            return;
         }
-    };
-
-    static constexpr typename ExtractedTypes<decltype(F)>::UntypedCallback Create() {
-        return ExtractedTypes<decltype(F)>::Callback;
+        // Forward the arguments and the typed userdata to the Server:: member function.
+        {
+            auto serverGuard = server.get()->GetGuard();
+            (server.get()->*F)(data.get(), std::forward<Args>(args)...);
+        }
+        server.get()->Flush();
     }
 };
-
-template <auto F>
-constexpr auto ForwardToServer = ForwardToServerHelper<F>::Create();
 
 struct MapUserdata : CallbackUserdata {
     using CallbackUserdata::CallbackUserdata;
 
     ObjectHandle buffer;
     WGPUBuffer bufferObj;
-    ObjectHandle eventManager;
+    ObjectId instanceId;
     WGPUFuture future;
-    uint64_t offset;
-    uint64_t size;
+    size_t offset;
+    size_t size;
     WGPUMapMode mode;
 };
 
@@ -118,14 +123,14 @@ struct ErrorScopeUserdata : CallbackUserdata {
     using CallbackUserdata::CallbackUserdata;
 
     ObjectHandle device;
-    ObjectHandle eventManager;
+    ObjectId instanceId;
     WGPUFuture future;
 };
 
 struct ShaderModuleGetCompilationInfoUserdata : CallbackUserdata {
     using CallbackUserdata::CallbackUserdata;
 
-    ObjectHandle eventManager;
+    ObjectId instanceId;
     WGPUFuture future;
 };
 
@@ -133,7 +138,7 @@ struct QueueWorkDoneUserdata : CallbackUserdata {
     using CallbackUserdata::CallbackUserdata;
 
     ObjectHandle queue;
-    ObjectHandle eventManager;
+    ObjectId instanceId;
     WGPUFuture future;
 };
 
@@ -141,32 +146,32 @@ struct CreatePipelineAsyncUserData : CallbackUserdata {
     using CallbackUserdata::CallbackUserdata;
 
     ObjectHandle device;
-    ObjectHandle eventManager;
+    ObjectId instanceId;
     WGPUFuture future;
-    ObjectId pipelineObjectID;
+    ObjectHandle pipeline;
 };
 
 struct RequestAdapterUserdata : CallbackUserdata {
     using CallbackUserdata::CallbackUserdata;
 
-    ObjectHandle eventManager;
+    ObjectId instanceId;
     WGPUFuture future;
-    ObjectId adapterObjectId;
+    ObjectHandle adapter;
 };
 
 struct RequestDeviceUserdata : CallbackUserdata {
     using CallbackUserdata::CallbackUserdata;
 
-    ObjectHandle eventManager;
+    ObjectId instanceId;
     WGPUFuture future;
-    ObjectId deviceObjectId;
+    ObjectHandle device;
     WGPUFuture deviceLostFuture;
 };
 
 struct DeviceLostUserdata : CallbackUserdata {
     using CallbackUserdata::CallbackUserdata;
 
-    ObjectHandle eventManager;
+    ObjectId instanceId;
     WGPUFuture future;
 };
 
@@ -174,11 +179,12 @@ class Server : public ServerBase {
   public:
     static std::shared_ptr<Server> Create(const DawnProcTable& procs,
                                           CommandSerializer* serializer,
-                                          MemoryTransferService* memoryTransferService);
+                                          MemoryTransferService* memoryTransferService,
+                                          bool useSpontaneousCallbacks);
     ~Server() override;
 
     // ChunkedCommandHandler implementation
-    const volatile char* HandleCommandsImpl(const volatile char* commands, size_t size) override;
+    bool HandleCommands(Span<const volatile std::byte> commands) override;
 
     WireResult InjectBuffer(WGPUBuffer buffer, const Handle& handle, const Handle& deviceHandle);
     WireResult InjectTexture(WGPUTexture texture, const Handle& handle, const Handle& deviceHandle);
@@ -188,18 +194,30 @@ class Server : public ServerBase {
     WireResult InjectInstance(WGPUInstance instance, const Handle& handle);
 
     WGPUDevice GetDevice(uint32_t id, uint32_t generation);
-    bool IsDeviceKnown(WGPUDevice device) const;
+    using ServerBase::IsDeviceKnown;
 
-    template <typename T,
-              typename Enable = std::enable_if<std::is_base_of<CallbackUserdata, T>::value>>
+    // Flushes the command serialized from server->client if spontaneous callbacks are enabled.
+    void Flush();
+
+    template <typename T>
+        requires(std::is_base_of_v<CallbackUserdata, T>)
     std::unique_ptr<T> MakeUserdata() {
-        return std::unique_ptr<T>(new T(mSelf));
+        return std::unique_ptr<T>(new T(mSelf, mProcs));
+    }
+
+    template <typename CallbackInfo,
+              auto F,
+              WGPUCallbackMode DefaultMode = WGPUCallbackMode_AllowProcessEvents>
+    CallbackInfo MakeCallbackInfo(ForwardToServerHelper<F>::Userdata* userdata) {
+        return {nullptr, mUseSpontaneousCallbacks ? WGPUCallbackMode_AllowSpontaneous : DefaultMode,
+                &ForwardToServerHelper<F>::Callback, userdata, nullptr};
     }
 
   private:
     Server(const DawnProcTable& procs,
            CommandSerializer* serializer,
-           MemoryTransferService* memoryTransferService);
+           MemoryTransferService* memoryTransferService,
+           bool useSpontaneousCallbacks);
 
     template <typename Cmd>
     void SerializeCommand(const Cmd& cmd) {
@@ -211,34 +229,25 @@ class Server : public ServerBase {
         mSerializer->SerializeCommand(cmd, std::forward<Extensions>(es)...);
     }
 
-    template <typename T>
-    WireResult FillReservation(ObjectId id, T handle, Known<T>* known = nullptr) {
-        auto result = Objects<T>().FillReservation(id, handle, known);
-        if (result == WireResult::FatalError) {
-            Release(mProcs, handle);
-        }
-        return result;
-    }
-
     // Wrapper RAII helper for structs with FreeMember calls.
     template <typename Struct>
     class FreeMembers : public Struct {
       public:
-        explicit FreeMembers(const DawnProcTable& procs) : Struct({}), mProcs(procs) {}
-        ~FreeMembers() { (mProcs.*WGPUTraits<Struct>::FreeMembers)(*this); }
+        explicit FreeMembers(std::shared_ptr<const DawnProcTable>& procs)
+            : Struct({}), mProcs(procs) {}
+        ~FreeMembers() { ((*mProcs).*WGPUTraits<Struct>::FreeMembers)(*this); }
 
       private:
-        const DawnProcTable& mProcs;
+        std::shared_ptr<const DawnProcTable> mProcs;
     };
 
     void SetForwardingDeviceCallbacks(Known<WGPUDevice> device);
-    void ClearDeviceCallbacks(WGPUDevice device);
 
-    // Error callbacks
-    void OnUncapturedError(ObjectHandle device, WGPUErrorType type, WGPUStringView message);
-    void OnLogging(ObjectHandle device, WGPULoggingType type, WGPUStringView message);
-
-    // Async event callbacks
+    // Async event callbacks:
+    //   These callbacks are expected to be called while holding the server object lock via
+    //   |GetGuard|, and should almost always be followed by a call to |Flush|. Note that
+    //   pretty much all of these functions are called as a part of
+    //   ForwardToServerHelper::Callback unless specified otherwise in the comments.
     void OnDeviceLost(DeviceLostUserdata* userdata,
                       WGPUDevice const* device,
                       WGPUDeviceLostReason reason,
@@ -272,14 +281,21 @@ class Server : public ServerBase {
                                  WGPURequestDeviceStatus status,
                                  WGPUDevice device,
                                  WGPUStringView message);
+    // The |OnUncapturedError| callback is special in that:
+    //   1) It is a repeating callback, so it can't be used with ForwardToServerHelper::Callback.
+    void OnUncapturedError(ObjectHandle device, WGPUErrorType type, WGPUStringView message);
+    // The |OnLogging| callback is special in that:
+    //   1) It is a repeating callback, so it can't be used with ForwardToServerHelper::Callback.
+    //   2) It does not require holding the server object storage lock, i.e. |GetGuard| before
+    //      being called because it never interacts with the object store.
+    void OnLogging(ObjectHandle device, WGPULoggingType type, WGPUStringView message);
 
 #include "dawn/wire/server/ServerPrototypes_autogen.inc"
 
-    WireDeserializeAllocator mAllocator;
     MutexProtected<ChunkedCommandSerializer> mSerializer;
-    DawnProcTable mProcs;
     std::unique_ptr<MemoryTransferService> mOwnedMemoryTransferService = nullptr;
     raw_ptr<MemoryTransferService> mMemoryTransferService = nullptr;
+    bool mUseSpontaneousCallbacks = false;
 
     // Weak pointer to self to facilitate creation of userdata.
     std::weak_ptr<Server> mSelf;

@@ -30,10 +30,10 @@
 #include <string>
 #include <vector>
 
-#include "dawn/common/Constants.h"
-#include "dawn/tests/unittests/validation/ValidationTest.h"
-#include "dawn/utils/ComboRenderPipelineDescriptor.h"
-#include "dawn/utils/WGPUHelpers.h"
+#include "src/dawn/common/Constants.h"
+#include "src/dawn/tests/unittests/validation/ValidationTest.h"
+#include "src/dawn/utils/ComboRenderPipelineDescriptor.h"
+#include "src/dawn/utils/WGPUHelpers.h"
 
 namespace dawn {
 namespace {
@@ -84,6 +84,23 @@ TEST_F(RenderPipelineValidationTest, CreationSuccess) {
 
         device.CreateRenderPipeline(&descriptor);
     }
+}
+
+// Test that CreateErrorRenderPipeline creates an invalid render pipeline but doesn't produce an
+// error right at creation.
+TEST_F(RenderPipelineValidationTest, CreateErrorRenderPipeline) {
+    utils::ComboRenderPipelineDescriptor descriptor;
+    descriptor.vertex.module = vsModule;
+    descriptor.cFragment.module = fsModule;
+
+    // Check that the descriptor is valid.
+    device.CreateRenderPipeline(&descriptor);
+
+    // Creating the error render pipeline doesn't produce a validation error at creation time.
+    wgpu::RenderPipeline pipeline = device.CreateErrorRenderPipeline("my_error_pipeline");
+
+    // Using the error render pipeline, for example to get a bind group layout, is an error.
+    ASSERT_DEVICE_ERROR(pipeline.GetBindGroupLayout(0));
 }
 
 // Tests that depth bias parameters must not be NaN.
@@ -2370,109 +2387,6 @@ TEST_F(InterStageVariableMatchingValidationTest, DifferentInterpolationAttribute
             CheckCreatingRenderPipeline(vertexModule, fragmentModule, shouldSuccess);
         }
     }
-}
-
-class RenderPipelineTransientAttachmentValidationTest : public RenderPipelineValidationTest {
-  protected:
-    std::vector<wgpu::FeatureName> GetRequiredFeatures() override {
-        return {wgpu::FeatureName::ShaderF16, wgpu::FeatureName::TransientAttachments};
-    }
-};
-
-// Test case where creation should succeed.
-TEST_F(RenderPipelineTransientAttachmentValidationTest, CreationSuccess) {
-    constexpr wgpu::TextureFormat kColorFormat = wgpu::TextureFormat::RGBA8Unorm;
-
-    wgpu::TextureDescriptor textureDescriptor;
-    textureDescriptor.usage =
-        wgpu::TextureUsage::RenderAttachment | wgpu::TextureUsage::TransientAttachment;
-    textureDescriptor.format = kColorFormat;
-    textureDescriptor.size.width = 4;
-    textureDescriptor.size.height = 4;
-
-    wgpu::Texture transientTexture = device.CreateTexture(&textureDescriptor);
-    utils::ComboRenderPassDescriptor renderPassDescriptor({transientTexture.CreateView()});
-
-    // Set load and store ops to supported values with transient attachments.
-    renderPassDescriptor.cColorAttachments[0].storeOp = wgpu::StoreOp::Discard;
-    renderPassDescriptor.cColorAttachments[0].loadOp = wgpu::LoadOp::Clear;
-
-    wgpu::CommandEncoder encoder = device.CreateCommandEncoder();
-    wgpu::RenderPassEncoder renderPass = encoder.BeginRenderPass(&renderPassDescriptor);
-
-    utils::ComboRenderPipelineDescriptor pipelineDescriptor;
-    pipelineDescriptor.vertex.module = vsModule;
-    pipelineDescriptor.cFragment.module = fsModule;
-    wgpu::RenderPipeline pipeline = device.CreateRenderPipeline(&pipelineDescriptor);
-
-    renderPass.SetPipeline(pipeline);
-    renderPass.End();
-
-    encoder.Finish();
-}
-
-// Creation of a pipeline that stores into a transient attachment should cause
-// an error.
-TEST_F(RenderPipelineTransientAttachmentValidationTest, StoreCausesError) {
-    constexpr wgpu::TextureFormat kColorFormat = wgpu::TextureFormat::RGBA8Unorm;
-
-    wgpu::TextureDescriptor textureDescriptor;
-    textureDescriptor.usage =
-        wgpu::TextureUsage::RenderAttachment | wgpu::TextureUsage::TransientAttachment;
-    textureDescriptor.format = kColorFormat;
-    textureDescriptor.size.width = 4;
-    textureDescriptor.size.height = 4;
-
-    wgpu::Texture transientTexture = device.CreateTexture(&textureDescriptor);
-    utils::ComboRenderPassDescriptor renderPassDescriptor({transientTexture.CreateView()});
-
-    renderPassDescriptor.cColorAttachments[0].storeOp = wgpu::StoreOp::Store;
-    renderPassDescriptor.cColorAttachments[0].loadOp = wgpu::LoadOp::Clear;
-
-    wgpu::CommandEncoder encoder = device.CreateCommandEncoder();
-    wgpu::RenderPassEncoder renderPass = encoder.BeginRenderPass(&renderPassDescriptor);
-
-    utils::ComboRenderPipelineDescriptor pipelineDescriptor;
-    pipelineDescriptor.vertex.module = vsModule;
-    pipelineDescriptor.cFragment.module = fsModule;
-    wgpu::RenderPipeline pipeline = device.CreateRenderPipeline(&pipelineDescriptor);
-
-    renderPass.SetPipeline(pipeline);
-    renderPass.End();
-
-    ASSERT_DEVICE_ERROR(encoder.Finish());
-}
-
-// Creation of a pipeline that loads from a transient attachment should cause
-// an error.
-TEST_F(RenderPipelineTransientAttachmentValidationTest, LoadCausesError) {
-    constexpr wgpu::TextureFormat kColorFormat = wgpu::TextureFormat::RGBA8Unorm;
-
-    wgpu::TextureDescriptor textureDescriptor;
-    textureDescriptor.usage =
-        wgpu::TextureUsage::RenderAttachment | wgpu::TextureUsage::TransientAttachment;
-    textureDescriptor.format = kColorFormat;
-    textureDescriptor.size.width = 4;
-    textureDescriptor.size.height = 4;
-
-    wgpu::Texture transientTexture = device.CreateTexture(&textureDescriptor);
-    utils::ComboRenderPassDescriptor renderPassDescriptor({transientTexture.CreateView()});
-
-    renderPassDescriptor.cColorAttachments[0].storeOp = wgpu::StoreOp::Discard;
-    renderPassDescriptor.cColorAttachments[0].loadOp = wgpu::LoadOp::Load;
-
-    wgpu::CommandEncoder encoder = device.CreateCommandEncoder();
-    wgpu::RenderPassEncoder renderPass = encoder.BeginRenderPass(&renderPassDescriptor);
-
-    utils::ComboRenderPipelineDescriptor pipelineDescriptor;
-    pipelineDescriptor.vertex.module = vsModule;
-    pipelineDescriptor.cFragment.module = fsModule;
-    wgpu::RenderPipeline pipeline = device.CreateRenderPipeline(&pipelineDescriptor);
-
-    renderPass.SetPipeline(pipeline);
-    renderPass.End();
-
-    ASSERT_DEVICE_ERROR(encoder.Finish());
 }
 
 class LoadResolveTexturePipelineDescriptorValidationTest : public RenderPipelineValidationTest {

@@ -157,16 +157,27 @@ Filament.loadGeneratedExtensions = function() {
             lodBias: -1.0,
             sharpness: 0.0,
             enabled: false,
-            upscaling: false,
+            upscaling: 1.0,
             filterHistory: true,
             filterInput: true,
             useYCoCg: false,
+            hdr: true,
             boxType: Filament.View$TemporalAntiAliasingOptions$BoxType.AABB,
             boxClipping: Filament.View$TemporalAntiAliasingOptions$BoxClipping.ACCURATE,
             jitterPattern: Filament.View$TemporalAntiAliasingOptions$JitterPattern.HALTON_23_X16,
-            varianceGamma: 1.0,
+            varianceGamma: 0.7,
             preventFlickering: false,
             historyReprojection: true,
+            motionAdaptiveHistory: false,
+            motionDeltaThreshold: 1.0,
+            minBoxStrength: 0.1,
+            minAlphaStrength: 0.3,
+            skyDepthThreshold: 0.001,
+            motionHoldFrames: 12.0,
+            depthDisocclusion: false,
+            disocclusionDepthThreshold: 0.001,
+            disocclusionHistoryNeighborhood: true,
+            exactLanczosSupport: false,
         };
         return Object.assign(options, overrides);
     };
@@ -189,6 +200,13 @@ Filament.loadGeneratedExtensions = function() {
         return Object.assign(options, overrides);
     };
 
+    Filament.View.prototype.setMotionVectorsOptionsDefaults = function(overrides) {
+        const options = {
+            enabled: false,
+        };
+        return Object.assign(options, overrides);
+    };
+
     Filament.View.prototype.setVsmShadowOptionsDefaults = function(overrides) {
         const options = {
             anisotropy: 0,
@@ -205,6 +223,8 @@ Filament.loadGeneratedExtensions = function() {
         const options = {
             penumbraScale: 1.0,
             penumbraRatioScale: 1.0,
+            maxPenumbraRatio: 10.0,
+            maxSearchRadius: 1.0,
         };
         return Object.assign(options, overrides);
     };

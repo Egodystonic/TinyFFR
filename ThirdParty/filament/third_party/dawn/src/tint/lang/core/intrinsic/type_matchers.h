@@ -55,6 +55,7 @@
 #include "src/tint/lang/core/type/storage_texture.h"
 #include "src/tint/lang/core/type/string.h"
 #include "src/tint/lang/core/type/texture_dimension.h"
+#include "src/tint/lang/core/type/u16.h"
 #include "src/tint/lang/core/type/u32.h"
 #include "src/tint/lang/core/type/u64.h"
 #include "src/tint/lang/core/type/u8.h"
@@ -128,6 +129,14 @@ inline bool MatchU8(intrinsic::MatchState&, const type::Type* ty) {
     return ty->IsAnyOf<intrinsic::Any, type::U8, type::AbstractInt>();
 }
 
+inline const type::U16* BuildU16(intrinsic::MatchState& state, const type::Type*) {
+    return state.types.u16();
+}
+
+inline bool MatchU16(intrinsic::MatchState&, const type::Type* ty) {
+    return ty->IsAnyOf<intrinsic::Any, type::U16, type::AbstractInt>();
+}
+
 inline bool MatchVec(intrinsic::MatchState&,
                      const type::Type* ty,
                      intrinsic::Number& N,
@@ -147,7 +156,7 @@ inline bool MatchVec(intrinsic::MatchState&,
 }
 
 template <uint32_t N>
-inline bool MatchVec(intrinsic::MatchState&, const type::Type* ty, const type::Type*& T) {
+inline constexpr bool MatchVec(intrinsic::MatchState&, const type::Type* ty, const type::Type*& T) {
     if (ty->Is<intrinsic::Any>()) {
         T = ty;
         return true;
@@ -226,7 +235,7 @@ inline bool MatchMat(intrinsic::MatchState&,
 }
 
 template <uint32_t C, uint32_t R>
-inline bool MatchMat(intrinsic::MatchState&, const type::Type* ty, const type::Type*& T) {
+inline constexpr bool MatchMat(intrinsic::MatchState&, const type::Type* ty, const type::Type*& T) {
     if (ty->Is<intrinsic::Any>()) {
         T = ty;
         return true;
@@ -310,6 +319,40 @@ inline const type::SubgroupMatrix* BuildSubgroupMatrix(intrinsic::MatchState& st
                                        A.Value(), B.Value());
 }
 
+inline bool MatchUnsizedBuffer(intrinsic::MatchState&, const type::Type* ty) {
+    if (ty->Is<intrinsic::Any>()) {
+        return true;
+    }
+    if (auto* b = ty->As<type::Buffer>()) {
+        return b->Size() == 0;
+    }
+    return false;
+}
+
+inline const type::Buffer* BuildUnsizedBuffer(intrinsic::MatchState& state, const type::Type*) {
+    return state.types.unsized_buffer();
+}
+
+inline bool MatchBuffer(intrinsic::MatchState&, const type::Type* ty, intrinsic::Number& N) {
+    if (ty->Is<intrinsic::Any>()) {
+        N = intrinsic::Number::any;
+        return true;
+    }
+    if (auto* b = ty->As<type::Buffer>()) {
+        if (b->Size() != 0) {
+            N = b->Size();
+            return true;
+        }
+    }
+    return false;
+}
+
+inline const type::Buffer* BuildBuffer(intrinsic::MatchState& state,
+                                       const type::Type*,
+                                       intrinsic::Number N) {
+    return state.types.buffer(N.Value());
+}
+
 inline bool MatchArray(intrinsic::MatchState&,
                        const type::Type* ty,
                        const type::Type*& T,
@@ -354,8 +397,29 @@ inline bool MatchRuntimeArray(intrinsic::MatchState&, const type::Type* ty, cons
 
 inline const type::Array* BuildRuntimeArray(intrinsic::MatchState& state,
                                             const type::Type*,
-                                            const type::Type* el) {
+                                            const type::Type*& el) {
     return state.types.runtime_array(el);
+}
+
+inline bool MatchAnyArray(intrinsic::MatchState&, const type::Type* ty, const type::Type*& el) {
+    if (ty->Is<intrinsic::Any>()) {
+        el = ty;
+        return true;
+    }
+    if (auto* a = ty->As<type::Array>()) {
+        el = a->ElemType();
+        return true;
+    }
+    return false;
+}
+
+inline const type::Array* BuildAnyArray(intrinsic::MatchState& state,
+                                        const type::Type* ty,
+                                        const type::Type* el) {
+    if (auto* a = ty->As<type::Array>()) {
+        return state.types.Get<type::Array>(el, a->Count(), a->Size());
+    }
+    TINT_ICE();
 }
 
 inline const type::BindingArray* BuildBindingArray(intrinsic::MatchState& state,

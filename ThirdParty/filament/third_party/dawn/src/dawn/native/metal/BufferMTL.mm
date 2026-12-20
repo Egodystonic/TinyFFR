@@ -25,19 +25,20 @@
 // OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-#include "dawn/native/metal/BufferMTL.h"
-
-#include "dawn/common/Math.h"
-#include "dawn/common/Platform.h"
-#include "dawn/native/CallbackTaskManager.h"
-#include "dawn/native/ChainUtils.h"
-#include "dawn/native/CommandBuffer.h"
-#include "dawn/native/metal/CommandRecordingContext.h"
-#include "dawn/native/metal/DeviceMTL.h"
-#include "dawn/native/metal/QueueMTL.h"
-#include "dawn/native/metal/UtilsMetal.h"
+#include "src/dawn/native/metal/BufferMTL.h"
 
 #include <limits>
+
+#include "src/dawn/common/Math.h"
+#include "src/dawn/native/CallbackTaskManager.h"
+#include "src/dawn/native/ChainUtils.h"
+#include "src/dawn/native/CommandBuffer.h"
+#include "src/dawn/native/metal/CommandRecordingContext.h"
+#include "src/dawn/native/metal/DeviceMTL.h"
+#include "src/dawn/native/metal/QueueMTL.h"
+#include "src/dawn/native/metal/UtilsMetal.h"
+#include "src/utils/compiler.h"
+#include "src/utils/platform.h"
 
 namespace dawn::native::metal {
 // The size of uniform buffer and storage buffer need to be aligned to 16 bytes which is the
@@ -59,7 +60,7 @@ ResultOrError<Ref<Buffer>> Buffer::Create(Device* device,
 
 // static
 uint64_t Buffer::QueryMaxBufferLength(id<MTLDevice> mtlDevice) {
-        return [mtlDevice maxBufferLength];
+    return [mtlDevice maxBufferLength];
 }
 
 Buffer::Buffer(DeviceBase* dev, const UnpackedPtr<BufferDescriptor>& desc)
@@ -89,8 +90,8 @@ MaybeError Buffer::Initialize(bool mappedAtCreation) {
     }
 
     // The vertex pulling transform requires at least 4 bytes in the buffer.
-    // 0-sized vertex buffer bindings are allowed, so we always need an additional 4 bytes
-    // after the end.
+    // Zero-sized vertex buffer bindings at the very end of the buffer are
+    // allowed, so we always need an additional 4 bytes after the end.
     NSUInteger extraBytes = 0u;
     if ((GetInternalUsage() & wgpu::BufferUsage::Vertex) != 0) {
         extraBytes = 4u;
@@ -103,13 +104,19 @@ MaybeError Buffer::Initialize(bool mappedAtCreation) {
         std::max(static_cast<NSUInteger>(GetSize()) + extraBytes, NSUInteger(4));
 
     if (currentSize > std::numeric_limits<NSUInteger>::max() - alignment) {
-        // Alignment would overlow.
+        // Alignment would overflow.
         return DAWN_OUT_OF_MEMORY_ERROR("Buffer allocation is too large");
     }
     currentSize = Align(currentSize, alignment);
 
     uint64_t maxBufferSize = QueryMaxBufferLength(ToBackend(GetDevice())->GetMTLDevice());
     if (currentSize > maxBufferSize) {
+        // Note if this is a vertex buffer, this will result in an OutOfMemory error even when there
+        // is otherwise enough memory (e.g. a storage buffer of the same size would succeed).
+        // TODO(crbug.com/488400770): Find some way to avoid falsely signalling to the app that
+        // there is high memory pressure. (Note, this won't happen if Metal's max buffer size is
+        // greater than maxBufferSize+4, as it is on M1+ when limit tiering is enabled.)
+
         return DAWN_OUT_OF_MEMORY_ERROR("Buffer allocation is too large");
     }
 
@@ -125,18 +132,20 @@ MaybeError Buffer::Initialize(bool mappedAtCreation) {
     // BufferBase::MapAtCreation().
     if (GetDevice()->IsToggleEnabled(Toggle::NonzeroClearResourcesOnCreationForTesting) &&
         !mappedAtCreation) {
+        auto scopedUseDuringCreation = UseInternal();
         CommandRecordingContext* commandContext =
             ToBackend(GetDevice()->GetQueue())->GetPendingCommandContext();
-        ClearBuffer(commandContext, uint8_t(1u));
+        ClearBuffer(commandContext, uint8_t{1});
     }
 
     // Initialize the padding bytes to zero.
     if (GetDevice()->IsToggleEnabled(Toggle::LazyClearResourceOnFirstUse) && !mappedAtCreation) {
-        uint32_t paddingBytes = GetAllocatedSize() - GetSize();
+        size_t paddingBytes = GetAllocatedSize() - GetSize();
         if (paddingBytes > 0) {
-            uint32_t clearSize = Align(paddingBytes, 4);
+            size_t clearSize = Align(paddingBytes, 4);
             uint64_t clearOffset = GetAllocatedSize() - clearSize;
 
+            auto scopedUseDuringCreation = UseInternal();
             CommandRecordingContext* commandContext =
                 ToBackend(GetDevice()->GetQueue())->GetPendingCommandContext();
             ClearBuffer(commandContext, 0, clearOffset, clearSize);
@@ -180,6 +189,7 @@ MaybeError Buffer::InitializeHostMapped(const BufferHostMappedPointer* hostMappe
 Buffer::~Buffer() = default;
 
 id<MTLBuffer> Buffer::GetMTLBuffer() const {
+    DAWN_ASSERT(mMtlBuffer != nullptr);
     return mMtlBuffer.Get();
 }
 
@@ -193,22 +203,32 @@ MaybeError Buffer::MapAtCreationImpl() {
 }
 
 MaybeError Buffer::MapAsyncImpl(wgpu::MapMode mode, size_t offset, size_t size) {
-    CommandRecordingContext* commandContext =
-        ToBackend(GetDevice()->GetQueue())->GetPendingCommandContext();
-    EnsureDataInitialized(commandContext);
-
     return {};
 }
 
-void* Buffer::GetMappedPointerImpl() {
-    return [*mMtlBuffer contents];
+MaybeError Buffer::FinalizeMapImpl(BufferState newState) {
+    // The real mapped pointer is never returned for zero sized buffers. MappedAtCreation buffers
+    // are initialized in BufferBase already.
+    if (NeedsInitialization() && GetSize() > 0 && newState == BufferState::Mapped) {
+        std::ranges::fill(GetMappedRangeImpl(0, GetAllocatedSize()), std::byte(0u));
+        GetDevice()->IncrementLazyClearCountForTesting();
+        SetInitialized(true);
+    }
+    return {};
 }
 
-void Buffer::UnmapImpl() {
+Span<std::byte> Buffer::GetMappedRangeImpl(size_t offset, size_t size) {
+    // SAFETY: For mappable buffers, MTLBuffer::contents points at MTLBuffer::length valid bytes.
+    Span<std::byte> wholeRange = DAWN_UNSAFE_BUFFERS(
+        {static_cast<std::byte*>([*mMtlBuffer contents]), [*mMtlBuffer length]});
+    return wholeRange.subspan(offset, size);
+}
+
+void Buffer::UnmapImpl(BufferState oldState, BufferState newState) {
     // Nothing to do, Metal StorageModeShared buffers are always mapped.
 }
 
-void Buffer::DestroyImpl() {
+void Buffer::DestroyImpl(DestroyReason reason) {
     // TODO(crbug.com/dawn/831): DestroyImpl is called from two places.
     // - It may be called if the buffer is explicitly destroyed with APIDestroy.
     //   This case is NOT thread-safe and needs proper synchronization with other
@@ -216,7 +236,7 @@ void Buffer::DestroyImpl() {
     // - It may be called when the last ref to the buffer is dropped and the buffer
     //   is implicitly destroyed. This case is thread-safe because there are no
     //   other threads using the buffer since there are no other live refs.
-    BufferBase::DestroyImpl();
+    BufferBase::DestroyImpl(reason);
     mMtlBuffer = nullptr;
 }
 
@@ -267,7 +287,7 @@ bool Buffer::EnsureDataInitializedAsDestination(CommandRecordingContext* command
 void Buffer::InitializeToZero(CommandRecordingContext* commandContext) {
     DAWN_ASSERT(NeedsInitialization());
 
-    ClearBuffer(commandContext, uint8_t(0u));
+    ClearBuffer(commandContext, uint8_t{0});
 
     SetInitialized(true);
     GetDevice()->IncrementLazyClearCountForTesting();

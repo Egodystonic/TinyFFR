@@ -37,9 +37,10 @@
 #include <vector>
 
 #include "VideoViewsTests.h"
-#include "dawn/common/Assert.h"
 #include "dawn/native/D3DBackend.h"
-#include "dawn/utils/TextureUtils.h"
+#include "src/dawn/common/SystemHandle.h"
+#include "src/dawn/utils/TextureUtils.h"
+#include "src/utils/assert.h"
 
 namespace dawn {
 namespace {
@@ -58,7 +59,13 @@ class VideoViewsTestBackendWin : public VideoViewsTestBackend {
   public:
     ~VideoViewsTestBackendWin() override = default;
 
-    void OnSetUp(const wgpu::Device& device) override {
+    bool Initialize(const wgpu::Device& device) override {
+        InitializeD3D11Device(device);
+        return true;
+    }
+
+  protected:
+    void InitializeD3D11Device(const wgpu::Device& device) {
         mWGPUDevice = device;
 
         // Create the D3D11 device/contexts that will be used in subsequent tests
@@ -95,7 +102,6 @@ class VideoViewsTestBackendWin : public VideoViewsTestBackend {
         mD3d11Device = std::move(d3d11Device);
     }
 
-  protected:
     static DXGI_FORMAT GetDXGITextureFormat(wgpu::TextureFormat format) {
         switch (format) {
             case wgpu::TextureFormat::R8BG8Biplanar420Unorm:
@@ -171,13 +177,12 @@ class VideoViewsTestBackendWin : public VideoViewsTestBackend {
         hr = d3d11Texture.As(&dxgiResource);
         DAWN_ASSERT(hr == S_OK);
 
-        HANDLE sharedHandle;
+        SystemHandle sharedHandle;
         hr = dxgiResource->CreateSharedHandle(
             nullptr, DXGI_SHARED_RESOURCE_READ | DXGI_SHARED_RESOURCE_WRITE, nullptr,
-            &sharedHandle);
+            sharedHandle.GetMut());
         DAWN_ASSERT(hr == S_OK);
 
-        HANDLE fenceSharedHandle = nullptr;
         ComPtr<ID3D11Fence> d3d11Fence;
 
         ComPtr<ID3D11Device5> d3d11Device5;
@@ -187,7 +192,9 @@ class VideoViewsTestBackendWin : public VideoViewsTestBackend {
         hr = d3d11Device5->CreateFence(0, D3D11_FENCE_FLAG_SHARED, IID_PPV_ARGS(&d3d11Fence));
         DAWN_ASSERT(hr == S_OK);
 
-        hr = d3d11Fence->CreateSharedHandle(nullptr, GENERIC_ALL, nullptr, &fenceSharedHandle);
+        SystemHandle fenceSharedHandle;
+        hr = d3d11Fence->CreateSharedHandle(nullptr, GENERIC_ALL, nullptr,
+                                            fenceSharedHandle.GetMut());
         DAWN_ASSERT(hr == S_OK);
 
         ComPtr<ID3D11DeviceContext> d3d11DeviceContext;
@@ -204,17 +211,15 @@ class VideoViewsTestBackendWin : public VideoViewsTestBackend {
 
         // Open the DX11 texture in Dawn from the shared handle and return it as a WebGPU texture.
         wgpu::SharedTextureMemoryDXGISharedHandleDescriptor sharedHandleDesc{};
-        sharedHandleDesc.handle = sharedHandle;
+        sharedHandleDesc.handle = sharedHandle.Get();
 
         wgpu::SharedTextureMemoryDescriptor desc;
         desc.nextInChain = &sharedHandleDesc;
 
         auto sharedTextureMemory = mWGPUDevice.ImportSharedTextureMemory(&desc);
-        // Handle is no longer needed once resources are created.
-        ::CloseHandle(sharedHandle);
 
         wgpu::SharedFenceDXGISharedHandleDescriptor dxgiFenceDesc{};
-        dxgiFenceDesc.handle = fenceSharedHandle;
+        dxgiFenceDesc.handle = fenceSharedHandle.Get();
         wgpu::SharedFenceDescriptor fenceDesc{};
         fenceDesc.nextInChain = &dxgiFenceDesc;
         auto wgpuFence = mWGPUDevice.ImportSharedFence(&fenceDesc);
@@ -225,14 +230,15 @@ class VideoViewsTestBackendWin : public VideoViewsTestBackend {
         beginDesc.concurrentRead = false;
         beginDesc.fenceCount = 1;
         beginDesc.fences = &wgpuFence;
+        beginDesc.signaledValueCount = 1;
         beginDesc.signaledValues = &signaled_value;
 
         auto wgpuTexture = sharedTextureMemory.CreateTexture(&textureDesc);
-        bool success = sharedTextureMemory.BeginAccess(wgpuTexture, &beginDesc);
-        // Fence handle is no longer needed after begin access.
-        ::CloseHandle(fenceSharedHandle);
+        wgpu::Status status = sharedTextureMemory.BeginAccess(wgpuTexture, &beginDesc);
 
-        return success ? std::make_unique<PlatformTextureWin>(std::move(wgpuTexture)) : nullptr;
+        return status == wgpu::Status::Success
+                   ? std::make_unique<PlatformTextureWin>(std::move(wgpuTexture))
+                   : nullptr;
     }
 
     void DestroyVideoTextureForTest(

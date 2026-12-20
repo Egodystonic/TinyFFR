@@ -18,9 +18,9 @@
 
 #include <image/ImageOps.h>
 
-#include <math/vec3.h>
-
 #include <utils/Log.h>
+
+#include <math/vec3.h>
 
 #include <cstring>
 #include <limits>
@@ -38,6 +38,10 @@
 using namespace utils;
 
 namespace image {
+
+// Define maximum sane image dimensions to prevent integer overflows and memory exhaustion (DoS).
+constexpr size_t MAX_IMAGE_DIMENSION = 65536;
+constexpr size_t MAX_IMAGE_PIXELS = 16384 * 16384;
 
 const char HDRDecoder::sigRadiance[] = { '#', '?', 'R', 'A', 'D', 'I', 'A', 'N', 'C', 'E', 0xa };
 const char HDRDecoder::sigRGBE[]     = { '#', '?', 'R', 'G', 'B', 'E', 0xa };
@@ -59,16 +63,16 @@ HDRDecoder::HDRDecoder(std::istream& stream)
 HDRDecoder::~HDRDecoder() = default;
 
 LinearImage HDRDecoder::decode() {
-    float gamma;
-    float exposure;
-    char sy, sx;
+    float gamma = 1.0f;
+    float exposure = 1.0f;
+    char sy = 0, sx = 0;
     unsigned int height = 0, width = 0;
     {
-        char buf[1024];
-        do {
-            char format[128];
-            mStream.getline(buf, sizeof(buf), 0xa);
+        char buf[1024] = {}; // Initialize buffer to prevent reading stack garbage
+        // Check mStream status in the loop condition to prevent an infinite loop on EOF or read error
+        while (mStream.getline(buf, sizeof(buf), 0xa)) {
             if (buf[0] == '#') continue;
+            char format[128] = {0};
             sscanf(buf, "FORMAT=%127s", format); // NOLINT
             sscanf(buf, "GAMMA=%f", &gamma); // NOLINT
             sscanf(buf, "EXPOSURE=%f", &exposure); // NOLINT
@@ -76,25 +80,46 @@ LinearImage HDRDecoder::decode() {
                 (sscanf(buf, "%cX %u %cY %u", &sx, &width, &sy, &height) == 4)) {  // NOLINT
                 break;
             }
-        } while (true);
+        }
+
+        // Verify that dimensions were successfully found before proceeding
+        if (width == 0 || height == 0) {
+            slog.e << "Invalid or missing image dimensions" << io::endl;
+            return {};
+        }
     }
+
+    // Enforce sane limits on dimensions to prevent integer overflow and massive allocations
+    if (width > MAX_IMAGE_DIMENSION || height > MAX_IMAGE_DIMENSION ||
+        (size_t(width) * size_t(height) > MAX_IMAGE_PIXELS)) {
+        slog.e << "Image dimensions exceed safety limits" << io::endl;
+        return {};
+    }
+
     LinearImage image(width, height, 3);
 
     if (sx == '-') image = (image);
     if (sy == '+') image = verticalFlip(image);
 
     // Allocate memory to hold one row of decoded pixel data.
+    // width is now validated, so width * 4 will not integer overflow.
     std::unique_ptr<uint8_t[]> rgbe(new uint8_t[width * 4]);
 
     // First, test for non-RLE images.
     const auto pos = mStream.tellg();
-    mStream.read((char*) rgbe.get(), 3);
+    if (!mStream.read((char*) rgbe.get(), 3)) {
+        slog.e << "Unexpected EOF before scanline data" << io::endl;
+        return {};
+    }
     mStream.seekg(pos);
 
     if (rgbe[0] != 0x2 || rgbe[1] != 0x2 || (rgbe[2] & 0x80) || width < 8 || width > 32767) {
         for (uint32_t y = 0; y < height; y++) {
             filament::math::float3* dst = reinterpret_cast<filament::math::float3*>(image.getPixelRef(0, y));
-            mStream.read((char*) rgbe.get(), width * 4);
+            if (!mStream.read((char*) rgbe.get(), width * 4)) {
+                slog.e << "Unexpected EOF in non-RLE scanline" << io::endl;
+                return {};
+            }
             // (rgb/256) * 2^(e-128)
             size_t pixel = 0;
             for (size_t x = 0; x < width; x++, pixel += 4) {
@@ -109,15 +134,13 @@ LinearImage HDRDecoder::decode() {
     } else {
         for (uint32_t y = 0; y < height; y++) {
             uint16_t magic;
-            mStream.read((char*) &magic, 2);
-            if (magic != 0x0202) {
+            if (!mStream.read((char*) &magic, 2) || magic != 0x0202) {
                 slog.e << "invalid scanline (magic)" << io::endl;
                 return {};
             }
 
             uint16_t w;
-            mStream.read((char*) &w, 2);
-            if (ntohs(w) != width) {
+            if (!mStream.read((char*) &w, 2) || ntohs(w) != width) {
                 slog.e << "invalid scanline (width)" << io::endl;
                 return {};
             }
@@ -127,21 +150,43 @@ LinearImage HDRDecoder::decode() {
                 size_t num_bytes = 0;
                 while (num_bytes < width) {
                     uint8_t rle_count;
-                    mStream.read((char*) &rle_count, 1);
+                    if (!mStream.read((char*) &rle_count, 1)) {
+                        slog.e << "Unexpected EOF during RLE read" << io::endl;
+                        return {};
+                    }
+
                     if (rle_count > 128) {
+                        size_t run_length = rle_count - 128;
+                        // Prevent Heap Buffer Overflow by checking bounds
+                        if (num_bytes + run_length > width) {
+                            slog.e << "RLE buffer overflow detected" << io::endl;
+                            return {};
+                        }
                         char v;
-                        mStream.read(&v, 1);
-                        memset(d, v, size_t(rle_count - 128));
-                        d += rle_count - 128;
-                        num_bytes += rle_count - 128;
+                        if (!mStream.read(&v, 1)) {
+                            slog.e << "Unexpected EOF during RLE read" << io::endl;
+                            return {};
+                        }
+                        memset(d, v, run_length);
+                        d += run_length;
+                        num_bytes += run_length;
                     } else {
                         if (rle_count == 0) {
                             slog.e << "run length is zero" << io::endl;
                             return {};
                         }
-                        mStream.read(d, rle_count);
-                        d += rle_count;
-                        num_bytes += rle_count;
+                        size_t run_length = rle_count;
+                        // Prevent Heap Buffer Overflow by checking bounds
+                        if (num_bytes + run_length > width) {
+                            slog.e << "RLE buffer overflow detected" << io::endl;
+                            return {};
+                        }
+                        if (!mStream.read(d, run_length)) {
+                            slog.e << "Unexpected EOF during RLE read" << io::endl;
+                            return {};
+                        }
+                        d += run_length;
+                        num_bytes += run_length;
                     }
                 }
             }
@@ -174,7 +219,7 @@ LinearImage ImageDecoder::decode(std::istream& stream, const std::string& source
     Format format = Format::NONE;
 
     std::streampos pos = stream.tellg();
-    char buf[16];
+    char buf[16] = {};
     stream.read(buf, sizeof(buf));
 
     if (HDRDecoder::checkSignature(buf)) {

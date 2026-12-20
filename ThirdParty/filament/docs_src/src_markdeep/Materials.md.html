@@ -62,6 +62,35 @@ Filament materials can use one of the following material models:
 - Unlit
 - Specular glossiness (legacy)
 
+## Layering
+
+The material models described below can be made of one or more layers. Here is the order in which
+Filament stacks those layers (or diffuse/specular lobes), from top (outside) to bottom (inside):
+
+*************************************
+*        .-----------------.        *
+*        |                 |        *
+*        |   Clear coat    |        *
+*        |                 |        *
+*        +-----------------+        *
+*        |                 |        *
+*        |      Sheen      |        *
+*        |                 |        *
+*        +-----------------+        *
+*        |                 |        *
+*        |   2nd Specular  |        *
+*        |                 |        *
+*        +-----------------+        *
+*        |                 |        *
+*        |     Specular    |        *
+*        |                 |        *
+*        +-----------------+        *
+*        |                 |        *
+*        |     Diffuse     |        *
+*        |                 |        *
+*        '-----------------'        *
+*************************************
+
 ## Lit model
 
 The lit model is Filament's standard material model. This physically-based shading model was
@@ -75,59 +104,119 @@ The appearance of a material using the standard model is controlled using the pr
 in table [standardProperties].
 
 
-        Property        |      Definition
------------------------:|:---------------------
-**baseColor**           | Diffuse albedo for non-metallic surfaces, and specular color for metallic surfaces
-**roughness**           | Perceived smoothness (1.0) or roughness (0.0) of a surface. Smooth surfaces exhibit sharp reflections
-**metallic**            | Whether a surface appears to be dielectric (0.0) or conductor (1.0). Often used as a binary value (0 or 1)
-**reflectance**         | Fresnel reflectance at normal incidence for dielectric surfaces. This directly controls the strength of the reflections
-**ambientOcclusion**    | Defines how much of the ambient light is accessible to a surface point. It is a per-pixel shadowing factor between 0.0 and 1.0
-**clearCoat**           | Strength of the clear coat layer
-**clearCoatRoughness**  | Perceived smoothness or roughness of the clear coat layer
-**clearCoatNormal**     | A detail normal used to perturb the clear coat layer using _bump mapping_ (_normal mapping_)
-**anisotropy**          | Amount of anisotropy in either the tangent or bitangent direction
-**anisotropyDirection** | Local surface direction in tangent space
-**thickness**           | Thickness of the solid volume of refractive objects
-**sheenColor**          | Strength of the sheen layer
-**sheenRoughness**      | Perceived smoothness or roughness of the sheen layer
-**emissive**            | Additional diffuse albedo to simulate emissive surfaces (such as neons, etc.) This property is mostly useful in an HDR pipeline with a bloom pass
-**normal**              | A detail normal used to perturb the surface using _bump mapping_ (_normal mapping_)
-**postLightingColor**   | Additional color that can be blended with the result of the lighting computations. See `postLightingBlending`
-**absorption**          | Absorption factor for refractive objects
-**transmission**        | Defines how much of the diffuse light of a dielectric is transmitted through the object, in other words this defines how transparent an object is
-**ior**                 | Index of refraction, either for refractive objects or as an alternative to reflectance
-**microThickness**      | Thickness of the thin layer of refractive objects
-**bentNormal**          | A normal pointing in the average unoccluded direction. Can be used to improve indirect lighting quality
-**shadowStrength**      | Strength factor between 0 and 1 for all shadows received by this material
+        Property          |      Definition
+-------------------------:|:---------------------
+**baseColor**             | Diffuse albedo for non-metallic surfaces, and specular color for metallic surfaces
+**roughness**             | Perceived smoothness (1.0) or roughness (0.0) of a surface. Smooth surfaces exhibit sharp reflections
+**metallic**              | Whether a surface appears to be dielectric (0.0) or conductor (1.0). Often used as a binary value (0 or 1)
+**reflectance**           | Fresnel reflectance at normal incidence for dielectric surfaces. This directly controls the strength of the reflections
+**anisotropy**            | Amount of anisotropy in either the tangent or bitangent direction
+**anisotropyDirection**   | Local surface direction in tangent space
+**specularFactor**        | Scales the amount of specular reflection for non-metallic surfaces
+**specularColorFactor**   | Color of the specular reflection for non-metallic surfaces
+**secondRoughness**       | Perceived smoothness or roughness of the optional second specular lobe
+**secondRoughnessWeight** | Weight of the mix between the first specular lobe and the second specular lobe
+**sheenColor**            | Strength of the sheen layer
+**sheenRoughness**        | Perceived smoothness or roughness of the sheen layer
+**iridescence**           | Strength of the thin film layer, which tints the Fresnel reflectance with the interference between the film's two interfaces
+**iridescenceIor**        | Index of refraction of the thin film layer
+**iridescenceThickness**  | Thickness of the thin film layer, in nanometers
+**retroreflection**        | Strength of the retroreflective specular lobe, which reflects light back toward its source instead of along the mirror direction
+**diffuseTransmission**   | Fraction of non-specularly reflected light that is diffusely transmitted through the surface rather than diffusely reflected
+**diffuseTransmissionColor** | Color of the diffusely transmitted light
+**clearCoat**             | Strength of the clear coat layer
+**clearCoatRoughness**    | Perceived smoothness or roughness of the clear coat layer
+**normal**                | A detail normal used to perturb the surface using _bump mapping_ (_normal mapping_)
+**bentNormal**            | A normal pointing in the average unoccluded direction. Can be used to improve indirect lighting quality
+**clearCoatNormal**       | A detail normal used to perturb the clear coat layer using _bump mapping_ (_normal mapping_)
+**ambientOcclusion**      | Defines how much of the ambient light is accessible to a surface point. It is a per-pixel shadowing factor between 0.0 and 1.0
+**emissive**              | Additional diffuse albedo to simulate emissive surfaces (such as neons, etc.) This property is mostly useful in an HDR pipeline with a bloom pass
+**postLightingColor**     | Additional color that can be blended with the result of the lighting computations. See `postLightingBlending`
+**ior**                   | Index of refraction, either for refractive objects or as an alternative to reflectance
+**transmission**          | Defines how much of the diffuse light of a dielectric is transmitted through the object, in other words this defines how transparent an object is
+**absorption**            | Absorption factor for refractive objects
+**microThickness**        | Thickness of the thin layer of refractive objects
+**thickness**             | Thickness of the solid volume of refractive objects
+**dispersion**            | Strength of the dispersion effect for refractive objects, specified as 20/Abbe number
+**shadowStrength**        | Strength factor between 0 and 1 for all shadows received by this material
 [Table [standardProperties]: Properties of the standard model]
 
 The type and range of each property is described in table [standardPropertiesTypes].
 
-        Property        |   Type   |            Range         |           Note
------------------------:|:--------:|:------------------------:|:-------------------------
-**baseColor**           | float4   |  [0..1]                  | Pre-multiplied linear RGB
-**metallic**            | float    |  [0..1]                  | Should be 0 or 1
-**roughness**           | float    |  [0..1]                  |
-**reflectance**         | float    |  [0..1]                  | Prefer values > 0.35
-**sheenColor**          | float3   |  [0..1]                  | Linear RGB
-**sheenRoughness**      | float    |  [0..1]                  |
-**clearCoat**           | float    |  [0..1]                  | Should be 0 or 1
-**clearCoatRoughness**  | float    |  [0..1]                  |
-**anisotropy**          | float    |  [-1..1]                 | Anisotropy is in the tangent direction when this value is positive
-**anisotropyDirection** | float3   |  [0..1]                  | Linear RGB, encodes a direction vector in tangent space
-**ambientOcclusion**    | float    |  [0..1]                  |
-**normal**              | float3   |  [0..1]                  | Linear RGB, encodes a direction vector in tangent space
-**bentNormal**          | float3   |  [0..1]                  | Linear RGB, encodes a direction vector in tangent space
-**clearCoatNormal**     | float3   |  [0..1]                  | Linear RGB, encodes a direction vector in tangent space
-**emissive**            | float4   |  rgb=[0..n], a=[0..1]    | Linear RGB intensity in nits, alpha encodes the exposure weight
-**postLightingColor**   | float4   |  [0..1]                  | Pre-multiplied linear RGB
-**ior**                 | float    |  [1..n]                  | Optional, usually deduced from the reflectance
-**transmission**        | float    |  [0..1]                  |
-**absorption**          | float3   |  [0..n]                  |
-**microThickness**      | float    |  [0..n]                  |
-**thickness**           | float    |  [0..n]                  |
+          Property           |   Type   |            Range         |           Note
+----------------------------:|:--------:|:------------------------:|:-------------------------
+**baseColor**                | float4    |  [0..1]                  | Pre-multiplied linear RGB
+**roughness**                | float     |  [0..1]                  |
+**metallic**                 | float     |  [0..1]                  | Should be 0 or 1
+**reflectance**               | float     |  [0..1]                  | Prefer values > 0.35
+**diffuseTransmission**      | float     |  [0..1]                  | Optional, defaults to 0.0
+**diffuseTransmissionColor** | float3    |  [0..1]                  | Linear RGB, defaults to 1.0
+**anisotropy**               | float     |  [-1..1]                 | Anisotropy is in the tangent direction when this value is positive
+**anisotropyDirection**      | float3    |  [0..1]                  | Linear RGB, encodes a direction vector in tangent space
+**specularFactor**           | float     |  [0..1]                  | Optional, defaults to 1.0
+**specularColorFactor**      | float3    |  [0..1]                  | Linear RGB, defaults to 1.0
+**secondRoughness**          | float     |  [0..1]                  |
+**secondRoughnessWeight**    | float     |  [0..1]                  |
+**sheenColor**               | float3    |  [0..1]                  | Linear RGB
+**sheenRoughness**           | float     |  [0..1]                  |
+**iridescence**              | float     |  [0..1]                  | Optional, defaults to 0.0
+**iridescenceIor**           | float     |  [1..n]                  | Optional, defaults to 1.3
+**iridescenceThickness**     | float     |  [0..n]                  | Optional, defaults to 400.0, in nanometers
+**retroreflection**           | float     |  [0..1]                  | Optional, defaults to 0.0
+**clearCoat**                | float     |  [0..1]                  | Should be 0 or 1
+**clearCoatRoughness**       | float     |  [0..1]                  |
+**normal**                   | float3    |  [0..1]                  | Linear RGB, encodes a direction vector in tangent space
+**bentNormal**               | float3    |  [0..1]                  | Linear RGB, encodes a direction vector in tangent space
+**clearCoatNormal**          | float3    |  [0..1]                  | Linear RGB, encodes a direction vector in tangent space
+**ambientOcclusion**         | float     |  [0..1]                  |
+**emissive**                 | float4    |  rgb=[0..n], a=[0..1]    | Linear RGB intensity in nits, alpha encodes the exposure weight
+**postLightingColor**        | float4    |  [0..1]                  | Pre-multiplied linear RGB
+**ior**                      | float     |  [1..n]                  | Optional, usually deduced from the reflectance
+**transmission**             | float     |  [0..1]                  |
+**absorption**               | float3    |  [0..n]                  |
+**microThickness**           | float     |  [0..n]                  |
+**thickness**                | float     |  [0..n]                  |
+**dispersion**               | float     |  [0..n]                  | Realistic values are between [0, 1], with the exception of Rutile, which has a value of 2.04
+**shadowStrength**           | float     |  [0..1]                  |
 [Table [standardPropertiesTypes]: Range and type of the standard model's properties]
 
+
+          Property           |      API level
+----------------------------:|:---------------------
+**baseColor**                | 1
+**roughness**                | 1
+**metallic**                 | 1
+**reflectance**               | 1
+**diffuseTransmission**      | 1
+**diffuseTransmissionColor** | 1
+**anisotropy**               | 1
+**anisotropyDirection**      | 1
+**specularFactor**           | 1
+**specularColorFactor**      | 1
+**secondRoughness**          | 2
+**secondRoughnessWeight**    | 2
+**sheenColor**               | 1
+**sheenRoughness**           | 1
+**iridescence**              | 1
+**iridescenceIor**           | 1
+**iridescenceThickness**     | 1
+**retroreflection**           | 1
+**clearCoat**                | 1
+**clearCoatRoughness**       | 1
+**normal**                   | 1
+**bentNormal**               | 1
+**clearCoatNormal**          | 1
+**ambientOcclusion**         | 1
+**emissive**                 | 1
+**postLightingColor**        | 1
+**ior**                      | 1
+**transmission**             | 1
+**absorption**               | 1
+**microThickness**           | 1
+**thickness**                | 1
+**dispersion**               | 1
+**shadowStrength**           | 1
+[Table [standardPropertiesApiLevel]: API level of each property]
 
 !!! Note: About linear RGB
     Several material model properties expect RGB colors. Filament materials use RGB colors in linear
@@ -153,13 +242,14 @@ The type and range of each property is described in table [standardPropertiesTyp
     as-is, which can lead to physically impossible materials, however, this might be desirable
     for artistic reasons.
 
-!!! Note: About `thickness` and `microThickness` for refraction
+!!! Note: About `thickness`, `microThickness` and `dispersion` for refraction
     `thickness` represents the thickness of solid objects in the direction of the normal, for
     satisfactory results, this should be provided per fragment (e.g.: as a texture) or at least per
     vertex. `microThickness` represent the thickness of the thin layer of an object, and can
     generally be provided as a constant value. For example, a 1mm thin hollow sphere of radius 1m,
-    would have a `thickness` of 1 and a `microThickness` of 0.001. Currently `thickness` is not
-    used when `refractionType` is set to `thin`.
+    would have a `thickness` of 1 and a `microThickness` of 0.001. Dispersion controls the angular
+    separation of colors transmitting through a volume, and can be set by a constant value.
+    Currently `thickness` and `dispersion` are not used when `refractionType` is set to `thin`.
 
 ### Base color
 
@@ -301,6 +391,62 @@ it easy to define from a texture.
 See section [Index of refraction] for more information about the `ior` property and refractive
 indices.
 
+### Diffuse transmission
+
+The `diffuseTransmission` property controls the fraction of non-specularly reflected light that is
+diffusely transmitted through a dielectric surface (using a Lambertian BTDF directed along the
+opposite of the surface normal) rather than diffusely reflected. Real-world examples include leaves,
+paper, wax, and thin plastics. When combined with `absorption` and `thickness`, attenuation is
+applied to the diffusely transmitted light.
+
+When this property is combined with refraction, the `transmission` property of refraction overrides
+the `diffuseTransmission` (with `transmission` set to 1.0, diffuse transmission is not visible
+anymore).
+
+### Diffuse transmission color
+
+The `diffuseTransmissionColor` property defines the linear RGB color of the diffusely transmitted
+light when `diffuseTransmission` is enabled.
+
+### Specular factor
+
+The `specularFactor` property scales the amount of specular reflection for non-metallic surfaces.
+This property is often used to implement the `KHR_materials_specular` glTF extension. This value
+scales the Fresnel reflectance at normal incidence (F0), which is also computed from the
+`reflectance` property. It also sets the Fresnel reflectance at grazing angles (F90).
+
+### Specular color factor
+
+The `specularColorFactor` property defines the color of the specular reflection for non-metallic
+surfaces. This property is often used to implement the `KHR_materials_specular` glTF extension. This
+value scales the Fresnel reflectance at normal incidence (F0), which is also computed from the
+`reflectance` property.
+
+### Second roughness
+
+The `secondRoughness` property works exactly like the `roughness` property. When this property is
+set, a second specular lobe is computed and mixed with the primary specular lobe, according to the
+`secondRoughnessWeight` property.
+
+The ability to layer a second specular lobe is useful to create more complex surface appearances
+such as some metals or composite materials. For instance, when creating a smooth metal surface
+(`roughness` set to 0 or close to 0), adding a `secondRoughness` of 0.3 with a
+`secondRoughnessWeight` of 0.5 can create a layer of patina that improves the realisme of the
+surface.
+
+You can refer to the video [Forgotten Metal Knowledge](https://www.youtube.com/watch?v=uz8PIi3ELJg)
+which explores various examples of when this property can be useful.
+
+The second specular lobe is _always_ isotropic.
+
+### Second roughness weight
+
+Controls the mix between the base specular lobe and the second specular lobe.
+
+When `secondRoughnessWeight` is set to 0, the second specular lobe is not visible. When set to 1,
+only the second specular lobe is visible. Values between 0 and 1 select how much of each lobe should
+be visible.
+
 ### Sheen color
 
 The sheen color controls the color appearance and strength of an optional sheen layer on top of the
@@ -331,6 +477,63 @@ The effect of `sheenRoughness` on a rough metal is shown in figure [sheenRoughne
 
 ![Figure [sheenRoughnessProperty]: `sheenRoughness` varying from 0.0
 (left) to 1.0 (right)](images/materials/sheen_roughness.png)
+
+### Iridescence
+
+The `iridescence` property adds a thin film over the base layer and controls how strongly it is
+applied, from 0 (no film at all) to 1. Light reflected off the film's two interfaces has traveled
+different distances, and the phase difference that leaves cancels some wavelengths and reinforces
+others, so the reflectance takes on a hue that varies with the viewing angle and with how thick the
+film is. This property is often used to implement the `KHR_materials_iridescence` glTF extension.
+
+The model is Belcour and Barla's, in the approximate form the glTF extension specifies: the film is
+evaluated at the viewing angle and the result is refitted to a Schlick curve, so what every lobe
+below the film sees is an ordinary Fresnel reflectance at normal incidence. The specular lobe, the
+optional second specular lobe and the image based lighting therefore all pick the film up without
+any of them knowing about it.
+
+The film sits below the clear coat layer when one is present, and above the sheen layer.
+
+!!! Note
+    Iridescence is not available with the cloth shading model. The film is refitted to a Schlick
+    curve, which requires a shading model that reads `f0` through one; cloth uses `f0` as a raw
+    reflectance.
+
+!!! Note
+    Unlike the glTF extension, the diffuse lobe is not attenuated by the film. Filament does not
+    take a Fresnel share out of the diffuse lobe for an ordinary surface either, so doing it here
+    would make the thin film the one place in the engine where that term exists.
+
+### Iridescence index of refraction
+
+The `iridescenceIor` property is the index of refraction of the thin film itself, which together
+with its thickness decides which wavelengths interfere constructively. The medium above the film is
+always assumed to be air.
+
+### Iridescence thickness
+
+The `iridescenceThickness` property is the thickness of the thin film in nanometers. Useful values
+are on the order of the wavelength of visible light, which is why the default is 400: below roughly
+100nm the film produces almost no visible tint, and past a few thousand nanometers the interference
+becomes too dense in wavelength to read as a color.
+
+### Retroreflection
+
+The `retroreflection` property blends the base specular lobe between standard forward reflection
+(0.0) and retroreflection (1.0), where light is reflected back toward the light source rather than
+along the mirror reflection direction. Real-world examples include retroreflective tape on traffic
+cones, safety vests, road signs, and bicycle reflectors.
+
+For best results, apply this property on rough metallic surfaces. Non-metallic surfaces will only
+provide an achromatic specular response.
+
+!!! Warning
+    The retroreflection property effectively doubles the cost of specular computations. To achieve
+    the effect, a second specular lobe is computed so it is best to avoid using this property
+    when it is not needed by the material.
+
+![Figure [retroreflectionProperty]: A rough, metallic object with `retroreflection` set to 0.0 (left)
+and 1.0 (right)](images/materials/retroreflection.png)
 
 ### Clear coat
 
@@ -414,14 +617,23 @@ with a direction map](images/screenshot_anisotropy.png)
 The result shown in figure [anisotropyDirectionProperty] was obtained using the direction map shown
 in figure [anisotropyDirectionProperty].
 
-![Figure [anisotropyDirectionProperty]: Example of Lighting: specularAmbientOcclusiona direction map](images/screenshot_anisotropy_map.jpg)
+![Figure [anisotropyDirectionProperty]: Example of anisotropy direction map](images/screenshot_anisotropy_map.jpg)
 
 ### Ambient occlusion
 
 The `ambientOcclusion` property defines how much of the ambient light is accessible to a surface
-point. It is a per-pixel shadowing factor between 0.0 (fully shadowed) and 1.0 (fully lit). This
-property only affects diffuse indirect lighting (image-based lighting), not direct lights such as
-directional, point and spot lights, nor specular lighting.
+point. It is a per-pixel shadowing factor between 0.0 (fully shadowed) and 1.0 (fully lit).
+
+This property mostly affects indirect lighting (image-based lighting). Diffuse indirect lighting is
+attenuated by this value, or by the minimum of this value and screen-space ambient occlusion when
+the latter is enabled. Specular indirect lighting of opaque and masked materials is attenuated by
+a specular occlusion term derived from this value, unless `specularAmbientOcclusion` is set to
+`none`, which is the default on mobile (see section [Lighting: specularAmbientOcclusion] and
+section [Lighting: multiBounceAmbientOcclusion]).
+
+When a material sets this property and the renderable receives shadows, the value is also used to
+compute micro-shadowing for directional lights, which attenuates direct lighting in occluded
+areas. Point and spot lights are not affected.
 
 ![Figure [aoExample]: Comparison of materials without diffuse ambient occlusion
 (left) and with (right)](images/screenshot_ao.jpg)
@@ -651,6 +863,26 @@ the `refractionType` is set to `solid` and `absorption` coefficients are set.
 ![Figure [varyingThickness]: `thickness` varying from 0.0 at the top of the prism to 3.0 at the
 bottom of the prism](images/material_thickness.png)
 
+### Dispersion
+
+The dispersion property controls the angular separation of colors transmitting through a relatively
+clear volume. It can only be used when `refractionType` is set to `volume`.
+Its value is specified as 20/Abbe number. When the value is zero, no dispersion is used.
+
+Table [commonMatDispersion] describes acceptable dispersion values for various types of materials.
+
+Material                   |   Abbe Number (V)	|  Dispersion (20/V)
+--------------------------:|:------------------:|:-----------------
+Rutile                     | 9.8                | 2.04
+Polycarbonate              | 32                 | 0.625
+Diamond                    | 55                 | 0.36
+Water                      | 55                 | 0.36
+Crown Glass                | 59                 | 0.33
+[Table [commonMatDispersion]: Dispersion of common materials]
+
+![Figure [dispersionProperty]: `dispersion` varying from 0.0
+(left) to 5.0 (right)](images/materials/dispersion.png)
+
 ## Subsurface model
 
 ### Thickness
@@ -787,7 +1019,8 @@ This alternative lighting model exists to comply with legacy standards. Since it
 physically-based formulation, we do not recommend using it except when loading legacy assets.
 
 This model encompasses the parameters previously defined for the standard lit mode except for
-_metallic_, _reflectance_, and _roughness_. It adds parameters for _specularColor_ and _glossiness_.
+_metallic_, _reflectance_, _roughness_, and `secondRoughness/secondRoughnessWeight`.
+It adds parameters for _specularColor_ and _glossiness_.
 
 Parameter             |      Definition
 ---------------------:|:---------------------
@@ -1149,7 +1382,7 @@ Type
 
 Value
 :     Each entry must be any of `dynamicLighting`, `directionalLighting`, `shadowReceiver`,
-      `skinning`, `ssr`, or `stereo`.
+      `skinning`, `ssr`, `stereo`, or `motionVectors`.
 
 Description
 :     Used to specify a list of shader variants that the application guarantees will never be
@@ -1166,9 +1399,12 @@ Description of the variants:
 - `shadowReceiver`, used when an object can receive shadows
 - `skinning`, used when an object is animated using GPU skinning
 - `fog`, used when global fog is applied to the scene
-- `vsm`, used when VSM shadows are enabled and the object is a shadow receiver
+- `vsm`, used when the View's shadow type is `VSM`, `DPCF` or `PCSS`. This removes the shaders
+  that render the shadow maps for these shadow types, so the object must not cast shadows in such
+  views. The material can still be drawn there, but doesn't receive shadows
 - `ssr`, used when screen-space reflections are enabled in the View
 - `stereo`, used when stereoscopic rendering is enabled in the View
+- `motionVectors`, used when motion vectors are enabled in the View
 
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~ JSON
 material {
@@ -1915,6 +2151,63 @@ fragment {
 radius of 4. Model [Bottle of Water](https://sketchfab.com/3d-models/bottle-of-water-48fd4f6e90d84d89b5740ee78587d0ff)
 by [T-Art](https://sketchfab.com/person-x).](images/screenshot_transparent_shadows.jpg)
 
+### Lighting: coloredPenumbra
+
+Type
+:    `boolean`
+
+Value
+:     `true` or `false`. Defaults to `false`.
+
+Description
+:     Enables colored penumbrae on shadows cast on this material. When this effect is enabled, the
+      transition zone from full shadow to fully lit (the penumbra) is tinted using a color assumed
+      to be the result of subsurface scattering. How this color is defined depends on the shading
+      model (see below for details). To maximize the visual appearance of this effect, see the
+      material and lighting setup recommendations below.
+
+The color of the penumbra varies based on the `shadingModel`:
+- `lit`: the color is derived by saturating the computed diffuse color, itself based on `baseColor`
+- `subsurface`: the color is based on `subsurfaceColor`
+- `cloth`: the color is based on `subsurfaceColor`
+- `unlit`: does not apply
+- `specularGlossiness`: same as `lit`
+
+Setting up the material:
+- The material should be a rough material for the effect to be physically plausible
+- The material should be non-metallic for the effect to be physically plausible
+- The material's `baseColor` should be fairly reflective (i.e. not dark)
+- The effect works better with a fairly saturated `baseColor`
+- The `baseColor` should not be fully satured for the extra saturation to take effect
+
+Setting up the lighting:
+- Use strong direct lighting
+- Indirect lighting should be ideally dark and/or desaturated to create contrast with direct lighting
+- Use shadow techniques that create large penumbrae (VSM with a blur radius or PCSS for instance)
+
+!!! Note: Subsurface materials
+    This property has no effect on materials using the `subsurface` `shadingModel`. Colored
+    penumbrae are always enabled for these materials.
+
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~ JSON
+material {
+    name : "Grass",
+    coloredPenumbra : true
+    // ...
+}
+
+fragment {
+    void material(inout MaterialInputs material) {
+        prepareMaterial(material);
+        material.baseColor = texture(materialParams_baseColor, getUV0());
+    }
+}
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+![Figure [coloredPenumbra]: Colored penumbrae rendered using VSM shadows with a blur radius of 6.
+Model [Game Pirate Adventure Map](https://sketchfab.com/3d-models/game-pirate-adventure-map-696dfa212fda4240817615bdccb373d0)
+by [noyou](https://sketchfab.com/zsm123).](images/screenshot_colored_penumbra.jpg)
+
 ### Lighting: clearCoatIorChange
 
 Type
@@ -2161,6 +2454,199 @@ material {
 }
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
+### Morphing
+
+Morphing, also known as blend shapes, uses weighted targets to deform vertex data. Filament provides
+two complementary paths: standard morphing automatically handles positions and tangents, while
+custom morphing lets a material apply the same targets and weights to other vertex data, such as
+texture coordinates or colors.
+
+#### Standard morphing
+
+Standard morph targets are stored in a `MorphTargetBuffer` and are blended with the base mesh using
+per-renderable weights. Position targets contain offsets from the base position, while tangent
+targets contain tangent frames encoded as signed normalized `short4` quaternions.
+
+Standard morphing is applied automatically before `materialVertex()` is invoked. A material does
+not need to declare any additional parameters or call any shader functions: `material.worldPosition`
+and, when available, `material.worldNormal` already include the morphing result.
+
+On the client side, create a `MorphTargetBuffer` with the vertex and target counts, enable the
+attributes that will be morphed, and upload the data for each target with `setPositionsAt()` and
+`setTangentsAt()`. Attach the buffer to the renderable with
+`RenderableManager::Builder::morphing()`. If a renderable has multiple primitives whose morph data
+occupies different regions of the buffer, specify the vertex offset of each primitive with the
+three-argument `morphing()` overload. Morph weights are initially zero and can be updated with
+`RenderableManager::setMorphWeights()`.
+
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~ C++
+MorphTargetBuffer* morphTargets = MorphTargetBuffer::Builder()
+        .vertexCount(vertexCount)
+        .count(morphTargetCount)
+        .withPositions()
+        .withTangents()
+        .build(engine);
+
+morphTargets->setPositionsAt(engine, 0, positionDeltas, vertexCount);
+morphTargets->setTangentsAt(engine, 0, tangentFrames, vertexCount);
+
+RenderableManager::Builder(1)
+        .geometry(0, RenderableManager::PrimitiveType::TRIANGLES,
+                vertexBuffer, indexBuffer)
+        .material(0, materialInstance)
+        .morphing(morphTargets)
+        .morphing(0, 0, 0)
+        .build(engine, entity);
+
+float weights[] = { 1.0f };
+RenderableManager& rm = engine.getRenderableManager();
+rm.setMorphWeights(rm.getInstance(entity), weights, 1);
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The number of weights passed to `setMorphWeights()` does not need to cover every target. The
+optional `offset` argument selects the first target to update, which makes it possible to update a
+subset of the weights.
+
+#### Custom morphing
+
+For vertex data not handled by standard morphing, the vertex block can use the `morphData2()`,
+`morphData3()`, and `morphData4()` shader APIs. These functions add the weighted morph deltas from a
+`sampler2DArray` to an `inout` value with two, three, or four components respectively.
+
+Custom morphing materials must use `apiLevel : 2` and declare a `sampler2dArray` parameter for the
+vertex shader. The texture stores one morph target per array layer and one delta per vertex. Vertex
+deltas are laid out in rows up to 2048 texels wide; textures containing more than 2048 vertices
+must use additional rows. The texture dimensions should therefore be:
+
+- `width = min(vertexCount, 2048)`
+- `height = ceil(vertexCount / 2048)`
+- `depth = morphTargetCount`
+
+The shader APIs use the current vertex index, the primitive's morphing buffer offset, and the
+weights set by `RenderableManager::setMorphWeights()` to select and combine the deltas. The client
+must also create the renderable's `MorphTargetBuffer` with `enableCustomMorphing(true)` and attach
+it to the renderable with `RenderableManager::Builder::morphing()`. The custom texture is managed
+separately from the `MorphTargetBuffer` and must be bound to the corresponding material instance.
+
+The following material morphs its first set of texture coordinates:
+
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~ JSON
+material {
+    name : CustomUvMorphing,
+    apiLevel : 2,
+    requires : [uv0],
+    parameters : [
+        {
+            type : sampler2dArray,
+            name : uvMorph,
+            shader : vertex
+        }
+    ]
+}
+
+vertex {
+    void materialVertex(inout MaterialVertexInputs material) {
+        #if defined(VARIANT_HAS_SKINNING_OR_MORPHING)
+            if ((object_uniforms_flagsChannels & FILAMENT_OBJECT_MORPHING_CUSTOM_BIT) != 0) {
+                morphData2(material.uv0, materialParams_uvMorph);
+            }
+        #endif
+    }
+}
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Custom morphing can be combined with standard morphing. Both paths use the same morph target count,
+primitive offset, and weights.
+
+### Procedural and attribute-less rendering
+
+Filament supports procedural or "attribute-less" rendering. This allows you to render objects whose geometry is generated entirely inside the vertex shader (for example, a procedural quad, a sphere, or particle effects), avoiding the memory and processing overhead of transferring traditional vertex and index attribute buffers.
+
+To implement procedural rendering:
+
+1. **Shader API**: In the vertex block of your material definition, call the built-in `getVertexIndex()` API to retrieve the index of the current vertex. This function automatically maps to the graphics backend's native vertex ID variable (`gl_VertexID` in OpenGL ES, `gl_VertexIndex` in Vulkan, or `[[vertex_id]]` in Metal/MSL).
+2. **Material Definition**: Omit the `requires` array (or do not declare any vertex attribute requirements inside it). If you need to pass procedural properties to the fragment shader, declare them under the `variables` property as custom interpolants.
+3. **C++ VertexBuffer**: Construct a `VertexBuffer` with `bufferCount(0)` and a non-zero `vertexCount(...)` matching the number of vertices you wish to generate. No buffers need to be set using `setBufferAt()`.
+4. **C++ RenderableManager**: Build the geometry using the non-indexed overload of `geometry()` by omitting the `IndexBuffer` parameter.
+
+!!! Note: Compatibility and requirements
+    * **Feature Levels**: Attribute-less rendering requires `featureLevel : 1` or higher. GLES 2.0 (feature level 0) does not support vertex ID query interfaces and is incompatible.
+    * **Skinning and Morphing**: It is incompatible with features that rely on pre-shader vertex processing (such as skinning and morphing).
+
+#### Example: Procedural Centered Quad
+
+Below is a complete, working example demonstrating how to render a textured quad using 6 vertices forming 2 triangles without supplying any vertex buffer objects.
+
+##### Material definition (`.mat`)
+
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~ JSON
+material {
+    name : ProceduralQuad,
+    shadingModel : unlit,
+    culling : none,
+    parameters : [
+        {
+            type : sampler2d,
+            name : albedo
+        }
+    ],
+    variables : [
+        quadUV
+    ],
+}
+
+vertex {
+    void materialVertex(inout MaterialVertexInputs material) {
+        const vec2 positions[6] = vec2[6](
+            vec2(-0.5, -0.5),
+            vec2( 0.5, -0.5),
+            vec2(-0.5,  0.5),
+            vec2( 0.5, -0.5),
+            vec2( 0.5,  0.5),
+            vec2(-0.5,  0.5)
+        );
+        const vec2 uvs[6] = vec2[6](
+            vec2(0.0, 0.0),
+            vec2(1.0, 0.0),
+            vec2(0.0, 1.0),
+            vec2(1.0, 0.0),
+            vec2(1.0, 1.0),
+            vec2(0.0, 1.0)
+        );
+
+        int vid = getVertexIndex();
+        material.worldPosition = vec4(positions[vid], 0.0, 1.0);
+        material.quadUV        = vec4(uvs[vid], 0.0, 0.0);
+    }
+}
+
+fragment {
+    void material(inout MaterialInputs material) {
+        prepareMaterial(material);
+        material.baseColor = texture(materialParams_albedo, variable_quadUV.xy);
+    }
+}
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+##### C++ client code
+
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~ C++
+// 1. Create an attribute-less vertex buffer with 6 vertices and 0 buffer slots
+VertexBuffer* vb = VertexBuffer::Builder()
+        .vertexCount(6)
+        .bufferCount(0)
+        .build(*engine);
+
+// 2. Register the renderable with the non-indexed geometry overload
+utils::Entity renderable = utils::EntityManager::get().create();
+RenderableManager::Builder(1)
+        .boundingBox({{ -0.5f, -0.5f, -0.01f }, { 0.5f, 0.5f, 0.01f }})
+        .geometry(0, RenderableManager::PrimitiveType::TRIANGLES, vb)
+        .material(0, matInstance)
+        .culling(false)
+        .build(*engine, renderable);
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
 ## Fragment block
 
 The fragment block must be used to control the fragment shading stage of the material. The fragment
@@ -2246,6 +2732,16 @@ struct MaterialInputs {
     // not available when the shading model is subsurface or cloth
     float3 sheenColor;          // default: float3(0.0)
     float  sheenRoughness;      // default: 0.0
+
+    // not available when the shading model is cloth
+    float  iridescence;         // default: 0.0
+    float  iridescenceIor;      // default: 1.3
+    float  iridescenceThickness;// default: 400.0, in nanometers
+
+    // only available when the shading model is lit
+    float  retroreflection;     // default: 0.0
+
+    // not available when the shading model is subsurface or cloth
     float  clearCoat;           // default: 1.0
     float  clearCoatRoughness;  // default: 0.0
     float3 clearCoatNormal;     // default: float3(0.0, 0.0, 1.0)
@@ -2276,6 +2772,7 @@ struct MaterialInputs {
     float3 absorption;          // default float3(0.0, 0.0, 0.0)
     float ior;                  // default: 1.5
     float microThickness;       // default: 0.0, not available with refractionType "solid"
+    float dispersion;           // default: 0.0, not available with refractionType "thin"
 }
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
@@ -2456,9 +2953,9 @@ type aliases:
 **uint2**                        | uvec2        |  A vector of 2 unsigned integers
 **uint3**                        | uvec3        |  A vector of 3 unsigned integers
 **uint4**                        | uvec4        |  A vector of 4 unsigned integers
-**float2**                       | float2       |  A vector of 2 floats
-**float3**                       | float3       |  A vector of 3 floats
-**float4**                       | float4       |  A vector of 4 floats
+**float2**                       | vec2         |  A vector of 2 floats
+**float3**                       | vec3         |  A vector of 3 floats
+**float4**                       | vec4         |  A vector of 4 floats
 **float4x4**                     | mat4         |  A 4x4 float matrix
 **float3x3**                     | mat3         |  A 3x3 float matrix
 
@@ -2476,17 +2973,18 @@ type aliases:
 
 ### Matrices
 
-                 Name                     |   Type   |            Description
-:-----------------------------------------|:--------:|:------------------------------------
-**getViewFromWorldMatrix()**              | float4x4 |  Matrix that converts from world space to view/eye space
-**getWorldFromViewMatrix()**              | float4x4 |  Matrix that converts from view/eye space to world space
-**getClipFromViewMatrix()**               | float4x4 |  Matrix that converts from view/eye space to clip (NDC) space
-**getViewFromClipMatrix()**               | float4x4 |  Matrix that converts from clip (NDC) space to view/eye space
-**getEyeFromViewMatrix()**                | float4x4 |  Matrix that converts from view space to eye space
-**getEyeFromViewMatrix(int eyeIndex)**    | float4x4 |  Matrix that converts from view space to eye space for the eye referred to by eyeIndex
-**getClipFromWorldMatrix()**              | float4x4 |  Matrix that converts from world to clip (NDC) space
-**getClipFromWorldMatrix(int eyeIndex)**  | float4x4 |  Matrix that converts from world to clip (NDC) space for the eye referred to by eyeIndex
-**getWorldFromClipMatrix()**              | float4x4 |  Matrix that converts from clip (NDC) space to world space
+                 Name                     |   Type   | ApiLevel |            Description
+:-----------------------------------------|:--------:|:--------:|:------------------------------------
+**getViewFromWorldMatrix()**              | float4x4 |     1    |  Matrix that converts from world space to view/eye space
+**getWorldFromViewMatrix()**              | float4x4 |     1    |  Matrix that converts from view/eye space to world space
+**getClipFromViewMatrix()**               | float4x4 |     1    |  Matrix that converts from view/eye space to clip (NDC) space
+**getViewFromClipMatrix()**               | float4x4 |     1    |  Matrix that converts from clip (NDC) space to view/eye space
+**getEyeFromViewMatrix()**                | float4x4 |     1    |  Matrix that converts from view space to eye space
+**getEyeFromViewMatrix(int eyeIndex)**    | float4x4 |     1    |  Matrix that converts from view space to eye space for the eye referred to by eyeIndex
+**getClipFromWorldMatrix()**              | float4x4 |     1    |  Matrix that converts from world to clip (NDC) space
+**getClipFromWorldMatrix(int eyeIndex)**  | float4x4 |     1    |  Matrix that converts from world to clip (NDC) space for the eye referred to by eyeIndex
+**getWorldFromClipMatrix()**              | float4x4 |     1    |  Matrix that converts from clip (NDC) space to world space
+**getWorldRayFromClip(float2 clipXY)**    | float3   |     2    |  Transforms a 2D clip-space position directly into an un-normalized, un-translated world-space ray direction
 
 ### Frame constants
 
@@ -2497,7 +2995,7 @@ type aliases:
 **getWorldOffset()**                | float3   |  [deprecated] The shift required to obtain API-level world space. Use getUserWorldPosition() instead
 **getUserWorldFromWorldMatrix()**   | float4x4 |  Matrix that converts from world space to API-level (user) world space.
 **getTime()**                       | float    |  Current time as a remainder of 1 second. Yields a value between 0 and 1
-**getUserTime()**                   | float4   |  Current time in seconds: `time`, `(double)time - time`, `0`, `0`
+**getUserTime()**                   | float4   |  Current time in seconds: `(float)time`, `time - (float)time`, `0`, `0` (where `time` is double-precision)
 **getUserTimeMod(float m)**         | float    |  Current time modulo m in seconds
 **getExposure()**                   | float    |  Photometric exposure of the camera
 **getEV100()**                      | float    |  [Exposure value at ISO 100](https://en.wikipedia.org/wiki/Exposure_value) of the camera
@@ -2506,6 +3004,12 @@ type aliases:
     To achieve good precision, the "world space" in Filament's shading system does not necessarily
     match the API-level world space. To obtain the position of the API-level camera, custom
     materials can use `getUserWorldFromWorldMatrix()` to transform `getWorldCameraPosition()`.
+
+!!! TIP: High-precision time
+    `getUserTime()` is encoded using a "float-float" representation to emulate double-precision time
+    with two single-precision floats: `getUserTime().x` holds the float time value, while `getUserTime().y`
+    contains the residual (the difference between double and single precision). This enables shaders
+    to implement high-precision calculations (e.g. for animations) using Dekker's algorithms.
 
 ### Material globals
 
@@ -2520,14 +3024,17 @@ type aliases:
 
 The following APIs are only available from the vertex block:
 
-                 Name                |   Type   |            Description
-:------------------------------------|:--------:|:------------------------------------
-**getPosition()**                    | float4   |  Vertex position in the domain defined by the material (default: object/model space)
-**getCustom0()** to **getCustom7()** | float4   |  Custom vertex attribute
-**getWorldFromModelMatrix()**        | float4x4 |  Matrix that converts from model (object) space to world space
-**getWorldFromModelNormalMatrix()**  | float3x3 |  Matrix that converts normals from model (object) space to world space
-**getVertexIndex()**                 | int      |  Index of the current vertex
-**getEyeIndex()**                    | int      |  Index of the eye being rendered, starting at 0
+                          Name                          |   Type   |            Description
+:------------------------------------------------------|:--------:|:------------------------------------
+**getPosition()**                                      | float4   |  Vertex position in the domain defined by the material (default: object/model space)
+**getCustom0()** to **getCustom7()**                   | float4   |  Custom vertex attribute
+**getWorldFromModelMatrix()**                          | float4x4 |  Matrix that converts from model (object) space to world space
+**getWorldFromModelNormalMatrix()**                    | float3x3 |  Matrix that converts normals from model (object) space to world space
+**getVertexIndex()**                                   | int      |  Index of the current vertex
+**getEyeIndex()**                                      | int      |  Index of the eye being rendered, starting at 0
+**morphData2(inout float2 value, sampler2DArray data)** | void     |  Adds weighted two-component morph deltas to `value`; see section [Custom morphing]
+**morphData3(inout float3 value, sampler2DArray data)** | void     |  Adds weighted three-component morph deltas to `value`; see section [Custom morphing]
+**morphData4(inout float4 value, sampler2DArray data)** | void     |  Adds weighted four-component morph deltas to `value`; see section [Custom morphing]
 
 ### Fragment only
 
@@ -2601,6 +3108,10 @@ The command line flags relevant to application development are described in tabl
 **-S**, **--optimize-size**     | N/A                | Optimize compiled material for size instead of just performance
 **-r**, **--reflect**           | parameters         | Outputs the specified metadata as JSON
 **-v**, **--variant-filter**    | [variant]          | Filters out the specified, comma-separated variants
+**-f**, **-output-format**      | blob/header/mat    | Default to blob, when mat is set, returns a `.mat` with `#include`s resolved
+**--include-source-mat**        | N/A                | Embeds the source ASCII material definition if set
+**-A**, **--api-level**         | number             | Overrides the matc API level
+**-i**, **--api-level-info**    | N/A                | Outputs the highest supported material API level
 [Table [matcFlags]: List of `matc` flags]
 
 `matc` offers a few other flags that are irrelevant to application developers and for internal
@@ -2675,8 +3186,12 @@ variants:
 - `shadowReceiver`, used when an object can receive shadows
 - `skinning`, used when an object is animated using GPU skinning or vertex morphing
 - `fog`, used when global fog is applied to the scene
-- `vsm`, used when VSM shadows are enabled and the object is a shadow receiver
+- `vsm`, used when the View's shadow type is `VSM`, `DPCF` or `PCSS`. This removes the shaders
+  that render the shadow maps for these shadow types, so the object must not cast shadows in such
+  views. The material can still be drawn there, but doesn't receive shadows
 - `ssr`, used when screen-space reflections are enabled in the View
+- `stereo`, used when stereoscopic rendering is enabled in the View
+- `motionVectors`, used when motion vectors are enabled in the View
 
 Example:
 ```
@@ -2690,6 +3205,27 @@ When this flag is used, the specified variant filters are merged with the varian
 in the material itself.
 
 Use this flag with caution, filtering out a variant required at runtime may lead to crashes.
+
+### --output-format
+Specifies the output format:
+- blob (default): Outputs a compiled binary material package file.
+- header: Outputs a C++ header file containing the compiled material package embedded as a static byte array, allowing direct inclusion in C++ source code.
+- mat: Outputs a processed .mat source text file with all #include directives fully resolved into a single standalone source file.
+
+### --include-source-mat
+Embeds the source ASCII material definition into the compiled material package (blob). The embedded source code has all
+`#include` directives recursively resolved.
+
+### --api-level
+Overrides the API level to compile the material against. If the source material already specifies an `apiLevel` inside
+the `material` block, this command line option overrides it.
+
+The provided value must be a valid API level (e.g. `1` or `2`) and cannot exceed the highest supported unstable API
+level of the compiler.
+
+### --api-level-info
+Prints the compiler's supported API levels (both the current released API level and the next unstable API level under
+development).
 
 # Handling colors
 
@@ -2749,6 +3285,81 @@ Finally if `variantFilter` contains the `fog` filter, an extra sampler is made a
 16 samplers are available.
 
 !!! TIP: external samplers
-               Be aware that `external` samplers account for 2 regular samplers.
+    Be aware that `external` samplers account for 2 regular samplers.
+
+# Material API level
+In cases of remote renderers where an app and the system run different Filament instances and materials are compiled at
+runtime on the remote end, material API versioning ensures compatibility across versions. It is less relevant if your
+project uses a single Filament instance, but `apiLevel` is still required when opting into features introduced at higher
+API levels features.
+
+!!! TIP: Overriding API level via command-line
+    You can also override or query the API level at compile-time using the `matc` command-line flags
+    [`--api-level`](#--api-level) and [`--api-level-info`](#--api-level-info).
+
+## Define `apiLevel` in `.mat` files
+When authoring a material, you can specify apiLevel inside the material block. If omitted, it defaults to 1.
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~ GLSL
+material {
+    name: "MyMaterial",
+    apiLevel: 2, // Client-requested API level
+    // ...
+}
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Check the documentation for specific material features (for example, morphing requires API level 2) or refer to the
+Shader public APIs section above. If no API level is explicitly mentioned for a function or feature, it is available at
+baseline `apiLevel: 1`; otherwise, use the level specified.
+
+### API level mismatch
+If there's a mismatch in apiLevel (for example, the material uses an API that requires API level of 2, but specifies
+`apiLevel: 1` in the material), you will get an error message:
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+ERROR: {line_number}: {api_name} requires api level N
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+## Control material behaviors
+System/remote renderers can use `#define`s injected during compilation:
+- `CLIENT_MATERIAL_API_LEVEL`: The API level requested in the client's `.mat` file (defaults to `1`).
+- `UNSTABLE_MATERIAL_API_LEVEL`: The next API level currently in development. Features at this level have not been officially released.
+
+System renderers can use these defines to introduce features under development, branch shader implementation details,
+or guard new capabilities based on the client's declared API level:
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~ GLSL
+// Adding a new feature
+#if CLIENT_MATERIAL_API_LEVEL >= UNSTABLE_MATERIAL_API_LEVEL
+float myNewFeatureUnstable() { /* ... */ }
+#endif
+
+// Branch behaviors
+#if CLIENT_MATERIAL_API_LEVEL >= 2
+// New behavior or feature implementation for API level 2+
+float myFeature() { return 1.0; }
+#else
+// Fallback implementation for clients requesting API level 1
+float myFeature() { return 0.0; }
+#endif
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+## API level compatibility
+Note that this system doesn’t allow forward compatibility, meaning that there’s no way for the client to compile the
+material if the API level they provided is higher than the compiler API level:
+- Backward compatibility (client version <= compiler version): Compilation success.
+- Forward compatibility (client version > compiler version): Compilation fails with an error message.
+
+Material compilation should succeed as long as those two conditions are met:
+- The client exclusively uses APIs that are supported at their specified `apiLevel`.
+- The compiler's supported `apiLevel` is equal to or greater than the client's requested `apiLevel`.
+
+Below demonstrates some concrete examples:
+
+| Client api level                                                                | Compiler api level         | Result  | Reason for Success/Failure                                                                                |
+| :-------------------------------------------------------------------------------| :--------------------------| :------ | :---------------------------------------------------------------------------------------------------------|
+| Implicit apiLevel 1 (No apiLevel specified); uses apiLevel 1 features only      | Any apiLevel (apiLevel 1+)  | SUCCESS | Sets apiLevel to 1. Since the material only uses apiLevel 1 features, the material compilation succeeds. |
+| Implicit apiLevel 1 (No apiLevel specified); but **uses apiLevel 2** features   | Any apiLevel (apiLevel 1+)  | FAILURE | Sets apiLevel to 1. The client requests apiLevel 1, but the apiLevel 2 feature is used.                  |
+| Explicit apiLevel 1; uses apiLevel 1 features only                              | Any apiLevel (apiLevel 1+)  | SUCCESS | The requested level is 1. Material only uses apiLevel 1 features. material compilation succeeds.         |
+| Explicit apiLevel 1; but **uses apiLevel 2** features                           | Any apiLevel (apiLevel 1+)  | FAILURE | The client requests apiLevel 1, but the apiLevel 2 feature is used.                                      |
+| Explicit apiLevel 2                                                             | apiLevel 1                  | FAILURE | Client requests apiLevel of 2. Compiler is only capable of apiLevel 1.                                   |
+| Explicit apiLevel 2                                                             | apiLevel 2+                 | SUCCESS | The compiler is capable of apiLevel 2.                                                                   |
 
 <!-- Markdeep: --><style class="fallback">body{visibility:hidden;white-space:pre;font-family:monospace}</style><script src="../third_party/markdeep/markdeep.min.js"></script><script src="https://casual-effects.com/markdeep/latest/markdeep.min.js"></script><script>window.alreadyProcessedMarkdeep||(document.body.style.visibility="visible")</script>

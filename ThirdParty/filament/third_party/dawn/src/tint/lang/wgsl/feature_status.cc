@@ -38,6 +38,8 @@ FeatureStatus GetLanguageFeatureStatus(LanguageFeature f) {
             ///////////////////////////////////////////////////////////////////
         case LanguageFeature::kSizedBindingArray:
         case LanguageFeature::kTexelBuffers:
+        case LanguageFeature::kFragmentDepth:
+        case LanguageFeature::kSwizzleAssignment:
             return FeatureStatus::kUnsafeExperimental;
 
             ////////////////////////////////////////////////////////////////////
@@ -47,13 +49,26 @@ FeatureStatus GetLanguageFeatureStatus(LanguageFeature f) {
             return FeatureStatus::kUnsafeExperimental;
 
             ////////////////////////////////////////////////////////////////////
-            // Enabled features
+            // Shipped with killswitch features
+            ///////////////////////////////////////////////////////////////////
+        case LanguageFeature::kUniformBufferStandardLayout:
+        case LanguageFeature::kSubgroupId:
+        case LanguageFeature::kSubgroupUniformity:
+        case LanguageFeature::kTextureAndSamplerLet:
+        case LanguageFeature::kTextureFormatsTier1:
+        case LanguageFeature::kLinearIndexing:
+        case LanguageFeature::kBufferView:
+            return FeatureStatus::kShippedWithKillswitch;
+
+            ////////////////////////////////////////////////////////////////////
+            // Shipped features
             ////////////////////////////////////////////////////////////////////
         case LanguageFeature::kPacked4X8IntegerDotProduct:
         case LanguageFeature::kPointerCompositeAccess:
-        case LanguageFeature::kUnrestrictedPointerParameters:
         case LanguageFeature::kReadonlyAndReadwriteStorageTextures:
-            return FeatureStatus::kShippedWithKillswitch;
+        case LanguageFeature::kUnrestrictedPointerParameters:
+        case LanguageFeature::kImmediateAddressSpace:
+            return FeatureStatus::kShipped;
 
             ////////////////////////////////////////////////////////////////////
             // Testing / special cases

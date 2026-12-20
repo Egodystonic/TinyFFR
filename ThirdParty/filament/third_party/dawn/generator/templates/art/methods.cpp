@@ -1,34 +1,36 @@
-//* Copyright 2024 The Dawn & Tint Authors
-//*
-//* Redistribution and use in source and binary forms, with or without
-//* modification, are permitted provided that the following conditions are met:
-//*
-//* 1. Redistributions of source code must retain the above copyright notice, this
-//*    list of conditions and the following disclaimer.
-//*
-//* 2. Redistributions in binary form must reproduce the above copyright notice,
-//*    this list of conditions and the following disclaimer in the documentation
-//*    and/or other materials provided with the distribution.
-//*
-//* 3. Neither the name of the copyright holder nor the names of its
-//*    contributors may be used to endorse or promote products derived from
-//*    this software without specific prior written permission.
-//*
-//* THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
-//* AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
-//* IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
-//* DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
-//* FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
-//* DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
-//* SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
-//* CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
-//* OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
-//* OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+// Copyright 2024 The Dawn & Tint Authors
+//
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions are met:
+//
+// 1. Redistributions of source code must retain the above copyright notice, this
+//    list of conditions and the following disclaimer.
+//
+// 2. Redistributions in binary form must reproduce the above copyright notice,
+//    this list of conditions and the following disclaimer in the documentation
+//    and/or other materials provided with the distribution.
+//
+// 3. Neither the name of the copyright holder nor the names of its
+//    contributors may be used to endorse or promote products derived from
+//    this software without specific prior written permission.
+//
+// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+// AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+// IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+// DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+// FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+// DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+// SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+// CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+// OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+// OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 {% from 'art/kotlin_record_conversion.cpp' import define_kotlin_record_structure, define_kotlin_to_struct_conversion with context %}
 {% from 'art/api_jni_types.cpp' import arg_to_jni_type, convert_to_kotlin, jni_signature, to_jni_type with context %}
 #include <jni.h>
 #include <stdlib.h>
 #include <webgpu/webgpu.h>
+#include <memory>
+#include <string>
 
 #include "JNIClasses.h"
 #include "JNIContext.h"
@@ -51,9 +53,9 @@ jobject toByteBuffer(JNIEnv *env, const void* address, jlong size) {
 
     //* Dawn always uses little endian format, so we pre-convert for the client's convenience.
     jclass byteOrderClass = env->FindClass("java/nio/ByteOrder");
-    jobject littleEndian = env->NewGlobalRef(env->GetStaticObjectField(
+    jobject littleEndian = env->GetStaticObjectField(
             byteOrderClass, env->GetStaticFieldID(byteOrderClass, "LITTLE_ENDIAN",
-                                                  "Ljava/nio/ByteOrder;")));
+                                                  "Ljava/nio/ByteOrder;"));
 
     jobject byteBuffer = env->NewDirectByteBuffer(const_cast<void *>(address), size);
 
@@ -61,11 +63,14 @@ jobject toByteBuffer(JNIEnv *env, const void* address, jlong size) {
             byteBuffer, env->GetMethodID(byteBufferClass, "order",
                                          "(Ljava/nio/ByteOrder;)Ljava/nio/ByteBuffer;"),
             littleEndian);
+
+    env->DeleteLocalRef(byteOrderClass);
+    env->DeleteLocalRef(littleEndian);
     return byteBuffer;
 }
 
 {% macro render_method(method, object) %}
-    {% set ObjectName = object.name.CamelCase() if object else "FunctionsKt" %}
+    {% set ObjectName = kotlin_name(object) if object else "GPU" %}
     {% set FunctionSuffix = ObjectName + "_" +  method.name.camelCase() %}
     {% set KotlinRecord = FunctionSuffix + "KotlinRecord" %}
     {% set ArgsStruct = FunctionSuffix + "ArgsStruct" %}
@@ -81,6 +86,7 @@ jobject toByteBuffer(JNIEnv *env, const void* address, jlong size) {
             {{ as_annotated_cType(arg) }};
         {% endfor %}
     };
+
     {{ define_kotlin_to_struct_conversion("ConvertInternal", KotlinRecord, ArgsStruct, method.arguments)}}
 
     {% set _kotlin_return = kotlin_return(method) %}
@@ -159,15 +165,26 @@ jobject toByteBuffer(JNIEnv *env, const void* address, jlong size) {
         }
         {% if method.returns and method.returns.type.name.canonical_case() == 'status' %}
             if (result != WGPUStatus_Success) {
-                //* TODO(b/344805524): custom exception for Dawn.
-                env->ThrowNew(env->FindClass("java/lang/Error"), "Method failed");
-                return{{ ' 0' if method.returns }};
+                jclass exClass = env->FindClass("androidx/webgpu/WebGpuException");
+                jmethodID exConstructor =
+                    env->GetMethodID(exClass, "<init>", "(Ljava/lang/String;I)V");
+                std::string message = "Method GPU{% if object %}{{ object.name.CamelCase() + "." }}{% endif %}{{ method.name.camelCase() }} failed.";
+                jstring jmessage = env->NewStringUTF(message.c_str());
+                jobject exception = env->NewObject(exClass, exConstructor, jmessage, result);
+                env->Throw(static_cast<jthrowable>(exception));
+                return{{ ' 0' if _kotlin_return }};
             }
         {% endif %}
     {% endif %}
     {% if _kotlin_return %}
         {% if _kotlin_return.type.name.get() in ['void const *', 'void *'] %}
             size_t size = args.size;
+            {% if object and as_cType(object.name) == 'WGPUBuffer' %}
+                if (args.size == WGPU_WHOLE_MAP_SIZE) {
+                  uint64_t totalBufferSize = wgpuBufferGetSize(handle);
+                  size = static_cast<size_t>(totalBufferSize) - args.offset;
+                }
+            {% endif %}
         {% endif %}
         {{ convert_to_kotlin("args." + as_varName(_kotlin_return.name) if _kotlin_return.annotation == '*' else 'result',
                              'result_kt',
@@ -178,14 +195,14 @@ jobject toByteBuffer(JNIEnv *env, const void* address, jlong size) {
 } {% endmacro %}
 
 {% for obj in by_category['object'] %}
-    {% for method in obj.methods if include_method(method) %}
+    {% for method in obj.methods if include_method(obj, method) %}
         {{ render_method(method, obj) }}
     {% endfor %}
 
     //* Every object gets a Release method, to supply a Kotlin AutoCloseable.
     extern "C"
     JNIEXPORT void JNICALL
-    Java_{{ kotlin_package.replace('.', '_') }}_{{ obj.name.CamelCase() }}_close(
+    Java_{{ kotlin_package.replace('.', '_') }}_{{ kotlin_name(obj) }}_close(
             JNIEnv *env, jobject obj) {
         JNIClasses* classes = JNIClasses::getInstance(env);
         jclass clz = classes->{{ obj.name.camelCase() }};
@@ -196,7 +213,7 @@ jobject toByteBuffer(JNIEnv *env, const void* address, jlong size) {
 {% endfor %}
 
 //* Global functions don't have an associated class.
-{% for function in by_category['function'] if include_method(function) %}
+{% for function in by_category['function'] if include_method(None, function) %}
     {{ render_method(function, None) }}
 {% endfor %}
 

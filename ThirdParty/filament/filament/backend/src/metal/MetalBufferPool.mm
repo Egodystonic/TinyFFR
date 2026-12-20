@@ -22,14 +22,14 @@
 #include <utils/Panic.h>
 #include <utils/trap.h>
 
-#include <thread>
 #include <chrono>
+#include <thread>
 
 namespace filament {
 namespace backend {
 
 MetalBufferPoolEntry const* MetalBufferPool::acquireBuffer(size_t numBytes) {
-    std::lock_guard<std::mutex> lock(mMutex);
+    utils::LockGuard const lock(mMutex);
 
     // First check if a stage exists whose capacity is greater than or equal to the requested size.
     auto iter = mFreeStages.lower_bound(numBytes);
@@ -62,13 +62,13 @@ MetalBufferPoolEntry const* MetalBufferPool::acquireBuffer(size_t numBytes) {
 }
 
 void MetalBufferPool::retainBuffer(MetalBufferPoolEntry const *stage) noexcept {
-    std::lock_guard<std::mutex> lock(mMutex);
+    utils::LockGuard const lock(mMutex);
 
     (stage->referenceCount)++;
 }
 
 void MetalBufferPool::releaseBuffer(MetalBufferPoolEntry const *stage) noexcept {
-    std::lock_guard<std::mutex> lock(mMutex);
+    utils::LockGuard const lock(mMutex);
 
     // Decrement the ref count. If it is at 0, move the buffer entry to the free list.
     if (--(stage->referenceCount) > 0) {
@@ -92,7 +92,7 @@ void MetalBufferPool::gc() noexcept {
     }
     const uint64_t evictionTime = mCurrentFrame - TIME_BEFORE_EVICTION;
 
-    std::lock_guard<std::mutex> lock(mMutex);
+    utils::LockGuard const lock(mMutex);
 
     decltype(mFreeStages) stages;
     stages.swap(mFreeStages);
@@ -105,14 +105,23 @@ void MetalBufferPool::gc() noexcept {
     }
 }
 
-void MetalBufferPool::reset() noexcept {
-    std::lock_guard<std::mutex> lock(mMutex);
-
-    assert_invariant(mUsedStages.empty());
+void MetalBufferPool::clearFreeStagesLocked() noexcept {
     for (auto pair : mFreeStages) {
         delete pair.second;
     }
     mFreeStages.clear();
+}
+
+void MetalBufferPool::evictAll() noexcept {
+    utils::LockGuard const lock(mMutex);
+    clearFreeStagesLocked();
+}
+
+void MetalBufferPool::reset() noexcept {
+    utils::LockGuard const lock(mMutex);
+
+    assert_invariant(mUsedStages.empty());
+    clearFreeStagesLocked();
 }
 
 MetalBumpAllocator::MetalBumpAllocator(id<MTLDevice> device, size_t capacity)
@@ -130,20 +139,40 @@ std::pair<id<MTLBuffer>, size_t> MetalBumpAllocator::allocateStagingArea(size_t 
     if (size > mCapacity) {
         return { [mDevice newBufferWithLength:size options:MTLStorageModeShared], 0 };
     }
-    assert_invariant(mCurrentUploadBuffer);
 
-    // Align the head to a 4-byte boundary.
-    mHead = (mHead + 3) & ~3;
+    // TODO: We could optimize performance in the future by using thread-local staging areas or
+    // bump allocators per thread. For now, we use a mutex to ensure thread-safety.
 
-    if (UTILS_LIKELY(mHead + size <= mCapacity)) {
-        const size_t oldHead = mHead;
-        mHead += size;
-        return { mCurrentUploadBuffer.get(), oldHead };
+    // Try to allocate from the current buffer first
+    {
+        utils::LockGuard const lock(mMutex);
+        assert_invariant(mCurrentUploadBuffer);
+
+        // Align the head to a 4-byte boundary.
+        size_t alignedHead = (mHead + 3) & ~3;
+
+        if (UTILS_LIKELY(alignedHead + size <= mCapacity)) {
+            mHead = alignedHead + size;
+            return { mCurrentUploadBuffer.get(), alignedHead };
+        }
     }
 
-    // We're finished with the current allocation.
-    mCurrentUploadBuffer = { [mDevice newBufferWithLength:mCapacity options:MTLStorageModeShared],
-        TrackedMetalBuffer::Type::STAGING };
+    // We're finished with the current allocation or there wasn't enough space.
+    // Create a new buffer outside the lock.
+    id<MTLBuffer> newBuffer = [mDevice newBufferWithLength:mCapacity options:MTLStorageModeShared];
+
+    utils::LockGuard const lock(mMutex);
+
+    // We need to re-check if another thread already reset the buffer while we were allocating.
+    size_t alignedHead = (mHead + 3) & ~3;
+
+    if (alignedHead + size <= mCapacity) {
+        mHead = alignedHead + size;
+        // newBuffer will be released as it goes out of scope.
+        return { mCurrentUploadBuffer.get(), alignedHead };
+    }
+
+    mCurrentUploadBuffer = { newBuffer, TrackedMetalBuffer::Type::STAGING };
     mHead = size;
 
     return { mCurrentUploadBuffer.get(), 0 };

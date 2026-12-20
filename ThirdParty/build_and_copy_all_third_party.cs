@@ -39,6 +39,11 @@ if (OperatingSystem.IsLinux()) {
 
 var windowsToolsetArg = OperatingSystem.IsWindows() ? "-T v143 " : "";
 
+const string WebGpuArg = "webgpu";
+var webGpuRequested = Environment.GetCommandLineArgs().Any(a => a.Equals(WebGpuArg, StringComparison.OrdinalIgnoreCase));
+var filamentWebGpuCmakeArg = !webGpuRequested ? "" : OperatingSystem.IsLinux() ? "-DFILAMENT_SUPPORTS_WEBGPU=ON -DDAWN_USE_X11=OFF " : "-DFILAMENT_SUPPORTS_WEBGPU=ON ";
+var filamentWebGpuBuildShArg = webGpuRequested ? "-W " : "";
+
 //		Assimp
 if (OperatingSystem.IsMacOS()) {
 	commandLists[LibAssimp].AddRange(
@@ -65,7 +70,7 @@ commandLists[LibSdl].AddRange(
 //		Filament
 if (OperatingSystem.IsMacOS()) {
 	commandLists[LibFilament].AddRange(
-		$"/bin/bash \"{RepoRootDirToken}/build.sh\" -c -i {ConfigurationToken}",
+		$"/bin/bash \"{RepoRootDirToken}/build.sh\" -c -i {filamentWebGpuBuildShArg}{ConfigurationToken}",
 		$"/bin/bash -c \"rm -rf \\\"{InterimInstallDirName}\"\\\"",
 		$"/bin/bash -c \"mkdir -p \\\"{InterimInstallDirName}\"\\\"",
 		$"/bin/bash -c \"cp -R \\\"{RepoRootDirToken}/out/{ConfigurationToLowerToken}/filament/.\\\" \\\"{InterimInstallDirName}\\\"\""
@@ -75,7 +80,7 @@ else {
 	if (OperatingSystem.IsWindows()) {
 		commandLists[LibFilament].AddRange(
 			$"cmake {windowsToolsetArg}-DCMAKE_INSTALL_PREFIX={InterimInstallDirName} " +
-				$"-DFILAMENT_SUPPORTS_OPENGL=ON -DFILAMENT_INSTALL_BACKEND_TEST=OFF -DFILAMENT_SKIP_SAMPLES=ON -DFILAMENT_SUPPORTS_METAL=OFF -DFILAMENT_SUPPORTS_VULKAN=ON " +
+				$"-DFILAMENT_SUPPORTS_OPENGL=ON -DFILAMENT_INSTALL_BACKEND_TEST=OFF -DFILAMENT_SKIP_SAMPLES=ON -DFILAMENT_SUPPORTS_METAL=OFF -DFILAMENT_SUPPORTS_VULKAN=ON -DFILAMENT_ENABLE_RTTI=ON {filamentWebGpuCmakeArg}" +
 				$"\"{RepoRootDirToken}/CMakeLists.txt\"",
 			$"cmake --build . --config {ConfigurationToken}"
 		);
@@ -83,7 +88,7 @@ else {
 	else if (OperatingSystem.IsLinux()) {
 		commandLists[LibFilament].AddRange(
 			$"cmake -G Ninja -DCMAKE_INSTALL_PREFIX={InterimInstallDirName} -DCMAKE_BUILD_TYPE={ConfigurationToken} " +
-				$"-DFILAMENT_SUPPORTS_OPENGL=ON -DFILAMENT_INSTALL_BACKEND_TEST=OFF -DFILAMENT_SKIP_SAMPLES=ON -DFILAMENT_SUPPORTS_METAL=OFF -DFILAMENT_SUPPORTS_VULKAN=ON -DFILAMENT_SUPPORTS_WAYLAND=ON " +
+				$"-DFILAMENT_SUPPORTS_OPENGL=ON -DFILAMENT_INSTALL_BACKEND_TEST=OFF -DFILAMENT_SKIP_SAMPLES=ON -DFILAMENT_SUPPORTS_METAL=OFF -DFILAMENT_SUPPORTS_VULKAN=ON -DFILAMENT_SUPPORTS_WAYLAND=ON -DFILAMENT_ENABLE_RTTI=ON {filamentWebGpuCmakeArg}" +
 				$"\"{RepoRootDirToken}/CMakeLists.txt\"",
 			$"ninja"
 		);
@@ -143,6 +148,8 @@ var additionalHeaderSourceFiles = new Dictionary<string, (string Source, string 
 	[LibAssimp] = [],
 	[LibFilament] = [
 		("third_party/tinyexr/tinyexr.h", "tinyexr/tinyexr.h"),
+		("third_party/tinyexr/exr_reader.hh", "tinyexr/exr_reader.hh"),
+		("third_party/tinyexr/streamreader.hh", "tinyexr/streamreader.hh"),
 		("third_party/libz/zlib.h", "zlib/zlib.h"),
 		("third_party/libz/zconf.h", "zlib/zconf.h"),
 		("libs/utils/include/utils/JobSystem.h", "utils/JobSystem.h"),
@@ -236,6 +243,7 @@ if (commandLineStepArg == null) {
 else {
 	Console.WriteLine($"Executing step '{commandLineStepArg}' only.");
 }
+Console.WriteLine($"Filament WebGPU backend: {(webGpuRequested ? "included" : "not included")} (pass '{WebGpuArg}' to include it).");
 
 // 3 -- Execute according to commandline
 if (commandLineStepArg == null || commandLineStepArg == BuildStep) {

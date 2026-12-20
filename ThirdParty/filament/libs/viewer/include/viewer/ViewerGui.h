@@ -17,6 +17,12 @@
 #ifndef VIEWER_VIEWERGUI_H
 #define VIEWER_VIEWERGUI_H
 
+#include <viewer/Settings.h>
+
+#include <gltfio/Animator.h>
+#include <gltfio/FilamentAsset.h>
+#include <gltfio/NodeManager.h>
+
 #include <filament/Box.h>
 #include <filament/DebugRegistry.h>
 #include <filament/Engine.h>
@@ -24,14 +30,8 @@
 #include <filament/Scene.h>
 #include <filament/View.h>
 
-#include <gltfio/Animator.h>
-#include <gltfio/FilamentAsset.h>
-#include <gltfio/NodeManager.h>
-
-#include <viewer/Settings.h>
-
-#include <utils/Entity.h>
 #include <utils/compiler.h>
+#include <utils/Entity.h>
 
 #include <math/mat4.h>
 #include <math/vec3.h>
@@ -231,6 +231,9 @@ public:
 
     int getCurrentCamera() const { return mCurrentCamera; }
 
+    utils::Entity getSunlight() const { return mSunlight; }
+    IndirectLight* getIndirectLight() const { return mIndirectLight; }
+
 private:
     using SceneMask = gltfio::NodeManager::SceneMask;
 
@@ -257,7 +260,7 @@ private:
     int mCurrentAnimation = 0; // -1 means not playing animation and count means plays all of them (0-based index)
     int mCurrentVariant = 0;
     bool mEnableWireframe = false;
-    int mVsmMsaaSamplesLog2 = 1;
+    int mVsmMsaaSamplesLog2 = 2;
     Settings mSettings;
     int mSidebarWidth;
     uint32_t mFlags;
@@ -277,7 +280,6 @@ private:
     bool mResetAnimation = true;      // set when building ImGui widgets, honored in applyAnimation
 
     // Color grading UI state.
-    float mToneMapPlot[1024];
     float mRangePlot[1024 * 3];
     float mCurvePlot[1024 * 3];
 };

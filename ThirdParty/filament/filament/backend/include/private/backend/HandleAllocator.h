@@ -20,13 +20,14 @@
 #include <backend/Handle.h>
 
 #include <utils/Allocator.h>
+#include <utils/compiler.h>
 #include <utils/CString.h>
+#include <utils/debug.h>
+#include <utils/Hash.h>
 #include <utils/ImmutableCString.h>
 #include <utils/Log.h>
-#include <utils/Panic.h>
-#include <utils/compiler.h>
-#include <utils/debug.h>
 #include <utils/ostream.h>
+#include <utils/Panic.h>
 
 #include <tsl/robin_map.h>
 
@@ -41,7 +42,11 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#if defined(FILAMENT_DEBUG_MUTEX)
+#define HandleAllocatorGL   HandleAllocator<32,  96, 312>
+#else
 #define HandleAllocatorGL   HandleAllocator<32,  96, 184>    // ~4520 / pool / MiB
+#endif
 #define HandleAllocatorVK   HandleAllocator<64, 160, 312>    // ~1820 / pool / MiB
 #define HandleAllocatorMTL  HandleAllocator<32,  64, 552>    // ~1660 / pool / MiB
 // TODO WebGPU examine right size of handles
@@ -61,8 +66,12 @@ private:
     // This is used to associate a tag to a handle. mDebugTags is only written the in the main
     // driver thread, but it can be accessed from any thread, because it's called from handle_cast<>
     // which is used by synchronous calls.
+    // Use a mixing hash rather than std::hash<HandleId> (identity on libstdc++/libc++): pool handle
+    // keys pack the age tag in bits [27..28], which get masked off by tsl::robin_map's power-of-2
+    // bucket count <= 2^27, causing probe-distance blowup when Pool 0 stride/alignment < 4 ages.
     mutable utils::Mutex mDebugTagLock;
-    tsl::robin_map<HandleBase::HandleId, utils::ImmutableCString> mDebugTags;
+    tsl::robin_map<HandleBase::HandleId, utils::ImmutableCString,
+            utils::hash::MurmurHashFn<HandleBase::HandleId>> mDebugTags UTILS_GUARDED_BY(mDebugTagLock);
 };
 
 /*
@@ -71,6 +80,8 @@ private:
 template<size_t P0, size_t P1, size_t P2>
 class HandleAllocator : public DebugTag {
 public:
+    static constexpr size_t bucketSizesSum = P0 + P1 + P2;
+
     HandleAllocator(const char* name, size_t size);
     HandleAllocator(const char* name, size_t size,
             bool disableUseAfterFreeCheck, bool disableHeapHandleTags);
@@ -190,38 +201,7 @@ public:
             std::is_base_of_v<B, std::remove_pointer_t<Dp>>, Dp>
     handle_cast(Handle<B>& handle) {
         assert_invariant(handle);
-        auto [p, tag] = handleToPointer(handle.getId());
-
-        if (isPoolHandle(handle.getId())) {
-            // check for pool handle use-after-free
-            if (UTILS_UNLIKELY(!mUseAfterFreeCheckDisabled)) {
-                uint8_t const age = (tag & HANDLE_AGE_MASK) >> HANDLE_AGE_SHIFT;
-                auto const pNode = static_cast<typename Allocator::Node*>(p);
-                uint8_t const expectedAge = pNode[-1].age;
-                // getHandleTag() is only called if the check fails.
-                FILAMENT_CHECK_POSTCONDITION(expectedAge == age)
-                        << "use-after-free of Handle with id=" << handle.getId()
-                        << ", tag=" << getHandleTag(handle.getId()).c_str_safe();
-            }
-        } else {
-            // check for heap handle use-after-free
-            if (UTILS_UNLIKELY(!mUseAfterFreeCheckDisabled)) {
-                HandleBase::HandleId const index = (handle.getId() & HANDLE_INDEX_MASK);
-                // if we've already handed out this handle index before, it's definitely a
-                // use-after-free, otherwise it's probably just a corrupted handle
-                if (index < mId.load(std::memory_order_relaxed)) {
-                    FILAMENT_CHECK_POSTCONDITION(p != nullptr)
-                            << "use-after-free of heap Handle with id=" << handle.getId()
-                            << ", tag=" << getHandleTag(handle.getId()).c_str_safe();
-                } else {
-                    FILAMENT_CHECK_POSTCONDITION(p != nullptr)
-                            << "corrupted heap Handle with id=" << handle.getId()
-                            << ", tag=" << getHandleTag(handle.getId()).c_str_safe();
-                }
-            }
-        }
-
-        return static_cast<Dp>(p);
+        return static_cast<Dp>(handleCast(handle.getId()));
     }
 
     utils::ImmutableCString getHandleTag(HandleBase::HandleId key) const noexcept;
@@ -250,21 +230,7 @@ public:
         return handle_cast<Dp>(const_cast<Handle<B>&>(handle));
     }
 
-    void associateTagToHandle(HandleBase::HandleId id, utils::ImmutableCString&& tag) noexcept {
-        if (tag.empty()) {
-            return;
-        }
-        uint32_t key = id;
-        if (UTILS_LIKELY(isPoolHandle(id))) {
-            // Truncate the age to get the debug tag
-            key &= ~(HANDLE_DEBUG_TAG_MASK ^ HANDLE_AGE_MASK);
-            writePoolHandleTag(key, std::move(tag));
-        } else {
-            if (!mHeapHandleTagsDisabled) {
-                writeHeapHandleTag(key, std::move(tag));
-            }
-        }
-    }
+    void associateTagToHandle(HandleBase::HandleId id, utils::ImmutableCString&& tag) noexcept;
 
 private:
 
@@ -276,12 +242,46 @@ private:
         return P2;
     }
 
+    /*
+     * Memory layout of Allocator's arena:
+     *
+     * The arena [mArea.begin(), p3) is partitioned into three fixed sub-ranges — one per size
+     * bucket (P0, P1, P2) — sized so each bucket can hold the same number of handles. Each
+     * sub-range is managed by a lazy high-water-mark PoolAllocator (mPool0, mPool1, mPool2) that
+     * only touches physical pages up to that bucket's own high-water mark (mCur):
+     *
+     *   p0 (mArea.begin())               p1                               p2                               p3
+     *   v                                v                                v                                v
+     *   +--------------+-----------------+--------------+-----------------+--------------+-----------------+
+     *   | Pool 0 (P0)  | untouched pages | Pool 1 (P1)  | untouched pages | Pool 2 (P2)  | untouched pages |
+     *   | [p0, mCur0)  | [mCur0, p1)     | [p1, mCur1)  | [mCur1, p2)     | [p2, mCur2)  | [mCur2, p3)     |
+     *   +--------------+-----------------+--------------+-----------------+--------------+-----------------+
+     *
+     * Per-slot layout and alignment (within each Pool<Pi>):
+     *
+     * PoolAllocator<Pi, MIN_ALIGNMENT, sizeof(Node)> aligns the first payload pointer in each pool
+     * with pointermath::align(begin, MIN_ALIGNMENT, sizeof(Node)) and advances mCur by
+     * STRIDE = (Pi + sizeof(Node) + MIN_ALIGNMENT - 1) & ~(MIN_ALIGNMENT - 1):
+     *
+     *         |<--------------------- STRIDE -------------------->|
+     *   ... --+----------------------+------------------+---------+------+ ...
+     *         |   payload (Pi bytes) |   alignment pad  |  Node   | next |
+     *         |   (or FreeList next) | (STRIDE - Pi - 1)| { age } | slot |
+     *   ... --+----------------------+------------------+---------+------+ ...
+     *   ^     ^                                         ^         ^
+     *   |     p (MIN_ALIGNMENT-aligned)                 |         next p (or mCur)
+     *   p[-1] = Node { age } for p                      next_p[-1] = Node { age } for next_p
+     *
+     * When a slot is bump-allocated from mCur for the first time, FreeList::pop() zeroes its
+     * 1-byte Node { age } prefix (p[-1].age = 0). Pages beyond each pool's mCur are never touched.
+     */
     class Allocator {
         friend class HandleAllocator;
         static constexpr size_t MIN_ALIGNMENT = alignof(std::max_align_t);
         struct Node { uint8_t age; };
         // Note: using the `extra` parameter of PoolAllocator<>, even with a 1-byte structure,
-        // generally increases all pool allocations by 8-bytes because of alignment restrictions.
+        // generally increases all pool allocations by MIN_ALIGNMENT bytes because of alignment
+        // restrictions.
         template<size_t SIZE>
         using Pool = utils::PoolAllocator<SIZE, MIN_ALIGNMENT, sizeof(Node)>;
         Pool<P0> mPool0;
@@ -345,6 +345,11 @@ private:
     // allocateHandleInPool()/deallocateHandleFromPool() with the right pool size.
     template<typename D>
     HandleBase::HandleId allocateHandle() {
+        // getAlignment() is alignof(std::max_align_t), which is 16 on some targets (e.g. x86-64,
+        // Android arm64) and 8 on others (e.g. armv7, Apple arm64, MSVC), so a 16-byte aligned
+        // type is only caught when building for the latter.
+        static_assert(alignof(D) <= Allocator::getAlignment(),
+                "handle pools don't support over-aligned types");
         constexpr size_t BUCKET_SIZE = getBucketSize<D>();
         return allocateHandleInPool<BUCKET_SIZE>();
     }
@@ -422,6 +427,7 @@ private:
     }
 
     void* handleToPointerSlow(HandleBase::HandleId id) const noexcept;
+    void* handleCast(HandleBase::HandleId id) const;
 
     // We inline this because it's just 3 instructions
    HandleBase::HandleId arenaPointerToHandle(void* p, uint32_t tag) const noexcept {
@@ -438,7 +444,8 @@ private:
 
     // Below is only used when running out of space in the HandleArena
     mutable utils::Mutex mLock;
-    tsl::robin_map<HandleBase::HandleId, void*> mOverflowMap;
+    tsl::robin_map<HandleBase::HandleId, void*,
+            utils::hash::MurmurHashFn<HandleBase::HandleId>> mOverflowMap UTILS_GUARDED_BY(mLock);
     std::atomic<HandleBase::HandleId> mId = 0;
 
     // constants

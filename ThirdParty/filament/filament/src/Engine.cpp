@@ -16,11 +16,12 @@
 
 #include "details/Engine.h"
 
-#include "ResourceAllocator.h"
+#include "TextureCache.h"
 
 #include "details/BufferObject.h"
 #include "details/Camera.h"
 #include "details/Fence.h"
+#include "details/FramePacer.h"
 #include "details/IndexBuffer.h"
 #include "details/IndirectLight.h"
 #include "details/Material.h"
@@ -37,13 +38,19 @@
 
 #include <filament/Engine.h>
 
+#include <backend/CallbackHandler.h>
 #include <backend/DriverEnums.h>
 
 #include <utils/compiler.h>
+#include <utils/Invocable.h>
 #include <utils/Panic.h>
 #include <utils/Slice.h>
+#include <utils/tribool.h>
 
 #include <chrono>
+#include <memory>
+#include <optional>
+#include <utility>
 
 #include <stddef.h>
 #include <stdint.h>
@@ -117,6 +124,10 @@ Camera* Engine::getCameraComponent(Entity const entity) noexcept {
     return downcast(this)->getCameraComponent(entity);
 }
 
+Camera const* Engine::getCameraComponent(Entity const entity) const noexcept {
+    return downcast(this)->getCameraComponent(entity);
+}
+
 void Engine::destroyCameraComponent(Entity const entity) noexcept {
     downcast(this)->destroyCameraComponent(entity);
 }
@@ -170,6 +181,10 @@ bool Engine::destroy(const MaterialInstance* p) {
 }
 
 bool Engine::destroy(const Renderer* p) {
+    return downcast(this)->destroy(downcast(p));
+}
+
+bool Engine::destroy(const FramePacer* p) {
     return downcast(this)->destroy(downcast(p));
 }
 
@@ -349,12 +364,21 @@ size_t Engine::getRenderTargetCount() const noexcept {
     return downcast(this)->getRenderTargetCount();
 }
 
+AsyncCallId Engine::runCommandAsync(Invocable<void()>&& command, CallbackHandler* handler,
+        AsyncCompletionCallback onComplete, void* user) {
+    return downcast(this)->runCommandAsync(std::move(command), handler, std::move(onComplete),
+            user);
+}
+
+bool Engine::cancelAsyncCall(AsyncCallId const id) {
+    return downcast(this)->cancelAsyncCall(id);
+}
 
 void Engine::flushAndWait() {
     downcast(this)->flushAndWait();
 }
 
-bool Engine::flushAndWait(uint64_t timeout) {
+bool Engine::flushAndWait(uint64_t const timeout) {
     return downcast(this)->flushAndWait(timeout);
 }
 
@@ -368,7 +392,11 @@ void Engine::tffrEnqueueBackendCallback(void (*callback)(void*), void* userData)
 }
 // === End TinyFFR Alteration ===
 
-EntityManager& Engine::getEntityManager() noexcept {
+void Engine::gc() {
+    downcast(this)->gc();
+}
+
+EntityManager& Engine::getEntityManager() const noexcept {
     return downcast(this)->getEntityManager();
 }
 
@@ -376,11 +404,23 @@ RenderableManager& Engine::getRenderableManager() noexcept {
     return downcast(this)->getRenderableManager();
 }
 
+RenderableManager const& Engine::getRenderableManager() const noexcept {
+    return downcast(this)->getRenderableManager();
+}
+
 LightManager& Engine::getLightManager() noexcept {
     return downcast(this)->getLightManager();
 }
 
+LightManager const& Engine::getLightManager() const noexcept {
+    return downcast(this)->getLightManager();
+}
+
 TransformManager& Engine::getTransformManager() noexcept {
+    return downcast(this)->getTransformManager();
+}
+
+TransformManager const& Engine::getTransformManager() const noexcept {
     return downcast(this)->getTransformManager();
 }
 
@@ -401,7 +441,7 @@ void Engine::execute() {
     downcast(this)->execute();
 }
 
-JobSystem& Engine::getJobSystem() noexcept {
+JobSystem& Engine::getJobSystem() const noexcept {
     return downcast(this)->getJobSystem();
 }
 
@@ -418,6 +458,10 @@ void Engine::setPaused(bool const paused) {
 }
 
 DebugRegistry& Engine::getDebugRegistry() noexcept {
+    return downcast(this)->getDebugRegistry();
+}
+
+DebugRegistry const& Engine::getDebugRegistry() const noexcept {
     return downcast(this)->getDebugRegistry();
 }
 
@@ -461,8 +505,12 @@ bool Engine::isStereoSupported(StereoscopicType) const noexcept {
     return downcast(this)->isStereoSupported();
 }
 
-bool Engine::isAsynchronousOperationSupported() const noexcept {
-    return downcast(this)->isAsynchronousOperationSupported();
+bool Engine::isAsynchronousModeEnabled() const noexcept {
+    return downcast(this)->isAsynchronousModeEnabled();
+}
+
+bool Engine::hasUnrecoverableFailure() const noexcept {
+    return downcast(this)->hasUnrecoverableFailure();
 }
 
 size_t Engine::getMaxStereoscopicEyes() noexcept {
@@ -487,6 +535,14 @@ std::optional<bool> Engine::getFeatureFlag(char const* name) const noexcept {
 
 bool* Engine::getFeatureFlagPtr(char const* UTILS_NONNULL name) const noexcept {
     return downcast(this)->getFeatureFlagPtr(name);
+}
+
+void Engine::compile(CompilerPriorityQueue priority, Material const* material, View const* view,
+        tribool shadowReceiver, tribool skinning, CallbackHandler* handler,
+        Invocable<void(Material*)>&& callback) {
+    downcast(this)->compile(priority,
+            downcast(material), downcast(view), shadowReceiver, skinning,
+            handler, std::move(callback));
 }
 
 #if defined(__EMSCRIPTEN__)

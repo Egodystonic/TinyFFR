@@ -36,9 +36,8 @@
 #include <utility>
 #include <vector>
 
-#include "dawn/common/Preprocessor.h"
-
 #include "gtest/gtest.h"
+#include "src/dawn/common/Preprocessor.h"
 
 namespace dawn {
 namespace detail {
@@ -97,15 +96,16 @@ void PrintParamStructField(std::ostream& o, const T& param, const char* type) {
     }                                                                                              \
     struct StructName : BaseStructName, DAWN_PP_CONCATENATE(_Dawn_, StructName) {                  \
         template <typename... Args>                                                                \
-        StructName(const BaseStructName& param, Args&&... args)                                    \
+        explicit StructName(const BaseStructName& param, Args&&... args)                           \
             : BaseStructName(param), DAWN_PP_CONCATENATE(_Dawn_, StructName) {                     \
             std::forward<Args>(args)...                                                            \
         }                                                                                          \
-        {}                                                                                         \
+        {                                                                                          \
+        }                                                                                          \
     };                                                                                             \
     inline std::ostream& operator<<(std::ostream& o, const StructName& param) {                    \
         o << static_cast<const BaseStructName&>(param);                                            \
-        o << static_cast<const DAWN_PP_CONCATENATE(_Dawn_, StructName)&>(param);                   \
+        o << static_cast<const DAWN_PP_CONCATENATE(_Dawn_, StructName) &>(param);                  \
         return o;                                                                                  \
     }                                                                                              \
     static_assert(true, "require semicolon")
@@ -133,13 +133,14 @@ struct Placeholder {};
     }                                                                                              \
     struct StructName : DAWN_PP_CONCATENATE(_Dawn_, StructName) {                                  \
         template <typename... Args>                                                                \
-        StructName(Args&&... args) : DAWN_PP_CONCATENATE(_Dawn_, StructName) {                     \
+        explicit StructName(Args&&... args) : DAWN_PP_CONCATENATE(_Dawn_, StructName) {            \
             std::forward<Args>(args)...                                                            \
         }                                                                                          \
-        {}                                                                                         \
+        {                                                                                          \
+        }                                                                                          \
     };                                                                                             \
     inline std::ostream& operator<<(std::ostream& o, const StructName& param) {                    \
-        o << static_cast<const DAWN_PP_CONCATENATE(_Dawn_, StructName)&>(param);                   \
+        o << static_cast<const DAWN_PP_CONCATENATE(_Dawn_, StructName) &>(param);                  \
         return o;                                                                                  \
     }                                                                                              \
     static_assert(true, "require semicolon")
@@ -158,7 +159,8 @@ std::string TestParamToString(const testing::TestParamInfo<ParamStruct>& info) {
 // ParamStruct is a custom struct which ParamStruct will yield when iterating.
 // The types Params... should be the same as the types passed to the constructor
 // of ParamStruct.
-// TODO: When std::span becomes available via c++20, use std::span over std::vector.
+// TODO(https://crbug.com/343500108): When std::span becomes available via
+// c++20, use std::span over std::vector.
 template <typename ParamStruct, typename... Params>
 class ParamGenerator {
     using ParamTuple = std::tuple<std::vector<Params>...>;
@@ -194,14 +196,14 @@ class ParamGenerator {
       public:
         using iterator_category = std::forward_iterator_tag;
         using value_type = ParamStruct;
-        using difference_type = size_t;
+        using difference_type = std::ptrdiff_t;
         using pointer = ParamStruct*;
         using reference = ParamStruct&;
 
         Iterator& operator++() {
             // Increment the Index by 1. If the i'th place reaches the maximum,
             // reset it to 0 and continue with the i+1'th place.
-            for (int i = mIndex.size() - 1; i >= 0; --i) {
+            for (int i = static_cast<int>(mIndex.size()) - 1; i >= 0; --i) {
                 if (mIndex[i] >= mLastIndex[i]) {
                     mIndex[i] = 0;
                 } else {
@@ -213,6 +215,12 @@ class ParamGenerator {
             // Set a marker that the iterator has reached the end.
             mEnd = true;
             return *this;
+        }
+
+        Iterator operator++(int) {
+            Iterator old = *this;
+            ++(*this);
+            return old;
         }
 
         bool operator==(const Iterator& other) const {

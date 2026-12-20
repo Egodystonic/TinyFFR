@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include <private/filament/EngineEnums.h>
 #include <private/filament/Variant.h>
 
 #include <filament/MaterialEnums.h>
@@ -29,44 +30,42 @@ namespace filament {
 
 Variant Variant::filterUserVariant(
         Variant variant, UserVariantFilterMask filterMask) noexcept {
-    // these are easy to filter by just removing the corresponding bit
-    if (filterMask & (uint32_t)UserVariantFilterBit::DIRECTIONAL_LIGHTING) {
-        variant.key &= ~DIR;
+    // SSR is a special sentinel (MNT | PCK | DEP | STE); only the SSR and skinning filters apply
+    // to it.
+    if (isSSRVariant(variant)) {
+        if (filterMask & uint32_t(UserVariantFilterBit::SSR)) {
+            variant.key &= ~SPECIAL_SSR_VARIANT;
+        }
+        if (filterMask & uint32_t(UserVariantFilterBit::SKINNING)) {
+            variant.key &= ~SKN;
+        }
+        return variant;
     }
-    if (filterMask & (uint32_t)UserVariantFilterBit::DYNAMIC_LIGHTING) {
-        variant.key &= ~DYN;
-    }
-    if (filterMask & (uint32_t)UserVariantFilterBit::SKINNING) {
+
+    if (filterMask & uint32_t(UserVariantFilterBit::SKINNING)) {
         variant.key &= ~SKN;
     }
-    if (filterMask & (uint32_t)UserVariantFilterBit::STE) {
-        variant.key &= ~(filterMask & STE);
+
+    // Motion vectors variants encode MOT as MNT | PCK, so handle them before VSM strips MNT.
+    if (isMotionVectorsVariant(variant)) {
+        if (filterMask & uint32_t(UserVariantFilterBit::MOTION_VECTORS)) {
+            variant.key &= ~MOT;
+        }
+        return variant;
     }
-    if (!isValidDepthVariant(variant)) {
-        // we can't remove FOG from depth variants, this would, in fact, remove picking
-        if (filterMask & (uint32_t)UserVariantFilterBit::FOG) {
-            variant.key &= ~FOG;
-        }
-    } else {
-        // depth variants can have their VSM bit filtered
-        if (filterMask & (uint32_t)UserVariantFilterBit::VSM) {
-            variant.key &= ~VSM;
-        }
+
+    if (filterMask & uint32_t(UserVariantFilterBit::STE)) {
+        variant.key &= ~STE;
     }
-    if (!isSSRVariant(variant)) {
-        // SSR variant needs to be handled separately
-        if (filterMask & (uint32_t)UserVariantFilterBit::SHADOW_RECEIVER) {
-            variant.key &= ~SRE;
-        }
-        if (filterMask & (uint32_t)UserVariantFilterBit::VSM) {
-            variant.key &= ~VSM;
-        }
-    } else {
-        // see if we need to filter out the SSR variants
-        if (filterMask & (uint32_t)UserVariantFilterBit::SSR) {
-            variant.key &= ~SPECIAL_SSR;
-        }
+
+    if (filterMask & uint32_t(UserVariantFilterBit::SHADOW_RECEIVER)) {
+        variant.key &= ~SRE;
     }
+
+    if (filterMask & uint32_t(UserVariantFilterBit::VSM)) {
+        variant.key &= ~(MNT | S2D);
+    }
+
     return variant;
 }
 
@@ -79,7 +78,7 @@ constexpr inline size_t variant_count(bool lit) noexcept {
     size_t count = 0;
     for (size_t i = 0; i < VARIANT_COUNT; i++) {
         Variant variant(i);
-        if (!Variant::isValid(variant)) {
+        if (!Variant::isValidSurfaceVariant(variant)) {
             continue;
         }
         variant = Variant::filterVariant(variant, lit);
@@ -108,7 +107,7 @@ constexpr auto get_variants() noexcept {
     size_t count = 0;
     for (size_t i = 0; i < VARIANT_COUNT; i++) {
         Variant variant(i);
-        if (Variant::isReserved(variant)) {
+        if (!Variant::isValidSurfaceVariant(variant)) {
             continue;
         }
         variant = Variant::filterVariant(variant, LIT);
@@ -127,6 +126,15 @@ constexpr auto get_depth_variants() noexcept {
         if (Variant::isValidDepthVariant(variant)) {
             variants[count++] = variant;
         }
+    }
+    return variants;
+}
+
+constexpr auto get_post_process_variants() noexcept {
+    std::array<Variant, POST_PROCESS_VARIANT_COUNT> variants;
+    for (size_t i = 0; i < POST_PROCESS_VARIANT_COUNT; i++) {
+        Variant const variant(i);
+        variants[i] = variant;
     }
     return variants;
 }
@@ -198,12 +206,13 @@ constexpr inline size_t fragment_variant_count() noexcept {
 static auto const gLitVariants{ details::get_variants<true>() };
 static auto const gUnlitVariants{ details::get_variants<false>() };
 static auto const gDepthVariants{ details::get_depth_variants() };
+static auto const gPostProcessVariants{ details::get_post_process_variants() };
 
 static_assert(reserved_is_not_valid());
-static_assert(reserved_variant_count() == 160);
-static_assert(valid_variant_count() == 96);
-static_assert(vertex_variant_count() == 32 - (4 + 0) + 8 - 0);        // 36
-static_assert(fragment_variant_count() == 33 - (2 + 2 + 8) + 4 - 1);    // 24
+static_assert(reserved_variant_count() == 32);
+static_assert(valid_variant_count() == 32);
+static_assert(vertex_variant_count() == 8 + 8 + 2);                   // 18
+static_assert(fragment_variant_count() == 4 + 1 + (2 + 1) + 1);       // 9
 
 } // namespace details
 
@@ -220,6 +229,10 @@ utils::Slice<const Variant> getUnlitVariants() noexcept {
 
 utils::Slice<const Variant> getDepthVariants() noexcept {
     return { details::gDepthVariants.data(), details::gDepthVariants.size() };
+}
+
+utils::Slice<const Variant> getPostProcessVariants() noexcept {
+    return { details::gPostProcessVariants.data(), details::gPostProcessVariants.size() };
 }
 
 }; // VariantUtils

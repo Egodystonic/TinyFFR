@@ -19,10 +19,13 @@
 
 #include "PlatformRunner.h"
 
-#include "private/filament/SamplerInterfaceBlock.h"
-#include "private/backend/DriverApi.h"
-#include "backend/Program.h"
 #include "../src/GLSLPostProcessor.h"
+
+#include <private/filament/SamplerInterfaceBlock.h>
+
+#include <private/backend/DriverApi.h>
+
+#include <backend/Program.h>
 
 #include <string>
 
@@ -51,6 +54,9 @@ public:
     using PushConstants = utils::FixedCapacityVector<filament::backend::Program::PushConstant>;
     filament::backend::Program getProgramWithPushConstants(filament::backend::DriverApi&,
             std::array<PushConstants, filament::backend::Program::SHADER_TYPE_COUNT> constants);
+
+    filament::backend::Program getProgramWithSpecializationConstants(filament::backend::DriverApi&,
+            filament::backend::Program::SpecializationConstantsInfo constants);
 
 private:
     using ShaderStage = filament::backend::ShaderStage;

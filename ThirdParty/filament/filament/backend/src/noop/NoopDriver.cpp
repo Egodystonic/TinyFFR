@@ -14,12 +14,13 @@
  * limitations under the License.
  */
 
+#include "noop/NoopDriver.h"
+
+#include "CommandStreamDispatcher.h"
+
 #include <backend/DriverEnums.h>
 #include <backend/Handle.h>
 #include <backend/Platform.h>
-
-#include "noop/NoopDriver.h"
-#include "CommandStreamDispatcher.h"
 
 #include <utils/ImmutableCString.h>
 
@@ -28,10 +29,13 @@
 namespace filament::backend {
 
 Driver* NoopDriver::create() {
-    return new NoopDriver();
+    Platform::DriverConfig driverConfig;
+    return new NoopDriver(driverConfig);
 }
 
-NoopDriver::NoopDriver() noexcept = default;
+NoopDriver::NoopDriver(const Platform::DriverConfig& driverConfig) noexcept
+    : DriverBase(driverConfig) {
+}
 
 NoopDriver::~NoopDriver() noexcept = default;
 
@@ -83,10 +87,17 @@ void NoopDriver::setFrameCompletedCallback(Handle<HwSwapChain> sch,
 
 }
 
+bool NoopDriver::isPresentationTimeSupported() {
+    return false;
+}
+
 void NoopDriver::setPresentationTime(int64_t monotonic_clock_ns) {
 }
 
 void NoopDriver::endFrame(uint32_t frameId) {
+}
+
+void NoopDriver::skipFrame(SkipFrameFlags) {
 }
 
 void NoopDriver::flush(int) {
@@ -120,6 +131,10 @@ void NoopDriver::destroyRenderTarget(Handle<HwRenderTarget> rth) {
 }
 
 void NoopDriver::destroySwapChain(Handle<HwSwapChain> sch) {
+}
+
+void NoopDriver::setFrameRate(Handle<HwSwapChain>, float,
+        Platform::FrameRateCompatibility, Platform::ChangeFrameRateStrategy) {
 }
 
 void NoopDriver::destroyStream(Handle<HwStream> sh) {
@@ -191,6 +206,10 @@ bool NoopDriver::isTextureFormatMipmappable(TextureFormat format) {
     return true;
 }
 
+bool NoopDriver::isTextureFormatFilterable(TextureFormat format) {
+    return true;
+}
+
 bool NoopDriver::isRenderTargetFormatSupported(TextureFormat format) {
     return true;
 }
@@ -204,7 +223,7 @@ bool NoopDriver::isFrameBufferFetchMultiSampleSupported() {
 }
 
 bool NoopDriver::isFrameTimeSupported() {
-    return true;
+    return false;
 }
 
 bool NoopDriver::isAutoDepthResolveSupported() {
@@ -222,6 +241,7 @@ bool NoopDriver::isMSAASwapChainSupported(uint32_t) {
 bool NoopDriver::isProtectedContentSupported() {
     return false;
 }
+
 
 bool NoopDriver::isStereoSupported() {
     return false;
@@ -244,6 +264,10 @@ bool NoopDriver::isProtectedTexturesSupported() {
 }
 
 bool NoopDriver::isDepthClampSupported() {
+    return false;
+}
+
+bool NoopDriver::isAsynchronousModeEnabled() {
     return false;
 }
 
@@ -275,6 +299,24 @@ size_t NoopDriver::getMaxTextureSize(SamplerType target) {
 
 size_t NoopDriver::getMaxArrayTextureLayers() {
     return 256u;
+}
+
+size_t NoopDriver::getMaxTextureCount(ShaderStage const stage) {
+    auto const& caps = FEATURE_LEVEL_CAPS[+FeatureLevel::FEATURE_LEVEL_3];
+    return stage == ShaderStage::VERTEX ? caps.MAX_VERTEX_SAMPLER_COUNT
+                                        : caps.MAX_FRAGMENT_SAMPLER_COUNT;
+}
+
+size_t NoopDriver::getMaxSamplerCount(ShaderStage const stage) {
+    return getMaxTextureCount(stage);
+}
+
+size_t NoopDriver::getExternalTextureCost() {
+    return 1;
+}
+
+size_t NoopDriver::getExternalSamplerCost() {
+    return 1;
 }
 
 size_t NoopDriver::getUniformBufferOffsetAlignment() {
@@ -372,6 +414,11 @@ void NoopDriver::readPixels(Handle<HwRenderTarget> src,
     scheduleDestroy(std::move(p));
 }
 
+void NoopDriver::readTexture(Handle<HwTexture> src, uint8_t level, uint16_t layer, uint32_t x,
+        uint32_t y, uint32_t width, uint32_t height, PixelBufferDescriptor&& p) {
+    scheduleDestroy(std::move(p));
+}
+
 void NoopDriver::readBufferSubData(BufferObjectHandle boh,
         uint32_t offset, uint32_t size, BufferDescriptor&& p) {
     scheduleDestroy(std::move(p));
@@ -401,6 +448,10 @@ void NoopDriver::bindRenderPrimitive(Handle<HwRenderPrimitive> rph) {
 }
 
 void NoopDriver::draw2(uint32_t indexOffset, uint32_t indexCount, uint32_t instanceCount) {
+}
+
+void NoopDriver::drawArrays(uint32_t vertexOffset, uint32_t vertexCount,
+        uint32_t instanceCount) {
 }
 
 void NoopDriver::draw(PipelineState pipelineState, Handle<HwRenderPrimitive> rph,
@@ -462,6 +513,10 @@ bool NoopDriver::queryCompositorTiming(backend::SwapChainHandle swapChain,
 
 bool NoopDriver::queryFrameTimestamps(SwapChainHandle swapChain, uint64_t frameId,
         FrameTimestamps* outFrameTimestamps) {
+    return false;
+}
+
+bool NoopDriver::cancelAsyncJob(AsyncCallId jobId) {
     return false;
 }
 

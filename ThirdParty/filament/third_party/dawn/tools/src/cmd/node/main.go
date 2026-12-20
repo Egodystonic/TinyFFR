@@ -3,16 +3,16 @@
 // Redistribution and use in source and binary forms, with or without
 // modification, are permitted provided that the following conditions are met:
 //
-// 1. Redistributions of source code must retain the above copyright notice, this
-//    list of conditions and the following disclaimer.
+//  1. Redistributions of source code must retain the above copyright notice, this
+//     list of conditions and the following disclaimer.
 //
-// 2. Redistributions in binary form must reproduce the above copyright notice,
-//    this list of conditions and the following disclaimer in the documentation
-//    and/or other materials provided with the distribution.
+//  2. Redistributions in binary form must reproduce the above copyright notice,
+//     this list of conditions and the following disclaimer in the documentation
+//     and/or other materials provided with the distribution.
 //
-// 3. Neither the name of the copyright holder nor the names of its
-//    contributors may be used to endorse or promote products derived from
-//    this software without specific prior written permission.
+//  3. Neither the name of the copyright holder nor the names of its
+//     contributors may be used to endorse or promote products derived from
+//     this software without specific prior written permission.
 //
 // THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
 // AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
@@ -51,6 +51,7 @@ func main() {
 	}
 
 	var nodePath string
+	var binDir string
 	lldb := false
 
 	flag.Usage = func() {
@@ -61,7 +62,7 @@ func main() {
 
 	flag.StringVar(&nodePath, "node", fileutils.NodePath(wrapper), "path to node executable")
 	flag.Var(&nodeFlags, "flag", "flag to pass to dawn-node as flag=value. multiple flags must be passed in individually")
-	flag.StringVar(&opts.BinDir, "bin", fileutils.BuildPath(wrapper), "path to the directory holding cts.js and dawn.node")
+	flag.StringVar(&binDir, "bin", fileutils.BuildPath(wrapper), "path to the directory holding cts.cjs and dawn.node")
 	flag.StringVar(&opts.Backend, "backend", "default", "backend to use: default|null|webgpu|d3d11|d3d12|metal|vulkan|opengl|opengles."+
 		" set to 'vulkan' if VK_ICD_FILENAMES environment variable is set, 'default' otherwise")
 	flag.StringVar(&opts.Adapter, "adapter", "", "name (or substring) of the GPU adapter to use")
@@ -79,7 +80,7 @@ func main() {
 		debugger = "lldb"
 	}
 
-	if err := run(opts.BinDir, nodePath, nodeFlags, flag.Args(), debugger, wrapper); err != nil {
+	if err := run(binDir, nodePath, nodeFlags, flag.Args(), debugger, wrapper); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
@@ -101,13 +102,13 @@ func run(binPath, nodePath string, flags node.Flags, args []string, debugger str
 		return fmt.Errorf("cannot find path to node. Specify with --node")
 	}
 
-	for _, file := range []string{"cts.js", "dawn.node"} {
+	for _, file := range []string{"cts.cjs", "dawn.node"} {
 		if !fileutils.IsFile(filepath.Join(binPath, file), fsReader) {
 			return fmt.Errorf("'%v' does not contain '%v'", binPath, file)
 		}
 	}
 
-	ctsJS := filepath.Join(binPath, "cts.js")
+	ctsJS := filepath.Join(binPath, "cts.cjs")
 
 	ctx := context.Background()
 	if debugger == "" {

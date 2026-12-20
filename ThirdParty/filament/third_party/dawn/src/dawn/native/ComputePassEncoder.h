@@ -31,11 +31,13 @@
 #include <utility>
 #include <vector>
 
-#include "dawn/native/CommandBufferStateTracker.h"
-#include "dawn/native/Error.h"
-#include "dawn/native/Forward.h"
-#include "dawn/native/PassResourceUsageTracker.h"
-#include "dawn/native/ProgrammableEncoder.h"
+#include "src/dawn/native/CommandBufferStateTracker.h"
+#include "src/dawn/native/Error.h"
+#include "src/dawn/native/Forward.h"
+#include "src/dawn/native/IntegerTypes.h"
+#include "src/dawn/native/PassResourceUsageTracker.h"
+#include "src/dawn/native/ProgrammableEncoder.h"
+#include "src/utils/span.h"
 
 namespace dawn::native {
 
@@ -64,10 +66,13 @@ class ComputePassEncoder final : public ProgrammableEncoder {
     void APIDispatchWorkgroupsIndirect(BufferBase* indirectBuffer, uint64_t indirectOffset);
     void APISetPipeline(ComputePipelineBase* pipeline);
 
+    void APISetResourceTable(ResourceTableBase* table);
+
     void APISetBindGroup(uint32_t groupIndex,
                          BindGroupBase* group,
-                         uint32_t dynamicOffsetCount = 0,
-                         const uint32_t* dynamicOffsets = nullptr);
+                         ityp::span<BindingIndex, const uint32_t> dynamicOffsets = {});
+
+    void APISetImmediates(uint32_t offset, Span<const std::byte> data);
 
     void APIWriteTimestamp(QuerySetBase* querySet, uint32_t queryIndex);
 
@@ -88,7 +93,7 @@ class ComputePassEncoder final : public ProgrammableEncoder {
                        StringView label);
 
   private:
-    void DestroyImpl() override;
+    void DestroyImpl(DestroyReason reason) override;
 
     ResultOrError<std::pair<Ref<BufferBase>, uint64_t>> TransformIndirectDispatchBuffer(
         Ref<BufferBase> indirectBuffer,

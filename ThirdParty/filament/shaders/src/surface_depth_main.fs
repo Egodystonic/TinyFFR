@@ -1,15 +1,13 @@
-#if defined(VARIANT_HAS_VSM)
+#if defined(VARIANT_HAS_MNT)
 layout(location = 0) out highp vec4 fragColor;
 #elif defined(VARIANT_HAS_PICKING)
-#   if __VERSION__ == 100
-highp vec4 outPicking;
-#   else
-#       if MATERIAL_FEATURE_LEVEL == 0
+#   if MATERIAL_FEATURE_LEVEL == 0
 layout(location = 0) out highp vec4 outPicking;
-#       else
+#   else
 layout(location = 0) out highp uvec2 outPicking;
-#       endif
 #   endif
+#elif defined(VARIANT_HAS_MOT)
+layout(location = 0) out highp vec2 outMotionVector;
 #else
 // not color output
 #endif
@@ -17,14 +15,16 @@ layout(location = 0) out highp uvec2 outPicking;
 //------------------------------------------------------------------------------
 // Depth
 //
-// note: VARIANT_HAS_VSM and VARIANT_HAS_PICKING are mutually exclusive
+// note: VARIANT_HAS_MNT, VARIANT_HAS_PICKING and VARIANT_HAS_MOT are mutually exclusive
 //------------------------------------------------------------------------------
 
-highp vec2 computeDepthMomentsVSM(const highp float depth);
+highp vec4 computeDepthMomentsVSM(const highp float depth);
 
 void main() {
     filament_lodBias = frameUniforms.lodBias;
-
+#if defined(FILAMENT_HAS_FEATURE_INSTANCING)
+    logical_instance_index = instance_index;
+#endif
     initObjectUniforms();
 
 #if defined(MATERIAL_HAS_CUSTOM_DEPTH) || defined(BLEND_MODE_MASKED) || ((defined(BLEND_MODE_TRANSPARENT) || defined(BLEND_MODE_FADE)) && defined(MATERIAL_HAS_TRANSPARENT_SHADOW))
@@ -48,16 +48,14 @@ void main() {
 #endif
 #endif
 
-#if defined(VARIANT_HAS_VSM)
+#if defined(VARIANT_HAS_MNT)
     // interpolated depth is stored in vertex_worldPosition.w (see surface_main.vs)
     // we always compute the "negative" side of ELVSM because the cost is small, and this allows
     // EVSM/ELVSM choice to be done on the CPU side more easily.
     highp float depth = vertex_worldPosition.w;
-    depth = exp(frameUniforms.vsmExponent * depth);
-    fragColor.xy = computeDepthMomentsVSM(depth);
-    fragColor.zw = computeDepthMomentsVSM(-1.0 / depth); // requires at least RGBA16F
+    fragColor = computeDepthMomentsVSM(depth);
 #elif defined(VARIANT_HAS_PICKING)
-#if FILAMENT_EFFECTIVE_VERSION == 100
+#if MATERIAL_FEATURE_LEVEL == 0
     outPicking.a = mod(float(object_uniforms_objectId / 65536), 256.0) / 255.0;
     outPicking.b = mod(float(object_uniforms_objectId /   256), 256.0) / 255.0;
     outPicking.g = mod(float(object_uniforms_objectId)        , 256.0) / 255.0;
@@ -66,30 +64,59 @@ void main() {
     outPicking.x = uint(object_uniforms_objectId);
     outPicking.y = floatBitsToUint(vertex_position.z / vertex_position.w);
 #endif
-#if __VERSION__ == 100
-    gl_FragData[0] = outPicking;
-#endif
+
+#elif defined(VARIANT_HAS_MOT)
+    // Object motion in the previous frame's render-target UV space: both positions are projected
+    // with the previous (unjittered) camera. A position behind that camera (w <= 0) has no usable
+    // projection, which is reported as an invalid motion vector (|v| >= 1). The clamp keeps the
+    // RG16F output finite.
+    const highp float kMinW = 1.0e-6;
+    highp vec4 c = vertex_motionCurrClip;
+    highp vec4 p = vertex_motionPrevClip;
+    if (c == p) {
+        outMotionVector = vec2(0.0);
+    } else if (min(c.w, p.w) > kMinW) {
+        highp vec2 uvCurr = uvToRenderTargetUV(c.xy * (0.5 / c.w) + 0.5);
+        highp vec2 uvPrev = uvToRenderTargetUV(p.xy * (0.5 / p.w) + 0.5);
+        outMotionVector = clamp(uvCurr - uvPrev, vec2(-2.0), vec2(2.0));
+    } else {
+        outMotionVector = vec2(2.0);
+    }
 #else
     // that's it
 #endif
 }
 
-highp vec2 computeDepthMomentsVSM(const highp float depth) {
-    // computes the moments
-    // See GPU Gems 3
-    // https://developer.nvidia.com/gpugems/gpugems3/part-ii-light-and-shadows/chapter-8-summed-area-variance-shadow-maps
-    highp vec2 moments;
+#if MATERIAL_FEATURE_LEVEL > 0
 
-    // the first moment is just the depth (average)
-    moments.x = depth;
+highp vec4 computeDepthMomentsVSM(const highp float depth) {
+    // depth mush be interpolated with `centroid`, otherwise when MSAA is used, it could be
+    // interpolated outside ot the triangle (i.e. the center of the pixel could be outside),
+    // and because we're using a large exp() factor, that depth value could dominate the
+    // surrounding pixels when we generate the mipmap chain. It doesn't work to clamp
+    // depth to [-1, 1] because +/-1 could still be too far from the real value of the
+    // MSAA sample. The downside is that `centroid` will damage the derivatives below,
+    // however, it seems to be acceptable.
 
-    // compute the 2nd moment over the pixel extents.
-    moments.y = depth * depth;
+    highp float MAX_MOMENT = frameUniforms.vsmMaxMoment;
+    float c = frameUniforms.vsmExponent;
 
-    // the local linear approximation is not correct with a warped depth
-    //highp float dx = dFdx(depth);
-    //highp float dy = dFdy(depth);
-    //moments.y += 0.25 * (dx * dx + dy * dy);
+    // wrap depth for EVSM
+    highp float z = exp(c * depth);
 
-    return moments;
+    // compute EVSM moments
+    highp vec2 m1 = vec2(z, -1.0 / z);
+    highp vec2 m2 = m1 * m1;
+
+    // Compute analytic variance (2nd moment), taking into account the change in depth accross the texel.
+    // This should help with shadow acne and peter panning.
+    highp float dzdx = dFdx(depth);
+    highp float dzdy = dFdy(depth);
+    highp float linearVariance = 0.25 * (dzdx * dzdx + dzdy * dzdy);
+    highp vec2 analyticVariance = c * c * m2 * linearVariance;
+    m2 = min(m2 + analyticVariance, MAX_MOMENT);
+
+    return vec4(m1.x, m2.x, m1.y, m2.y);
 }
+
+#endif

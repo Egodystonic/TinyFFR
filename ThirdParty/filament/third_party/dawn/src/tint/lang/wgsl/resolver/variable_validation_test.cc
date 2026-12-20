@@ -36,7 +36,7 @@ namespace {
 using namespace tint::core::fluent_types;     // NOLINT
 using namespace tint::core::number_suffixes;  // NOLINT
 
-struct ResolverVariableValidationTest : public resolver::TestHelper, public testing::Test {};
+using ResolverVariableValidationTest = ResolverTest;
 
 TEST_F(ResolverVariableValidationTest, VarNoInitializerNoType) {
     // var a;
@@ -107,7 +107,7 @@ TEST_F(ResolverVariableValidationTest, GlobalVarUsedAtModuleScope) {
 
 TEST_F(ResolverVariableValidationTest, OverrideNoInitializerNoType) {
     // override a;
-    Override(Source{{12, 34}}, "a");
+    Override(Source{{12, 34}}, "a", ast::Type{}, nullptr);
 
     EXPECT_FALSE(r()->Resolve());
     EXPECT_EQ(r()->error(), "12:34 error: override declaration requires a type or initializer");
@@ -134,7 +134,7 @@ TEST_F(ResolverVariableValidationTest, OverrideExceedsIDLimit_LastReserved) {
     // ...
     // @id(N) override oN : i32;
     constexpr size_t kLimit = std::numeric_limits<decltype(OverrideId::value)>::max();
-    Override("reserved", ty.i32(), Id(AInt(kLimit)));
+    Override("reserved", ty.i32(), Vector{Id(AInt(kLimit))});
     for (size_t i = 0; i < kLimit; i++) {
         Override("o" + std::to_string(i), ty.i32());
     }
@@ -164,8 +164,12 @@ TEST_F(ResolverVariableValidationTest, LetTypeNotConstructible) {
     auto* t2 = Let(Source{{56, 78}}, "t2", Expr(t1));
     WrapInFunction(t2);
 
-    EXPECT_FALSE(r()->Resolve());
-    EXPECT_EQ(r()->error(), "56:78 error: texture_2d<f32> cannot be used as the type of a 'let'");
+    wgsl::AllowedFeatures allowed_features{};
+    Resolver resolver{this, allowed_features};
+
+    EXPECT_FALSE(resolver.Resolve());
+    EXPECT_EQ(resolver.error(),
+              "56:78 error: texture_2d<f32> cannot be used as the type of a 'let'");
 }
 
 TEST_F(ResolverVariableValidationTest, OverrideExplicitTypeNotScalar) {
@@ -360,7 +364,7 @@ TEST_F(ResolverVariableValidationTest, NonConstructibleType_RuntimeArray) {
 
     EXPECT_FALSE(r()->Resolve());
     EXPECT_EQ(r()->error(),
-              R"(error: runtime-sized arrays can only be used in the <storage> address space
+              R"(error: runtime-sized arrays cannot be used in the <function> address space
 12:34 note: while analyzing structure member S.m
 56:78 note: while instantiating 'var' v)");
 }
@@ -518,9 +522,7 @@ TEST_F(ResolverVariableValidationTest, ConstInitWithOverrideExpr) {
 }
 
 TEST_F(ResolverVariableValidationTest, GlobalVariable_ImmediateWithInitializer) {
-    // enable chromium_experimental_immediate;
     // var<immediate> a : u32 = 0u;
-    Enable(wgsl::Extension::kChromiumExperimentalImmediate);
     GlobalVar(Source{{1u, 2u}}, "a", ty.u32(), core::AddressSpace::kImmediate,
               Expr(Source{{3u, 4u}}, u32(0)));
 
@@ -528,6 +530,40 @@ TEST_F(ResolverVariableValidationTest, GlobalVariable_ImmediateWithInitializer) 
     EXPECT_EQ(
         r()->error(),
         R"(1:2 error: var of address space 'immediate' cannot have an initializer. var initializers are only supported for the address spaces 'private' and 'function')");
+}
+
+TEST_F(ResolverVariableValidationTest, GlobalVariable_Immediate_Array) {
+    EXPECT_ERROR(R"(var<immediate> v : array<u32, 4>;)",
+                 R"(input.wgsl:1:20 error: arrays cannot be used in the <immediate> address space
+var<immediate> v : array<u32, 4>;
+                   ^^^^^^^^^^^^^
+
+input.wgsl:1:1 note: while instantiating 'var' v
+var<immediate> v : array<u32, 4>;
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+)");
+}
+
+TEST_F(ResolverVariableValidationTest, GlobalVariable_Immediate_ArrayInStruct) {
+    EXPECT_ERROR(R"(
+struct S {
+  a : u32,
+  b : array<u32, 4>,
+}
+var<immediate> v : S;
+)",
+                 R"(input.wgsl:4:7 error: arrays cannot be used in the <immediate> address space
+  b : array<u32, 4>,
+      ^^^^^^^^^^^^^
+
+input.wgsl:4:3 note: while analyzing structure member S.b
+  b : array<u32, 4>,
+  ^
+
+input.wgsl:6:1 note: while instantiating 'var' v
+var<immediate> v : S;
+^^^^^^^^^^^^^^^^^^^^
+)");
 }
 
 }  // namespace

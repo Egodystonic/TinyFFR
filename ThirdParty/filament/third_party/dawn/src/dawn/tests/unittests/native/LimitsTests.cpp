@@ -26,11 +26,12 @@
 // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 #include <gtest/gtest.h>
+
 #include <unordered_set>
 
-#include "dawn/common/Constants.h"
-#include "dawn/native/ChainUtils.h"
-#include "dawn/native/Limits.h"
+#include "src/dawn/common/Constants.h"
+#include "src/dawn/native/ChainUtils.h"
+#include "src/dawn/native/Limits.h"
 
 namespace dawn {
 namespace native {
@@ -378,32 +379,32 @@ TEST(Limits, NormalizeLimits) {
     {
         CombinedLimits limits = defaults;
         limits.v1.maxVertexBufferArrayStride = kMaxVertexBufferArrayStride + 1;
-        limits.v1.maxColorAttachments = uint32_t(kMaxColorAttachments) + 1;
+        limits.v1.maxColorAttachments = uint32_t{kMaxColorAttachments} + 1;
         limits.v1.maxBindGroups = kMaxBindGroups + 1;
         limits.v1.maxBindGroupsPlusVertexBuffers = kMaxBindGroupsPlusVertexBuffers + 1;
-        limits.v1.maxVertexAttributes = uint32_t(kMaxVertexAttributes) + 1;
-        limits.v1.maxVertexBuffers = uint32_t(kMaxVertexBuffers) + 1;
+        limits.v1.maxVertexAttributes = uint32_t{kMaxVertexAttributes} + 1;
+        limits.v1.maxVertexBuffers = uint32_t{kMaxVertexBuffers} + 1;
         limits.v1.maxSampledTexturesPerShaderStage = kMaxSampledTexturesPerShaderStage + 1;
         limits.v1.maxSamplersPerShaderStage = kMaxSamplersPerShaderStage + 1;
         limits.v1.maxStorageBuffersPerShaderStage = kMaxStorageBuffersPerShaderStage + 1;
         limits.v1.maxStorageTexturesPerShaderStage = kMaxStorageTexturesPerShaderStage + 1;
         limits.v1.maxUniformBuffersPerShaderStage = kMaxUniformBuffersPerShaderStage + 1;
-        limits.v1.maxImmediateSize = kMaxSupportedImmediateDataBytes + 1;
+        limits.v1.maxImmediateSize = kMaxImmediateDataBytes + 1;
 
         NormalizeLimits(&limits);
 
         EXPECT_EQ(limits.v1.maxVertexBufferArrayStride, kMaxVertexBufferArrayStride);
-        EXPECT_EQ(limits.v1.maxColorAttachments, uint32_t(kMaxColorAttachments));
+        EXPECT_EQ(limits.v1.maxColorAttachments, uint32_t{kMaxColorAttachments});
         EXPECT_EQ(limits.v1.maxBindGroups, kMaxBindGroups);
         EXPECT_EQ(limits.v1.maxBindGroupsPlusVertexBuffers, kMaxBindGroupsPlusVertexBuffers);
-        EXPECT_EQ(limits.v1.maxVertexAttributes, uint32_t(kMaxVertexAttributes));
-        EXPECT_EQ(limits.v1.maxVertexBuffers, uint32_t(kMaxVertexBuffers));
+        EXPECT_EQ(limits.v1.maxVertexAttributes, uint32_t{kMaxVertexAttributes});
+        EXPECT_EQ(limits.v1.maxVertexBuffers, uint32_t{kMaxVertexBuffers});
         EXPECT_EQ(limits.v1.maxSampledTexturesPerShaderStage, kMaxSampledTexturesPerShaderStage);
         EXPECT_EQ(limits.v1.maxSamplersPerShaderStage, kMaxSamplersPerShaderStage);
         EXPECT_EQ(limits.v1.maxStorageBuffersPerShaderStage, kMaxStorageBuffersPerShaderStage);
         EXPECT_EQ(limits.v1.maxStorageTexturesPerShaderStage, kMaxStorageTexturesPerShaderStage);
         EXPECT_EQ(limits.v1.maxUniformBuffersPerShaderStage, kMaxUniformBuffersPerShaderStage);
-        EXPECT_EQ(limits.v1.maxImmediateSize, kMaxSupportedImmediateDataBytes);
+        EXPECT_EQ(limits.v1.maxImmediateSize, kMaxImmediateDataBytes);
     }
 
     // Test maxStorageBufferBindingSize is clamped to maxBufferSize.

@@ -24,33 +24,39 @@
 #include "FrameInfo.h"
 #include "Froxelizer.h"
 #include "RenderPrimitive.h"
-#include "ResourceAllocator.h"
 #include "ShadowMap.h"
 #include "ShadowMapManager.h"
+#include "TextureCache.h"
 
 #include "components/TransformManager.h"
 
 #include "details/Engine.h"
 #include "details/IndirectLight.h"
 #include "details/InstanceBuffer.h"
-#include "details/RenderTarget.h"
+#include "details/MorphTargetBuffer.h"
 #include "details/Renderer.h"
+#include "details/RenderTarget.h"
 #include "details/Scene.h"
 #include "details/Skybox.h"
+#include "details/Texture.h"
+
+#if FILAMENT_ENABLE_FGVIEWER
+#include "fg/FgviewerManager.h"
+#endif
+#include "fg/FrameGraphId.h"
+#include "fg/FrameGraphTexture.h"
+
+#include <private/filament/EngineEnums.h>
+#include <private/filament/UibStructs.h>
+
+#include <filament/DebugRegistry.h>
+#include <filament/Exposure.h>
+#include <filament/Frustum.h>
+#include <filament/Texture.h>
+#include <filament/View.h>
 
 #include <backend/DriverEnums.h>
 #include <backend/Handle.h>
-
-#include <fg/FrameGraphTexture.h>
-#include <fg/FrameGraphId.h>
-
-#include <filament/Exposure.h>
-#include <filament/Frustum.h>
-#include <filament/DebugRegistry.h>
-#include <filament/View.h>
-
-#include <private/filament/UibStructs.h>
-#include <private/filament/EngineEnums.h>
 
 #include <private/utils/Tracing.h>
 
@@ -64,21 +70,22 @@
 
 #include <math/mat3.h>
 #include <math/mat4.h>
+#include <math/scalar.h>
 #include <math/vec3.h>
 #include <math/vec4.h>
-#include <math/scalar.h>
 
-#include <assert.h>
-
-#include <array>
 #include <algorithm>
-#include <cmath>
+#include <array>
 #include <chrono>
+#include <cmath>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <new>
 #include <ratio>
 #include <utility>
+
+#include <assert.h>
 
 using namespace utils;
 
@@ -94,6 +101,7 @@ FView::FView(FEngine& engine)
         : mCommonRenderableDescriptorSet("mCommonRenderableDescriptorSet",
                 engine.getPerRenderableDescriptorSetLayout()),
           mFroxelizer(engine),
+          mEngine(engine),
           mFogEntity(engine.getEntityManager().create()),
           mIsStereoSupported(engine.getDriverApi().isStereoSupported()),
           mUniforms(engine.getDriverApi()),
@@ -103,6 +111,10 @@ FView::FView(FEngine& engine)
           mSharedState(std::make_shared<SharedState>())
 {
     DriverApi& driver = engine.getDriverApi();
+
+    mIsHighPrecisionEvsmSupported = driver.isTextureFormatFilterable(TextureFormat::RGBA32F);
+
+    mFeatureLevel = engine.getSupportedFeatureLevel();
 
     auto const& layout = engine.getPerRenderableDescriptorSetLayout();
 
@@ -142,7 +154,8 @@ FView::FView(FEngine& engine)
 #ifndef NDEBUG
     // This can fail if another view has already registered this data source
     mDebugState->owner = debugRegistry.registerDataSource("d.view.frame_info",
-            [weak = std::weak_ptr(mDebugState)]() -> DebugRegistry::DataSource {
+            [weak = std::weak_ptr<DebugState>(
+                     mDebugState)]() -> utils::InternalDebugRegistry::DataSource {
                 // the View could have been destroyed by the time we do this
                 auto const state = weak.lock();
                 if (!state) {
@@ -166,41 +179,83 @@ FView::FView(FEngine& engine)
 #endif
 
 #if FILAMENT_ENABLE_FGVIEWER
-    fgviewer::DebugServer* fgviewerServer = engine.debug.fgviewerServer;
-    if (UTILS_LIKELY(fgviewerServer)) {
+    FgviewerManager* fgviewerManager = engine.debug.fgviewer;
+    if (UTILS_LIKELY(fgviewerManager)) {
         mFrameGraphViewerViewHandle =
-            fgviewerServer->createView(utils::CString(getName()));
+            fgviewerManager->createView(CString(getName()));
     }
 #endif
 
-    // allocate UBOs
-    mLightUbh = driver.createBufferObject(CONFIG_MAX_LIGHT_COUNT * sizeof(LightsUib),
-            BufferObjectBinding::UNIFORM, BufferUsage::DYNAMIC);
-
     mIsDynamicResolutionSupported = driver.isFrameTimeSupported();
 
-    mDefaultColorGrading = mColorGrading = engine.getDefaultColorGrading();
-
+    BufferObjectHandle const dummyUbo = engine.getDummyUniformBuffer();
     for (auto&& colorPassDescriptorSet : mColorPassDescriptorSet) {
-        colorPassDescriptorSet.init(
-                engine,
-                mLightUbh,
-                mFroxelizer.getRecordBuffer(),
-                mFroxelizer.getFroxelBuffer());
+        colorPassDescriptorSet.init(engine, dummyUbo, dummyUbo, dummyUbo);
     }
 }
 
 FView::~FView() noexcept = default;
 
+const FColorGrading* FView::getColorGrading() const noexcept {
+    return mColorGrading ? mColorGrading : mEngine.getDefaultColorGrading();
+}
+
+UTILS_NOINLINE
+void FView::ensureDynamicLightingBuffers(FEngine& engine, DriverApi& driver) noexcept {
+    if (UTILS_UNLIKELY(!mLightUbh)) {
+        mLightUbh = driver.createBufferObject(CONFIG_MAX_LIGHT_COUNT * sizeof(LightsUib),
+                BufferObjectBinding::UNIFORM, BufferUsage::DYNAMIC);
+        mFroxelizer.ensureBuffersCreated(driver);
+        BufferObjectHandle const dummyUbo = engine.getDummyUniformBuffer();
+        BufferObjectHandle const recordUbo =
+                mFroxelizer.getRecordBuffer() ? mFroxelizer.getRecordBuffer() : dummyUbo;
+        BufferObjectHandle const froxelUbo =
+                mFroxelizer.getFroxelBuffer() ? mFroxelizer.getFroxelBuffer() : dummyUbo;
+        for (auto&& colorPassDescriptorSet : mColorPassDescriptorSet) {
+            colorPassDescriptorSet.init(engine, mLightUbh, recordUbo, froxelUbo);
+        }
+    }
+}
+
+void FView::invalidateSceneCache() noexcept {
+    if (!mScene) {
+        mSceneCache.reset();
+    }
+    mVisibleRenderableCount = -1;
+}
+
+void FView::setScene(FScene* scene) noexcept {
+    if (mScene != scene) {
+        if (mScene) {
+            mScene->unregisterView(this);
+        }
+        mScene = scene;
+        invalidateSceneCache();
+        resetMotionVectorsHistory();
+        if (scene) {
+            if (!mSceneCache) {
+                mSceneCache = std::make_unique<FScene::SceneCacheData>();
+            }
+            scene->registerView(this);
+        }
+    }
+}
+
 void FView::terminate(FEngine& engine) {
+    setScene(nullptr);
+
     // Here we would cleanly free resources we've allocated, or we own (currently none).
 
     clearPickingQueries();
 
     DriverApi& driver = engine.getDriverApi();
-    driver.destroyBufferObject(mLightUbh);
+    if (mLightUbh) {
+        driver.destroyBufferObject(mLightUbh);
+    }
     driver.destroyBufferObject(mRenderableUbh);
     clearFrameHistory(engine);
+
+    mIsMotionVectorsActive = false;
 
     ShadowMapManager::terminate(engine, mShadowMapManager);
     mUniforms.terminate(driver);
@@ -219,11 +274,17 @@ void FView::terminate(FEngine& engine) {
 #endif
 
 #if FILAMENT_ENABLE_FGVIEWER
-    fgviewer::DebugServer* fgviewerServer = engine.debug.fgviewerServer;
-    if (UTILS_LIKELY(fgviewerServer)) {
-        fgviewerServer->destroyView(mFrameGraphViewerViewHandle);
+    FgviewerManager* fgviewerManager = engine.debug.fgviewer;
+    if (UTILS_LIKELY(fgviewerManager)) {
+        fgviewerManager->destroyView(mFrameGraphViewerViewHandle);
     }
 #endif
+
+}
+
+void FView::finish(LinearAllocatorArena& arena) {
+    arena.free(mDistancesBuffer.data(), mDistancesBuffer.sizeInBytes());
+    mDistancesBuffer.clear();
 }
 
 void FView::setViewport(filament::Viewport const& viewport) noexcept {
@@ -320,9 +381,9 @@ float2 FView::updateScale(FEngine& engine,
         // relative scaling ("velocity" control)
         const float scale = mScale.x * mScale.y * command;
 
-        const float w = float(mViewport.width);
-        const float h = float(mViewport.height);
         if (scale < 1.0f && !options.homogeneousScaling) {
+            const float w = float(mViewport.width);
+            const float h = float(mViewport.height);
             // figure out the major and minor axis
             const float major = std::max(w, h);
             const float minor = std::min(w, h);
@@ -351,7 +412,7 @@ float2 FView::updateScale(FEngine& engine,
         const auto s = mScale;
         mScale = clamp(s, options.minScale, options.maxScale);
 
-        // disable the integration term when we're outside the controllable range
+        // Disable the integration term when we're outside the controllable range
         // (i.e. we clamped). This help not to have to wait too long for the Integral term
         // to kick in after a clamping event.
         mPidController.setIntegralInhibitionEnabled(mScale != s);
@@ -394,8 +455,10 @@ bool FView::isSkyboxVisible() const noexcept {
     return skybox != nullptr && (skybox->getLayerMask() & mVisibleLayers);
 }
 
-void FView::prepareShadowing(FEngine& engine, FScene::RenderableSoa& renderableData,
-        FScene::LightSoa const& lightData, CameraInfo const& cameraInfo) noexcept {
+void FView::prepareShadowing(FEngine& engine, DriverApi& driver,
+        FScene::RenderableSoa& renderableData,
+        FScene::LightSoa const& lightData,
+        CameraInfo const& cameraInfo) noexcept {
     FILAMENT_TRACING_CALL(FILAMENT_TRACING_CATEGORY_FILAMENT);
 
     mHasShadowing = false;
@@ -404,18 +467,19 @@ void FView::prepareShadowing(FEngine& engine, FScene::RenderableSoa& renderableD
         return;
     }
 
-    auto& lcm = engine.getLightManager();
+    auto const& lcm = engine.getLightManager();
 
     ShadowMapManager::Builder builder;
 
     // dominant directional light is always as index 0
-    FLightManager::Instance const directionalLight = lightData.elementAt<FScene::LIGHT_INSTANCE>(0);
+    Entity const entity = lightData.elementAt<FScene::LIGHT_ENTITY>(0);
+    FLightManager::Instance const directionalLight = lcm.getInstance(entity);
     const bool hasDirectionalShadows = directionalLight && lcm.isShadowCaster(directionalLight);
     if (UTILS_UNLIKELY(hasDirectionalShadows)) {
         const auto& shadowOptions = lcm.getShadowOptions(directionalLight);
         assert_invariant(shadowOptions.shadowCascades >= 1 &&
                 shadowOptions.shadowCascades <= CONFIG_MAX_SHADOW_CASCADES);
-        builder.directionalShadowMap(0, &shadowOptions);
+        builder.directionalShadowMap(entity, 0, &shadowOptions);
     }
 
     // Find all shadow-casting spotlights.
@@ -429,7 +493,8 @@ void FView::prepareShadowing(FEngine& engine, FScene::RenderableSoa& renderableD
         // when we get here all the lights should be visible
         assert_invariant(lightData.elementAt<FScene::VISIBILITY>(l));
 
-        FLightManager::Instance const li = lightData.elementAt<FScene::LIGHT_INSTANCE>(l);
+        Entity const le = lightData.elementAt<FScene::LIGHT_ENTITY>(l);
+        FLightManager::Instance const li = lcm.getInstance(le);
 
         if (UTILS_LIKELY(!li)) {
             continue; // invalid instance
@@ -451,7 +516,7 @@ void FView::prepareShadowing(FEngine& engine, FScene::RenderableSoa& renderableD
         if (shadowMapCount + shadowMapCountNeeded <= maxShadowMapCount) {
             shadowMapCount += shadowMapCountNeeded;
             const auto& shadowOptions = lcm.getShadowOptions(li);
-            builder.shadowMap(l, spotLight, &shadowOptions);
+            builder.shadowMap(le, l, spotLight, &shadowOptions);
         }
 
         if (shadowMapCount >= maxShadowMapCount) {
@@ -461,8 +526,8 @@ void FView::prepareShadowing(FEngine& engine, FScene::RenderableSoa& renderableD
 
     if (builder.hasShadowMaps()) {
         ShadowMapManager::createIfNeeded(engine, mShadowMapManager);
-        auto const shadowTechnique = mShadowMapManager->update(builder, engine, *this,
-                cameraInfo, renderableData, lightData);
+        auto const shadowTechnique = mShadowMapManager->update(driver, builder, engine,
+                *this, cameraInfo, renderableData, lightData);
 
         mHasShadowing = any(shadowTechnique);
         mNeedsShadowMap = any(shadowTechnique & ShadowMapManager::ShadowTechnique::SHADOW_MAP);
@@ -474,14 +539,14 @@ void FView::prepareLighting(FEngine& engine, CameraInfo const& cameraInfo) noexc
     FILAMENT_TRACING_CONTEXT(FILAMENT_TRACING_CATEGORY_FILAMENT);
 
     FScene* const scene = mScene;
-    auto const& lightData = scene->getLightData();
+    auto& lightData = mSceneCache->lightData;
 
     /*
      * Dynamic lights
      */
 
     if (hasDynamicLighting()) {
-        scene->prepareDynamicLights(cameraInfo, mLightUbh);
+        scene->prepareDynamicLights(cameraInfo, mLightUbh, lightData);
     }
 
     // here the array of visible lights has been shrunk to CONFIG_MAX_LIGHT_COUNT
@@ -516,9 +581,96 @@ void FView::prepareLighting(FEngine& engine, CameraInfo const& cameraInfo) noexc
      * Directional light (always at index 0)
      */
 
-    FLightManager::Instance const directionalLight = lightData.elementAt<FScene::LIGHT_INSTANCE>(0);
+    auto const& lcm = engine.getLightManager();
+    Entity const e = lightData.elementAt<FScene::LIGHT_ENTITY>(0);
+    FLightManager::Instance const directionalLight = lcm.getInstance(e);
     const float3 sceneSpaceDirection = lightData.elementAt<FScene::DIRECTION>(0); // guaranteed normalized
     getColorPassDescriptorSet().prepareDirectionalLight(engine, exposure, sceneSpaceDirection, directionalLight);
+
+    /*
+     * Extra directional lights (evaluated without shadows)
+     */
+
+    getColorPassDescriptorSet().prepareExtraDirectionalLights(engine, exposure,
+            mSceneCache->extraDirectionalLightCount,
+            mSceneCache->extraDirectionalLightDirections.data(),
+            mSceneCache->extraDirectionalLightInstances.data());
+}
+
+/*
+ * Calculates an automatic grid size based on the camera frustum dimensions.
+ * Handles both perspective and orthographic projections.
+ *
+ * For perspective projections, it uses the width of the frustum at the far plane.
+ * This ensures that the grid size scales with the visible volume and accounts for
+ * field-of-view (zooming in reduces grid size to preserve precision).
+ * For orthographic projections, it uses the absolute width of the frustum.
+ *
+ * camera: The camera to use for the calculation.
+ * Returns the calculated grid size (10% of the computed width, chosen as a
+ * reasonable balance between precision and snapping frequency).
+ */
+double FView::calculateAutomaticGridSize(const FCamera* camera) const noexcept {
+    auto const& p = camera->getCullingProjectionMatrix();
+
+    // Base scale is the width of the frustum at Z=1 for perspective,
+    // or the absolute width for orthographic.
+    double baseScale = 2.0 / std::abs(p[0][0]);
+
+    // Detect perspective by checking if P[3][2] is non-zero
+    bool const isPerspective = std::abs(p[3][2]) > 1e-5;
+
+    if (isPerspective) {
+        double const zf = camera->getCullingFar();
+        // Scale at far plane
+        return baseScale * zf * 0.1;
+    } else {
+        // Ortho: baseScale is the full width of the frustum.
+        // Use 10% of the width as grid size.
+        return baseScale * 0.1;
+    }
+}
+
+/*
+ * Computes a stable grid origin for the camera to improve floating-point precision.
+ * Snapping only occurs when the camera moves beyond the grid boundary plus hysteresis.
+ *
+ * This implementation follows Strategy A: only update the grid size when a position snap occurs.
+ * This prevents instability when the frustum (and thus auto grid size) changes smoothly.
+ * Alternative Strategy B (scale hysteresis) could be used if we want to respond to large scale changes without moving.
+ *
+ * cameraPosition: The current world position of the camera.
+ * currentGridSize: The grid size used in the previous frame (stable).
+ * newGridSize: The new calculated grid size (target).
+ * hysteresisRatio: The hysteresis margin as a ratio of the grid size [0, 1].
+ * forceSnap: Force a snap regardless of threshold (used for manual grid size changes).
+ * Returns the stable grid origin.
+ */
+double3 FView::computeGridOrigin(double3 cameraPosition, double currentGridSize, double newGridSize, double hysteresisRatio, bool forceSnap) const noexcept {
+    if (currentGridSize <= 0.0) {
+        return cameraPosition;
+    }
+
+    const double threshold = currentGridSize * (0.5 + hysteresisRatio);
+    const double3 currentOrigin = mGridOrigin;
+
+    // Check threshold per axis (without loop)
+    bool const snapX = std::abs(cameraPosition.x - currentOrigin.x) > threshold;
+    bool const snapY = std::abs(cameraPosition.y - currentOrigin.y) > threshold;
+    bool const snapZ = std::abs(cameraPosition.z - currentOrigin.z) > threshold;
+
+    if (snapX || snapY || snapZ || forceSnap) {
+        // Snap triggered! Use new grid size to compute new origin.
+        double3 const newOrigin = {
+                std::round(cameraPosition.x / newGridSize) * newGridSize,
+                std::round(cameraPosition.y / newGridSize) * newGridSize,
+                std::round(cameraPosition.z / newGridSize) * newGridSize
+        };
+        mGridOrigin = newOrigin;
+        mEffectiveGridSize = newGridSize;
+    }
+
+    return mGridOrigin;
 }
 
 CameraInfo FView::computeCameraInfo(FEngine const& engine) const noexcept {
@@ -526,22 +678,51 @@ CameraInfo FView::computeCameraInfo(FEngine const& engine) const noexcept {
 
     /*
      * We apply a "world origin" to "everything" in order to implement the IBL rotation.
-     * The "world origin" is also used to keep the origin close to the camera position to
+     * The "world origin" is also used to keep the origin close to the camera position (or snapped grid) to
      * improve fp precision in the shader for large scenes.
      */
-    double3 translation;
-    mat3 rotation;
+    double3 translation = 0.0;
+    mat3 rotation{ 1.0f };
 
     /*
      * Calculate all camera parameters needed to render this View for this frame.
      */
     FCamera const* const camera = mViewingCamera ? mViewingCamera : mCullingCamera;
+    double3 const cameraPosition = camera->getPosition();
+
+    // Internal policy controlled by feature flag and debug flags
     if (engine.debug.view.camera_at_origin) {
-        // this moves the camera to the origin, effectively doing all shader computations in
-        // view-space, which improves floating point precision in the shader by staying around
-        // zero, where fp precision is highest. This also ensures that when the camera is placed
-        // very far from the origin, objects are still rendered and lit properly.
-        translation = -camera->getPosition();
+        if (engine.features.view.enable_grid_based_world_origin) {
+            // This moves the camera to a snapped grid origin, improving floating point precision
+            // while avoiding per-frame transform updates for objects as long as the camera
+            // stays within the grid cell (plus hysteresis).
+
+            // Determine the target grid size (either manual or automatic).
+            double newGridSize = mGridSize;
+            if (newGridSize <= 0.0) {
+                newGridSize = calculateAutomaticGridSize(camera);
+            }
+
+            // For the first frame, initialize the effective grid size.
+            double currentGridSize = mEffectiveGridSize;
+            if (currentGridSize <= 0.0) {
+                // First time initialization
+                currentGridSize = newGridSize;
+                mEffectiveGridSize = currentGridSize;
+            }
+
+            // Force snap if user manually changed grid size to a positive value
+            bool const forceSnap = (mGridSize > 0.0 && mGridSize != currentGridSize);
+
+            constexpr double hysteresisRatio = 0.5; // Automatic 50% hysteresis
+            translation = -computeGridOrigin(cameraPosition, currentGridSize, newGridSize, hysteresisRatio, forceSnap);
+        } else {
+            // this moves the camera to the origin, effectively doing all shader computations in
+            // view-space, which improves floating point precision in the shader by staying around
+            // zero, where fp precision is highest. This also ensures that when the camera is placed
+            // very far from the origin, objects are still rendered and lit properly.
+            translation = -cameraPosition;
+        }
     }
 
     FIndirectLight const* const ibl = scene->getIndirectLight();
@@ -555,12 +736,15 @@ CameraInfo FView::computeCameraInfo(FEngine const& engine) const noexcept {
     return { *camera, mat4{ rotation } * mat4::translation(translation) };
 }
 
-void FView::prepare(FEngine& engine, DriverApi& driver, RootArenaScope& rootArenaScope,
+void FView::prepare(FEngine& engine, DriverApi& driver, LinearAllocatorArena& arena,
         filament::Viewport const viewport, CameraInfo cameraInfo,
         float4 const& userTime, bool const needsAlphaChannel) noexcept {
 
         FILAMENT_TRACING_CALL(FILAMENT_TRACING_CATEGORY_FILAMENT);
         FILAMENT_TRACING_CONTEXT(FILAMENT_TRACING_CATEGORY_FILAMENT);
+
+    // Latch the motion vectors state first: everything below must agree on it for this frame.
+    updateMotionVectorsActive(engine);
 
     JobSystem& js = engine.getJobSystem();
 
@@ -588,13 +772,16 @@ void FView::prepare(FEngine& engine, DriverApi& driver, RootArenaScope& rootAren
 
     FScene* const scene = getScene();
 
+    assert_invariant(mSceneCache);
+    auto& cache = *mSceneCache;
+
     /*
      * Gather all information needed to render this scene. Apply the world origin to all
      * objects in the scene.
      */
-    scene->prepare(js, rootArenaScope,
+    scene->prepare(js, arena,
             cameraInfo.worldTransform,
-            hasVSM());
+            hasVSM() || hasPCSS(), cache);
 
     /*
      * Light culling: runs in parallel with Renderable culling (below)
@@ -602,22 +789,22 @@ void FView::prepare(FEngine& engine, DriverApi& driver, RootArenaScope& rootAren
 
     JobSystem::Job* froxelizeLightsJob = nullptr;
     JobSystem::Job* prepareVisibleLightsJob = nullptr;
-    size_t const lightCount = scene->getLightData().size();
+    size_t const lightCount = cache.lightData.size();
     if (lightCount > FScene::DIRECTIONAL_LIGHTS_COUNT) {
         // create and start the prepareVisibleLights job
         // note: this job updates LightData (non const)
         // allocate a scratch buffer for distances outside the job below, so we don't need
         // to use a locked allocator; the downside is that we need to account for the worst case.
-        size_t const positionalLightCount = lightCount - FScene::DIRECTIONAL_LIGHTS_COUNT;
-        float* const distances = rootArenaScope.allocate<float>(
-                (positionalLightCount + 3u) & ~3u, CACHELINE_SIZE);
+        // computeLightCameraDistances() covers the directional light slot and rounds up to 4
+        size_t const distanceCount = (lightCount + 3u) & ~3u;
+        float* const distances = arena.alloc<float>(distanceCount, CACHELINE_SIZE);
+        mDistancesBuffer = { distances, distanceCount };
 
         prepareVisibleLightsJob = js.runAndRetain(js.createJob(nullptr,
-                [&engine, distances, positionalLightCount, &viewMatrix = cameraInfo.view, &cullingFrustum,
-                 &lightData = scene->getLightData()]
-                        (JobSystem&, JobSystem::Job*) {
+                [&engine, distances, distanceCount, &viewMatrix = cameraInfo.view, &cullingFrustum,
+                 &lightData = cache.lightData](JobSystem&, JobSystem::Job*) {
                     prepareVisibleLights(engine.getLightManager(),
-                            { distances, distances + positionalLightCount },
+                            { distances, distanceCount },
                             viewMatrix, cullingFrustum, lightData);
                 }));
     }
@@ -628,7 +815,7 @@ void FView::prepare(FEngine& engine, DriverApi& driver, RootArenaScope& rootAren
     Range merged;
 
     { // all the operations in this scope must happen sequentially
-        FScene::RenderableSoa& renderableData = scene->getRenderableData();
+        FScene::RenderableSoa& renderableData = cache.renderableData;
 
         Slice<Culler::result_type> cullingMask = renderableData.slice<FScene::VISIBLE_MASK>();
         std::uninitialized_fill(cullingMask.begin(), cullingMask.end(), 0);
@@ -652,20 +839,25 @@ void FView::prepare(FEngine& engine, DriverApi& driver, RootArenaScope& rootAren
         }
 
         // lightData is const from this point on (can only happen after prepareVisibleLightsJob)
-        auto const& lightData = scene->getLightData();
+        auto const& lightData = cache.lightData;
 
         // now we know if we have dynamic lighting (i.e.: dynamic lights are visible)
         mHasDynamicLighting = lightData.size() > FScene::DIRECTIONAL_LIGHTS_COUNT;
 
+        // we also know if we have extra directional lights
+        mHasExtraDirectionalLights = mSceneCache->extraDirectionalLightCount > 0;
+
         // we also know if we have a directional light
-        FLightManager::Instance const directionalLight =
-                lightData.elementAt<FScene::LIGHT_INSTANCE>(0);
+        auto& lcm = engine.getLightManager();
+        Entity const e = lightData.elementAt<FScene::LIGHT_ENTITY>(0);
+        FLightManager::Instance const directionalLight = lcm.getInstance(e);
         mHasDirectionalLighting = directionalLight.isValid();
 
         // As soon as prepareVisibleLight finishes, we can kick-off the froxelization
         if (hasDynamicLighting()) {
+            ensureDynamicLightingBuffers(engine, driver);
             auto& froxelizer = mFroxelizer;
-            if (froxelizer.prepare(driver, rootArenaScope, viewport,
+            if (froxelizer.prepare(driver, arena, viewport,
                     cameraInfo.projection, cameraInfo.zn, cameraInfo.zf,
                     cameraInfo.clipTransform)) {
                 // TODO: might be more consistent to do this in prepareLighting(), but it's not
@@ -685,7 +877,7 @@ void FView::prepare(FEngine& engine, DriverApi& driver, RootArenaScope& rootAren
 
         setFroxelizerSync(froxelizeLightsJob);
 
-        prepareShadowing(engine, renderableData, lightData, cameraInfo);
+        prepareShadowing(engine, driver, renderableData, lightData, cameraInfo);
 
         /*
          * Partition the SoA so that renderables are partitioned w.r.t their visibility into the
@@ -737,6 +929,7 @@ void FView::prepare(FEngine& engine, DriverApi& driver, RootArenaScope& rootAren
 
         // convert to indices
         mVisibleRenderables = { 0, uint32_t(beginDirCastersOnly - beginRenderables) };
+        mVisibleRenderableCount = int32_t(mVisibleRenderables.size());
 
         mVisibleDirectionalShadowCasters = {
                 uint32_t(beginDirCasters - beginRenderables),
@@ -756,7 +949,12 @@ void FView::prepare(FEngine& engine, DriverApi& driver, RootArenaScope& rootAren
         // TODO: when any spotlight is used, `merged` ends-up being the whole list. However,
         //       some of the items will end-up not being visible by any light. Can we do better?
         //       e.g. could we deffer some of the prepareVisibleRenderables() to later?
-        scene->prepareVisibleRenderables(merged);
+        scene->prepareVisibleRenderables(merged, cache);
+
+        // this must run after culling and before updateUBOs(), which uploads the UBO column
+        if (isMotionVectorsActive()) {
+            prepareMotionVectors(engine, cameraInfo.worldTransform, renderableData);
+        }
 
         // update those UBOs
         if (!merged.empty()) {
@@ -774,16 +972,14 @@ void FView::prepare(FEngine& engine, DriverApi& driver, RootArenaScope& rootAren
 
     { // this must happen after mRenderableUbh is created/updated
         // prepare skinning, morphing and hybrid instancing
-        auto& sceneData = scene->getRenderableData();
+        auto& sceneData = cache.renderableData;
         for (uint32_t const i : merged) {
             auto const& skinning = sceneData.elementAt<FScene::SKINNING_BUFFER>(i);
             auto const& morphing = sceneData.elementAt<FScene::MORPHING_BUFFER>(i);
 
-            // FIXME: when only one is active the UBO handle of the other is null
-            //        (probably a problem on vulkan)
             if (UTILS_UNLIKELY(skinning.handle || morphing.handle)) {
-                auto const ci = sceneData.elementAt<FScene::RENDERABLE_INSTANCE>(i);
                 FRenderableManager& rcm = engine.getRenderableManager();
+                auto const ci = rcm.getInstance(sceneData.elementAt<FScene::RENDERABLE_ENTITY>(i));
                 auto& descriptorSet = rcm.getDescriptorSet(ci);
 
                 auto const& layout = engine.getPerRenderableDescriptorSetLayout();
@@ -799,45 +995,34 @@ void FView::prepare(FEngine& engine, DriverApi& driver, RootArenaScope& rootAren
 
                 descriptorSet.setBuffer(layout,
                         +PerRenderableBindingPoints::BONES_UNIFORMS,
-                        engine.getDummyUniformBuffer(), 0, sizeof(PerRenderableBoneUib));
-
-                descriptorSet.setBuffer(layout,
-                        +PerRenderableBindingPoints::MORPHING_UNIFORMS,
-                        engine.getDummyUniformBuffer(), 0, sizeof(PerRenderableMorphingUib));
-
-                descriptorSet.setSampler(layout,
-                        +PerRenderableBindingPoints::MORPH_TARGET_POSITIONS,
-                        engine.getDummyMorphTargetBuffer()->getPositionsHandle(), {});
-
-                descriptorSet.setSampler(layout,
-                        +PerRenderableBindingPoints::MORPH_TARGET_TANGENTS,
-                        engine.getDummyMorphTargetBuffer()->getTangentsHandle(), {});
+                        skinning.handle ? skinning.handle : engine.getDummyUniformBuffer(),
+                        0, sizeof(PerRenderableBoneUib));
 
                 descriptorSet.setSampler(layout,
                         +PerRenderableBindingPoints::BONES_INDICES_AND_WEIGHTS,
-                        engine.getZeroTexture(), {});
+                        skinning.boneIndicesAndWeightHandle
+                                ? skinning.boneIndicesAndWeightHandle
+                                : engine.getZeroTexture(), {});
 
-                if (UTILS_UNLIKELY(skinning.handle || morphing.handle)) {
-                    descriptorSet.setBuffer(layout,
-                            +PerRenderableBindingPoints::BONES_UNIFORMS,
-                            skinning.handle, 0, sizeof(PerRenderableBoneUib));
+                descriptorSet.setBuffer(layout,
+                        +PerRenderableBindingPoints::MORPHING_UNIFORMS,
+                        morphing.handle ? morphing.handle : engine.getDummyUniformBuffer(),
+                        0, sizeof(PerRenderableMorphingUib));
 
-                    descriptorSet.setSampler(layout,
-                            +PerRenderableBindingPoints::BONES_INDICES_AND_WEIGHTS,
-                            skinning.boneIndicesAndWeightHandle, {});
+                FMorphTargetBuffer const* const mtb = morphing.morphTargetBuffer;
+                FMorphTargetBuffer const* const dummyMtb = engine.getDummyMorphTargetBuffer();
 
-                    descriptorSet.setBuffer(layout,
-                            +PerRenderableBindingPoints::MORPHING_UNIFORMS,
-                            morphing.handle, 0, sizeof(PerRenderableMorphingUib));
+                descriptorSet.setSampler(layout,
+                        +PerRenderableBindingPoints::MORPH_TARGET_POSITIONS,
+                        (mtb && mtb->hasPositions())
+                                ? mtb->getPositionsHandle()
+                                : dummyMtb->getPositionsHandle(), {});
 
-                    descriptorSet.setSampler(layout,
-                            +PerRenderableBindingPoints::MORPH_TARGET_POSITIONS,
-                            morphing.morphTargetBuffer->getPositionsHandle(), {});
-
-                    descriptorSet.setSampler(layout,
-                            +PerRenderableBindingPoints::MORPH_TARGET_TANGENTS,
-                            morphing.morphTargetBuffer->getTangentsHandle(), {});
-                }
+                descriptorSet.setSampler(layout,
+                        +PerRenderableBindingPoints::MORPH_TARGET_TANGENTS,
+                        (mtb && mtb->hasTangents())
+                                ? mtb->getTangentsHandle()
+                                : dummyMtb->getTangentsHandle(), {});
 
                 descriptorSet.commit(layout, driver);
 
@@ -964,6 +1149,10 @@ void FView::updateUBOs(
 
 
     // TODO: consider using JobSystem to parallelize this.
+    FScene::SceneCacheData::MotionVectorsState* const mv =
+            isMotionVectorsActive() ? &mSceneCache->motionVectors : nullptr;
+    FRenderableManager::Visibility* const visibility =
+            renderableData.data<FScene::VISIBILITY_STATE>();
     uint32_t j = rcount;
     for (uint32_t const i: visibleRenderables) {
         // even the instanced ones are copied here because we need to maintain the offsets
@@ -973,9 +1162,20 @@ void FView::updateUBOs(
 
         auto& instancesInfo = instancesData[i];
         if (instancesInfo.buffer) {
-            instancesInfo.buffer->prepare(
-                    buffer,  j, instancesInfo.count,
-                    worldTransformData[i], uboData[i]);
+            FInstanceBuffer* const ib = instancesInfo.buffer;
+            mat4f const* prevLocalTransforms = nullptr;
+            // only the renderables visible from the camera are drawn by the motion vectors pass
+            // (prepareMotionVectors() tracks the InstanceBuffers of the others)
+            if (UTILS_UNLIKELY(mv && mVisibleRenderables.contains(i))) {
+                prevLocalTransforms = mv->trackInstanceBuffer(*ib);
+            }
+            bool const instancesMoved = ib->prepare(buffer, j, instancesInfo.count,
+                    worldTransformData[i], uboData[i], prevLocalTransforms);
+            if (UTILS_UNLIKELY(instancesMoved)) {
+                assert_invariant(mv);
+                visibility[i].motionMoved = true;
+                mv->hasMovingRenderables = true;
+            }
             j += instancesInfo.count;
         }
     }
@@ -1105,8 +1305,7 @@ void FView::prepareShadowMapping(FEngine const& engine, Handle<HwTexture> textur
             getColorPassDescriptorSet().prepareShadowVSM(texture, mVsmShadowOptions);
             break;
         case ShadowType::DPCF:
-            getColorPassDescriptorSet().prepareShadowDPCF(texture);
-            break;
+            UTILS_FALLTHROUGH;
         case ShadowType::PCSS:
             getColorPassDescriptorSet().prepareShadowPCSS(texture);
             break;
@@ -1123,14 +1322,12 @@ void FView::prepareShadowMapping() const noexcept {
         uniforms = mShadowMapManager->getShadowMappingUniforms();
     }
 
-    constexpr float low  = 5.54f; // ~ std::log(std::numeric_limits<math::half>::max()) * 0.5f;
-    constexpr float high = 42.0f; // ~ std::log(std::numeric_limits<float>::max()) * 0.5f;
-    constexpr uint32_t SHADOW_SAMPLING_RUNTIME_PCF = 0u;
-    constexpr uint32_t SHADOW_SAMPLING_RUNTIME_EVSM = 1u;
-    constexpr uint32_t SHADOW_SAMPLING_RUNTIME_DPCF = 2u;
-    constexpr uint32_t SHADOW_SAMPLING_RUNTIME_PCSS = 3u;
+    constexpr uint32_t SHADOW_SAMPLING_RUNTIME_PCF   = 0u;
+    constexpr uint32_t SHADOW_SAMPLING_RUNTIME_EVSM  = 1u;
+    constexpr uint32_t SHADOW_SAMPLING_RUNTIME_EVSSM = 2u;
     auto& s = mUniforms.edit();
     s.cascadeSplits = uniforms.cascadeSplits;
+    s.shadowAtlasResolution = uniforms.atlasResolution;
     s.ssContactShadowDistance = uniforms.ssContactShadowDistance;
     s.directionalShadows = int32_t(uniforms.directionalShadows);
     s.cascades = int32_t(uniforms.cascades);
@@ -1140,17 +1337,17 @@ void FView::prepareShadowMapping() const noexcept {
             break;
         case ShadowType::VSM:
             s.shadowSamplingType = SHADOW_SAMPLING_RUNTIME_EVSM;
-            s.vsmExponent = mVsmShadowOptions.highPrecision ? high : low;
-            s.vsmDepthScale = mVsmShadowOptions.minVarianceScale * 0.01f * s.vsmExponent;
+            s.vsmExponent = 0; // this is only used when rendering the shadowmap, not when using it
+            s.vsmMaxMoment = ShadowMapManager::getMaxMomentEVSM(mVsmShadowOptions);
             s.vsmLightBleedReduction = mVsmShadowOptions.lightBleedReduction;
             break;
         case ShadowType::DPCF:
-            s.shadowSamplingType = SHADOW_SAMPLING_RUNTIME_DPCF;
-            s.shadowPenumbraRatioScale = mSoftShadowOptions.penumbraRatioScale;
-            break;
+            UTILS_FALLTHROUGH;
         case ShadowType::PCSS:
-            s.shadowSamplingType = SHADOW_SAMPLING_RUNTIME_PCSS;
-            s.shadowPenumbraRatioScale = mSoftShadowOptions.penumbraRatioScale;
+            s.shadowSamplingType = SHADOW_SAMPLING_RUNTIME_EVSSM;
+            s.vsmExponent = 0; // this is only used when rendering the shadowmap, not when using it
+            s.vsmMaxMoment = ShadowMapManager::getMaxMomentEVSM(mVsmShadowOptions);
+            s.vsmLightBleedReduction = mVsmShadowOptions.lightBleedReduction;
             break;
         case ShadowType::PCFd:
             s.shadowSamplingType = SHADOW_SAMPLING_RUNTIME_PCF;
@@ -1170,9 +1367,9 @@ void FView::commitDescriptorSet(DriverApi& driver) const noexcept {
     getColorPassDescriptorSet().commit(driver);
 }
 
-void FView::commitFroxels(DriverApi& driverApi) const noexcept {
+void FView::commitFroxels(DriverApi& driverApi, LinearAllocatorArena& arena) const noexcept {
     if (mHasDynamicLighting) {
-        mFroxelizer.commit(driverApi);
+        mFroxelizer.commit(driverApi, arena);
     }
 }
 
@@ -1192,18 +1389,23 @@ void FView::cullRenderables(JobSystem&,
         FScene::RenderableSoa& renderableData, Frustum const& frustum, size_t bit) noexcept {
     FILAMENT_TRACING_CALL(FILAMENT_TRACING_CATEGORY_FILAMENT);
 
-    float3 const* worldAABBCenter = renderableData.data<FScene::WORLD_AABB_CENTER>();
-    float3 const* worldAABBExtent = renderableData.data<FScene::WORLD_AABB_EXTENT>();
+    float const* cx = renderableData.data<FScene::WORLD_AABB_CENTER_X>();
+    float const* cy = renderableData.data<FScene::WORLD_AABB_CENTER_Y>();
+    float const* cz = renderableData.data<FScene::WORLD_AABB_CENTER_Z>();
+    float const* ex = renderableData.data<FScene::WORLD_AABB_EXTENT_X>();
+    float const* ey = renderableData.data<FScene::WORLD_AABB_EXTENT_Y>();
+    float const* ez = renderableData.data<FScene::WORLD_AABB_EXTENT_Z>();
     FScene::VisibleMaskType* visibleArray = renderableData.data<FScene::VISIBLE_MASK>();
 
     // culling job (this runs on multiple threads)
-    auto functor = [&frustum, worldAABBCenter, worldAABBExtent, visibleArray, bit]
+    auto functor = [&frustum, cx, cy, cz, ex, ey, ez, visibleArray, bit]
             (uint32_t const index, uint32_t const c) {
         Culler::intersects(
                 visibleArray + index,
                 frustum,
-                worldAABBCenter + index,
-                worldAABBExtent + index, c, bit);
+                cx + index, cy + index, cz + index,
+                ex + index, ey + index, ez + index,
+                c, bit);
     };
 
     // Note: we can't use jobs::parallel_for() here because Culler::intersects() must process
@@ -1221,19 +1423,22 @@ void FView::prepareVisibleLights(FLightManager const& lcm,
     FILAMENT_TRACING_CALL(FILAMENT_TRACING_CATEGORY_FILAMENT);
     assert_invariant(lightData.size() > FScene::DIRECTIONAL_LIGHTS_COUNT);
 
-    auto const* UTILS_RESTRICT sphereArray     = lightData.data<FScene::POSITION_RADIUS>();
+    auto const* UTILS_RESTRICT cx              = lightData.data<FScene::POSITION_X>();
+    auto const* UTILS_RESTRICT cy              = lightData.data<FScene::POSITION_Y>();
+    auto const* UTILS_RESTRICT cz              = lightData.data<FScene::POSITION_Z>();
+    auto const* UTILS_RESTRICT r               = lightData.data<FScene::RADIUS>();
     auto const* UTILS_RESTRICT directions      = lightData.data<FScene::DIRECTION>();
-    auto const* UTILS_RESTRICT instanceArray   = lightData.data<FScene::LIGHT_INSTANCE>();
+    auto const* UTILS_RESTRICT entityArray     = lightData.data<FScene::LIGHT_ENTITY>();
     auto      * UTILS_RESTRICT visibleArray    = lightData.data<FScene::VISIBILITY>();
 
-    Culler::intersects(visibleArray, frustum, sphereArray, lightData.size());
+    Culler::intersects(visibleArray, frustum, cx, cy, cz, r, lightData.size());
 
     const float4* const UTILS_RESTRICT planes = frustum.getNormalizedPlanes();
     // the directional light is considered visible
     size_t visibleLightCount = FScene::DIRECTIONAL_LIGHTS_COUNT;
     // skip directional light
     for (size_t i = FScene::DIRECTIONAL_LIGHTS_COUNT; i < lightData.size(); i++) {
-        FLightManager::Instance const li = instanceArray[i];
+        FLightManager::Instance const li = lcm.getInstance(entityArray[i]);
         if (visibleArray[i]) {
             if (!lcm.isLightCaster(li)) {
                 visibleArray[i] = 0;
@@ -1245,7 +1450,7 @@ void FView::prepareVisibleLights(FLightManager const& lcm,
             }
             // cull spotlights that cannot possibly intersect the view frustum
             if (lcm.isSpotLight(li)) {
-                const float3 position = sphereArray[i].xyz;
+                const float3 position = { cx[i], cy[i], cz[i] };
                 const float3 axis = directions[i];
                 const float cosSqr = lcm.getCosOuterSquared(li);
                 bool invisible = false;
@@ -1286,7 +1491,8 @@ void FView::prepareVisibleLights(FLightManager const& lcm,
     // number of point/spotlights
     size_t const positionalLightCount = visibleLightCount - FScene::DIRECTIONAL_LIGHTS_COUNT;
     if (positionalLightCount) {
-        assert_invariant(positionalLightCount <= scratch.size());
+        // computeLightCameraDistances() writes the directional light slot and rounds up to 4
+        assert_invariant(((visibleLightCount + 3u) & ~3u) <= scratch.size());
         // pre-compute the lights' distance to the camera, for sorting below
         // - we don't skip the directional light, because we don't care, it's ignored during sorting
         float* const UTILS_RESTRICT distances = scratch.data();
@@ -1323,15 +1529,6 @@ inline void FView::computeLightCameraDistances(
     }
 }
 
-void FView::updatePrimitivesLod(FScene::RenderableSoa& renderableData,
-        FEngine const& engine, CameraInfo const&, Range visible) noexcept {
-    FRenderableManager const& rcm = engine.getRenderableManager();
-    for (uint32_t const index : visible) {
-        uint8_t const level = 0; // TODO: pick the proper level of detail
-        auto ri = renderableData.elementAt<FScene::RENDERABLE_INSTANCE>(index);
-        renderableData.elementAt<FScene::PRIMITIVES>(index) = rcm.getRenderPrimitives(ri, level);
-    }
-}
 
 FrameGraphId<FrameGraphTexture> FView::renderShadowMaps(FEngine& engine, FrameGraph& fg,
         CameraInfo const& cameraInfo, float4 const& userTime,
@@ -1347,7 +1544,13 @@ void FView::commitFrameHistory(FEngine& engine) noexcept {
 
     FrameHistoryEntry& last = frameHistory.back();
     disposer.destroy(std::move(last.taa.color.handle));
+    disposer.destroy(std::move(last.taa.depth.handle));
     disposer.destroy(std::move(last.ssr.color.handle));
+    // (last.motionVectors holds no resources)
+
+    if (isMotionVectorsActive()) {
+        commitMotionVectorsHistory();
+    }
 
     // and then push the new history entry to the history stack
     frameHistory.commit();
@@ -1360,8 +1563,10 @@ void FView::clearFrameHistory(FEngine& engine) noexcept {
     for (size_t i = 0; i < frameHistory.size(); ++i) {
         FrameHistoryEntry& last = frameHistory[i];
         disposer.destroy(std::move(last.taa.color.handle));
+        disposer.destroy(std::move(last.taa.depth.handle));
         disposer.destroy(std::move(last.ssr.color.handle));
     }
+    resetMotionVectorsHistory();
 }
 
 void FView::executePickingQueries(DriverApi& driver,
@@ -1426,13 +1631,22 @@ void FView::clearPickingQueries() noexcept {
 void FView::setTemporalAntiAliasingOptions(TemporalAntiAliasingOptions options) noexcept {
     options.feedback = clamp(options.feedback, 0.0f, 1.0f);
     options.filterWidth = std::max(0.2f, options.filterWidth); // below 0.2 causes issues
+    options.motionDeltaThreshold = std::max(1e-3f, options.motionDeltaThreshold);
+    options.minBoxStrength = clamp(options.minBoxStrength, 0.0f, 1.0f);
+    options.minAlphaStrength = clamp(options.minAlphaStrength, 0.0f, 1.0f);
+    options.skyDepthThreshold = std::max(1e-7f, options.skyDepthThreshold);
+    options.disocclusionDepthThreshold = std::max(1e-7f, options.disocclusionDepthThreshold);
+    options.motionHoldFrames = std::max(0.0f, options.motionHoldFrames);
     mTemporalAntiAliasingOptions = options;
 }
 
 void FView::setMultiSampleAntiAliasingOptions(MultiSampleAntiAliasingOptions options) noexcept {
-    options.sampleCount = uint8_t(options.sampleCount < 1u ? 1u : options.sampleCount);
-    mMultiSampleAntiAliasingOptions = options;
-    assert_invariant(!options.enabled || !mRenderTarget || !mRenderTarget->hasSampleableDepth());
+    // MSAA is a post-process effect, and post-processing is disabled at FL0
+    if (mFeatureLevel >= FeatureLevel::FEATURE_LEVEL_1) {
+        options.sampleCount = uint8_t(options.sampleCount < 1u ? 1u : options.sampleCount);
+        mMultiSampleAntiAliasingOptions = options;
+        assert_invariant(!options.enabled || !mRenderTarget || !mRenderTarget->hasSampleableDepth());
+    }
 }
 
 void FView::setScreenSpaceReflectionsOptions(ScreenSpaceReflectionsOptions options) noexcept {
@@ -1446,6 +1660,168 @@ void FView::setScreenSpaceReflectionsOptions(ScreenSpaceReflectionsOptions optio
 void FView::setGuardBandOptions(GuardBandOptions const options) noexcept {
     mGuardBandOptions = options;
 }
+
+void FView::setMotionVectorsOptions(MotionVectorsOptions const options) noexcept {
+    mMotionVectorsOptions = options;
+}
+
+void FView::setMotionVectorsReadback(MotionVectorsReadback const& readback) {
+    if (FTexture const* const texture = readback.texture) {
+        FILAMENT_CHECK_PRECONDITION(texture->getTarget() == Texture::Sampler::SAMPLER_2D &&
+                                    texture->getFormat() == Texture::InternalFormat::RG16F)
+                << "The motion vectors readback texture must be a RG16F 2D texture";
+        constexpr Texture::Usage usage =
+                Texture::Usage::COLOR_ATTACHMENT | Texture::Usage::BLIT_DST;
+        FILAMENT_CHECK_PRECONDITION((texture->getUsage() & usage) == usage)
+                << "The motion vectors readback texture needs the COLOR_ATTACHMENT and BLIT_DST "
+                   "usages";
+    }
+    mMotionVectorsReadback = readback;
+}
+
+#if defined(FILAMENT_SUPPORTS_MOTION_VECTORS)
+bool FView::evaluateMotionVectorsActive(FEngine const& engine) const noexcept {
+    // Motion vectors are mono only and are only consumed by post-processing; their depth variant
+    // isn't built for feature level 0, and the object motion vectors pass renders into RG16F.
+    return mMotionVectorsOptions.enabled && hasPostProcessPass() && !hasStereo() &&
+           engine.getActiveFeatureLevel() >= FeatureLevel::FEATURE_LEVEL_1 &&
+           engine.isRG16FColorRenderTargetSupported();
+}
+
+void FView::updateMotionVectorsActive(FEngine const& engine) noexcept {
+    bool const active = evaluateMotionVectorsActive(engine);
+    if (UTILS_UNLIKELY(active != mIsMotionVectorsActive)) {
+        // either way, there is no usable history
+        resetMotionVectorsHistory();
+    }
+    mIsMotionVectorsActive = active;
+}
+
+void FView::resetMotionVectorsHistory() noexcept {
+    for (size_t i = 0; i < mFrameHistory.size(); ++i) {
+        mFrameHistory[i].motionVectors.valid = false;
+    }
+    mFrameHistory.getCurrent().motionVectors.valid = false;
+    if (mSceneCache) {
+        mSceneCache->motionVectors.reset();
+    }
+}
+
+void FView::prepareMotionVectors(FEngine const& engine, mat4 const& worldTransform,
+        FScene::RenderableSoa& renderableData) noexcept {
+    FILAMENT_TRACING_CALL(FILAMENT_TRACING_CATEGORY_FILAMENT);
+    assert_invariant(mSceneCache);
+
+    auto& cache = *mSceneCache;
+    auto& mv = cache.motionVectors;
+    auto const& masterCache = cache.renderableCache;
+    FTransformManager const& tcm = engine.getTransformManager();
+
+    // This starts a new render. The InstanceBuffers that aren't used from now on are evicted at
+    // commit. Bumping the index here, rather than at commit, guarantees that a pending snapshot
+    // is never older than this render.
+    mv.renderIndex++;
+
+    Entity const* const entities = renderableData.data<FScene::RENDERABLE_ENTITY>();
+    FRenderableManager::Visibility* const visibility =
+            renderableData.data<FScene::VISIBILITY_STATE>();
+    PerRenderableData* const uboData = renderableData.data<FScene::UBO>();
+
+    // inverse(worldTransform), only computed if something moved
+    mat4 invWorldTransform;
+    bool hasInvWorldTransform = false;
+
+    bool hasMovingRenderables = false;
+    for (uint32_t const i : mVisibleRenderables) {
+        mat4f M{};  // identity, i.e. the renderable didn't move
+        bool moved = false;
+        if (UTILS_UNLIKELY(visibility[i].motionMoved)) {
+            Entity const e = entities[i];
+            // renderableData was copied from the master cache at this render, and the master
+            // cache hasn't changed since, so every visible row is in it.
+            uint32_t const row = masterCache.getIndex(e);
+            assert_invariant(row != 0xFFFFFFFF);
+            FScene::PrevTransform const& prev = masterCache.extraAt(row);
+            mat4 const currWorld = tcm.getWorldTransformAccurate(tcm.getInstance(e));
+            double const detCurrWorld = det(currWorld);
+            if (UTILS_VERY_LIKELY(detCurrWorld != 0.0)) {
+                mat4 prevWorld{ prev.world };
+                prevWorld[3].xyz += prev.lo;
+                if (!hasInvWorldTransform) {
+                    invWorldTransform = inverse(worldTransform);
+                    hasInvWorldTransform = true;
+                }
+                // From this frame's shader world space to the previous position, in this
+                // frame's shader world space. Computed in double precision.
+                M = mat4f{ worldTransform * prevWorld * inverse(currWorld, detCurrWorld) *
+                           invWorldTransform };
+                moved = true;
+            }
+        }
+        // Rows are reassigned every frame, so every visible row must be written. Auto-instancing
+        // and updateUBOs() copy this column.
+        uboData[i].prevWorldFromWorldMatrix = M;
+        visibility[i].motionMoved = moved;
+        hasMovingRenderables = hasMovingRenderables || moved;
+    }
+
+    // updateUBOs() may also set this, for renderables whose instances moved
+    mv.hasMovingRenderables = hasMovingRenderables;
+
+    // The previous transforms of the rows that moved, visible or not, have been used: they
+    // become this render's transforms.
+    cache.commitMovedRenderables();
+
+    // The InstanceBuffers of all the scene renderables are tracked, like their transforms, so
+    // that an instance entering the view reports its motion. updateUBOs() tracks the ones of the
+    // visible renderables; this tracks the others, at the cost of a read per row and a hash
+    // lookup per row that has an InstanceBuffer.
+    FRenderableManager::InstancesInfo const* const instancesData =
+            renderableData.data<FScene::INSTANCES>();
+    assert_invariant(mVisibleRenderables.first == 0);
+    for (uint32_t i = mVisibleRenderables.last, c = uint32_t(renderableData.size()); i < c; i++) {
+        if (UTILS_UNLIKELY(instancesData[i].buffer)) {
+            mv.trackInstanceBuffer(*instancesData[i].buffer);
+        }
+    }
+}
+
+void FView::commitMotionVectorsHistory() noexcept {
+    FILAMENT_TRACING_CALL(FILAMENT_TRACING_CATEGORY_FILAMENT);
+    assert_invariant(mSceneCache);
+
+    auto& mv = mSceneCache->motionVectors;
+    mv.hasHistory = true;
+
+    // Evict the InstanceBuffers that no scene renderable used at this render, which bounds the
+    // map, and snapshot the ones that were added or changed.
+    for (auto it = mv.instanceBuffers.begin(); it != mv.instanceBuffers.end();) {
+        auto& history = it.value();
+        if (history.lastSeen != mv.renderIndex) {
+            it = mv.instanceBuffers.erase(it);
+            continue;
+        }
+        if (history.pendingSnapshot) {
+            FInstanceBuffer const* const ib = history.pendingSnapshot;
+            auto const& locals = ib->getLocalTransforms();
+            if (history.locals.size() == locals.size()) {
+                std::copy(locals.begin(), locals.end(), history.locals.begin());
+            } else {
+                history.locals = locals;
+            }
+            history.revision = ib->getRevision();
+            history.pendingSnapshot = nullptr;
+        }
+        ++it;
+    }
+}
+#else
+bool FView::evaluateMotionVectorsActive(FEngine const&) const noexcept { return false; }
+void FView::updateMotionVectorsActive(FEngine const&) noexcept {}
+void FView::resetMotionVectorsHistory() noexcept {}
+void FView::prepareMotionVectors(FEngine const&, mat4 const&, FScene::RenderableSoa&) noexcept {}
+void FView::commitMotionVectorsHistory() noexcept {}
+#endif
 
 void FView::setAmbientOcclusionOptions(AmbientOcclusionOptions options) noexcept {
     options.radius = max(0.0f, options.radius);
@@ -1470,12 +1846,17 @@ void FView::setAmbientOcclusionOptions(AmbientOcclusionOptions options) noexcept
 }
 void FView::setVsmShadowOptions(VsmShadowOptions options) noexcept {
     options.msaaSamples = std::max(uint8_t(0), options.msaaSamples);
+    if (!mIsHighPrecisionEvsmSupported) {
+        options.highPrecision = false;
+    }
     mVsmShadowOptions = options;
 }
 
 void FView::setSoftShadowOptions(SoftShadowOptions options) noexcept {
     options.penumbraScale = std::max(0.0f, options.penumbraScale);
-    options.penumbraRatioScale = std::max(1.0f, options.penumbraRatioScale);
+    options.penumbraScale = std::max(0.0f, options.penumbraScale);
+    options.maxPenumbraRatio = std::max(0.0f, options.maxPenumbraRatio);
+    options.maxSearchRadius = std::max(0.0f, options.maxSearchRadius);
     mSoftShadowOptions = options;
 }
 
@@ -1536,6 +1917,22 @@ float4 FView::getMaterialGlobal(uint32_t const index) const {
     FILAMENT_CHECK_PRECONDITION(index < 4)
             << "material global variable index (" << +index << ") out of range";
     return mMaterialGlobals[index];
+}
+
+bool FView::hasContactShadows() const noexcept {
+    if (mSceneCache) {
+        assert_invariant(mScene);
+        return mScene->hasContactShadows(*mSceneCache);
+    }
+    return false;
+}
+
+void FView::detachScene(FScene const* scene) noexcept {
+    if (mScene == scene) {
+        mScene = nullptr;
+        invalidateSceneCache();
+        resetMotionVectorsHistory();
+    }
 }
 
 } // namespace filament

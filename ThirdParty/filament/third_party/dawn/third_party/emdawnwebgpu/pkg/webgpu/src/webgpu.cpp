@@ -233,12 +233,10 @@ class Ref {
   ~Ref() { Release(mValue); }
 
   // Constructors from nullptr.
-  // NOLINTNEXTLINE(runtime/explicit)
-  constexpr Ref(std::nullptr_t) : Ref() {}
+  explicit(false) constexpr Ref(std::nullptr_t) : Ref() {}
 
   // Constructors from T*.
-  // NOLINTNEXTLINE(runtime/explicit)
-  Ref(T* value) : mValue(value) { AddRef(value); }
+  explicit(false) Ref(T* value) : mValue(value) { AddRef(value); }
   Ref<T>& operator=(T* value) {
     Set(value);
     return *this;
@@ -342,6 +340,7 @@ WGPUStringView ToOutputStringView(const std::string& s) {
   X(ComputePassEncoder)  \
   X(ComputePipeline)     \
   X(Device)              \
+  X(ExternalTexture)     \
   X(Instance)            \
   X(PipelineLayout)      \
   X(QuerySet)            \
@@ -365,6 +364,7 @@ WGPUStringView ToOutputStringView(const std::string& s) {
   X(CommandEncoder)      \
   X(ComputePassEncoder)  \
   X(ComputePipeline)     \
+  X(ExternalTexture)     \
   X(PipelineLayout)      \
   X(QuerySet)            \
   X(RenderBundle)        \
@@ -747,7 +747,7 @@ struct WGPUBufferImpl final : public EventSource,
  public:
   WGPUBufferImpl(const EventSource* source, bool mappedAtCreation);
   // Injection constructor used when we already have a backing Buffer.
-  WGPUBufferImpl(const EventSource* source, WGPUBufferMapState mapState);
+  WGPUBufferImpl(const EventSource* source, ImportedFromJSTag tag);
 
   void Destroy();
   const void* GetConstMappedRange(size_t offset, size_t size);
@@ -1297,9 +1297,9 @@ WGPUAdapter emwgpuCreateAdapter(const EventSource* source) {
   return ReturnToAPI(AcquireRef(new WGPUAdapterImpl(source)));
 }
 
-WGPUBuffer emwgpuCreateBuffer(const EventSource* source,
-                              WGPUBufferMapState mapState) {
-  return ReturnToAPI(AcquireRef(new WGPUBufferImpl(source, mapState)));
+// We don't need emwgpuCreateBuffer, as this is only used for importing.
+WGPUBuffer emwgpuImportBuffer(const EventSource* source) {
+  return ReturnToAPI(AcquireRef(new WGPUBufferImpl(source, kImportedFromJS)));
 }
 
 WGPUDevice emwgpuCreateDevice(const EventSource* source, WGPUQueue queue) {
@@ -1439,11 +1439,10 @@ WGPUBufferImpl::WGPUBufferImpl(const EventSource* source, bool mappedAtCreation)
   }
 }
 
-WGPUBufferImpl::WGPUBufferImpl(const EventSource* source,
-                               WGPUBufferMapState mapState)
+WGPUBufferImpl::WGPUBufferImpl(const EventSource* source, ImportedFromJSTag tag)
     : EventSource(source),
-      RefCountedWithExternalCount(kImportedFromJS),
-      mMapState(mapState) {}
+      RefCountedWithExternalCount(tag),
+      mMapState(WGPUBufferMapState_Unmapped) {}
 
 void WGPUBufferImpl::Destroy() {
   emwgpuBufferDestroy(this);
@@ -1466,7 +1465,9 @@ void* WGPUBufferImpl::GetMappedRange(size_t offset, size_t size) {
     return nullptr;
   }
   if (mPendingMapRequest.mode != WGPUMapMode_Write) {
-    assert(false);
+    DEBUG_PRINTF(
+        "GetMappedRange: Mapping is read-only. Use GetConstMappedRange "
+        "instead.\n");
     return nullptr;
   }
 
@@ -1480,7 +1481,9 @@ WGPUStatus WGPUBufferImpl::WriteMappedRange(size_t offset,
     return WGPUStatus_Error;
   }
   if (mPendingMapRequest.mode != WGPUMapMode_Write) {
-    assert(false);
+    DEBUG_PRINTF(
+        "GetMappedRange: Mapping is read-only. Use GetConstMappedRange "
+        "instead.\n");
     return WGPUStatus_Error;
   }
   return emwgpuBufferWriteMappedRange(this, offset, data, size);
@@ -1808,6 +1811,11 @@ void wgpuAdapterInfoFreeMembers(WGPUAdapterInfo value) {
   // The strings are allocated via a single malloc, so freeing the first pointer
   // frees all of the strings in the struct.
   free(const_cast<char*>(value.vendor.data));
+}
+
+void wgpuAdapterPropertiesSubgroupMatrixConfigsFreeMembers(
+    WGPUAdapterPropertiesSubgroupMatrixConfigs ext) {
+  free(const_cast<WGPUSubgroupMatrixConfig*>(ext.configs));
 }
 
 void wgpuSupportedFeaturesFreeMembers(WGPUSupportedFeatures value) {

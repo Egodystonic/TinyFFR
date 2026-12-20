@@ -26,9 +26,12 @@
 // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 #include <limits>
+#include <memory>
+#include <new>
 
-#include "dawn/common/Assert.h"
-#include "dawn/wire/server/Server.h"
+#include "src/dawn/wire/server/Server.h"
+#include "src/utils/assert.h"
+#include "src/utils/heap_array.h"
 
 namespace dawn::wire::server {
 
@@ -36,7 +39,7 @@ void Server::OnQueueWorkDone(QueueWorkDoneUserdata* data,
                              WGPUQueueWorkDoneStatus status,
                              WGPUStringView message) {
     ReturnQueueWorkDoneCallbackCmd cmd;
-    cmd.eventManager = data->eventManager;
+    cmd.instanceId = data->instanceId;
     cmd.future = data->future;
     cmd.status = status;
     cmd.message = message;
@@ -45,45 +48,122 @@ void Server::OnQueueWorkDone(QueueWorkDoneUserdata* data,
 }
 
 WireResult Server::DoQueueOnSubmittedWorkDone(Known<WGPUQueue> queue,
-                                              ObjectHandle eventManager,
+                                              Known<WGPUInstance> instance,
                                               WGPUFuture future) {
     auto userdata = MakeUserdata<QueueWorkDoneUserdata>();
     userdata->queue = queue.AsHandle();
-    userdata->eventManager = eventManager;
+    userdata->instanceId = instance.id;
     userdata->future = future;
 
-    mProcs.queueOnSubmittedWorkDone(
-        queue->handle, {nullptr, WGPUCallbackMode_AllowProcessEvents,
-                        ForwardToServer<&Server::OnQueueWorkDone>, userdata.release(), nullptr});
+    mProcs->queueOnSubmittedWorkDone(
+        queue->handle, MakeCallbackInfo<WGPUQueueWorkDoneCallbackInfo, &Server::OnQueueWorkDone>(
+                           userdata.release()));
     return WireResult::Success;
 }
 
 WireResult Server::DoQueueWriteBuffer(Known<WGPUQueue> queue,
                                       Known<WGPUBuffer> buffer,
                                       uint64_t bufferOffset,
-                                      const uint8_t* data,
-                                      uint64_t size) {
-    if (size > std::numeric_limits<size_t>::max()) {
+                                      Span<const volatile std::byte> data) {
+    // Note we cast away the volatile here because the data is user provided and "safe" from TOCTOU
+    // attacks, i.e. the data is/was already visible to the user.
+    mProcs->queueWriteBuffer(queue->handle, buffer->handle, bufferOffset,
+                             const_cast<const std::byte*>(data.data()), data.size());
+    return WireResult::Success;
+}
+
+WireResult Server::DoQueueWriteBufferXl(Known<WGPUQueue> queue,
+                                        Known<WGPUBuffer> buffer,
+                                        uint64_t bufferOffset,
+                                        size_t size,
+                                        Span<const std::byte> memoryHandleCreateInfo,
+                                        Span<const std::byte> memoryDataUpdateInfo) {
+    // Deserialize metadata produced from the client to create a companion server handle.
+    auto memoryHandle = mMemoryTransferService->DeserializeMemoryHandle(memoryHandleCreateInfo);
+    if (memoryHandle == nullptr) {
         return WireResult::FatalError;
     }
 
-    mProcs.queueWriteBuffer(queue->handle, buffer->handle, bufferOffset, data,
-                            static_cast<size_t>(size));
+    // Try first to use GetSourceData if the memory transfer service implements
+    // it. If so, we can avoid a copy.
+    Span<std::byte> source = memoryHandle->GetSource();
+    if (!source.empty()) {
+        if (source.size() < size) {
+            return WireResult::FatalError;
+        }
+
+        mProcs->queueWriteBuffer(queue->handle, buffer->handle, bufferOffset, source.data(), size);
+        return WireResult::Success;
+    }
+
+    // Otherwise, fall back to DeserializeDataUpdate.
+    auto backingData = HeapArray<std::byte>(size, std::nothrow);
+    if (!backingData) {
+        return WireResult::FatalError;
+    }
+
+    // Deserialize the flush info and flush updated data from the handle into the target of the
+    // handle that's just a temporary allocation from above right now.
+    if (!memoryHandle->DeserializeDataUpdate(memoryDataUpdateInfo, 0u, size, backingData)) {
+        return WireResult::FatalError;
+    }
+
+    mProcs->queueWriteBuffer(queue->handle, buffer->handle, bufferOffset, backingData.data(), size);
     return WireResult::Success;
 }
 
 WireResult Server::DoQueueWriteTexture(Known<WGPUQueue> queue,
                                        const WGPUTexelCopyTextureInfo* destination,
-                                       const uint8_t* data,
-                                       uint64_t dataSize,
+                                       Span<const volatile std::byte> data,
                                        const WGPUTexelCopyBufferLayout* dataLayout,
                                        const WGPUExtent3D* writeSize) {
-    if (dataSize > std::numeric_limits<size_t>::max()) {
+    // Note we cast away the volatile here because the data is user provided and "safe" from TOCTOU
+    // attacks, i.e. the data is/was already visible to the user.
+    mProcs->queueWriteTexture(queue->handle, destination, const_cast<const std::byte*>(data.data()),
+                              data.size(), dataLayout, writeSize);
+    return WireResult::Success;
+}
+
+WireResult Server::DoQueueWriteTextureXl(Known<WGPUQueue> queue,
+                                         const WGPUTexelCopyTextureInfo* destination,
+                                         size_t dataSize,
+                                         const WGPUTexelCopyBufferLayout* dataLayout,
+                                         const WGPUExtent3D* writeSize,
+                                         Span<const std::byte> memoryHandleCreateInfo,
+                                         Span<const std::byte> memoryDataUpdateInfo) {
+    // Deserialize metadata produced from the client to create a companion server handle.
+    auto memoryHandle = mMemoryTransferService->DeserializeMemoryHandle(memoryHandleCreateInfo);
+    if (memoryHandle == nullptr) {
         return WireResult::FatalError;
     }
 
-    mProcs.queueWriteTexture(queue->handle, destination, data, static_cast<size_t>(dataSize),
-                             dataLayout, writeSize);
+    // Try first to use GetSourceData if the memory transfer service implements
+    // it. If so, we can avoid a copy.
+    Span<std::byte> source = memoryHandle->GetSource();
+    if (!source.empty()) {
+        if (source.size() < dataSize) {
+            return WireResult::FatalError;
+        }
+
+        mProcs->queueWriteTexture(queue->handle, destination, source.data(), dataSize, dataLayout,
+                                  writeSize);
+        return WireResult::Success;
+    }
+
+    // Otherwise, fall back to DeserializeDataUpdate.
+    auto backingData = HeapArray<std::byte>(dataSize, std::nothrow);
+    if (!backingData) {
+        return WireResult::FatalError;
+    }
+
+    // Deserialize the flush info and flush updated data from the handle into the target of the
+    // handle that's just a temporary allocation from above right now.
+    if (!memoryHandle->DeserializeDataUpdate(memoryDataUpdateInfo, 0u, dataSize, backingData)) {
+        return WireResult::FatalError;
+    }
+
+    mProcs->queueWriteTexture(queue->handle, destination, backingData.data(), dataSize, dataLayout,
+                              writeSize);
     return WireResult::Success;
 }
 

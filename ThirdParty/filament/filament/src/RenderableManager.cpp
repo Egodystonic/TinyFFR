@@ -17,8 +17,11 @@
 #include "components/RenderableManager.h"
 
 #include "details/Engine.h"
-#include "details/VertexBuffer.h"
+#include "details/IndexBuffer.h"
 #include "details/Material.h"
+#include "details/VertexBuffer.h"
+
+#include <utils/Panic.h>
 
 using namespace utils;
 
@@ -47,13 +50,17 @@ Entity const* RenderableManager::getEntities() const noexcept {
     return downcast(this)->getEntities();
 }
 
+Slice<Entity const> RenderableManager::getAllEntities() const noexcept {
+    return downcast(this)->getAllEntities();
+}
+
 RenderableManager::Instance
 RenderableManager::getInstance(Entity const e) const noexcept {
     return downcast(this)->getInstance(e);
 }
 
 void RenderableManager::destroy(Entity const e) noexcept {
-    return downcast(this)->destroy(e);
+    return downcast(this)->clientDestroy(e);
 }
 
 void RenderableManager::setAxisAlignedBoundingBox(Instance const instance, const Box& aabb) {
@@ -68,12 +75,24 @@ void RenderableManager::setPriority(Instance const instance, uint8_t const prior
     downcast(this)->setPriority(instance, priority);
 }
 
+uint8_t RenderableManager::getPriority(Instance const instance) const noexcept {
+    return downcast(this)->getPriority(instance);
+}
+
 void RenderableManager::setChannel(Instance const instance, uint8_t const channel) noexcept{
     downcast(this)->setChannel(instance, channel);
 }
 
+uint8_t RenderableManager::getChannel(Instance const instance) const noexcept {
+    return downcast(this)->getChannel(instance);
+}
+
 void RenderableManager::setCulling(Instance const instance, bool const enable) noexcept {
     downcast(this)->setCulling(instance, enable);
+}
+
+bool RenderableManager::isCullingEnabled(Instance const instance) const noexcept {
+    return downcast(this)->isCullingEnabled(instance);
 }
 
 void RenderableManager::setCastShadows(Instance const instance, bool const enable) noexcept {
@@ -96,6 +115,10 @@ bool RenderableManager::isShadowReceiver(Instance const instance) const noexcept
     return downcast(this)->isShadowReceiver(instance);
 }
 
+bool RenderableManager::isScreenSpaceContactShadowsEnabled(Instance const instance) const noexcept {
+    return downcast(this)->isScreenSpaceContactShadowsEnabled(instance);
+}
+
 const Box& RenderableManager::getAxisAlignedBoundingBox(Instance const instance) const noexcept {
     return downcast(this)->getAxisAlignedBoundingBox(instance);
 }
@@ -110,6 +133,10 @@ size_t RenderableManager::getPrimitiveCount(Instance const instance) const noexc
 
 size_t RenderableManager::getInstanceCount(Instance instance) const noexcept {
     return downcast(this)->getInstanceCount(instance);
+}
+
+void RenderableManager::setInstanceCount(Instance const instance, size_t const instanceCount) {
+    downcast(this)->setInstanceCount(instance, instanceCount);
 }
 
 void RenderableManager::setMaterialInstanceAt(Instance const instance,
@@ -130,9 +157,17 @@ void RenderableManager::setBlendOrderAt(Instance const instance, size_t const pr
     downcast(this)->setBlendOrderAt(instance, 0, primitiveIndex, order);
 }
 
+uint16_t RenderableManager::getBlendOrderAt(Instance const instance, size_t const primitiveIndex) const noexcept {
+    return downcast(this)->getBlendOrderAt(instance, 0, primitiveIndex);
+}
+
 void RenderableManager::setGlobalBlendOrderEnabledAt(Instance const instance,
         size_t const primitiveIndex, bool const enabled) noexcept {
     downcast(this)->setGlobalBlendOrderEnabledAt(instance, 0, primitiveIndex, enabled);
+}
+
+bool RenderableManager::isGlobalBlendOrderEnabledAt(Instance const instance, size_t const primitiveIndex) const noexcept {
+    return downcast(this)->isGlobalBlendOrderEnabledAt(instance, 0, primitiveIndex);
 }
 
 AttributeBitset RenderableManager::getEnabledAttributesAt(Instance const instance, size_t const primitiveIndex) const noexcept {
@@ -140,20 +175,58 @@ AttributeBitset RenderableManager::getEnabledAttributesAt(Instance const instanc
 }
 
 void RenderableManager::setGeometryAt(Instance const instance, size_t const primitiveIndex,
+        PrimitiveType const type, VertexBuffer* vertices, IndexBuffer* indices) {
+    setGeometryAt(instance, primitiveIndex, type, vertices, indices, 0, indices->getIndexCount());
+}
+
+void RenderableManager::setGeometryAt(Instance const instance, size_t const primitiveIndex,
         PrimitiveType const type, VertexBuffer* vertices, IndexBuffer* indices,
-        size_t const offset, size_t const count) noexcept {
+        size_t const offset, size_t const count) {
+    FILAMENT_CHECK_PRECONDITION(vertices->isCreationComplete())
+            << "VertexBuffer's creation is still in progress or was canceled";
+
+    FILAMENT_CHECK_PRECONDITION(indices->isCreationComplete())
+            << "IndexBuffer's creation is still in progress or was canceled";
+
+    size_t const indexCount = indices->getIndexCount();
+    FILAMENT_CHECK_PRECONDITION(count <= indexCount && offset <= indexCount - count)
+            << "[instance=" << instance.asValue() << ", primitive @ " << primitiveIndex
+            << "] offset (" << offset << ") + count (" << count << ") > indexCount ("
+            << indexCount << ")";
+
     downcast(this)->setGeometryAt(instance, 0, primitiveIndex,
             type, downcast(vertices), downcast(indices), offset, count);
 }
 
-void RenderableManager::setBones(Instance const instance,
-        Bone const* transforms, size_t const boneCount, size_t const offset) {
-    downcast(this)->setBones(instance, transforms, boneCount, offset);
+void RenderableManager::setGeometryAt(Instance const instance, size_t const primitiveIndex,
+        PrimitiveType const type, VertexBuffer* vertices) {
+    setGeometryAt(instance, primitiveIndex, type, vertices, 0, vertices->getVertexCount());
+}
+
+void RenderableManager::setGeometryAt(Instance const instance, size_t const primitiveIndex,
+        PrimitiveType const type, VertexBuffer* vertices,
+        size_t const offset, size_t const count) {
+    FILAMENT_CHECK_PRECONDITION(vertices->isCreationComplete())
+            << "VertexBuffer's creation is still in progress or was canceled";
+
+    size_t const vertexCount = vertices->getVertexCount();
+    FILAMENT_CHECK_PRECONDITION(count <= vertexCount && offset <= vertexCount - count)
+            << "[instance=" << instance.asValue() << ", primitive @ " << primitiveIndex
+            << "] offset (" << offset << ") + count (" << count << ") > vertexCount ("
+            << vertexCount << ")";
+
+    downcast(this)->setGeometryAt(instance, 0, primitiveIndex,
+            type, downcast(vertices), offset, count);
 }
 
 void RenderableManager::setBones(Instance const instance,
-        mat4f const* transforms, size_t const boneCount, size_t const offset) {
-    downcast(this)->setBones(instance, transforms, boneCount, offset);
+        Slice<const Bone> transforms, size_t const offset) {
+    downcast(this)->setBones(instance, transforms.data(), transforms.size(), offset);
+}
+
+void RenderableManager::setBones(Instance const instance,
+        Slice<const mat4f> transforms, size_t const offset) {
+    downcast(this)->setBones(instance, transforms.data(), transforms.size(), offset);
 }
 
 void RenderableManager::setSkinningBuffer(Instance const instance,
@@ -161,9 +234,9 @@ void RenderableManager::setSkinningBuffer(Instance const instance,
     downcast(this)->setSkinningBuffer(instance, downcast(skinningBuffer), count, offset);
 }
 
-void RenderableManager::setMorphWeights(Instance const instance, float const* weights,
-        size_t const count, size_t const offset) {
-    downcast(this)->setMorphWeights(instance, weights, count, offset);
+void RenderableManager::setMorphWeights(Instance const instance,
+        Slice<const float> weights, size_t const offset) {
+    downcast(this)->setMorphWeights(instance, weights.data(), weights.size(), offset);
 }
 
 void RenderableManager::setMorphTargetBufferOffsetAt(Instance const instance, uint8_t const level,

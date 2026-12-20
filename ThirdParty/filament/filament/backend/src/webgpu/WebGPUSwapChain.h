@@ -17,10 +17,14 @@
 #ifndef TNT_FILAMENT_BACKEND_WEBGPUSWAPCHAIN_H
 #define TNT_FILAMENT_BACKEND_WEBGPUSWAPCHAIN_H
 
-#include <webgpu/webgpu_cpp.h>
-
 #include "DriverBase.h"
+
 #include <backend/Platform.h>
+#if defined(__EMSCRIPTEN__)
+#include <backend/platforms/WebGPUWasmPolyfill.h>
+#endif
+
+#include <webgpu/webgpu_cpp.h>
 
 #include <cstdint>
 #include <memory>
@@ -30,7 +34,7 @@ namespace filament::backend {
 class WebGPUSwapChain final : public Platform::SwapChain, HwSwapChain {
 public:
     WebGPUSwapChain(wgpu::Surface&& surface, wgpu::Extent2D const& extent,
-            wgpu::Adapter const& adapter, wgpu::Device const& device, uint64_t flags);
+            wgpu::Adapter const& adapter, wgpu::Device const& device, void* nativeWindow, uint64_t flags);
 
     WebGPUSwapChain( wgpu::Extent2D const& extent,
             wgpu::Adapter const& adapter, wgpu::Device const& device, uint64_t flags);
@@ -49,6 +53,11 @@ public:
     [[nodiscard]] wgpu::TextureView getDepthTextureView() const { return mDepthTextureView; }
 
     [[nodiscard]] bool isHeadless() const { return mType == SwapChainType::HEADLESS; }
+
+    [[nodiscard]] void* getNativeWindow() const { return mNativeWindow; }
+
+    [[nodiscard]] uint32_t getWidth() const { return mConfig.width; }
+    [[nodiscard]] uint32_t getHeight() const { return mConfig.height; }
 
     void present(DriverBase& driver);
 
@@ -91,6 +100,8 @@ private:
         CallbackHandler* handler = nullptr;
         std::shared_ptr<FrameScheduledCallback> callback;
     } mFrameScheduled;
+
+    void* mNativeWindow = nullptr;
 };
 
 } // namespace filament::backend

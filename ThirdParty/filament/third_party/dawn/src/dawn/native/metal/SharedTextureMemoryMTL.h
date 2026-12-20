@@ -30,14 +30,15 @@
 
 #include <IOSurface/IOSurfaceRef.h>
 #import <Metal/Metal.h>
+
 #include <vector>
 
 #include "absl/container/inlined_vector.h"
-#include "dawn/common/CoreFoundationRef.h"
-#include "dawn/common/NSRef.h"
-#include "dawn/native/Error.h"
-#include "dawn/native/SharedTextureMemory.h"
-#include "dawn/native/Subresource.h"
+#include "src/dawn/common/CoreFoundationRef.h"
+#include "src/dawn/common/NSRef.h"
+#include "src/dawn/native/Error.h"
+#include "src/dawn/native/SharedTextureMemory.h"
+#include "src/dawn/native/Subresource.h"
 
 namespace dawn::native::metal {
 
@@ -68,7 +69,7 @@ class SharedTextureMemory final : public SharedTextureMemoryBase {
     // initialization.
     MaybeError Initialize();
 
-    void DestroyImpl() override;
+    void DestroyImpl(DestroyReason reason) override;
 
     ResultOrError<Ref<TextureBase>> CreateTextureImpl(
         const UnpackedPtr<TextureDescriptor>& descriptor) override;

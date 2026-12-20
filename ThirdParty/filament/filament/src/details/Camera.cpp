@@ -20,15 +20,15 @@
 
 #include "details/Engine.h"
 
-#include <filament/Exposure.h>
 #include <filament/Camera.h>
+#include <filament/Exposure.h>
 
 #include <utils/compiler.h>
 #include <utils/debug.h>
 #include <utils/Panic.h>
 
-#include <math/scalar.h>
 #include <math/mat4.h>
+#include <math/scalar.h>
 #include <math/vec2.h>
 #include <math/vec3.h>
 
@@ -93,7 +93,7 @@ mat4 FCamera::projection(double const focalLengthInMillimeters,
  */
 
 void UTILS_NOINLINE FCamera::setCustomProjection(mat4 const& projection,
-        mat4 const& projectionForCulling, double const near, double const far) noexcept {
+        mat4 const& projectionForCulling, double const near, double const far) {
 
     FILAMENT_CHECK_PRECONDITION(near != far)
             << "Camera preconditions not met in setCustomProjection(): near = far = " << near;
@@ -106,14 +106,14 @@ void UTILS_NOINLINE FCamera::setCustomProjection(mat4 const& projection,
     mFar = far;
 }
 
-void UTILS_NOINLINE FCamera::setCustomEyeProjection(mat4 const* projection, size_t const count,
+void UTILS_NOINLINE FCamera::setCustomEyeProjection(utils::Slice<const math::mat4> projection,
         mat4 const& projectionForCulling, double const near, double const far) {
     const Engine::Config& config = mEngine.getConfig();
 
     FILAMENT_CHECK_PRECONDITION(near != far)
             << "Camera preconditions not met in setCustomEyeProjection(): near = far = " << near;
 
-    FILAMENT_CHECK_PRECONDITION(count >= config.stereoscopicEyeCount)
+    FILAMENT_CHECK_PRECONDITION(projection.size() >= config.stereoscopicEyeCount)
             << "All eye projections must be supplied together, count must be >= "
                "config.stereoscopicEyeCount ("
             << config.stereoscopicEyeCount << ")";

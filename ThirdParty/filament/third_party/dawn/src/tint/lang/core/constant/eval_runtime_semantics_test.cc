@@ -26,7 +26,6 @@
 // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 #include "gtest/gtest.h"
-
 #include "src/tint/lang/core/constant/eval.h"
 #include "src/tint/lang/core/constant/scalar.h"
 #include "src/tint/lang/core/type/f16.h"
@@ -71,7 +70,7 @@ TEST_F(ConstEvalRuntimeSemanticsTest, Add_AFloat_Overflow) {
     EXPECT_EQ(result.Get()->ValueAs<AFloat>(), 0.f);
     EXPECT_EQ(
         error(),
-        R"(warning: '179769313486231570814527423731704356798070567525844996598917476803157260780028538760589558632766878171540458953514382464234321326889464182768467546703537516986049910576551282076245490090389328944075868508455133942304583236903222948165808559332123348274797826204144723168738177180919299881250404026184124858368.0 + 179769313486231570814527423731704356798070567525844996598917476803157260780028538760589558632766878171540458953514382464234321326889464182768467546703537516986049910576551282076245490090389328944075868508455133942304583236903222948165808559332123348274797826204144723168738177180919299881250404026184124858368.0' cannot be represented as 'abstract-float')");
+        R"(warning: '1.7976931348623157e+308 + 1.7976931348623157e+308' cannot be represented as 'abstract-float')");
 }
 
 TEST_F(ConstEvalRuntimeSemanticsTest, Add_F32_Overflow) {
@@ -103,7 +102,7 @@ TEST_F(ConstEvalRuntimeSemanticsTest, Sub_AFloat_Overflow) {
     EXPECT_EQ(result.Get()->ValueAs<AFloat>(), 0.f);
     EXPECT_EQ(
         error(),
-        R"(warning: '-179769313486231570814527423731704356798070567525844996598917476803157260780028538760589558632766878171540458953514382464234321326889464182768467546703537516986049910576551282076245490090389328944075868508455133942304583236903222948165808559332123348274797826204144723168738177180919299881250404026184124858368.0 - 179769313486231570814527423731704356798070567525844996598917476803157260780028538760589558632766878171540458953514382464234321326889464182768467546703537516986049910576551282076245490090389328944075868508455133942304583236903222948165808559332123348274797826204144723168738177180919299881250404026184124858368.0' cannot be represented as 'abstract-float')");
+        R"(warning: '-1.7976931348623157e+308 - 1.7976931348623157e+308' cannot be represented as 'abstract-float')");
 }
 
 TEST_F(ConstEvalRuntimeSemanticsTest, Sub_F32_Overflow) {
@@ -135,7 +134,7 @@ TEST_F(ConstEvalRuntimeSemanticsTest, Mul_AFloat_Overflow) {
     EXPECT_EQ(result.Get()->ValueAs<AFloat>(), 0.f);
     EXPECT_EQ(
         error(),
-        R"(warning: '179769313486231570814527423731704356798070567525844996598917476803157260780028538760589558632766878171540458953514382464234321326889464182768467546703537516986049910576551282076245490090389328944075868508455133942304583236903222948165808559332123348274797826204144723168738177180919299881250404026184124858368.0 * 179769313486231570814527423731704356798070567525844996598917476803157260780028538760589558632766878171540458953514382464234321326889464182768467546703537516986049910576551282076245490090389328944075868508455133942304583236903222948165808559332123348274797826204144723168738177180919299881250404026184124858368.0' cannot be represented as 'abstract-float')");
+        R"(warning: '1.7976931348623157e+308 * 1.7976931348623157e+308' cannot be represented as 'abstract-float')");
 }
 
 TEST_F(ConstEvalRuntimeSemanticsTest, Mul_F32_Overflow) {
@@ -319,6 +318,43 @@ TEST_F(ConstEvalRuntimeSemanticsTest, ShiftRight_U32_MoreThanBitWidth) {
         R"(warning: shift right value must be less than the bit width of the lhs, which is 32)");
 }
 
+TEST_F(ConstEvalRuntimeSemanticsTest, AddSat_U32_Overflow) {
+    auto* a = constants.Get(u32(4294967280));
+    auto* b = constants.Get(u32(31));
+    auto result = eval.addSat(a->Type(), Vector{a, b}, {});
+    ASSERT_EQ(result, Success);
+    EXPECT_EQ(result.Get()->ValueAs<u32>(), 4294967295u);
+    result = eval.addSat(a->Type(), Vector{b, a}, {});
+    ASSERT_EQ(result, Success);
+    EXPECT_EQ(result.Get()->ValueAs<u32>(), 4294967295u);
+}
+
+TEST_F(ConstEvalRuntimeSemanticsTest, AddSat_Vec2u_Overflow) {
+    auto* vec2u = ty.vec(ty.u32(), 2u);
+    auto* a = eval.VecInitS(vec2u,
+                            Vector{
+                                constants.Get(u32(0)),
+                                constants.Get(u32(4294967280)),
+                            },
+                            {})
+                  .Get();
+    auto* b = eval.VecInitS(vec2u,
+                            Vector{
+                                constants.Get(u32(1)),
+                                constants.Get(u32(31)),
+                            },
+                            {})
+                  .Get();
+    auto result = eval.addSat(a->Type(), Vector{a, b}, {});
+    ASSERT_EQ(result, Success);
+    EXPECT_EQ(result.Get()->Index(0)->ValueAs<u32>(), 1u);
+    EXPECT_EQ(result.Get()->Index(1)->ValueAs<u32>(), 4294967295u);
+    result = eval.addSat(a->Type(), Vector{b, a}, {});
+    ASSERT_EQ(result, Success);
+    EXPECT_EQ(result.Get()->Index(0)->ValueAs<u32>(), 1u);
+    EXPECT_EQ(result.Get()->Index(1)->ValueAs<u32>(), 4294967295u);
+}
+
 TEST_F(ConstEvalRuntimeSemanticsTest, Acos_F32_OutOfRange) {
     auto* a = constants.Get(f32(2));
     auto result = eval.acos(a->Type(), Vector{a}, {});
@@ -375,7 +411,7 @@ TEST_F(ConstEvalRuntimeSemanticsTest, ExtractBits_I32_TooManyBits) {
     auto* offset = constants.Get(u32(24));
     auto* count = constants.Get(u32(16));
     auto result = eval.extractBits(a->Type(), Vector{a, offset, count}, {});
-    ASSERT_EQ(result, Success);
+    ASSERT_EQ(result, Success) << error();
     EXPECT_EQ(result.Get()->ValueAs<i32>(), 0x12);
     EXPECT_EQ(error(),
               R"(warning: 'offset' + 'count' must be less than or equal to the bit width of 'e')");
@@ -537,9 +573,7 @@ TEST_F(ConstEvalRuntimeSemanticsTest, Convert_F32_TooHigh) {
     auto result = eval.Convert(ty.f32(), a, {});
     ASSERT_EQ(result, Success);
     EXPECT_EQ(result.Get()->ValueAs<f32>(), f32::kHighestValue);
-    EXPECT_EQ(
-        error(),
-        R"(warning: value 179769313486231570814527423731704356798070567525844996598917476803157260780028538760589558632766878171540458953514382464234321326889464182768467546703537516986049910576551282076245490090389328944075868508455133942304583236903222948165808559332123348274797826204144723168738177180919299881250404026184124858368.0 cannot be represented as 'f32')");
+    EXPECT_EQ(error(), R"(warning: value 1.7976931348623157e+308 cannot be represented as 'f32')");
 }
 
 TEST_F(ConstEvalRuntimeSemanticsTest, Convert_F32_TooLow) {
@@ -547,9 +581,7 @@ TEST_F(ConstEvalRuntimeSemanticsTest, Convert_F32_TooLow) {
     auto result = eval.Convert(ty.f32(), a, {});
     ASSERT_EQ(result, Success);
     EXPECT_EQ(result.Get()->ValueAs<f32>(), f32::kLowestValue);
-    EXPECT_EQ(
-        error(),
-        R"(warning: value -179769313486231570814527423731704356798070567525844996598917476803157260780028538760589558632766878171540458953514382464234321326889464182768467546703537516986049910576551282076245490090389328944075868508455133942304583236903222948165808559332123348274797826204144723168738177180919299881250404026184124858368.0 cannot be represented as 'f32')");
+    EXPECT_EQ(error(), R"(warning: value -1.7976931348623157e+308 cannot be represented as 'f32')");
 }
 
 TEST_F(ConstEvalRuntimeSemanticsTest, Convert_F16_TooHigh) {

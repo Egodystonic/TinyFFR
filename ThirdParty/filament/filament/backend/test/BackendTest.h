@@ -17,18 +17,18 @@
 #ifndef TNT_BACKEND_TEST_H
 #define TNT_BACKEND_TEST_H
 
-#include <gtest/gtest.h>
+#include "ImageExpectations.h"
+#include "Lifetimes.h"
+#include "PlatformRunner.h"
 
-#include <filesystem>
+#include <private/backend/CommandBufferQueue.h>
+#include <private/backend/DriverApi.h>
 
 #include <backend/Platform.h>
 
-#include "private/backend/CommandBufferQueue.h"
-#include "private/backend/DriverApi.h"
+#include <gtest/gtest.h>
 
-#include "PlatformRunner.h"
-#include "ImageExpectations.h"
-#include "Lifetimes.h"
+#include <filesystem>
 
 namespace test {
 
@@ -43,6 +43,11 @@ public:
     static int sArgc;
     static char** sArgv;
 
+    // True when the runner gave us no native view, which is what --headless_only does. Derived
+    // from the view rather than stored, so that it cannot disagree with what createSwapChain()
+    // below actually produces.
+    static bool isHeadless();
+
     // Takes the name of the image that wasn't correct, without the .png suffix
     static void markImageAsFailure(std::string failedImageName);
 
@@ -50,13 +55,16 @@ public:
 
 protected:
     BackendTest();
+    explicit BackendTest(filament::backend::Platform::DriverConfig const& driverConfig);
     ~BackendTest() override;
-
     template<typename HandleType>
     filament::backend::Handle<HandleType> addCleanup(filament::backend::Handle<HandleType> handle) {
         return mCleanup->add(handle);
     }
-    void initializeDriver();
+    void initializeDriver(filament::backend::Platform::DriverConfig const& driverConfig);
+
+    // The config every test driver is created with.
+    static filament::backend::Platform::DriverConfig getDriverConfig();
     void executeCommands();
     void flushAndWait();
 
@@ -66,13 +74,16 @@ protected:
 
     // Gets the full back buffer's viewport
     filament::backend::Viewport getFullViewport() const;
-    // If color is unset this defaults to using opaque cyan
-    static filament::backend::RenderPassParams getClearColorRenderPass(
-            filament::math::float4 color = filament::math::float4(0, 1, 1, 1));
+    // If color is unset this defaults to using opaque cyan. The double4 value is converted by the
+    // backend into the matching native clear entry-point based on the attachment's format.
+    static filament::backend::RenderPassParams getClearColorDepthRenderPass(
+            filament::math::double4 color = filament::math::double4(0, 1, 1, 1),
+            double depth = 1.0);
     static filament::backend::RenderPassParams getNoClearRenderPass();
 
     filament::backend::DriverApi& getDriverApi() { return *commandStream; }
     filament::backend::Driver& getDriver() { return *driver; }
+    filament::backend::Platform* getPlatform() { return mPlatform; }
 
     ImageExpectations& getExpectations() { return *mImageExpectations; }
 
@@ -95,6 +106,7 @@ private:
     filament::backend::Driver* driver = nullptr;
     filament::backend::CommandBufferQueue commandBufferQueue;
     std::unique_ptr<filament::backend::DriverApi> commandStream;
+    filament::backend::Platform* mPlatform = nullptr;
 
     filament::backend::Handle<filament::backend::HwBufferObject> uniform;
 

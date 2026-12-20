@@ -32,12 +32,16 @@
 #include "src/tint/lang/core/ir/builder.h"
 #include "src/tint/lang/core/ir/module.h"
 #include "src/tint/lang/core/ir/validator.h"
+#include "src/tint/lang/core/type/struct.h"
+#include "src/tint/utils/ice/ice.h"
 
 using namespace tint::core::number_suffixes;  // NOLINT
 
 namespace tint::core::ir::transform {
 
 namespace {
+
+constexpr uint32_t kMaxImmediateBlockSize = 0x1000;
 
 /// PIMPL state for the transform.
 struct State {
@@ -53,12 +57,7 @@ struct State {
     /// The type manager.
     core::type::Manager& ty{ir.Types()};
 
-    ImmediateDataLayout Run() {
-        if (config.internal_immediate_data.empty()) {
-            return ImmediateDataLayout{};
-        }
-
-        ImmediateDataLayout layout;
+    Result<ImmediateDataLayout> Run() {
         Var* user_defined_immediates = nullptr;
         Vector<core::type::StructMember*, 4> members;
 
@@ -69,14 +68,18 @@ struct State {
                 continue;
             }
             auto* ptr = var->Result()->Type()->As<core::type::Pointer>();
-            if (ptr->AddressSpace() != core::AddressSpace::kImmediate) {
+            if (!ptr || ptr->AddressSpace() != core::AddressSpace::kImmediate) {
                 continue;
             }
 
             if (user_defined_immediates) {
-                TINT_ICE() << "multiple user-defined immediate data variables";
+                TINT_IR_ICE(ir) << "multiple user-defined immediate data variables";
             }
             user_defined_immediates = var;
+
+            if (ptr->StoreType()->Size() > kMaxImmediateBlockSize) {
+                return Failure("user-defined immediate data exceeds maximum immediate block size");
+            }
 
             // Assume that user-defined constants start at offset 0 until Dawn tells us otherwise.
             members.Push(ty.Get<core::type::StructMember>(ir.symbols.New("user_immediate_data"),
@@ -88,27 +91,49 @@ struct State {
                                                           /* attributes */ IOAttributes{}));
         }
 
+        ImmediateDataLayout layout;
+        if (config.internal_immediate_data.empty()) {
+            return layout;
+        }
+
         // Create the structure and immediate data variable.
         for (auto& internal : config.internal_immediate_data) {
+            auto offset = internal.first;
+
             if (!members.IsEmpty()) {
-                TINT_ASSERT(internal.first >= members.Back()->Offset() + members.Back()->Size());
+                if (static_cast<uint64_t>(members.Back()->Offset()) + members.Back()->Size() >
+                    offset) {
+                    return Failure("immediate offset for '" + internal.second.name.Name() +
+                                   "' overlaps with previous member '" +
+                                   members.Back()->Name().Name() + "'");
+                }
+            }
+            if (offset & (internal.second.type->Align() - 1)) {
+                return Failure("immediate offset for '" + internal.second.name.Name() +
+                               "' must be aligned to " +
+                               std::to_string(internal.second.type->Align()) + " bytes");
+            }
+            if (static_cast<uint64_t>(offset) + internal.second.type->Size() >
+                kMaxImmediateBlockSize) {
+                return Failure("immediate '" + internal.second.name.Name() +
+                               "' exceeds maximum immediate block size");
             }
 
             auto index = static_cast<uint32_t>(members.Length());
-            layout.offset_to_index.Add(internal.first, index);
+            layout.offset_to_index.Add(offset, index);
             members.Push(ty.Get<core::type::StructMember>(internal.second.name,
                                                           internal.second.type,
                                                           /* index */ index,
-                                                          /* offset */ internal.first,
+                                                          /* offset */ offset,
                                                           /* align */ internal.second.type->Align(),
                                                           /* size */ internal.second.type->Size(),
                                                           /* attributes */ IOAttributes{}));
         }
-        auto* immediate_constant_struct =
+
+        auto* immediate_struct =
             ty.Struct(ir.symbols.New("tint_immediate_data_struct"), std::move(members));
-        immediate_constant_struct->SetStructFlag(type::kBlock);
-        layout.var =
-            b.Var("tint_immediate_data", core::AddressSpace::kImmediate, immediate_constant_struct);
+        immediate_struct->SetStructFlag(type::kBlock);
+        layout.var = b.Var("tint_immediate_data", core::AddressSpace::kImmediate, immediate_struct);
         ir.root_block->Append(layout.var);
 
         // Update uses of the user defined immediate data variable.
@@ -129,13 +154,7 @@ struct State {
 
 Result<ImmediateDataLayout> PrepareImmediateData(Module& ir,
                                                  const PrepareImmediateDataConfig& config) {
-    auto result = ValidateAndDumpIfNeeded(ir, "core.PrepareImmediateData",
-                                          core::ir::Capabilities{
-                                              core::ir::Capability::kAllowDuplicateBindings,
-                                          });
-    if (result != Success) {
-        return result.Failure();
-    }
+    core::ir::AssertValid(ir, "before core.PrepareImmediateData");
 
     return State{config, ir}.Run();
 }

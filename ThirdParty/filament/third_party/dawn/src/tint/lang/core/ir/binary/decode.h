@@ -28,7 +28,8 @@
 #ifndef SRC_TINT_LANG_CORE_IR_BINARY_DECODE_H_
 #define SRC_TINT_LANG_CORE_IR_BINARY_DECODE_H_
 
-#include "src/tint/utils/containers/slice.h"
+#include <span>
+
 #include "src/tint/utils/result.h"
 
 // Forward declarations
@@ -41,11 +42,17 @@ class Module;
 
 namespace tint::core::ir::binary {
 
+/// Options for decoding an IR module
+struct DecoderOptions {
+    /// If true, invalid identifiers will be stripped instead of erroring.
+    bool strip_invalid_identifiers = false;
+};
+
 /// @returns the decoded Module from the serialized protobuf.
-Result<Module> Decode(Slice<const std::byte> encoded);
+Result<Module> Decode(std::span<const std::byte> encoded, const DecoderOptions& options = {});
 
 /// @returns the decoded Module from the protobuf.
-Result<Module> Decode(const pb::Module& module);
+Result<Module> Decode(const pb::Module& module, const DecoderOptions& options = {});
 
 }  // namespace tint::core::ir::binary
 

@@ -25,18 +25,18 @@
 // OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-#include "dawn/native/opengl/SharedTextureMemoryEGL.h"
+#include "src/dawn/native/opengl/SharedTextureMemoryEGL.h"
 
 #include <utility>
 
-#include "dawn/native/opengl/DeviceGL.h"
-#include "dawn/native/opengl/TextureGL.h"
-#include "dawn/native/opengl/UtilsGL.h"
+#include "src/dawn/native/opengl/DeviceGL.h"
+#include "src/dawn/native/opengl/TextureGL.h"
+#include "src/dawn/native/opengl/UtilsGL.h"
 
 #if DAWN_PLATFORM_IS(ANDROID)
 #include <android/hardware_buffer.h>
 
-#include "dawn/native/AHBFunctions.h"
+#include "src/dawn/native/AHBFunctions.h"
 #endif  // DAWN_PLATFORM_IS(ANDROID)
 
 namespace dawn::native::opengl {
@@ -53,14 +53,18 @@ ResultOrError<Ref<SharedTextureMemory>> SharedTextureMemoryEGL::Create(
     DAWN_INVALID_IF(aHardwareBuffer == nullptr, "AHardwareBuffer is missing.");
 
     // Reflect the properties of the AHardwareBuffer.
-    SharedTextureMemoryProperties properties =
+    AHBSharedTextureMemoryProperties ahbProperties =
         GetAHBSharedTextureMemoryProperties(device->GetOrLoadAHBFunctions(), aHardwareBuffer);
+    DAWN_INVALID_IF(ahbProperties.isProtected,
+                    "Unsupported AHardwareBuffer usage AHARDWAREBUFFER_USAGE_PROTECTED_CONTENT.");
+
+    SharedTextureMemoryProperties& properties = ahbProperties.properties;
     DAWN_INVALID_IF(properties.format == wgpu::TextureFormat::Undefined,
                     "Unknown AHardwareBuffer format cannot be imported.");
 
     // If the format of the AHB is unknown due to not having an equivalent wgpu::TextureFormat or
     // being an unknowable Android video format, disable all usages except sampling.
-    if (properties.format == wgpu::TextureFormat::External) {
+    if (properties.format == wgpu::TextureFormat::OpaqueYCbCrAndroid) {
         properties.usage &= wgpu::TextureUsage::TextureBinding;
     }
 
@@ -86,7 +90,7 @@ SharedTextureMemoryEGL::SharedTextureMemoryEGL(Device* device,
                                                ::EGLImage image)
     : SharedTextureMemory(device, label, properties), mEGLImage(image) {}
 
-void SharedTextureMemoryEGL::DestroyImpl() {
+void SharedTextureMemoryEGL::DestroyImpl(DestroyReason reason) {
     if (mEGLImage) {
         Device* device = ToBackend(GetDevice());
         const EGLFunctions& egl = device->GetEGL(false);
@@ -96,10 +100,7 @@ void SharedTextureMemoryEGL::DestroyImpl() {
     }
 }
 
-ResultOrError<GLuint> SharedTextureMemoryEGL::GenerateGLTexture() {
-    Device* device = ToBackend(GetDevice());
-    const OpenGLFunctions& gl = device->GetGL();
-
+ResultOrError<GLuint> SharedTextureMemoryEGL::GenerateGLTexture(const OpenGLFunctions& gl) {
     GLuint tex;
     DAWN_GL_TRY(gl, GenTextures(1, &tex));
     DAWN_GL_TRY(gl, BindTexture(GL_TEXTURE_2D, tex));

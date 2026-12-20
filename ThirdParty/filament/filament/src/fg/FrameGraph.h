@@ -20,37 +20,44 @@
 #include "Allocators.h"
 
 #include "fg/Blackboard.h"
+#include "fg/details/DependencyGraph.h"
+#include "fg/details/Resource.h"
+#include "fg/details/Utilities.h"
+#if FILAMENT_ENABLE_FGVIEWER
+#include "fg/FgviewerManager.h"
+#endif
 #include "fg/FrameGraphId.h"
 #include "fg/FrameGraphPass.h"
 #include "fg/FrameGraphRenderPass.h"
 #include "fg/FrameGraphTexture.h"
 
-#include "fg/details/DependencyGraph.h"
-#include "fg/details/Resource.h"
-#include "fg/details/Utilities.h"
+#if FILAMENT_ENABLE_FGVIEWER
+#include <fgviewer/FrameGraphInfo.h>
+#endif
 
-#include "backend/DriverApiForward.h"
-
+#include <backend/DriverApiForward.h>
 #include <backend/DriverEnums.h>
 #include <backend/Handle.h>
 
 #include <functional>
 
-#if FILAMENT_ENABLE_FGVIEWER
-#include <fgviewer/FrameGraphInfo.h>
-#else
+#if !FILAMENT_ENABLE_FGVIEWER
 namespace filament::fgviewer {
     class FrameGraphInfo{};
 } // namespace filament::fgviewer
+namespace filament {
+    class FgviewerManager;
+}
 #endif
 
 namespace filament {
 
-class ResourceAllocatorInterface;
+class TextureCacheInterface;
 
 class FrameGraphPassExecutor;
 class PassNode;
 class ResourceNode;
+struct ResourceCreationContext;
 class VirtualResource;
 
 class FrameGraph {
@@ -94,6 +101,11 @@ public:
          */
         FrameGraphId<FrameGraphTexture> declareRenderPass(
                 FrameGraphId<FrameGraphTexture> color, uint32_t* index = nullptr);
+
+        /**
+         * Reserve space for the specified number of render passes/targets in this pass node.
+         */
+        void reserveRenderTargets(size_t count) noexcept;
 
         /**
          * Creates a virtual resource of type RESOURCE
@@ -231,8 +243,17 @@ public:
         PROTECTED,
     };
 
-    explicit FrameGraph(ResourceAllocatorInterface& resourceAllocator,
+    explicit FrameGraph(
+            LinearAllocatorArena& arena, size_t size,
+            TextureCacheInterface& resourceAllocator,
             Mode mode = Mode::UNPROTECTED);
+
+#if FILAMENT_ENABLE_FGVIEWER
+    // When fgviewer is enabled, we update the fgviewer at different points of framegraph
+    // life-cycles. The view is useful for associating a graph with the view it's rendering into.
+    void setFgviewerData(FgviewerManager* manager, FView const* view);
+#endif
+
     FrameGraph(FrameGraph const&) = delete;
     FrameGraph& operator=(FrameGraph const&) = delete;
     ~FrameGraph() noexcept;
@@ -275,23 +296,24 @@ public:
      * @return          A reference to a Pass object
      */
     template<typename Data, typename Setup, typename Execute>
-    FrameGraphPass<Data>& addPass(const char* name, Setup setup, Execute&& execute);
-
-    template<typename Data, typename Setup>
-    FrameGraphPass<Data>& addPass(const char* name, Setup setup);
+    auto& addPass(const char* name, Setup setup, Execute&& execute);
 
     /**
-     * Adds a simple execute-only pass with side-effect. Use with caution as such a pass is never
-     * culled.
+     * Add a setup only pass to the frame graph.
      *
-     * @tparam Execute  A lambda of type [](DriverApi&)
+     * @tparam Data     A user-defined structure containing this pass data
+     * @tparam Setup    A lambda of type [](Builder&, Data&).
      * @param name      A name for this pass. Used for debugging only.
-     * @param execute   lambda called asynchronously from FrameGraph::execute(),
-     *                  where immediate drawing commands can be issued.
-     *                  Captures must be done by copy.
+     * @param setup     lambda called synchronously, used to declare which resources or
+     *                  sub-resources.
+     * @return
      */
-    template<typename Execute>
-    void addTrivialSideEffectPass(const char* name, Execute&& execute);
+    template<typename Data, typename Setup>
+    auto& addPass(const char* name, Setup&& setup) {
+        return addPass<Data>(name, std::forward<Setup>(setup),
+            [](FrameGraphResources const&, auto const&, backend::DriverApi&) {
+            });
+    }
 
     /**
      * Allocates concrete resources and culls unreferenced passes.
@@ -303,8 +325,11 @@ public:
      * Execute all referenced passes
      *
      * @param driver a reference to the backend to execute the commands
+     * @param name   name used for the top-level debug group marker (e.g. the View's name).
+     *               If null or empty, "FrameGraph" is used. The string is copied, so it
+     *               doesn't need to outlive this call.
      */
-    void execute(backend::DriverApi& driver) noexcept;
+    void execute(backend::DriverApi& driver, const char* name = nullptr) noexcept;
 
     /**
      * Forwards a resource to another one which gets replaced.
@@ -393,7 +418,7 @@ public:
      */
     FrameGraphId<FrameGraphTexture> import(utils::StaticString name,
             FrameGraphRenderPass::ImportDescriptor const& desc,
-            backend::Handle<backend::HwRenderTarget> target);
+            backend::Handle<backend::HwRenderTarget> target) noexcept;
 
 
     /**
@@ -401,7 +426,7 @@ public:
      * @param handle handle to test validity for
      * @return true of the handle is valid, false otherwise.
      */
-    bool isValid(FrameGraphHandle handle) const;
+    bool isValid(FrameGraphHandle handle) const noexcept;
 
     /**
      * Returns whether a pass has been culled after FrameGraph::compile()
@@ -446,17 +471,36 @@ public:
      * Export a fgviewer::FrameGraphInfo for current graph.
      * Note that this function should be called after FrameGraph::compile().
      */
+#if FILAMENT_ENABLE_FGVIEWER
     fgviewer::FrameGraphInfo getFrameGraphInfo(const char *viewName) const;
+
+    /**
+     * Retrieve a texture handle by its name. This is used for debugging/visualization tools.
+     * @param name Name of the resource
+     * @return Handle to the texture, or an uninitialized handle if not found.
+     */
+    FrameGraphId<FrameGraphTexture> getTextureByIdName(uint32_t id, const char* name) const;
+
+    /**
+     * Dump all resources to log.
+     */
+    void dumpResources() const;
+#else
+    fgviewer::FrameGraphInfo getFrameGraphInfo(const char*) const {
+        return fgviewer::FrameGraphInfo();
+    }
+#endif
 
 private:
     friend class FrameGraphResources;
     friend class PassNode;
     friend class ResourceNode;
     friend class RenderPassNode;
+    friend struct ResourceCreationContext;
 
-    LinearAllocatorArena& getArena() noexcept { return mArena; }
+    FrameGraphAllocator& getArena() noexcept { return mArena; }
     DependencyGraph& getGraph() noexcept { return mGraph; }
-    ResourceAllocatorInterface& getResourceAllocator() noexcept { return mResourceAllocator; }
+    TextureCacheInterface& getTextureCache() noexcept { return mResourceAllocator; }
 
     struct ResourceSlot {
         using Version = FrameGraphHandle::Version;
@@ -499,9 +543,9 @@ private:
             FrameGraphId<RESOURCE> input, typename RESOURCE::Usage usage);
 
     ResourceSlot& getResourceSlot(FrameGraphHandle const handle) noexcept {
-        assert_invariant((size_t)handle.index < mResourceSlots.size());
-        assert_invariant((size_t)mResourceSlots[handle.index].rid < mResources.size());
-        assert_invariant((size_t)mResourceSlots[handle.index].nid < mResourceNodes.size());
+        assert_invariant(size_t(handle.index) < mResourceSlots.size());
+        assert_invariant(size_t(mResourceSlots[handle.index].rid) < mResources.size());
+        assert_invariant(size_t(mResourceSlots[handle.index].nid) < mResourceNodes.size());
         return mResourceSlots[handle.index];
     }
 
@@ -512,14 +556,14 @@ private:
     VirtualResource* getResource(FrameGraphHandle const handle) noexcept {
         assert_invariant(handle.isInitialized());
         ResourceSlot const& slot = getResourceSlot(handle);
-        assert_invariant((size_t)slot.rid < mResources.size());
+        assert_invariant(size_t(slot.rid) < mResources.size());
         return mResources[slot.rid];
     }
 
     ResourceNode* getActiveResourceNode(FrameGraphHandle const handle) noexcept {
         assert_invariant(handle);
         ResourceSlot const& slot = getResourceSlot(handle);
-        assert_invariant((size_t)slot.nid < mResourceNodes.size());
+        assert_invariant(size_t(slot.nid) < mResourceNodes.size());
         return mResourceNodes[slot.nid];
     }
 
@@ -534,8 +578,8 @@ private:
     void destroyInternal() noexcept;
 
     Blackboard mBlackboard;
-    ResourceAllocatorInterface& mResourceAllocator;
-    LinearAllocatorArena mArena;
+    TextureCacheInterface& mResourceAllocator;
+    mutable FrameGraphAllocator mArena;
     DependencyGraph mGraph;
     const Mode mMode;
 
@@ -543,41 +587,33 @@ private:
     Vector<VirtualResource*> mResources;
     Vector<ResourceNode*> mResourceNodes;
     Vector<PassNode*> mPassNodes;
+
     Vector<PassNode*>::iterator mActivePassNodesEnd;
+
+#if FILAMENT_ENABLE_FGVIEWER
+    FgviewerManager* mFgviewer = nullptr;
+    FView const* mView = nullptr;
+#endif
 };
 
 template<typename Data, typename Setup, typename Execute>
-FrameGraphPass<Data>& FrameGraph::addPass(char const* name, Setup setup, Execute&& execute) {
+auto& FrameGraph::addPass(char const* name, Setup setup, Execute&& execute) {
     static_assert(sizeof(Execute) < 2048, "Execute() lambda is capturing too much data.");
 
     // create the FrameGraph pass
-    auto* const pass = mArena.make<FrameGraphPassConcrete<Data, Execute>>(std::forward<Execute>(execute));
+    auto* const pass = mArena.make<FrameGraphPass<Data, Execute>>(std::forward<Execute>(execute));
+    assert_invariant(pass);
 
     Builder builder(addPassInternal(name, pass));
-    setup(builder, const_cast<Data&>(pass->getData()));
+
+    if constexpr (std::is_invocable_v<Setup, Builder&, Data&>) {
+        setup(builder, const_cast<Data&>(pass->getData()));
+    } else if constexpr (std::is_invocable_v<Setup, Builder&>) {
+        setup(builder);
+    }
 
     // return a reference to the pass to the user
     return *pass;
-}
-
-template<typename Data, typename Setup>
-FrameGraphPass<Data>& FrameGraph::addPass(char const* name, Setup setup) {
-    // create the FrameGraph pass without an execute stage
-    auto* const pass = mArena.make<FrameGraphPass<Data>>();
-
-    Builder builder(addPassInternal(name, pass));
-    setup(builder, const_cast<Data&>(pass->getData()));
-
-    // return a reference to the pass to the user
-    return *pass;
-}
-
-template<typename Execute>
-void FrameGraph::addTrivialSideEffectPass(char const* name, Execute&& execute) {
-    addPass<Empty>(name, [](Builder& builder, auto&) { builder.sideEffect(); },
-            [execute](FrameGraphResources const&, auto const&, backend::DriverApi& driver) {
-                execute(driver);
-            });
 }
 
 template<typename RESOURCE>
@@ -590,6 +626,7 @@ template<typename RESOURCE>
 FrameGraphId<RESOURCE> FrameGraph::create(utils::StaticString name,
         typename RESOURCE::Descriptor const& desc) noexcept {
     VirtualResource* vresource(mArena.make<Resource<RESOURCE>>(name, desc));
+    assert_invariant(vresource);
     return FrameGraphId<RESOURCE>(addResourceInternal(vresource));
 }
 
@@ -598,6 +635,7 @@ FrameGraphId<RESOURCE> FrameGraph::createSubresource(FrameGraphId<RESOURCE> pare
         utils::StaticString name, typename RESOURCE::SubResourceDescriptor const& desc) noexcept {
     auto* parentResource = static_cast<Resource<RESOURCE>*>(getResource(parent));
     VirtualResource* vresource(mArena.make<Resource<RESOURCE>>(parentResource, name, desc));
+    assert_invariant(vresource);
     return FrameGraphId<RESOURCE>(addSubResourceInternal(parent, vresource));
 }
 
@@ -607,6 +645,7 @@ FrameGraphId<RESOURCE> FrameGraph::import(utils::StaticString name,
         typename RESOURCE::Usage usage,
         RESOURCE const& resource) noexcept {
     VirtualResource* vresource(mArena.make<ImportedResource<RESOURCE>>(name, desc, usage, resource));
+    assert_invariant(vresource);
     return FrameGraphId<RESOURCE>(addResourceInternal(vresource));
 }
 

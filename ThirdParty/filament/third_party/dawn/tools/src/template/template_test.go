@@ -3,16 +3,16 @@
 // Redistribution and use in source and binary forms, with or without
 // modification, are permitted provided that the following conditions are met:
 //
-// 1. Redistributions of source code must retain the above copyright notice, this
-//    list of conditions and the following disclaimer.
+//  1. Redistributions of source code must retain the above copyright notice, this
+//     list of conditions and the following disclaimer.
 //
-// 2. Redistributions in binary form must reproduce the above copyright notice,
-//    this list of conditions and the following disclaimer in the documentation
-//    and/or other materials provided with the distribution.
+//  2. Redistributions in binary form must reproduce the above copyright notice,
+//     this list of conditions and the following disclaimer in the documentation
+//     and/or other materials provided with the distribution.
 //
-// 3. Neither the name of the copyright holder nor the names of its
-//    contributors may be used to endorse or promote products derived from
-//    this software without specific prior written permission.
+//  3. Neither the name of the copyright holder nor the names of its
+//     contributors may be used to endorse or promote products derived from
+//     this software without specific prior written permission.
 //
 // THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
 // AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
@@ -31,21 +31,35 @@ import (
 	"bytes"
 	"testing"
 
+	"dawn.googlesource.com/dawn/tools/src/oswrapper"
 	"dawn.googlesource.com/dawn/tools/src/template"
-	"github.com/google/go-cmp/cmp"
+	"github.com/stretchr/testify/require"
 )
 
 func check(t *testing.T, content, expected string, fns template.Functions) {
 	t.Helper()
 	w := &bytes.Buffer{}
-	if err := template.FromString("template", content).Run(w, nil, fns); err != nil {
-		t.Errorf("Template.Run() failed with %v", err)
-		return
-	}
+	err := template.FromString("template", content).Run(w, nil, fns)
+	require.NoError(t, err, "Template.Run() failed with %v", err)
 	got := w.String()
-	if diff := cmp.Diff(expected, got); diff != "" {
-		t.Errorf("output was not as expected. Diff:\n%v", diff)
-	}
+	require.Equal(t, expected, got, "Got unexpected diff")
+}
+
+func TestFromFile(t *testing.T) {
+	fileContent := `
+{{ Contains "hello world" "hello"}}
+{{ Contains "hello world" "fish"}}
+`
+	filePath := "file.tmpl"
+
+	osw := oswrapper.CreateFSTestOSWrapper()
+	osw.WriteFile(filePath, []byte(fileContent), 0644)
+
+	expectedTemplate := template.FromString(filePath, fileContent)
+
+	actualTemplate, err := template.FromFile(filePath, osw)
+	require.NoError(t, err, "Error creating template from file")
+	require.Equal(t, expectedTemplate, actualTemplate)
 }
 
 func TestContains(t *testing.T) {

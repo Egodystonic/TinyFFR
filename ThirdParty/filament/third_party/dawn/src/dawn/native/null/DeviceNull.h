@@ -31,26 +31,28 @@
 #include <memory>
 #include <vector>
 
-#include "dawn/native/BindGroup.h"
-#include "dawn/native/BindGroupLayoutInternal.h"
-#include "dawn/native/Buffer.h"
-#include "dawn/native/CommandBuffer.h"
-#include "dawn/native/CommandEncoder.h"
-#include "dawn/native/ComputePipeline.h"
-#include "dawn/native/Device.h"
-#include "dawn/native/PhysicalDevice.h"
-#include "dawn/native/PipelineLayout.h"
-#include "dawn/native/QuerySet.h"
-#include "dawn/native/Queue.h"
-#include "dawn/native/RenderPipeline.h"
-#include "dawn/native/RingBufferAllocator.h"
-#include "dawn/native/Sampler.h"
-#include "dawn/native/ShaderModule.h"
-#include "dawn/native/SwapChain.h"
-#include "dawn/native/Texture.h"
-#include "dawn/native/ToBackend.h"
-#include "dawn/native/dawn_platform.h"
 #include "partition_alloc/pointers/raw_ptr.h"
+#include "src/dawn/native/BindGroup.h"
+#include "src/dawn/native/BindGroupLayoutInternal.h"
+#include "src/dawn/native/Buffer.h"
+#include "src/dawn/native/CommandBuffer.h"
+#include "src/dawn/native/CommandEncoder.h"
+#include "src/dawn/native/ComputePipeline.h"
+#include "src/dawn/native/Device.h"
+#include "src/dawn/native/PhysicalDevice.h"
+#include "src/dawn/native/PipelineLayout.h"
+#include "src/dawn/native/QuerySet.h"
+#include "src/dawn/native/Queue.h"
+#include "src/dawn/native/RenderPipeline.h"
+#include "src/dawn/native/ResourceTable.h"
+#include "src/dawn/native/RingBufferAllocator.h"
+#include "src/dawn/native/Sampler.h"
+#include "src/dawn/native/ShaderModule.h"
+#include "src/dawn/native/SwapChain.h"
+#include "src/dawn/native/Texture.h"
+#include "src/dawn/native/ToBackend.h"
+#include "src/dawn/native/dawn_platform.h"
+#include "src/utils/heap_array.h"
 
 namespace dawn::native::null {
 
@@ -65,6 +67,7 @@ using PipelineLayout = PipelineLayoutBase;
 class QuerySet;
 class Queue;
 class RenderPipeline;
+class ResourceTable;
 using Sampler = SamplerBase;
 class ShaderModule;
 class SwapChain;
@@ -83,6 +86,7 @@ struct NullBackendTraits {
     using QuerySetType = QuerySet;
     using QueueType = Queue;
     using RenderPipelineType = RenderPipeline;
+    using ResourceTableType = ResourceTable;
     using SamplerType = Sampler;
     using ShaderModuleType = ShaderModule;
     using SwapChainType = SwapChain;
@@ -125,7 +129,7 @@ class Device final : public DeviceBase {
                                        BufferBase* destination,
                                        uint64_t destinationOffset,
                                        uint64_t size) override;
-    MaybeError CopyFromStagingToTextureImpl(const BufferBase* source,
+    MaybeError CopyFromStagingToTextureImpl(BufferBase* source,
                                             const TexelCopyBufferLayout& src,
                                             const TextureCopy& dst,
                                             const Extent3D& copySizePixels) override;
@@ -144,9 +148,9 @@ class Device final : public DeviceBase {
     using DeviceBase::DeviceBase;
 
     ResultOrError<Ref<BindGroupBase>> CreateBindGroupImpl(
-        const BindGroupDescriptor* descriptor) override;
+        const UnpackedPtr<BindGroupDescriptor>& descriptor) override;
     ResultOrError<Ref<BindGroupLayoutInternalBase>> CreateBindGroupLayoutImpl(
-        const BindGroupLayoutDescriptor* descriptor) override;
+        const UnpackedPtr<BindGroupLayoutDescriptor>& descriptor) override;
     ResultOrError<Ref<BufferBase>> CreateBufferImpl(
         const UnpackedPtr<BufferDescriptor>& descriptor) override;
     Ref<ComputePipelineBase> CreateUninitializedComputePipelineImpl(
@@ -157,11 +161,12 @@ class Device final : public DeviceBase {
         const QuerySetDescriptor* descriptor) override;
     Ref<RenderPipelineBase> CreateUninitializedRenderPipelineImpl(
         const UnpackedPtr<RenderPipelineDescriptor>& descriptor) override;
+    ResultOrError<Ref<ResourceTableBase>> CreateResourceTableImpl(
+        const ResourceTableDescriptor* descriptor) override;
     ResultOrError<Ref<SamplerBase>> CreateSamplerImpl(const SamplerDescriptor* descriptor) override;
     ResultOrError<Ref<ShaderModuleBase>> CreateShaderModuleImpl(
         const UnpackedPtr<ShaderModuleDescriptor>& descriptor,
-        const std::vector<tint::wgsl::Extension>& internalExtensions,
-        ShaderModuleParseResult* parseResult) override;
+        const std::vector<tint::wgsl::Extension>& internalExtensions) override;
     ResultOrError<Ref<SwapChainBase>> CreateSwapChainImpl(
         Surface* surface,
         SwapChainBase* previousSwapChain,
@@ -172,11 +177,11 @@ class Device final : public DeviceBase {
         TextureBase* texture,
         const UnpackedPtr<TextureViewDescriptor>& descriptor) override;
 
-    void DestroyImpl() override;
+    void DestroyImpl(DestroyReason reason) override;
 
     std::vector<std::unique_ptr<PendingOperation>> mPendingOperations;
 
-    static constexpr uint64_t kMaxMemoryUsage = 512 * 1024 * 1024;
+    static constexpr uint64_t kMaxMemoryUsage = 512ULL * 1024 * 1024;
     size_t mMemoryUsage = 0;
 };
 
@@ -220,7 +225,8 @@ class PhysicalDevice : public PhysicalDeviceBase {
         const TogglesState& deviceToggles,
         Ref<DeviceBase::DeviceLostEvent>&& lostEvent) override;
 
-    void PopulateBackendProperties(UnpackedPtr<AdapterInfo>& info) const override;
+    void PopulateBackendProperties(UnpackedPtr<AdapterInfo>& info,
+                                   const TogglesState& adapterToggles) const override;
 };
 
 // Helper class so |BindGroup| can allocate memory for its binding data,
@@ -230,14 +236,14 @@ class BindGroupDataHolder {
     explicit BindGroupDataHolder(size_t size);
     ~BindGroupDataHolder();
 
-    raw_ptr<void> mBindingDataAllocation;
+    HeapArray<std::byte> mBindingDataAllocation;
 };
 
 // We don't have the complexity of placement-allocation of bind group data in
 // the Null backend. This class, keeps the binding data in a separate allocation for simplicity.
 class BindGroup final : private BindGroupDataHolder, public BindGroupBase {
   public:
-    BindGroup(DeviceBase* device, const BindGroupDescriptor* descriptor);
+    BindGroup(DeviceBase* device, const UnpackedPtr<BindGroupDescriptor>& descriptor);
 
   private:
     ~BindGroup() override = default;
@@ -247,7 +253,7 @@ class BindGroup final : private BindGroupDataHolder, public BindGroupBase {
 
 class BindGroupLayout final : public BindGroupLayoutInternalBase {
   public:
-    BindGroupLayout(DeviceBase* device, const BindGroupLayoutDescriptor* descriptor);
+    BindGroupLayout(DeviceBase* device, const UnpackedPtr<BindGroupLayoutDescriptor>& descriptor);
 
   private:
     ~BindGroupLayout() override = default;
@@ -262,17 +268,18 @@ class Buffer final : public BufferBase {
                          uint64_t destinationOffset,
                          uint64_t size);
 
-    void DoWriteBuffer(uint64_t bufferOffset, const void* data, size_t size);
+    void DoWriteBuffer(uint64_t bufferOffset, Span<const std::byte> data);
 
   private:
     MaybeError MapAsyncImpl(wgpu::MapMode mode, size_t offset, size_t size) override;
-    void UnmapImpl() override;
-    void DestroyImpl() override;
+    MaybeError FinalizeMapImpl(BufferState newState) override;
+    void UnmapImpl(BufferState oldState, BufferState newState) override;
+    void DestroyImpl(DestroyReason reason) override;
     bool IsCPUWritableAtCreation() const override;
     MaybeError MapAtCreationImpl() override;
-    void* GetMappedPointerImpl() override;
+    Span<std::byte> GetMappedRangeImpl(size_t offset, size_t size) override;
 
-    std::unique_ptr<uint8_t[]> mBackingData;
+    HeapArray<std::byte> mBackingData;
 };
 
 class CommandBuffer final : public CommandBufferBase {
@@ -291,25 +298,25 @@ class Queue final : public QueueBase {
 
   private:
     ~Queue() override;
-    MaybeError SubmitImpl(uint32_t commandCount, CommandBufferBase* const* commands) override;
+    MaybeError SubmitImpl(Span<CommandBufferBase* const> commands) override;
     MaybeError WriteBufferImpl(BufferBase* buffer,
                                uint64_t bufferOffset,
-                               const void* data,
-                               size_t size) override;
+                               Span<const std::byte> data) override;
     ResultOrError<ExecutionSerial> CheckAndUpdateCompletedSerials() override;
     void ForceEventualFlushOfCommands() override;
     bool HasPendingCommands() const override;
     MaybeError SubmitPendingCommandsImpl() override;
     ResultOrError<ExecutionSerial> WaitForQueueSerialImpl(ExecutionSerial waitSerial,
                                                           Nanoseconds timeout) override;
-    MaybeError WaitForIdleForDestruction() override;
+    MaybeError WaitForIdleForDestructionImpl() override;
 };
 
 class ComputePipeline final : public ComputePipelineBase {
   public:
     using ComputePipelineBase::ComputePipelineBase;
 
-    MaybeError InitializeImpl() override;
+  private:
+    ResultOrError<Extent3D> InitializeImpl() override;
 };
 
 class RenderPipeline final : public RenderPipelineBase {
@@ -319,11 +326,16 @@ class RenderPipeline final : public RenderPipelineBase {
     MaybeError InitializeImpl() override;
 };
 
+class ResourceTable final : public ResourceTableBase {
+  public:
+    ResourceTable(Device* device, const ResourceTableDescriptor* descriptor);
+
+    MaybeError Initialize();
+};
+
 class ShaderModule final : public ShaderModuleBase {
   public:
     using ShaderModuleBase::ShaderModuleBase;
-
-    MaybeError Initialize(ShaderModuleParseResult* parseResult);
 };
 
 class SwapChain final : public SwapChainBase {

@@ -30,9 +30,9 @@
 
 #import <Metal/Metal.h>
 
-#include "dawn/common/NSRef.h"
-#include "dawn/common/PlacementAllocated.h"
-#include "dawn/native/BindGroup.h"
+#include "src/dawn/common/NSRef.h"
+#include "src/dawn/common/PlacementAllocated.h"
+#include "src/dawn/native/BindGroup.h"
 
 namespace dawn::native::metal {
 
@@ -41,9 +41,9 @@ class Device;
 class BindGroup final : public BindGroupBase, public PlacementAllocated {
   public:
     static ResultOrError<Ref<BindGroup>> Create(Device* device,
-                                                const BindGroupDescriptor* descriptor);
+                                                const UnpackedPtr<BindGroupDescriptor>& descriptor);
 
-    BindGroup(Device* device, const BindGroupDescriptor* descriptor);
+    BindGroup(Device* device, const UnpackedPtr<BindGroupDescriptor>& descriptor);
 
     NSPRef<id<MTLBuffer>> GetArgumentBuffer() const;
 

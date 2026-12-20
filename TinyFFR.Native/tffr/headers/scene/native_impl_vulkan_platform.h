@@ -82,7 +82,7 @@ public:
 	VkResult recreate(SwapChainPtr handle) override;
 	void destroy(SwapChainPtr handle) override;
 	ExternalImageMetadata extractExternalImageMetadata(ExternalImageHandleRef image) const override;
-	ImageData createVkImageFromExternal(ExternalImageHandleRef image) const override;
+	ImageData createVkImageFromExternal(ExternalImageHandleRef image, uint32_t logicalWidth, uint32_t logicalHeight) const override;
 
 	void register_descriptor(exportable_surface_descriptor* descriptor);
 	void unregister_descriptor(exportable_surface_descriptor* descriptor);

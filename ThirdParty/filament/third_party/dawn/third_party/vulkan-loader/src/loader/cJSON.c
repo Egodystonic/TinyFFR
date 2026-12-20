@@ -58,8 +58,6 @@
 
 #include "cJSON.h"
 
-#include <vulkan/vulkan_core.h>
-
 #include "allocation.h"
 
 /* define our own boolean type */
@@ -749,7 +747,10 @@ static cJSON_bool print_string_ptr(const unsigned char *const input, printbuffer
             }
         }
     }
-    output[output_length] = '\0';
+    // The loader-specific escaping above emits one byte where the standard form emits two, so the written
+    // length is shorter than output_length. Terminate at the actual end, otherwise the bytes between it and
+    // output_length (uninitialised when the caller buffer is not zeroed) get read back as part of the string.
+    *output_pointer = '\0';
 
     return true;
 }
@@ -825,8 +826,8 @@ loader_cJSON_ParseWithLengthOpts(const VkAllocationCallbacks *pAllocator, const 
     cJSON *item = NULL;
 
     /* reset error position */
-    global_error.json = NULL;
-    global_error.position = 0;
+    // global_error.json = NULL;
+    // global_error.position = 0;
 
     if (value == NULL || 0 == buffer_length) {
         goto fail;
@@ -882,7 +883,7 @@ fail:
             *return_parse_end = (const char *)local_error.json + local_error.position;
         }
 
-        global_error = local_error;
+        // global_error = local_error;
     }
 
     return NULL;
@@ -985,8 +986,8 @@ loader_cJSON_PrintBuffered(const cJSON *item, int prebuffer, cJSON_bool fmt, boo
     return (char *)p.buffer;
 }
 
-CJSON_PUBLIC(cJSON_bool)
-loader_cJSON_PrintPreallocated(cJSON *item, char *buffer, const int length, const cJSON_bool format) {
+TEST_FUNCTION_EXPORT CJSON_PUBLIC(cJSON_bool)
+    loader_cJSON_PrintPreallocated(cJSON *item, char *buffer, const int length, const cJSON_bool format) {
     printbuffer p = {0, 0, 0, 0, 0, 0, 0};
 
     if ((length < 0) || (buffer == NULL)) {

@@ -32,8 +32,8 @@
 #include <string>
 #include <vector>
 
-#include "dawn/tests/perf_tests/DawnPerfTest.h"
-#include "dawn/utils/WGPUHelpers.h"
+#include "src/dawn/tests/perf_tests/DawnPerfTest.h"
+#include "src/dawn/utils/WGPUHelpers.h"
 
 // The purpose of this test is to estimate the overhead of atomics on workgroup memory.
 // There are cases where simple memory load stores could be used instead of atomicLoad/Store and
@@ -116,9 +116,9 @@ class WorkgroupAtomicPerf : public DawnPerfTestWithParams<WorkgroupAtomicParams>
     WorkgroupAtomicPerf() : DawnPerfTestWithParams(kNumIterations, 1) {}
     ~WorkgroupAtomicPerf() override = default;
 
-    void SetUp() override;
-
   protected:
+    void SetUpPerfTest() override;
+
     std::vector<wgpu::FeatureName> GetRequiredFeatures() override {
         auto requirements = DawnPerfTestWithParams<WorkgroupAtomicParams>::GetRequiredFeatures();
         return requirements;
@@ -138,9 +138,7 @@ class WorkgroupAtomicPerf : public DawnPerfTestWithParams<WorkgroupAtomicParams>
 
 uint32_t kNumDispatch = 1024;
 
-void WorkgroupAtomicPerf::SetUp() {
-    DawnPerfTestWithParams<WorkgroupAtomicParams>::SetUp();
-
+void WorkgroupAtomicPerf::SetUpPerfTest() {
     uint64_t byteDstSize = sizeof(uint32_t) * kNumDispatch * kWorkgroupSize;
     wgpu::BufferDescriptor desc = {};
     desc.usage = wgpu::BufferUsage::Storage;

@@ -17,10 +17,11 @@
 #ifndef TNT_FILAMENT_DETAILS_BUFFERALLOCATOR_H
 #define TNT_FILAMENT_DETAILS_BUFFERALLOCATOR_H
 
+#include <utils/FixedCapacityVector.h>
+
 #include <cstdint>
-#include <list>
 #include <map>
-#include <unordered_map>
+
 
 namespace filament {
 
@@ -31,7 +32,7 @@ namespace filament {
 // BufferAllocator instance will result in data races and undefined behavior.
 //
 // If an instance of this class is to be shared between threads, all calls to its member
-// functions MUST be protected by external synchronization (e.g., a std::mutex).
+// functions MUST be protected by external synchronization (e.g., a utils::Mutex).
 class BufferAllocator {
 public:
     using allocation_size_t = uint32_t;
@@ -41,14 +42,13 @@ public:
     static constexpr AllocationId REALLOCATION_REQUIRED = ~0u;
 
     struct Slot {
-        const allocation_size_t offset;       // 4 bytes
+        allocation_size_t offset;             // 4 bytes
         allocation_size_t slotSize;           // 4 bytes
         bool isAllocated;                     // 1 byte
         char padding[3];                      // 3 bytes
-        uint32_t gpuUseCount;                 // 4 bytes
 
         [[nodiscard]] bool isFree() const noexcept {
-            return !isAllocated && gpuUseCount == 0;
+            return !isAllocated;
         }
     };
 
@@ -65,22 +65,9 @@ public:
     [[nodiscard]] std::pair<AllocationId, allocation_size_t> allocate(
             allocation_size_t size) noexcept;
 
-    // Call it when MaterialInstance gives up the ownership of the allocation.
-    // We don't release the slot immediately in this function even if it is not being used,
-    // the release is centralized in releaseFreeSlots().
+    // Call it when a slot is no longer in use by the MaterialInstance or GPU.
+    // The slot is released and potential merging is performed immediately.
     void retire(AllocationId id);
-
-    // Increments the GPU read-lock.
-    void acquireGpu(AllocationId id);
-
-    // Decrements the GPU read-lock.
-    // We don't release the slot immediately in this function even if it is not being used,
-    // the release is centralized in releaseFreeSlots().
-    void releaseGpu(AllocationId id);
-
-    // Traverse all slots and free all slots that are not being used by both CPU and GPU.
-    // Perform the merge at the same time.
-    void releaseFreeSlots();
 
     // Resets the allocator to its initial state with a new total size.
     // All existing allocations are cleared.
@@ -92,33 +79,40 @@ public:
     // Query the allocation offset by AllocationId.
     [[nodiscard]] allocation_size_t getAllocationOffset(AllocationId id) const;
 
-    [[nodiscard]] bool isLockedByGpu(AllocationId id) const;
-
     [[nodiscard]] allocation_size_t alignUp(allocation_size_t size) const noexcept;
+
+    // Size of a single slot in bytes. All allocations are multiples of this value.
+    [[nodiscard]] allocation_size_t getSlotSize() const noexcept { return mSlotSize; }
 
     [[nodiscard]] allocation_size_t getAllocationSize(AllocationId id) const;
 
     [[nodiscard]] static bool isValid(AllocationId id);
 
+    // Number of allocations that have not been retired yet.
+    [[nodiscard]] uint32_t getAllocationCount() const noexcept { return mAllocationCount; }
+
 private:
+    [[nodiscard]] allocation_size_t slotIndexFromOffset(allocation_size_t offset) const noexcept;
     [[nodiscard]] AllocationId calculateIdByOffset(allocation_size_t offset) const;
 
     // Having an internal node type holding the base slot node and additional information.
     struct InternalSlotNode {
         Slot slot;
-        std::list<InternalSlotNode>::iterator slotPoolIterator;
         std::multimap<allocation_size_t, InternalSlotNode*>::iterator freeListIterator;
-        std::unordered_map<allocation_size_t, InternalSlotNode*>::iterator offsetMapIterator;
     };
 
-    [[nodiscard]] InternalSlotNode* getNodeById(AllocationId id) const noexcept;
+    [[nodiscard]] InternalSlotNode* getNodeById(AllocationId id);
+    [[nodiscard]] const InternalSlotNode* getNodeById(AllocationId id) const;
 
-    bool mHasPendingFrees = false;
+    void copySlotToTail(allocation_size_t tailIndex, const InternalSlotNode* head) noexcept;
+    void freeSlot(InternalSlotNode* node);
+
     allocation_size_t mTotalSize;
     const allocation_size_t mSlotSize; // Size of a single slot in bytes
-    std::list<InternalSlotNode> mSlotPool; // All slots, including both allocated and freed
-    std::multimap</*slot size*/allocation_size_t, InternalSlotNode*> mFreeList;
-    std::unordered_map</*slot offset*/allocation_size_t, InternalSlotNode*> mOffsetMap;
+    const uint8_t mSlotSizeShift;
+    utils::FixedCapacityVector<InternalSlotNode> mNodes;
+    std::multimap</*slot size*/ allocation_size_t, InternalSlotNode*> mFreeList;
+    uint32_t mAllocationCount = 0;
 };
 
 } // namespace filament

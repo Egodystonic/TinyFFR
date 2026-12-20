@@ -41,8 +41,9 @@
 #define TINT_DISABLE_WARNING_CONSTANT_OVERFLOW __pragma(warning(disable : 4756))
 #define TINT_DISABLE_WARNING_DEPRECATED __pragma(warning(disable : 4996))
 #define TINT_DISABLE_WARNING_DESTRUCTOR_NEVER_RETURNS __pragma(warning(disable : 4722))
-#define TINT_DISABLE_WARNING_EXTRA_SEMICOLON /* currently no-op */
-#define TINT_DISABLE_WARNING_FLOAT_EQUAL     /* currently no-op */
+#define TINT_DISABLE_WARNING_EXTRA_SEMICOLON              /* currently no-op */
+#define TINT_DISABLE_WARNING_FLOAT_EQUAL                  /* currently no-op */
+#define TINT_DISABLE_WARNING_LIFETIME_SAFETY_INVALIDATION /* currently no-op */
 #define TINT_DISABLE_WARNING_MAYBE_UNINITIALIZED __pragma(warning(disable : 4701))
 #define TINT_DISABLE_WARNING_MISSING_DESTRUCTOR_OVERRIDE /* currently no-op */
 #define TINT_DISABLE_WARNING_NEWLINE_EOF                 /* currently no-op */
@@ -55,7 +56,8 @@
 #define TINT_DISABLE_WARNING_SIGN_CONVERSION             /* currently no-op */
 #define TINT_DISABLE_WARNING_UNDEFINED_REINTERPRET_CAST  /* currently no-op */
 #define TINT_DISABLE_WARNING_UNREACHABLE_CODE __pragma(warning(disable : 4702))
-#define TINT_DISABLE_WARNING_UNSAFE_BUFFER_USAGE /* currently no-op */
+#define TINT_DISABLE_WARNING_UNSAFE_BUFFER_USAGE              /* currently no-op */
+#define TINT_DISABLE_WARNING_UNSAFE_BUFFER_USAGE_IN_CONTAINER /* currently no-op */
 #define TINT_DISABLE_WARNING_UNUSED_PARAMETER __pragma(warning(disable : 4100))
 #define TINT_DISABLE_WARNING_UNSUED_VARIABLE __pragma(warning(disable : 4189))
 #define TINT_DISABLE_WARNING_UNUSED_VALUE    /* currently no-op */
@@ -92,6 +94,7 @@
 // Clang
 ////////////////////////////////////////////////////////////////////////////////
 #define TINT_BUILD_IS_CLANG 1
+#define TINT_DISABLE_WARNING_ALL _Pragma("clang diagnostic ignored \"-Wall\"")
 #define TINT_DISABLE_WARNING_CONSTANT_OVERFLOW        /* currently no-op */
 #define TINT_DISABLE_WARNING_DEPRECATED               /* currently no-op */
 #define TINT_DISABLE_WARNING_DESTRUCTOR_NEVER_RETURNS /* currently no-op */
@@ -101,9 +104,13 @@
     _Pragma("clang diagnostic ignored \"-Wdeprecated-redundant-constexpr-static-def\"")
 #define TINT_DISABLE_WARNING_DOUBLE_PROMOTION \
     _Pragma("clang diagnostic ignored \"-Wdouble-promotion\"")
+#define TINT_DISABLE_WARNING_EVERYTHING _Pragma("clang diagnostic ignored \"-Weverything\"")
+#define TINT_DISABLE_WARNING_EXTRA _Pragma("clang diagnostic ignored \"-Wextra\"")
 #define TINT_DISABLE_WARNING_EXTRA_SEMICOLON \
     _Pragma("clang diagnostic ignored \"-Wextra-semi-stmt\"")
 #define TINT_DISABLE_WARNING_FLOAT_EQUAL _Pragma("clang diagnostic ignored \"-Wfloat-equal\"")
+#define TINT_DISABLE_WARNING_LIFETIME_SAFETY_INVALIDATION \
+    _Pragma("clang diagnostic ignored \"-Wlifetime-safety-invalidation\"")
 #define TINT_DISABLE_WARNING_MAYBE_UNINITIALIZED \
     _Pragma("clang diagnostic ignored \"-Wconditional-uninitialized\"")
 #define TINT_DISABLE_WARNING_MISSING_DESTRUCTOR_OVERRIDE                  \
@@ -130,6 +137,8 @@
 #define TINT_DISABLE_WARNING_UNREACHABLE_CODE /* currently no-op */
 #define TINT_DISABLE_WARNING_UNSAFE_BUFFER_USAGE \
     _Pragma("clang diagnostic ignored \"-Wunsafe-buffer-usage\"")
+#define TINT_DISABLE_WARNING_UNSAFE_BUFFER_USAGE_IN_CONTAINER \
+    _Pragma("clang diagnostic ignored \"-Wunsafe-buffer-usage-in-container\"")
 #define TINT_DISABLE_WARNING_UNUSED_PARAMETER \
     _Pragma("clang diagnostic ignored \"-Wunused-parameter\"")
 #define TINT_DISABLE_WARNING_UNUSED_VALUE _Pragma("clang diagnostic ignored \"-Wunused-value\"")
@@ -138,26 +147,12 @@
     _Pragma("clang diagnostic ignored \"-Wzero-as-null-pointer-constant\"")
 
 // clang-format off
-#define TINT_BEGIN_DISABLE_PROTOBUF_WARNINGS()                                 \
-    _Pragma("clang diagnostic push")                                           \
-    TINT_DISABLE_WARNING_COVERED_SWITCH_DEFAULT                                \
-    TINT_DISABLE_WARNING_DEPRECATED_REDUNDANT_CONSTEXPR_STATIC_DEF             \
-    TINT_DISABLE_WARNING_DOUBLE_PROMOTION                                      \
-    TINT_DISABLE_WARNING_EXTRA_SEMICOLON                                       \
-    TINT_DISABLE_WARNING_MAYBE_UNINITIALIZED                                   \
-    TINT_DISABLE_WARNING_MISSING_DESTRUCTOR_OVERRIDE                           \
-    TINT_DISABLE_WARNING_PEDANTIC                                              \
-    TINT_DISABLE_WARNING_REDUNDANT_PARENS                                      \
-    TINT_DISABLE_WARNING_RESERVED_IDENTIFIER                                   \
-    TINT_DISABLE_WARNING_RESERVED_MACRO_IDENTIFIER                             \
-    TINT_DISABLE_WARNING_SHADOW_FIELD_IN_CONSTRUCTOR                           \
-    TINT_DISABLE_WARNING_SIGN_CONVERSION                                       \
-    TINT_DISABLE_WARNING_THREAD_SAFETY_NEGATIVE                                \
-    TINT_DISABLE_WARNING_UNDEFINED_REINTERPRET_CAST                            \
-    TINT_DISABLE_WARNING_UNUSED_PARAMETER                                      \
-    TINT_DISABLE_WARNING_UNSAFE_BUFFER_USAGE                                   \
-    TINT_DISABLE_WARNING_WEAK_VTABLES                                          \
-    TINT_DISABLE_WARNING_ZERO_AS_NULLPTR                                       \
+#define TINT_BEGIN_DISABLE_PROTOBUF_WARNINGS() \
+    _Pragma("clang diagnostic push")           \
+    TINT_DISABLE_WARNING_ALL                   \
+    TINT_DISABLE_WARNING_EXTRA                 \
+    TINT_DISABLE_WARNING_EVERYTHING            \
+    TINT_DISABLE_WARNING_UNSAFE_BUFFER_USAGE   \
     TINT_REQUIRE_SEMICOLON
 
 #define TINT_END_DISABLE_PROTOBUF_WARNINGS() \
@@ -167,9 +162,9 @@
 #define TINT_BEGIN_DISABLE_OPTIMIZATIONS() /* currently no-op */ TINT_REQUIRE_SEMICOLON
 #define TINT_END_DISABLE_OPTIMIZATIONS() /* currently no-op */ TINT_REQUIRE_SEMICOLON
 
-#define TINT_BEGIN_DISABLE_ALL_WARNINGS() \
-    _Pragma("clang diagnostic push")      \
-    _Pragma("clang diagnostic ignored \"-Weverything\"")       \
+#define TINT_BEGIN_DISABLE_ALL_WARNINGS()    \
+    _Pragma("clang diagnostic push")         \
+    TINT_DISABLE_WARNING_EVERYTHING          \
     TINT_DISABLE_WARNING_UNSAFE_BUFFER_USAGE \
     TINT_REQUIRE_SEMICOLON
 
@@ -182,8 +177,8 @@
     TINT_CONCAT(TINT_DISABLE_WARNING_, name) \
     TINT_REQUIRE_SEMICOLON
 
-#define TINT_END_DISABLE_WARNING(name)       \
-    _Pragma("clang diagnostic pop")          \
+#define TINT_END_DISABLE_WARNING(name) \
+    _Pragma("clang diagnostic pop")    \
     TINT_REQUIRE_SEMICOLON
 // clang-format on
 
@@ -192,25 +187,26 @@
 // GCC
 ////////////////////////////////////////////////////////////////////////////////
 #define TINT_BUILD_IS_GCC 1
-#define TINT_DISABLE_WARNING_CONSTANT_OVERFLOW        /* currently no-op */
-#define TINT_DISABLE_WARNING_DEPRECATED               /* currently no-op */
-#define TINT_DISABLE_WARNING_DESTRUCTOR_NEVER_RETURNS /* currently no-op */
-#define TINT_DISABLE_WARNING_EXTRA_SEMICOLON          /* currently no-op */
-#define TINT_DISABLE_WARNING_FLOAT_EQUAL              /* currently no-op */
-#define TINT_DISABLE_WARNING_MAYBE_UNINITIALIZED \
-    _Pragma("GCC diagnostic ignored \"-Wmaybe-uninitialized\"")
-#define TINT_DISABLE_WARNING_MISSING_DESTRUCTOR_OVERRIDE /* currently no-op */
-#define TINT_DISABLE_WARNING_NEWLINE_EOF                 /* currently no-op */
-#define TINT_DISABLE_WARNING_OLD_STYLE_CAST              /* currently no-op */
+#define TINT_DISABLE_WARNING_CONSTANT_OVERFLOW            /* currently no-op */
+#define TINT_DISABLE_WARNING_DEPRECATED                   /* currently no-op */
+#define TINT_DISABLE_WARNING_DESTRUCTOR_NEVER_RETURNS     /* currently no-op */
+#define TINT_DISABLE_WARNING_EXTRA_SEMICOLON              /* currently no-op */
+#define TINT_DISABLE_WARNING_FLOAT_EQUAL                  /* currently no-op */
+#define TINT_DISABLE_WARNING_LIFETIME_SAFETY_INVALIDATION /* currently no-op */
+#define TINT_DISABLE_WARNING_MAYBE_UNINITIALIZED          /* currently no-op */
+#define TINT_DISABLE_WARNING_MISSING_DESTRUCTOR_OVERRIDE  /* currently no-op */
+#define TINT_DISABLE_WARNING_NEWLINE_EOF                  /* currently no-op */
+#define TINT_DISABLE_WARNING_OLD_STYLE_CAST               /* currently no-op */
 #define TINT_DISABLE_WARNING_PEDANTIC _Pragma("GCC diagnostic ignored \"-Wpedantic\"")
-#define TINT_DISABLE_WARNING_REDUNDANT_PARENS            /* currently no-op */
-#define TINT_DISABLE_WARNING_RESERVED_IDENTIFIER         /* currently no-op */
-#define TINT_DISABLE_WARNING_RESERVED_MACRO_IDENTIFIER   /* currently no-op */
-#define TINT_DISABLE_WARNING_SHADOW_FIELD_IN_CONSTRUCTOR /* currently no-op */
-#define TINT_DISABLE_WARNING_SIGN_CONVERSION             /* currently no-op */
-#define TINT_DISABLE_WARNING_UNDEFINED_REINTERPRET_CAST  /* currently no-op */
-#define TINT_DISABLE_WARNING_UNREACHABLE_CODE            /* currently no-op */
-#define TINT_DISABLE_WARNING_UNSAFE_BUFFER_USAGE         /* currently no-op */
+#define TINT_DISABLE_WARNING_REDUNDANT_PARENS                 /* currently no-op */
+#define TINT_DISABLE_WARNING_RESERVED_IDENTIFIER              /* currently no-op */
+#define TINT_DISABLE_WARNING_RESERVED_MACRO_IDENTIFIER        /* currently no-op */
+#define TINT_DISABLE_WARNING_SHADOW_FIELD_IN_CONSTRUCTOR      /* currently no-op */
+#define TINT_DISABLE_WARNING_SIGN_CONVERSION                  /* currently no-op */
+#define TINT_DISABLE_WARNING_UNDEFINED_REINTERPRET_CAST       /* currently no-op */
+#define TINT_DISABLE_WARNING_UNREACHABLE_CODE                 /* currently no-op */
+#define TINT_DISABLE_WARNING_UNSAFE_BUFFER_USAGE              /* currently no-op */
+#define TINT_DISABLE_WARNING_UNSAFE_BUFFER_USAGE_IN_CONTAINER /* currently no-op */
 #define TINT_DISABLE_WARNING_UNUSED_PARAMETER \
     _Pragma("GCC diagnostic ignored \"-Wunused-parameter\"")
 #define TINT_DISABLE_WARNING_UNUSED_VALUE _Pragma("GCC diagnostic ignored \"-Wunused-value\"")
@@ -244,6 +240,7 @@
     TINT_DISABLE_WARNING_UNREACHABLE_CODE             \
     TINT_DISABLE_WARNING_WEAK_VTABLES                 \
     TINT_DISABLE_WARNING_FLOAT_EQUAL                  \
+    TINT_DISABLE_WARNING_LIFETIME_SAFETY_INVALIDATION \
     TINT_DISABLE_WARNING_DEPRECATED                   \
     TINT_DISABLE_WARNING_REDUNDANT_PARENS             \
     TINT_DISABLE_WARNING_RESERVED_IDENTIFIER          \

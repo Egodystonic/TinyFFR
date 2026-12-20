@@ -24,7 +24,7 @@ struct RawGameControllerButtonEvent {
 	int16_t NewValue;
 };
 PopSafeStructPacking
-static_assert(sizeof(RawGameControllerButtonEvent) == 16);
+static_assert(sizeof(RawGameControllerButtonEvent) == sizeof(void*) + 8);
 
 PushSafeStructPacking
 struct MouseClickEvent {
@@ -58,7 +58,7 @@ struct RawWindowEvent {
 	int32_t _padding;
 };
 PopSafeStructPacking
-static_assert(sizeof(RawWindowEvent) == 16);
+static_assert(sizeof(RawWindowEvent) == sizeof(void*) + 8);
 
 
 typedef interop_bool(*sdl_keycode_filter_translate_delegate)(SDL_Keycode* keycodeRef);

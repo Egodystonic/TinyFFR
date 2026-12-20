@@ -17,10 +17,12 @@ See:
 {{- $addr_space_enum := ($I.Sem.Enum "address_space") -}}
 {{- $interpolation_sampling_enum := ($I.Sem.Enum "interpolation_sampling") -}}
 {{- $interpolation_type_enum := ($I.Sem.Enum "interpolation_type") -}}
+{{- $majorness_enum := ($I.Sem.Enum "majorness") -}}
 {{- $subgroup_matrix_kind_enum := ($I.Sem.Enum "subgroup_matrix_kind") -}}
 {{- $texel_format_enum := ($I.Sem.Enum "texel_format") -}}
 {{- $builtin_type_enum := ($I.Sem.Enum "builtin_type") -}}
 {{- $builtin_value_enum := ($I.Sem.Enum "builtin_value") -}}
+{{- $builtin_depth_mode_enum := ($I.Sem.Enum "builtin_depth_mode") -}}
 {{- $attribute_enum := ($I.Sem.Enum "attribute") -}}
 
 {{- Eval "OverrideEnumName" "Enum" $builtin_type_enum "Name" "BuiltinType" -}}
@@ -28,9 +30,11 @@ See:
 #ifndef SRC_TINT_LANG_CORE_ENUMS_H_
 #define SRC_TINT_LANG_CORE_ENUMS_H_
 
+// clang-format off
+
 #include <cstdint>
 
-#include "src/tint/utils/reflection.h"
+#include "src/tint/utils/reflection/reflection.h"
 #include "src/tint/utils/rtti/traits.h"
 
 namespace tint::core {
@@ -56,7 +60,10 @@ inline bool IsHostShareable(AddressSpace address_space) {
 /// The interpolation type.
 {{ Eval "DeclareEnum" $interpolation_type_enum }}
 
-/// Address space of a given pointer.
+/// The majorness of a matrix.
+{{ Eval "DeclareEnum" $majorness_enum }}
+
+/// The kind of subgroup matrix.
 {{ Eval "DeclareEnum" $subgroup_matrix_kind_enum }}
 
 /// Enumerator of texel formats
@@ -68,6 +75,9 @@ inline bool IsHostShareable(AddressSpace address_space) {
 /// Builtin value defined with `@builtin(<name>)`.
 {{ Eval "DeclareEnum" $builtin_value_enum}}
 
+/// Builtin depth mode defined with `@builtin(<name>, <depth_mode>)`.
+{{ Eval "DeclareEnum" $builtin_depth_mode_enum }}
+
 /// Address space of a given pointer.
 {{ Eval "DeclareEnum" $attribute_enum}}
 
@@ -77,6 +87,7 @@ enum class ParameterUsage : uint8_t {
 {{- range $I.Sem.UniqueParameterNames  }}
     k{{PascalCase .}},
 {{- end  }}
+    kColMajor,
     kNone,
 };
 
@@ -205,5 +216,7 @@ TINT_REFLECT_ENUM_RANGE(core::{{ Eval "EnumName" $access_enum }}, {{Eval "EnumFi
 TINT_REFLECT_ENUM_RANGE(core::{{ Eval "EnumName" $subgroup_matrix_kind_enum }}, {{Eval "EnumFirst" $subgroup_matrix_kind_enum }}, {{Eval "EnumLast" $subgroup_matrix_kind_enum}});
 
 }  // namespace tint
+
+// clang-format on
 
 #endif  // SRC_TINT_LANG_CORE_ENUMS_H_

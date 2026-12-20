@@ -16,13 +16,13 @@
 
 #include "details/BufferObject.h"
 
-#include "details/Engine.h"
-
 #include "FilamentAPI-impl.h"
 
-#include <backend/DriverEnums.h>
+#include "details/Engine.h"
 
 #include <filament/BufferObject.h>
+
+#include <backend/DriverEnums.h>
 
 #include <utils/CString.h>
 #include <utils/Panic.h>
@@ -30,8 +30,8 @@
 
 #include <utility>
 
-#include <stdint.h>
 #include <stddef.h>
+#include <stdint.h>
 
 namespace filament {
 
@@ -66,7 +66,11 @@ BufferObject::Builder& BufferObject::Builder::name(utils::StaticString const& na
     return BuilderNameMixin::name(name);
 }
 
-BufferObject* BufferObject::Builder::build(Engine& engine) {
+BufferObject::Builder& BufferObject::Builder::name(utils::ImmutableCString const& name) noexcept {
+    return BuilderNameMixin::name(name);
+}
+
+BufferObject* BufferObject::Builder::build(Engine& engine) const {
     return downcast(engine).createBufferObject(*this);
 }
 
@@ -88,6 +92,15 @@ void FBufferObject::setBuffer(FEngine& engine, BufferDescriptor&& buffer, uint32
 
     FILAMENT_CHECK_PRECONDITION((byteOffset & 0x3) == 0)
             << "byteOffset must be a multiple of 4";
+    FILAMENT_CHECK_PRECONDITION(buffer.buffer != nullptr)
+            << "buffer data cannot be null";
+
+    // Written as two comparisons rather than `byteOffset + buffer.size <= mByteCount` so that a
+    // large buffer.size cannot wrap the sum around and defeat the check.
+    FILAMENT_CHECK_PRECONDITION(
+            buffer.size <= mByteCount && byteOffset <= mByteCount - buffer.size)
+            << "buffer overflow (offset=" << byteOffset
+            << ", size=" << buffer.size << ", capacity=" << mByteCount << ")";
 
     engine.getDriverApi().updateBufferObject(mHandle, std::move(buffer), byteOffset);
 }

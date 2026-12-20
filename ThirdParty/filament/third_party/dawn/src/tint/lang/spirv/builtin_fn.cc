@@ -34,6 +34,8 @@
 //                       Do not modify this file directly
 ////////////////////////////////////////////////////////////////////////////////
 
+// clang-format off
+
 #include "src/tint/lang/spirv/builtin_fn.h"
 
 namespace tint::spirv {
@@ -110,10 +112,10 @@ const char* str(BuiltinFn i) {
             return "image_sample_dref_explicit_lod";
         case BuiltinFn::kImageWrite:
             return "image_write";
-        case BuiltinFn::kImage:
-            return "image";
-        case BuiltinFn::kSampledImage:
-            return "sampled_image";
+        case BuiltinFn::kOpImage:
+            return "op_image";
+        case BuiltinFn::kOpSampledImage:
+            return "op_sampled_image";
         case BuiltinFn::kMatrixTimesMatrix:
             return "matrix_times_matrix";
         case BuiltinFn::kMatrixTimesScalar:
@@ -204,6 +206,10 @@ const char* str(BuiltinFn i) {
             return "convert_s_to_f";
         case BuiltinFn::kConvertUToF:
             return "convert_u_to_f";
+        case BuiltinFn::kSConvert:
+            return "s_convert";
+        case BuiltinFn::kUConvert:
+            return "u_convert";
         case BuiltinFn::kBitwiseAnd:
             return "bitwise_and";
         case BuiltinFn::kBitwiseOr:
@@ -258,6 +264,10 @@ const char* str(BuiltinFn i) {
             return "group_non_uniform_s_min";
         case BuiltinFn::kGroupNonUniformSMax:
             return "group_non_uniform_s_max";
+        case BuiltinFn::kInterpolateAtOffset:
+            return "interpolate_at_offset";
+        case BuiltinFn::kAddCarry:
+            return "add_carry";
     }
     return "<unknown>";
 }
@@ -277,8 +287,8 @@ tint::core::ir::Instruction::Accesses GetSideEffects(BuiltinFn fn) {
         case BuiltinFn::kImageSampleDrefExplicitLod:
         case BuiltinFn::kImageSampleProjDrefImplicitLod:
         case BuiltinFn::kImageSampleProjDrefExplicitLod:
-        case BuiltinFn::kImage:
-        case BuiltinFn::kSampledImage:
+        case BuiltinFn::kOpImage:
+        case BuiltinFn::kOpSampledImage:
         case BuiltinFn::kCooperativeMatrixLoad:
             return core::ir::Instruction::Accesses{core::ir::Instruction::Access::kLoad};
 
@@ -302,8 +312,7 @@ tint::core::ir::Instruction::Accesses GetSideEffects(BuiltinFn fn) {
         case BuiltinFn::kAtomicXor:
         case BuiltinFn::kAtomicIIncrement:
         case BuiltinFn::kAtomicIDecrement:
-            return core::ir::Instruction::Accesses{core::ir::Instruction::Access::kLoad,
-                                                   core::ir::Instruction::Access::kStore};
+            return core::ir::Instruction::Accesses{core::ir::Instruction::Access::kLoad, core::ir::Instruction::Access::kStore};
 
         case BuiltinFn::kArrayLength:
         case BuiltinFn::kDot:
@@ -380,9 +389,15 @@ tint::core::ir::Instruction::Accesses GetSideEffects(BuiltinFn fn) {
         case BuiltinFn::kGroupNonUniformQuadSwap:
         case BuiltinFn::kGroupNonUniformSMin:
         case BuiltinFn::kGroupNonUniformSMax:
+        case BuiltinFn::kInterpolateAtOffset:
+        case BuiltinFn::kSConvert:
+        case BuiltinFn::kUConvert:
+        case BuiltinFn::kAddCarry:
             break;
     }
     return core::ir::Instruction::Accesses{};
 }
 
 }  // namespace tint::spirv
+
+// clang-format on

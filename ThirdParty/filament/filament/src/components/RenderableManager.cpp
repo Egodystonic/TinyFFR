@@ -14,19 +14,18 @@
  * limitations under the License.
  */
 
-#include "FilamentAPI-impl.h"
-
-#include "RenderPrimitive.h"
-
 #include "components/RenderableManager.h"
 
-#include "ds/DescriptorSet.h"
+#include "FilamentAPI-impl.h"
+#include "RenderPrimitive.h"
 
 #include "details/Engine.h"
-#include "details/VertexBuffer.h"
 #include "details/IndexBuffer.h"
 #include "details/InstanceBuffer.h"
 #include "details/Material.h"
+#include "details/VertexBuffer.h"
+
+#include "ds/DescriptorSet.h"
 
 #include <private/filament/EngineEnums.h>
 #include <private/filament/UibStructs.h>
@@ -39,15 +38,15 @@
 #include <backend/DriverEnums.h>
 #include <backend/Handle.h>
 
+#include <utils/compiler.h>
+#include <utils/debug.h>
 #include <utils/EntityManager.h>
 #include <utils/FixedCapacityVector.h>
 #include <utils/Log.h>
 #include <utils/Logger.h>
+#include <utils/ostream.h>
 #include <utils/Panic.h>
 #include <utils/Slice.h>
-#include <utils/compiler.h>
-#include <utils/debug.h>
-#include <utils/ostream.h>
 
 #include <math/mat4.h>
 #include <math/scalar.h>
@@ -55,6 +54,7 @@
 #include <math/vec4.h>
 
 #include <algorithm>
+#include <limits>
 #include <memory>
 #include <unordered_map>
 #include <utility>
@@ -68,8 +68,36 @@ using namespace filament::math;
 using namespace utils;
 
 namespace filament {
+namespace {
+
+// Maximum number of draw instances of a renderable when not using an InstanceBuffer.
+constexpr size_t MAX_INSTANCE_COUNT = 32767u;
+
+RenderableManager::Builder::MorphType morphTargetBufferToBuildType(
+        const MorphTargetBuffer* const buffer, size_t const morphTargetCount) {
+    using MorphType = RenderableManager::Builder::MorphType;
+    if (!buffer || morphTargetCount == 0) {
+        return MorphType::NONE;
+    }
+
+    auto type = static_cast<uint8_t>(MorphType::NONE);
+    if (buffer->hasPositions()) {
+        type |= static_cast<uint8_t>(MorphType::POSITION);
+    }
+
+    if (buffer->hasTangents()) {
+        type |= static_cast<uint8_t>(MorphType::TANGENT);
+    }
+
+    if (buffer->isCustomMorphingEnabled()) {
+        type |= static_cast<uint8_t>(MorphType::CUSTOM);
+    }
+
+    return static_cast<MorphType>(type);
+}
 
 using namespace backend;
+} // anonymous namespace
 
 struct RenderableManager::BuilderDetails {
     using Entry = FRenderableManager::Entry;
@@ -95,8 +123,11 @@ struct RenderableManager::BuilderDetails {
     FSkinningBuffer* mSkinningBuffer = nullptr;
     FInstanceBuffer* mInstanceBuffer = nullptr;
     uint32_t mSkinningBufferOffset = 0;
-    FixedCapacityVector<float2> mBoneIndicesAndWeights;
-    size_t mBoneIndicesAndWeightsCount = 0;
+
+    struct BoneIndicesAndWeights {
+        FixedCapacityVector<float2> data;
+        size_t count = 0;
+    };
 
     // bone indices and weights defined for primitive index
     std::unordered_map<size_t, FixedCapacityVector<
@@ -106,13 +137,12 @@ struct RenderableManager::BuilderDetails {
             : mEntries(count), mCulling(true), mCastShadows(false),
               mReceiveShadows(true), mScreenSpaceContactShadows(false),
               mSkinningBufferMode(false), mFogEnabled(true),
-              mGeometryType(Builder::GeometryType::DYNAMIC),
-              mBonePairs() {
+              mGeometryType(Builder::GeometryType::DYNAMIC) {
     }
     // this is only needed for the explicit instantiation below
     BuilderDetails() = default;
 
-    void processBoneIndicesAndWights(Engine& engine, Entity entity);
+    BoneIndicesAndWeights processBoneIndicesAndWights(Engine& engine, Entity entity) const;
 
 };
 
@@ -146,6 +176,25 @@ RenderableManager::Builder& RenderableManager::Builder::geometry(size_t const in
     if (index < entries.size()) {
         entries[index].vertices = vertices;
         entries[index].indices = indices;
+        entries[index].offset = offset;
+        entries[index].count = count;
+        entries[index].type = type;
+    }
+    return *this;
+}
+
+RenderableManager::Builder& RenderableManager::Builder::geometry(size_t const index,
+        PrimitiveType const type, VertexBuffer* vertices) noexcept {
+    return geometry(index, type, vertices, 0, vertices->getVertexCount());
+}
+
+RenderableManager::Builder& RenderableManager::Builder::geometry(size_t const index,
+        PrimitiveType const type, VertexBuffer* vertices,
+        size_t const offset, size_t const count) noexcept {
+    std::vector<BuilderDetails::Entry>& entries = mImpl->mEntries;
+    if (index < entries.size()) {
+        entries[index].vertices = vertices;
+        entries[index].indices = nullptr;
         entries[index].offset = offset;
         entries[index].count = count;
         entries[index].type = type;
@@ -221,16 +270,16 @@ RenderableManager::Builder& RenderableManager::Builder::skinning(size_t const bo
 }
 
 RenderableManager::Builder& RenderableManager::Builder::skinning(
-        size_t const boneCount, Bone const* bones) noexcept {
-    mImpl->mSkinningBoneCount = boneCount;
-    mImpl->mUserBones = bones;
+        Slice<const Bone> bones) noexcept {
+    mImpl->mSkinningBoneCount = bones.size();
+    mImpl->mUserBones = bones.data();
     return *this;
 }
 
 RenderableManager::Builder& RenderableManager::Builder::skinning(
-        size_t const boneCount, mat4f const* transforms) noexcept {
-    mImpl->mSkinningBoneCount = boneCount;
-    mImpl->mUserBoneMatrices = transforms;
+        Slice<const mat4f> transforms) noexcept {
+    mImpl->mSkinningBoneCount = transforms.size();
+    mImpl->mUserBoneMatrices = transforms.data();
     return *this;
 }
 
@@ -284,7 +333,7 @@ RenderableManager::Builder& RenderableManager::Builder::morphing(
     return *this;
 }
 
-RenderableManager::Builder& RenderableManager::Builder::morphing(uint8_t level,
+RenderableManager::Builder& RenderableManager::Builder::morphing(uint8_t,
         size_t const primitiveIndex, size_t const offset) noexcept {
     // the last parameter "count" is unused, because it must be equal to the primitive's vertex count
     std::vector<BuilderDetails::Entry>& entries = mImpl->mEntries;
@@ -296,35 +345,36 @@ RenderableManager::Builder& RenderableManager::Builder::morphing(uint8_t level,
 }
 
 RenderableManager::Builder& RenderableManager::Builder::blendOrder(
-        size_t const index, uint16_t const blendOrder) noexcept {
-    if (index < mImpl->mEntries.size()) {
-        mImpl->mEntries[index].blendOrder = blendOrder;
+        size_t const primitiveIndex, uint16_t const blendOrder) noexcept {
+    if (primitiveIndex < mImpl->mEntries.size()) {
+        mImpl->mEntries[primitiveIndex].blendOrder = blendOrder;
     }
     return *this;
 }
 
 RenderableManager::Builder& RenderableManager::Builder::globalBlendOrderEnabled(
-        size_t const index, bool const enabled) noexcept {
-    if (index < mImpl->mEntries.size()) {
-        mImpl->mEntries[index].globalBlendOrderEnabled = enabled;
+        size_t const primitiveIndex, bool const enabled) noexcept {
+    if (primitiveIndex < mImpl->mEntries.size()) {
+        mImpl->mEntries[primitiveIndex].globalBlendOrderEnabled = enabled;
     }
     return *this;
 }
 
 UTILS_NOINLINE
-void RenderableManager::BuilderDetails::processBoneIndicesAndWights(Engine& engine, Entity const entity) {
+RenderableManager::BuilderDetails::BoneIndicesAndWeights
+RenderableManager::BuilderDetails::processBoneIndicesAndWights(Engine& engine, Entity const entity) const {
     size_t maxPairsCount = 0; //size of texture, number of bone pairs
     size_t maxPairsCountPerVertex = 0; //maximum of number of bone per vertex
 
-    for (auto& bonePair: mBonePairs) {
-        auto primitiveIndex = bonePair.first;
-        auto entries = mEntries;
+    for (auto const& bonePair: mBonePairs) {
+        auto const primitiveIndex = bonePair.first;
+        auto const& entries = mEntries;
         FILAMENT_CHECK_PRECONDITION(primitiveIndex < entries.size() && primitiveIndex >= 0)
                 << "[primitive @ " << primitiveIndex << "] primitiveindex is out of size ("
                 << entries.size() << ")";
-        auto entry = mEntries[primitiveIndex];
-        auto bonePairsForPrimitive = bonePair.second;
-        auto vertexCount = entry.vertices->getVertexCount();
+        auto const& entry = mEntries[primitiveIndex];
+        auto const& bonePairsForPrimitive = bonePair.second;
+        auto const vertexCount = entry.vertices->getVertexCount();
         FILAMENT_CHECK_PRECONDITION(bonePairsForPrimitive.size() == vertexCount)
                 << "[primitive @ " << primitiveIndex << "] bone indices and weights pairs count ("
                 << bonePairsForPrimitive.size() << ") must be equal to vertex count ("
@@ -341,15 +391,16 @@ void RenderableManager::BuilderDetails::processBoneIndicesAndWights(Engine& engi
         }
     }
 
+    FixedCapacityVector<float2> boneIndicesAndWeights;
     size_t pairsCount = 0; // counting of number of pairs stored in texture
     if (maxPairsCount) { // at least one primitive has bone indices and weights
         // final texture data, indices and weights
-        mBoneIndicesAndWeights = utils::FixedCapacityVector<float2>(maxPairsCount);
+        boneIndicesAndWeights = utils::FixedCapacityVector<float2>(maxPairsCount);
         // temporary indices and weights for one vertex
         auto const tempPairs = std::make_unique<float2[]>(maxPairsCountPerVertex);
-        for (auto& bonePair: mBonePairs) {
+        for (auto const& bonePair: mBonePairs) {
             auto primitiveIndex = bonePair.first;
-            auto bonePairsForPrimitive = bonePair.second;
+            auto const& bonePairsForPrimitive = bonePair.second;
             if (bonePairsForPrimitive.empty()) {
                 continue;
             }
@@ -362,8 +413,8 @@ void RenderableManager::BuilderDetails::processBoneIndicesAndWights(Engine& engi
                 size_t tempPairCount = 0;
                 double boneWeightsSum = 0;
                 for (size_t k = 0; k < bonePairsForPrimitive[iVertex].size(); k++) {
-                    auto boneWeight = bonePairsForPrimitive[iVertex][k][1];
-                    auto boneIndex = bonePairsForPrimitive[iVertex][k][0];
+                    auto const boneWeight = bonePairsForPrimitive[iVertex][k][1];
+                    auto const boneIndex = bonePairsForPrimitive[iVertex][k][0];
                     FILAMENT_CHECK_PRECONDITION(boneWeight >= 0)
                             << "[entity=" << entity.getId() << ", primitive @ " << primitiveIndex
                             << "] bone weight (" << boneWeight << ") of vertex=" << iVertex
@@ -371,11 +422,11 @@ void RenderableManager::BuilderDetails::processBoneIndicesAndWights(Engine& engi
                     if (boneWeight > 0.0f) {
                         FILAMENT_CHECK_PRECONDITION(boneIndex >= 0)
                                 << "[entity=" << entity.getId() << ", primitive @ "
-                                << primitiveIndex << "] bone index (" << (int)boneIndex
+                                << primitiveIndex << "] bone index (" << int(boneIndex)
                                 << ") of vertex=" << iVertex << " is negative";
                         FILAMENT_CHECK_PRECONDITION(boneIndex < mSkinningBoneCount)
                                 << "[entity=" << entity.getId() << ", primitive @ "
-                                << primitiveIndex << "] bone index (" << (int)boneIndex
+                                << primitiveIndex << "] bone index (" << int(boneIndex)
                                 << ") of vertex=" << iVertex << " is bigger then bone count ("
                                 << mSkinningBoneCount << ")";
                         boneWeightsSum += boneWeight;
@@ -406,21 +457,21 @@ void RenderableManager::BuilderDetails::processBoneIndicesAndWights(Engine& engi
 #endif
 
                 // prepare data for vertex attributes
-                auto offset = iVertex * 4;
+                auto const offset = iVertex * 4;
                 // set attributes, indices and weights, for <= 4 pairs
-                for (size_t j = 0, c = std::min((int)tempPairCount, 4); j < c; j++) {
+                for (size_t j = 0, c = std::min(int(tempPairCount), 4); j < c; j++) {
                     skinJoints[j + offset] = uint16_t(tempPairs[j][0]);
                     skinWeights[j + offset] = tempPairs[j][1] / float(boneWeightsSum);
                 }
                 // prepare data for texture
                 if (tempPairCount > 4) { // set attributes, indices and weights, for > 4 pairs
                     // number pairs per vertex in texture
-                    skinJoints[3 + offset] = (uint16_t)tempPairCount;
+                    skinJoints[3 + offset] = uint16_t(tempPairCount);
                     // negative offset to texture 0..-1, 1..-2
                     skinWeights[3 + offset] = -float(pairsCount + 1);
                     for (size_t j = 3; j < tempPairCount; j++) {
-                        mBoneIndicesAndWeights[pairsCount][0] = tempPairs[j][0];
-                        mBoneIndicesAndWeights[pairsCount][1] = tempPairs[j][1] / float(boneWeightsSum);
+                        boneIndicesAndWeights[pairsCount][0] = tempPairs[j][0];
+                        boneIndicesAndWeights[pairsCount][1] = tempPairs[j][1] / float(boneWeightsSum);
                         pairsCount++;
                     }
                 }
@@ -431,26 +482,29 @@ void RenderableManager::BuilderDetails::processBoneIndicesAndWights(Engine& engi
                                               std::move(skinWeights));
         } // for all primitives
     }
-    mBoneIndicesAndWeightsCount = pairsCount; // only part of mBoneIndicesAndWeights is used for real data
+    return { std::move(boneIndicesAndWeights), pairsCount };
 }
 
 RenderableManager::Builder& RenderableManager::Builder::instances(size_t const instanceCount) noexcept {
-    mImpl->mInstanceCount = clamp((unsigned int)instanceCount, 1u, 32767u);
+    mImpl->mInstanceCount = clamp(instanceCount, size_t(1), MAX_INSTANCE_COUNT);
     return *this;
 }
 
 RenderableManager::Builder& RenderableManager::Builder::instances(
         size_t const instanceCount, InstanceBuffer* instanceBuffer) noexcept {
-    mImpl->mInstanceCount = clamp(instanceCount, (size_t)1, CONFIG_MAX_INSTANCES);
+    mImpl->mInstanceCount = clamp(instanceCount, size_t(1), CONFIG_MAX_INSTANCES);
     mImpl->mInstanceBuffer = downcast(instanceBuffer);
     return *this;
 }
 
-RenderableManager::Builder::Result RenderableManager::Builder::build(Engine& engine, Entity const entity) {
+RenderableManager::Builder::Result RenderableManager::Builder::build(Engine& engine, Entity const entity) const {
     bool isEmpty = true;
 
     FILAMENT_CHECK_PRECONDITION(mImpl->mSkinningBoneCount <= CONFIG_MAX_BONE_COUNT)
             << "bone count > " << CONFIG_MAX_BONE_COUNT;
+
+    FILAMENT_CHECK_PRECONDITION(mImpl->mSkinningBufferOffset <= std::numeric_limits<uint16_t>::max())
+            << "skinning buffer offset > " << std::numeric_limits<uint16_t>::max();
 
     FILAMENT_CHECK_PRECONDITION(
             mImpl->mInstanceCount <= CONFIG_MAX_INSTANCES || !mImpl->mInstanceBuffer)
@@ -474,37 +528,64 @@ RenderableManager::Builder::Result RenderableManager::Builder::build(Engine& eng
                    "count (" << bufferInstanceCount << ").";
     }
 
-    if (UTILS_LIKELY(mImpl->mSkinningBoneCount || mImpl->mSkinningBufferMode)) {
-        mImpl->processBoneIndicesAndWights(engine, entity);
-    }
-
     for (size_t i = 0, c = mImpl->mEntries.size(); i < c; i++) {
-        auto& entry = mImpl->mEntries[i];
+        auto const& entry = mImpl->mEntries[i];
 
-        // entry.materialInstance must be set to something even if indices/vertices are null
-        FMaterial const* material;
-        if (!entry.materialInstance) {
-            material = downcast(engine.getDefaultMaterial());
-            entry.materialInstance = material->getDefaultInstance();
-        } else {
-            material = downcast(entry.materialInstance->getMaterial());
-        }
+        FMaterial const* material = entry.materialInstance
+                ? downcast(entry.materialInstance->getMaterial())
+                : downcast(engine.getDefaultMaterial());
 
-        // primitives without indices or vertices will be ignored
-        if (!entry.indices || !entry.vertices) {
+        // primitives without vertices will be ignored. Note that a null index buffer is valid
+        // for attribute-less / non-indexed rendering and should NOT cause the primitive to be
+        // dropped here.
+        if (!entry.vertices) {
             continue;
         }
 
+        // an asynchronously built buffer only owns backend resources once its creation
+        // succeeded; recording one that is still creating, or whose creation was canceled, would
+        // bake handles to resources that were never generated into the render primitive.
+        FILAMENT_CHECK_PRECONDITION(entry.vertices->isCreationComplete())
+                << "[entity=" << entity.getId() << ", primitive @ " << i
+                << "] the VertexBuffer's creation is still in progress or was canceled";
+
+        FILAMENT_CHECK_PRECONDITION(!entry.indices || entry.indices->isCreationComplete())
+                << "[entity=" << entity.getId() << ", primitive @ " << i
+                << "] the IndexBuffer's creation is still in progress or was canceled";
+
         // we want a feature level violation to be a hard error (exception if enabled, or crash)
+        int const activeFeatureLevel = static_cast<int>(engine.getActiveFeatureLevel());
         FILAMENT_CHECK_PRECONDITION(downcast(engine).hasFeatureLevel(material->getFeatureLevel()))
                 << "Material \"" << material->getName().c_str_safe() << "\" has feature level "
-                << (uint8_t)material->getFeatureLevel() << " which is not supported by this Engine";
+                << static_cast<int>(material->getFeatureLevel())
+                << " which is not supported by this Engine: " << activeFeatureLevel;
 
         // reject invalid geometry parameters
-        FILAMENT_CHECK_PRECONDITION(entry.offset + entry.count <= entry.indices->getIndexCount())
-                << "[entity=" << entity.getId() << ", primitive @ " << i << "] offset ("
-                << entry.offset << ") + count (" << entry.count << ") > indexCount ("
-                << entry.indices->getIndexCount() << ")";
+        if (entry.indices) {
+            size_t const indexCount = entry.indices->getIndexCount();
+            FILAMENT_CHECK_PRECONDITION(
+                    entry.count <= indexCount && entry.offset <= indexCount - entry.count)
+                    << "[entity=" << entity.getId() << ", primitive @ " << i << "] offset ("
+                    << entry.offset << ") + count (" << entry.count << ") > indexCount ("
+                    << indexCount << ")";
+        } else {
+            // Non-indexed (attribute-less) primitive: enforce no skinning/morphing because the
+            // GPU shader expects vertex attributes that simply aren't there.
+            FILAMENT_CHECK_PRECONDITION(mImpl->mSkinningBoneCount == 0)
+                    << "[entity=" << entity.getId() << ", primitive @ " << i
+                    << "] non-indexed (null IndexBuffer) primitives are incompatible with "
+                       "skinning";
+            FILAMENT_CHECK_PRECONDITION(mImpl->mMorphTargetCount == 0)
+                    << "[entity=" << entity.getId() << ", primitive @ " << i
+                    << "] non-indexed (null IndexBuffer) primitives are incompatible with "
+                       "morphing";
+            size_t const vertexCount = entry.vertices->getVertexCount();
+            FILAMENT_CHECK_PRECONDITION(
+                    entry.count <= vertexCount && entry.offset <= vertexCount - entry.count)
+                    << "[entity=" << entity.getId() << ", primitive @ " << i << "] offset ("
+                    << entry.offset << ") + count (" << entry.count << ") > vertexCount ("
+                    << vertexCount << ")";
+        }
 
         // this can't be an error because (1) those values are not immutable, so the caller
         // could fix later, and (2) the material's shader will work (i.e. compile), and
@@ -533,7 +614,8 @@ RenderableManager::Builder::Result RenderableManager::Builder::build(Engine& eng
 
 // ------------------------------------------------------------------------------------------------
 
-FRenderableManager::FRenderableManager(FEngine& engine) noexcept : mEngine(engine) {
+FRenderableManager::FRenderableManager(FEngine& engine) noexcept
+        : mManager(engine.getEntityManager()), mEngine(engine) {
     // DON'T use engine here in the ctor, because it's not fully constructed yet.
 }
 
@@ -549,10 +631,16 @@ void FRenderableManager::create(
     auto& manager = mManager;
     FEngine::DriverApi& driver = engine.getDriverApi();
 
-    if (UTILS_UNLIKELY(manager.hasComponent(entity))) {
-        destroy(entity);
+    decltype(builder->processBoneIndicesAndWights(engine, entity)) boneIndicesAndWeights;
+    if (UTILS_LIKELY(builder->mSkinningBoneCount || builder->mSkinningBufferMode)) {
+        boneIndicesAndWeights = builder->processBoneIndicesAndWights(engine, entity);
     }
-    Instance const ci = manager.addComponent(entity);
+
+    auto [ci, added] = manager.tryAddComponent(entity);
+    if (UTILS_UNLIKELY(!added && ci)) {
+        destroy(entity, driver);
+        ci = manager.addComponent(entity);
+    }
     assert_invariant(ci);
 
     if (ci) {
@@ -562,8 +650,14 @@ void FRenderableManager::create(
         const size_t entryCount = builder->mEntries.size();
         FRenderPrimitive* rp = new FRenderPrimitive[entryCount];
         auto& factory = mHwRenderPrimitiveFactory;
+        MaterialInstance const* const defaultMaterialInstance = engine.getDefaultMaterialInstance();
         for (size_t i = 0; i < entryCount; ++i) {
-            rp[i].init(factory, driver, entries[i]);
+            Entry entry = entries[i];
+            // entry.materialInstance must be set to something even if indices/vertices are null
+            if (UTILS_UNLIKELY(!entry.materialInstance)) {
+                entry.materialInstance = defaultMaterialInstance;
+            }
+            rp[i].init(factory, driver, entry);
         }
         setPrimitives(ci, { rp, size_type(entryCount) });
 
@@ -576,11 +670,14 @@ void FRenderableManager::create(
         setScreenSpaceContactShadows(ci, builder->mScreenSpaceContactShadows);
         setCulling(ci, builder->mCulling);
         setSkinning(ci, false);
-        setMorphing(ci, builder->mMorphTargetCount);
+        setMorphing(ci, morphTargetBufferToBuildType(builder->mMorphTargetBuffer,
+                                builder->mMorphTargetCount));
         setFogEnabled(ci, builder->mFogEnabled);
         // do this after calling setAxisAlignedBoundingBox
         static_cast<Visibility&>(mManager[ci].visibility).geometryType = builder->mGeometryType;
-        mManager[ci].channels = builder->mLightChannels;
+        // per-View transient, only ever set in a View's copy of the visibility
+        static_cast<Visibility&>(mManager[ci].visibility).motionMoved = false;
+        mManager[ci].lightChannels = builder->mLightChannels;
 
         InstancesInfo& instances = manager[ci].instances;
         instances.count = builder->mInstanceCount;
@@ -594,13 +691,13 @@ void FRenderableManager::create(
                 Bones& bones = manager[ci].bones;
                 bones = Bones{
                         .handle = builder->mSkinningBuffer->getHwHandle(),
-                        .count = (uint16_t)boneCount,
-                        .offset = (uint16_t)builder->mSkinningBufferOffset,
+                        .count = uint16_t(boneCount),
+                        .offset = uint16_t(builder->mSkinningBufferOffset),
                         .skinningBufferMode = true };
             }
         } else {
-            if (UTILS_UNLIKELY(boneCount > 0 || targetCount > 0)) {
-                setSkinning(ci, boneCount > 0);
+            if (UTILS_UNLIKELY(boneCount > 0)) {
+                setSkinning(ci, true);
                 Bones& bones = manager[ci].bones;
                 // Note that we are sizing the bones UBO according to CONFIG_MAX_BONE_COUNT rather than
                 // mSkinningBoneCount. According to the OpenGL ES 3.2 specification in 7.6.3 Uniform
@@ -619,85 +716,63 @@ void FRenderableManager::create(
                                 sizeof(PerRenderableBoneUib),
                                 BufferObjectBinding::UNIFORM,
                                 BufferUsage::DYNAMIC),
-                        .count = (uint16_t)boneCount,
+                        .count = uint16_t(boneCount),
                         .offset = 0,
                         .skinningBufferMode = false };
 
-                if (boneCount) {
-                    if (builder->mUserBones) {
-                        FSkinningBuffer::setBones(mEngine, bones.handle,
-                                builder->mUserBones, boneCount, 0);
-                    } else if (builder->mUserBoneMatrices) {
-                        FSkinningBuffer::setBones(mEngine, bones.handle,
-                                builder->mUserBoneMatrices, boneCount, 0);
-                    } else {
-                        // initialize the bones to identity
-                        auto* out = driver.allocatePod<PerRenderableBoneUib::BoneData>(boneCount);
-                        std::uninitialized_fill_n(out, boneCount, FSkinningBuffer::makeBone({}));
-                        driver.updateBufferObject(bones.handle, {
-                                out, boneCount * sizeof(PerRenderableBoneUib::BoneData) }, 0);
-                    }
-                }
-                else {
-                    // When boneCount is 0, do an initialization for the bones uniform array to
-                    // avoid crash on adreno gpu.
-                    if (UTILS_UNLIKELY(driver.isWorkaroundNeeded(
-                            Workaround::ADRENO_UNIFORM_ARRAY_CRASH))) {
-                        auto *initBones = driver.allocatePod<PerRenderableBoneUib::BoneData>(1);
-                        std::uninitialized_fill_n(initBones, 1, FSkinningBuffer::makeBone({}));
-                        driver.updateBufferObject(bones.handle, {
-                                initBones, sizeof(PerRenderableBoneUib::BoneData) }, 0);
-                    }
+                if (builder->mUserBones) {
+                    FSkinningBuffer::setBones(mEngine, bones.handle,
+                            builder->mUserBones, boneCount, 0);
+                } else if (builder->mUserBoneMatrices) {
+                    FSkinningBuffer::setBones(mEngine, bones.handle,
+                            builder->mUserBoneMatrices, boneCount, 0);
+                } else {
+                    // initialize the bones to identity
+                    auto* out = driver.allocatePod<PerRenderableBoneUib::BoneData>(boneCount);
+                    std::uninitialized_fill_n(out, boneCount, FSkinningBuffer::makeBone({}));
+                    driver.updateBufferObject(bones.handle, {
+                            out, boneCount * sizeof(PerRenderableBoneUib::BoneData) }, 0);
                 }
             }
         }
 
-        // Create and initialize all needed MorphTargets.
-        // It's required to avoid branches in hot loops.
-        FMorphTargetBuffer* morphTargetBuffer = builder->mMorphTargetBuffer;
-        if (morphTargetBuffer == nullptr) {
-            morphTargetBuffer = mEngine.getDummyMorphTargetBuffer();
-        }
-
-        // Always create skinning and morphing resources if one of them is enabled because
-        // the shader always handles both. See Variant::SKINNING_OR_MORPHING.
-        if (UTILS_UNLIKELY(boneCount > 0 || targetCount > 0)) {
-
+        if (UTILS_UNLIKELY(boneIndicesAndWeights.count > 0)) {
             Bones& bones = manager[ci].bones;
             bones.handleTexture = FSkinningBuffer::createIndicesAndWeightsHandle(
-                    engine, builder->mBoneIndicesAndWeightsCount);
-            if (builder->mBoneIndicesAndWeightsCount > 0) {
-                FSkinningBuffer::setIndicesAndWeightsData(engine,
-                        bones.handleTexture,
-                        builder->mBoneIndicesAndWeights,
-                        builder->mBoneIndicesAndWeightsCount);
+                    engine, boneIndicesAndWeights.count);
+            FSkinningBuffer::setIndicesAndWeightsData(engine,
+                    bones.handleTexture,
+                    boneIndicesAndWeights.data,
+                    boneIndicesAndWeights.count);
+        }
+
+        if (UTILS_UNLIKELY(targetCount > 0)) {
+            FMorphTargetBuffer* morphTargetBuffer = builder->mMorphTargetBuffer;
+            if (morphTargetBuffer == nullptr) {
+                morphTargetBuffer = mEngine.getDummyMorphTargetBuffer();
             }
 
             // Instead of using a UBO per primitive, we could also have a single UBO for all primitives
             // and use bindUniformBufferRange which might be more efficient.
             MorphWeights& morphWeights = manager[ci].morphWeights;
-            morphWeights = MorphWeights {
+            morphWeights = MorphWeights{
                 .handle = driver.createBufferObject(
                         sizeof(PerRenderableMorphingUib),
                         BufferObjectBinding::UNIFORM,
                         BufferUsage::DYNAMIC),
                 .count = targetCount };
 
-            Slice<FRenderPrimitive> primitives = mManager[ci].primitives;
+            auto* const out = driver.allocatePod<float4>(targetCount);
+            std::uninitialized_fill_n(out, targetCount, float4{ 0.0f });
+            driver.updateBufferObject(morphWeights.handle, { out, targetCount * sizeof(float4) }, 0);
+
+            Slice<FRenderPrimitive> const primitives = mManager[ci].primitives;
             mManager[ci].morphTargetBuffer = morphTargetBuffer;
             if (builder->mMorphTargetBuffer) {
                 for (size_t i = 0; i < entryCount; ++i) {
-                    const auto& morphing = builder->mEntries[i].morphing;
-                    primitives[i].setMorphingBufferOffset(morphing.offset);
+                    auto const& [offset] = builder->mEntries[i].morphing;
+                    primitives[i].setMorphingBufferOffset(offset);
                 }
-            }
-
-            // When targetCount equal 0, boneCount>0 in this case, do an initialization for the
-            // morphWeights uniform array to avoid crash on adreno gpu.
-            if (UTILS_UNLIKELY(targetCount == 0 &&
-                    driver.isWorkaroundNeeded(Workaround::ADRENO_UNIFORM_ARRAY_CRASH))) {
-                float initWeights[1] = { 0 };
-                setMorphWeights(ci, initWeights, 1, 0);
             }
         }
     }
@@ -705,41 +780,39 @@ void FRenderableManager::create(
 }
 
 // this destroys a single component from an entity
-void FRenderableManager::destroy(Entity const e) noexcept {
-    Instance const ci = getInstance(e);
-    if (ci) {
-        destroyComponent(ci);
-        mManager.removeComponent(e);
-    }
+void FRenderableManager::destroyComponents(Entity const* entities, size_t const count, DriverApi& driver) noexcept {
+    mManager.removeComponentsWithCallback(entities, count,
+            [this, &driver](Instance const ci) noexcept {
+                destroyComponent(ci, driver);
+            });
+}
+
+void FRenderableManager::clientDestroy(Entity const e) noexcept {
+    destroyComponents(&e, 1, mEngine.getDriverApi());
 }
 
 // this destroys all components in this manager
-void FRenderableManager::terminate() noexcept {
+void FRenderableManager::terminate(DriverApi& driver) noexcept {
     auto& manager = mManager;
     if (!manager.empty()) {
         DLOG(INFO) << "cleaning up " << manager.getComponentCount()
                    << " leaked Renderable components";
         while (!manager.empty()) {
             Instance const ci = manager.end() - 1;
-            destroyComponent(ci);
+            destroyComponent(ci, driver);
             manager.removeComponent(manager.getEntity(ci));
         }
     }
-    mHwRenderPrimitiveFactory.terminate(mEngine.getDriverApi());
+    mHwRenderPrimitiveFactory.terminate(driver);
 }
 
-void FRenderableManager::gc(EntityManager& em) noexcept {
-    mManager.gc(em, [this](Entity const e) {
-        destroy(e);
-    });
+void FRenderableManager::gc(DriverApi& driver) noexcept {
+    mManager.gc(this, &FRenderableManager::destroyComponents, driver);
 }
 
 // This is basically a Renderable's destructor.
-void FRenderableManager::destroyComponent(Instance const ci) noexcept {
+void FRenderableManager::destroyComponent(Instance const ci, DriverApi& driver) noexcept {
     auto& manager = mManager;
-    FEngine& engine = mEngine;
-
-    FEngine::DriverApi& driver = engine.getDriverApi();
 
     // See create(RenderableManager::Builder&, Entity)
     destroyComponentPrimitives(mHwRenderPrimitiveFactory, driver, manager[ci].primitives);
@@ -778,20 +851,20 @@ void FRenderableManager::setMaterialInstanceAt(Instance const instance, uint8_t 
         size_t const primitiveIndex, FMaterialInstance const* mi) {
     assert_invariant(mi);
     if (instance) {
-        Slice<FRenderPrimitive> primitives = getRenderPrimitives(instance, level);
-        if (primitiveIndex < primitives.size() && mi) {
+        Slice<FRenderPrimitive> const primitives = getRenderPrimitives(instance, level);
+        if (primitiveIndex < primitives.size()) {
             FMaterial const* material = mi->getMaterial();
 
             // we want a feature level violation to be a hard error (exception if enabled, or crash)
             FILAMENT_CHECK_PRECONDITION(mEngine.hasFeatureLevel(material->getFeatureLevel()))
                     << "Material \"" << material->getName().c_str_safe() << "\" has feature level "
-                    << (uint8_t)material->getFeatureLevel()
+                    << uint8_t(material->getFeatureLevel())
                     << " which is not supported by this Engine";
 
             primitives[primitiveIndex].setMaterialInstance(mi);
             AttributeBitset const required = material->getRequiredAttributes();
             AttributeBitset const declared = primitives[primitiveIndex].getEnabledAttributes();
-            // Print the warning only when the handle is available. Otherwise this may end up
+            // Print the warning only when the handle is available. Otherwise, this may end up
             // emitting many invalid warnings as the `declared` bitset is not populated yet.
             bool const isPrimitiveInitialized = !!primitives[primitiveIndex].getHwHandle();
             if (UTILS_UNLIKELY(isPrimitiveInitialized && (declared & required) != required)) {
@@ -803,10 +876,10 @@ void FRenderableManager::setMaterialInstanceAt(Instance const instance, uint8_t 
     }
 }
 
-void FRenderableManager::clearMaterialInstanceAt(Instance instance, uint8_t level,
-        size_t primitiveIndex) {
+void FRenderableManager::clearMaterialInstanceAt(Instance const instance, uint8_t const level,
+        size_t const primitiveIndex) {
     if (instance) {
-        Slice<FRenderPrimitive> primitives = getRenderPrimitives(instance, level);
+        Slice<FRenderPrimitive> const primitives = getRenderPrimitives(instance, level);
         if (primitiveIndex < primitives.size()) {
             primitives[primitiveIndex].setMaterialInstance(nullptr);
         }
@@ -816,7 +889,7 @@ void FRenderableManager::clearMaterialInstanceAt(Instance instance, uint8_t leve
 MaterialInstance* FRenderableManager::getMaterialInstanceAt(
         Instance const instance, uint8_t const level, size_t const primitiveIndex) const noexcept {
     if (instance) {
-        Slice<const FRenderPrimitive> primitives = getRenderPrimitives(instance, level);
+        Slice<const FRenderPrimitive> const primitives = getRenderPrimitives(instance, level);
         if (primitiveIndex < primitives.size()) {
             // We store the material instance as const because we don't want to change it internally
             // but when the user queries it, we want to allow them to call setParameter()
@@ -827,29 +900,51 @@ MaterialInstance* FRenderableManager::getMaterialInstanceAt(
 }
 
 void FRenderableManager::setBlendOrderAt(Instance const instance, uint8_t const level,
-        size_t const primitiveIndex, uint16_t const order) noexcept {
+        size_t const primitiveIndex, uint16_t const blendOrder) noexcept {
     if (instance) {
-        Slice<FRenderPrimitive> primitives = getRenderPrimitives(instance, level);
+        Slice<FRenderPrimitive> const primitives = getRenderPrimitives(instance, level);
         if (primitiveIndex < primitives.size()) {
-            primitives[primitiveIndex].setBlendOrder(order);
+            primitives[primitiveIndex].setBlendOrder(blendOrder);
         }
     }
+}
+
+uint16_t FRenderableManager::getBlendOrderAt(Instance const instance, uint8_t const level,
+        size_t const primitiveIndex) const noexcept {
+    if (instance) {
+        Slice<const FRenderPrimitive> const primitives = getRenderPrimitives(instance, level);
+        if (primitiveIndex < primitives.size()) {
+            return primitives[primitiveIndex].getBlendOrder();
+        }
+    }
+    return 0;
 }
 
 void FRenderableManager::setGlobalBlendOrderEnabledAt(Instance const instance, uint8_t const level,
         size_t const primitiveIndex, bool const enabled) noexcept {
     if (instance) {
-        Slice<FRenderPrimitive> primitives = getRenderPrimitives(instance, level);
+        Slice<FRenderPrimitive> const primitives = getRenderPrimitives(instance, level);
         if (primitiveIndex < primitives.size()) {
             primitives[primitiveIndex].setGlobalBlendOrderEnabled(enabled);
         }
     }
 }
 
+bool FRenderableManager::isGlobalBlendOrderEnabledAt(Instance const instance, uint8_t const level,
+        size_t const primitiveIndex) const noexcept {
+    if (instance) {
+        Slice<const FRenderPrimitive> const primitives = getRenderPrimitives(instance, level);
+        if (primitiveIndex < primitives.size()) {
+            return primitives[primitiveIndex].isGlobalBlendOrderEnabled();
+        }
+    }
+    return false;
+}
+
 AttributeBitset FRenderableManager::getEnabledAttributesAt(
         Instance const instance, uint8_t const level, size_t const primitiveIndex) const noexcept {
     if (instance) {
-        Slice<const FRenderPrimitive> primitives = getRenderPrimitives(instance, level);
+        Slice<const FRenderPrimitive> const primitives = getRenderPrimitives(instance, level);
         if (primitiveIndex < primitives.size()) {
             return primitives[primitiveIndex].getEnabledAttributes();
         }
@@ -858,14 +953,33 @@ AttributeBitset FRenderableManager::getEnabledAttributesAt(
 }
 
 void FRenderableManager::setGeometryAt(Instance const instance, uint8_t const level, size_t const primitiveIndex,
-        PrimitiveType const type, FVertexBuffer* vertices, FIndexBuffer* indices,
+        PrimitiveType const type, FVertexBuffer const* vertices, FIndexBuffer const* indices,
         size_t const offset, size_t const count) noexcept {
     if (instance) {
-        Slice<FRenderPrimitive> primitives = getRenderPrimitives(instance, level);
+        Slice<FRenderPrimitive> const primitives = getRenderPrimitives(instance, level);
         if (primitiveIndex < primitives.size()) {
             primitives[primitiveIndex].set(mHwRenderPrimitiveFactory, mEngine.getDriverApi(),
                     type, vertices, indices, offset, count);
         }
+    }
+}
+
+void FRenderableManager::setGeometryAt(Instance const instance, uint8_t const level, size_t const primitiveIndex,
+        PrimitiveType const type, FVertexBuffer const* vertices,
+        size_t const offset, size_t const count) noexcept {
+    if (instance) {
+        Slice<FRenderPrimitive> const primitives = getRenderPrimitives(instance, level);
+        if (primitiveIndex < primitives.size()) {
+            primitives[primitiveIndex].set(mHwRenderPrimitiveFactory, mEngine.getDriverApi(),
+                    type, vertices, nullptr, offset, count);
+        }
+    }
+}
+
+void FRenderableManager::setPrimitives(Instance const instance, Slice<FRenderPrimitive> primitives) noexcept {
+    if (instance) {
+        mManager[instance].primitives = primitives;
+        mManager.notifyChange(getEntity(instance));
     }
 }
 
@@ -876,6 +990,16 @@ void FRenderableManager::setBones(Instance const ci,
 
         FILAMENT_CHECK_PRECONDITION(!bones.skinningBufferMode)
                 << "Disable skinning buffer mode to use this API";
+
+        FILAMENT_CHECK_PRECONDITION(offset <= bones.count)
+                << "bone offset is out of bounds (" << offset << " > " << bones.count << ")";
+
+        FILAMENT_CHECK_PRECONDITION(boneCount == 0 || transforms != nullptr)
+                << "transforms cannot be null";
+
+        if (boneCount == 0) {
+            return;
+        }
 
         assert_invariant(bones.handle && offset + boneCount <= bones.count);
         if (bones.handle) {
@@ -893,6 +1017,16 @@ void FRenderableManager::setBones(Instance const ci,
         FILAMENT_CHECK_PRECONDITION(!bones.skinningBufferMode)
                 << "Disable skinning buffer mode to use this API";
 
+        FILAMENT_CHECK_PRECONDITION(offset <= bones.count)
+                << "bone offset is out of bounds (" << offset << " > " << bones.count << ")";
+
+        FILAMENT_CHECK_PRECONDITION(boneCount == 0 || transforms != nullptr)
+                << "transforms cannot be null";
+
+        if (boneCount == 0) {
+            return;
+        }
+
         assert_invariant(bones.handle && offset + boneCount <= bones.count);
         if (bones.handle) {
             boneCount = std::min(boneCount, bones.count - offset);
@@ -902,7 +1036,7 @@ void FRenderableManager::setBones(Instance const ci,
 }
 
 void FRenderableManager::setSkinningBuffer(Instance const ci,
-        FSkinningBuffer* skinningBuffer, size_t count, size_t const offset) {
+        FSkinningBuffer const* skinningBuffer, size_t count, size_t const offset) {
 
     Bones& bones = mManager[ci].bones;
 
@@ -926,16 +1060,22 @@ void FRenderableManager::setSkinningBuffer(Instance const ci,
             << "SkinningBuffer overflow (size=" << skinningBuffer->getBoneCount()
             << ", count=" << count << ", offset=" << offset << ")";
 
-    bones.handle = skinningBuffer->getHwHandle();
-    bones.count = uint16_t(count);
-    bones.offset = uint16_t(offset);
+    auto const handle = skinningBuffer->getHwHandle();
+    if (bones.handle != handle || bones.offset != uint16_t(offset) ||
+            bones.count != uint16_t(count)) {
+        bones.handle = handle;
+        bones.count = uint16_t(count);
+        bones.offset = uint16_t(offset);
+        // SKINNING_BUFFER is cached by the Views' scene caches
+        mManager.notifyChange(getEntity(ci));
+    }
 }
 
 static void updateMorphWeights(FEngine& engine, Handle<HwBufferObject> handle,
         float const* weights, size_t const count, size_t const offset) noexcept {
     auto& driver = engine.getDriverApi();
     auto size = sizeof(float4) * count;
-    auto* UTILS_RESTRICT out = (float4*)driver.allocate(size);
+    auto* UTILS_RESTRICT out = static_cast<float4*>(driver.allocate(size));
     std::transform(weights, weights + count, out,
             [](float const value) { return float4(value, 0, 0, 0); });
     driver.updateBufferObject(handle, { out, size }, sizeof(float4) * offset);
@@ -947,6 +1087,13 @@ void FRenderableManager::setMorphWeights(Instance const instance, float const* w
         FILAMENT_CHECK_PRECONDITION(count + offset <= CONFIG_MAX_MORPH_TARGET_COUNT)
                 << "Only " << CONFIG_MAX_MORPH_TARGET_COUNT
                 << " morph targets are supported (count=" << count << ", offset=" << offset << ")";
+
+        FILAMENT_CHECK_PRECONDITION(count == 0 || weights != nullptr)
+                << "weights cannot be null";
+
+        if (count == 0) {
+            return;
+        }
 
         MorphWeights const& morphWeights = mManager[instance].morphWeights;
         if (morphWeights.handle) {
@@ -960,7 +1107,7 @@ void FRenderableManager::setMorphTargetBufferOffsetAt(Instance const instance, u
         size_t const offset) {
     if (instance) {
         assert_invariant(mManager[instance].morphTargetBuffer);
-        Slice<FRenderPrimitive> primitives = mManager[instance].primitives;
+        Slice<FRenderPrimitive> const primitives = mManager[instance].primitives;
         if (primitiveIndex < primitives.size()) {
             primitives[primitiveIndex].setMorphingBufferOffset(offset);
         }
@@ -986,8 +1133,12 @@ void FRenderableManager::setLightChannel(Instance const ci, unsigned int const c
     if (ci) {
         if (channel < 8) {
             const uint8_t mask = 1u << channel;
-            mManager[ci].channels &= ~mask;
-            mManager[ci].channels |= enable ? mask : 0u;
+            uint8_t const currentChannels = mManager[ci].lightChannels;
+            uint8_t const newChannels = (currentChannels & ~mask) | (enable ? mask : 0u);
+            if (currentChannels != newChannels) {
+                mManager[ci].lightChannels = newChannels;
+                mManager.notifyChange(getEntity(ci));
+            }
         }
     }
 }
@@ -996,7 +1147,7 @@ bool FRenderableManager::getLightChannel(Instance const ci, unsigned int const c
     if (ci) {
         if (channel < 8) {
             const uint8_t mask = 1u << channel;
-            return bool(mManager[ci].channels & mask);
+            return bool(mManager[ci].lightChannels & mask);
         }
     }
     return false;
@@ -1013,6 +1164,31 @@ size_t FRenderableManager::getInstanceCount(Instance const instance) const noexc
         return info.count;
     }
     return 0;
+}
+
+void FRenderableManager::setInstanceCount(Instance const instance, size_t const instanceCount) {
+    if (UTILS_VERY_UNLIKELY(!instance)) {
+        return;
+    }
+
+    InstancesInfo& info = mManager[instance].instances;
+    // When transforms are supplied via an InstanceBuffer, the count is limited by both
+    // CONFIG_MAX_INSTANCES and the buffer's capacity (same rules as Builder::build()).
+    size_t const maxCount = info.buffer ?
+            std::min(size_t(CONFIG_MAX_INSTANCES), info.buffer->getInstanceCount()) :
+            MAX_INSTANCE_COUNT;
+    if (info.buffer) {
+        FILAMENT_CHECK_PRECONDITION(instanceCount <= maxCount)
+                << "instance count (" << instanceCount
+                << ") must be less than or equal to " << maxCount
+                << " when supplying transforms via an InstanceBuffer.";
+    }
+    // An instance count of 0 is allowed and means the renderable is not drawn.
+    uint16_t const newCount = uint16_t(std::min(instanceCount, maxCount));
+    if (info.count != newCount) {
+        info.count = newCount;
+        mManager.notifyChange(getEntity(instance));
+    }
 }
 
 } // namespace filament

@@ -28,7 +28,6 @@
 #ifndef SRC_TINT_LANG_WGSL_RESOLVER_RESOLVER_HELPER_TEST_H_
 #define SRC_TINT_LANG_WGSL_RESOLVER_RESOLVER_HELPER_TEST_H_
 
-#include <functional>
 #include <memory>
 #include <ostream>
 #include <string>
@@ -50,6 +49,14 @@
 #include "src/tint/utils/containers/vector.h"
 #include "src/tint/utils/rtti/traits.h"
 
+#define EXPECT_ERROR(in, err)         \
+    SCOPED_TRACE("called from here"); \
+    ExpectError((in), (err))
+
+#define EXPECT_SUCCESS(in)            \
+    SCOPED_TRACE("called from here"); \
+    ExpectSuccess((in))
+
 namespace tint::resolver {
 
 /// Helper class for testing
@@ -59,7 +66,7 @@ class TestHelper : public ProgramBuilder {
     TestHelper();
 
     /// Destructor
-    ~TestHelper();
+    ~TestHelper() override;
 
     /// @return a pointer to the Resolver
     Resolver* r() const { return resolver_.get(); }
@@ -134,6 +141,12 @@ class TestHelper : public ProgramBuilder {
     /// declared in WGSL.
     std::string FriendlyName(const core::type::Type* type) { return type->FriendlyName(); }
 
+    /// Run @p wgsl through the whole WGSL frontend, and check that it fails with @p error.
+    void ExpectError(std::string_view wgsl, std::string_view error);
+
+    /// Run @p wgsl through the whole WGSL frontend, and check that does not produce an error.
+    void ExpectSuccess(std::string_view wgsl);
+
   protected:
     std::unique_ptr<Resolver> resolver_;
 };
@@ -167,10 +180,10 @@ struct Scalar {
     /// Constructor
     /// @param val the value used to construct this Scalar
     template <typename T>
-    Scalar(T&& val) : value(std::forward<T>(val)) {}  // NOLINT
+    explicit(false) Scalar(T&& val) : value(std::forward<T>(val)) {}
 
     /// @returns the Value
-    operator Value&() { return value; }
+    explicit operator Value&() { return value; }
 
     /// Equality operator
     /// @param other the other Scalar
@@ -203,9 +216,9 @@ T As(const Scalar& s) {
 }
 
 using ast_type_func_ptr = ast::Type (*)(ProgramBuilder& b);
-using ast_expr_func_ptr = const ast::Expression* (*)(ProgramBuilder& b, VectorRef<Scalar> args);
-using ast_expr_from_double_func_ptr = const ast::Expression* (*)(ProgramBuilder& b, double v);
-using sem_type_func_ptr = const core::type::Type* (*)(ProgramBuilder& b);
+using ast_expr_func_ptr = const ast::Expression* (*)(ProgramBuilder & b, VectorRef<Scalar> args);
+using ast_expr_from_double_func_ptr = const ast::Expression* (*)(ProgramBuilder & b, double v);
+using sem_type_func_ptr = const core::type::Type* (*)(ProgramBuilder & b);
 using type_name_func_ptr = std::string (*)();
 
 struct UnspecializedElementType {};
@@ -635,7 +648,7 @@ struct DataType<alias<T, ID>> {
             auto type = DataType<T>::AST(b);
             b.AST().AddTypeDecl(b.ty.alias(name, type));
         }
-        return b.ty(name);
+        return b.ty.AsType(name);
     }
 
     /// @param b the ProgramBuilder
@@ -646,9 +659,9 @@ struct DataType<alias<T, ID>> {
     /// @param args the value nested elements will be initialized with
     /// @return a new AST expression of the alias type
     template <bool IS_COMPOSITE = is_composite>
-    static inline std::enable_if_t<!IS_COMPOSITE, const ast::Expression*> Expr(
-        ProgramBuilder& b,
-        VectorRef<Scalar> args) {
+    static inline const ast::Expression* Expr(ProgramBuilder& b, VectorRef<Scalar> args)
+        requires(!IS_COMPOSITE)
+    {
         // Cast
         return b.Call(AST(b), DataType<T>::Expr(b, std::move(args)));
     }
@@ -657,9 +670,9 @@ struct DataType<alias<T, ID>> {
     /// @param args the value nested elements will be initialized with
     /// @return a new AST expression of the alias type
     template <bool IS_COMPOSITE = is_composite>
-    static inline std::enable_if_t<IS_COMPOSITE, const ast::Expression*> Expr(
-        ProgramBuilder& b,
-        VectorRef<Scalar> args) {
+    static inline const ast::Expression* Expr(ProgramBuilder& b, VectorRef<Scalar> args)
+        requires(IS_COMPOSITE)
+    {
         // Construct
         return b.Call(AST(b), DataType<T>::ExprArgs(b, std::move(args)));
     }
@@ -747,10 +760,7 @@ struct DataType<core::fluent_types::array<T, N>> {
         return b.create<sem::Array>(
             /* element */ el,
             /* count */ count,
-            /* align */ el->Align(),
-            /* size */ N * el->Size(),
-            /* stride */ el->Align(),
-            /* implicit_stride */ el->Align());
+            /* size */ N * el->Size());
     }
     /// @param b the ProgramBuilder
     /// @param args args of size 1 or N with values of type T to initialize with

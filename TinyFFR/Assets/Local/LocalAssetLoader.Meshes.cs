@@ -23,12 +23,12 @@ namespace Egodystonic.TinyFFR.Assets.Local;
 unsafe partial class LocalAssetLoader {
 	const int MaxNameLengthForStackAlloc = 2048;
 
-	[StructLayout(LayoutKind.Explicit, Pack = 1, Size = 3 * 8)]
+	[StructLayout(LayoutKind.Sequential, Pack = 1)]
 	readonly struct NodeHandle {
-		[FieldOffset(0)] readonly UIntPtr _node;
-		[FieldOffset(8)] readonly UIntPtr _bone;
-		[FieldOffset(16)] readonly int _boneIndex;
-		[FieldOffset(20)] readonly int _;
+		readonly UIntPtr _node;
+		readonly UIntPtr _bone;
+		readonly int _boneIndex;
+		readonly int _;
 
 		public UIntPtr NodePointer => _node;
 

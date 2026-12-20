@@ -14,25 +14,23 @@
  * limitations under the License.
  */
 
-#include <backend/platforms/OpenGLPlatform.h>
-
+#include "OpenGLDriver.h"
 #include "OpenGLDriverBase.h"
 #include "OpenGLDriverFactory.h"
 
 #include <backend/AcquiredImage.h>
 #include <backend/DriverEnums.h>
 #include <backend/Platform.h>
+#include <backend/platforms/OpenGLPlatform.h>
 
 #include <utils/compiler.h>
-#include <utils/Panic.h>
 #include <utils/CString.h>
 #include <utils/Invocable.h>
+#include <utils/Panic.h>
 
 #include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>
-
-#include "OpenGLDriver.h"
 
 namespace filament::backend {
 
@@ -44,6 +42,31 @@ Driver* OpenGLPlatform::createDefaultDriver(OpenGLPlatform* platform,
 }
 
 OpenGLPlatform::~OpenGLPlatform() noexcept = default;
+
+utils::CString OpenGLPlatform::getDeviceInfo(DeviceInfoType infoType, Driver* driver) const {
+    utils::CString (*getter)(Driver const* UTILS_NONNULL) = nullptr;
+    switch (infoType) {
+        case DeviceInfoType::OPENGL_RENDERER:
+            getter = OpenGLPlatform::getRendererString;
+            break;
+        case DeviceInfoType::OPENGL_VENDOR:
+            getter = OpenGLPlatform::getVendorString;
+            break;
+        case DeviceInfoType::OPENGL_VERSION:
+            getter = OpenGLPlatform::getVersionString;
+            break;
+        default:
+            FILAMENT_CHECK_POSTCONDITION(false) << "Unsupported DeviceInfoType for OpenGLPlatform";
+            break;
+    }
+
+    if (!driver) {
+        return {};
+    }
+
+    return getter(driver);
+}
+
 
 utils::CString OpenGLPlatform::getVendorString(Driver const* driver) {
     auto const p = static_cast<OpenGLDriverBase const*>(driver);
@@ -61,6 +84,15 @@ utils::CString OpenGLPlatform::getRendererString(Driver const* driver) {
             << "Driver* has not been allocated with OpenGLPlatform";
 #endif
     return p->getRendererString();
+}
+
+utils::CString OpenGLPlatform::getVersionString(Driver const* driver) {
+    auto const p = static_cast<OpenGLDriverBase const*>(driver);
+#if UTILS_HAS_RTTI
+    FILAMENT_CHECK_POSTCONDITION(dynamic_cast<OpenGLDriverBase const*>(driver))
+            << "Driver* has not been allocated with OpenGLPlatform";
+#endif
+    return p->getVersionString();
 }
 
 void OpenGLPlatform::makeCurrent(SwapChain* drawSwapChain, SwapChain* readSwapChain,
@@ -98,6 +130,10 @@ OpenGLPlatform::ContextType OpenGLPlatform::getCurrentContextType() const noexce
     return ContextType::UNPROTECTED;
 }
 
+bool OpenGLPlatform::isPresentationTimeSupported() const noexcept {
+    return false;
+}
+
 void OpenGLPlatform::setPresentationTime(
         UTILS_UNUSED int64_t presentationTimeInNanosecond) noexcept {
 }
@@ -122,13 +158,10 @@ FenceStatus OpenGLPlatform::waitFence(
 }
 
 Platform::Sync* OpenGLPlatform::createSync() noexcept {
-    return new Platform::Sync();
+    return nullptr;
 }
 
 void OpenGLPlatform::destroySync(Platform::Sync* sync) noexcept {
-    // sync must be a Platform::Sync, since it was created by this platform
-    // object.
-    delete sync;
 }
 
 Platform::Stream* OpenGLPlatform::createStream(
@@ -185,6 +218,11 @@ bool OpenGLPlatform::setExternalImage(
         UTILS_UNUSED void* externalImage,
         UTILS_UNUSED ExternalTexture* texture) noexcept {
     return false;
+}
+
+uint8_t OpenGLPlatform::getExternalImageMipLevels(
+        UTILS_UNUSED ExternalImageHandleRef externalImage) const noexcept {
+    return 1;
 }
 
 AcquiredImage OpenGLPlatform::transformAcquiredImage(AcquiredImage source) noexcept {

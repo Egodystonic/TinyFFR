@@ -18,7 +18,11 @@
 #define TNT_FILAMENT_BACKEND_WEBGPUTEXTURE_H
 
 #include "DriverBase.h"
+
 #include <backend/DriverEnums.h>
+#if defined(__EMSCRIPTEN__)
+#include <backend/platforms/WebGPUWasmPolyfill.h>
+#endif
 
 #include <webgpu/webgpu_cpp.h>
 
@@ -38,7 +42,8 @@ public:
      * Creates a Filament texture and a texture view
      */
     WebGPUTexture(SamplerType, uint8_t levels, TextureFormat, uint8_t samples, uint32_t width,
-            uint32_t height, uint32_t depth, TextureUsage, wgpu::Device const&) noexcept;
+            uint32_t height, uint32_t depth, TextureUsage, wgpu::Device const&,
+            bool asynchronous = false) noexcept;
 
     /**
      * Creates a "Filament Texture View", where the underlying texture is the same as the source,
@@ -70,6 +75,7 @@ public:
 
     [[nodiscard]] wgpu::TextureViewDimension getViewDimension() const { return mDimension; }
     [[nodiscard]] wgpu::TextureFormat getViewFormat() const { return mViewFormat; }
+    [[nodiscard]] wgpu::TextureUsage getUsage() const { return mWebGPUUsage; }
 
     [[nodiscard]] wgpu::TextureComponentSwizzle getSwizzle() const { return mSwizzle; }
 

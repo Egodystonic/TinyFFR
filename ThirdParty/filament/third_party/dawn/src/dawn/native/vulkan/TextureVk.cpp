@@ -25,30 +25,35 @@
 // OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-#include "dawn/native/vulkan/TextureVk.h"
+#include "src/dawn/native/vulkan/TextureVk.h"
 
 #include <iostream>
 #include <utility>
 
-#include "dawn/common/Assert.h"
-#include "dawn/common/Math.h"
-#include "dawn/native/ChainUtils.h"
-#include "dawn/native/DynamicUploader.h"
-#include "dawn/native/EnumMaskIterator.h"
-#include "dawn/native/Error.h"
 #include "dawn/native/VulkanBackend.h"
-#include "dawn/native/vulkan/BufferVk.h"
-#include "dawn/native/vulkan/CommandBufferVk.h"
-#include "dawn/native/vulkan/CommandRecordingContextVk.h"
-#include "dawn/native/vulkan/DeviceVk.h"
-#include "dawn/native/vulkan/FencedDeleter.h"
-#include "dawn/native/vulkan/PhysicalDeviceVk.h"
-#include "dawn/native/vulkan/QueueVk.h"
-#include "dawn/native/vulkan/ResourceHeapVk.h"
-#include "dawn/native/vulkan/ResourceMemoryAllocatorVk.h"
-#include "dawn/native/vulkan/SharedFenceVk.h"
-#include "dawn/native/vulkan/UtilsVulkan.h"
-#include "dawn/native/vulkan/VulkanError.h"
+#include "src/dawn/common/DynamicLib.h"
+#include "src/dawn/common/Math.h"
+#include "src/dawn/native/ChainUtils.h"
+#include "src/dawn/native/DynamicUploader.h"
+#include "src/dawn/native/EnumMaskIterator.h"
+#include "src/dawn/native/Error.h"
+#include "src/dawn/native/utils/RenderDoc.h"
+#include "src/dawn/native/vulkan/BufferVk.h"
+#include "src/dawn/native/vulkan/CommandBufferVk.h"
+#include "src/dawn/native/vulkan/CommandRecordingContextVk.h"
+#include "src/dawn/native/vulkan/DeviceVk.h"
+#include "src/dawn/native/vulkan/FencedDeleter.h"
+#include "src/dawn/native/vulkan/PhysicalDeviceVk.h"
+#include "src/dawn/native/vulkan/QueueVk.h"
+#include "src/dawn/native/vulkan/ResourceHeapVk.h"
+#include "src/dawn/native/vulkan/ResourceMemoryAllocatorVk.h"
+#include "src/dawn/native/vulkan/SamplerVk.h"
+#include "src/dawn/native/vulkan/SharedFenceVk.h"
+#include "src/dawn/native/vulkan/UtilsVulkan.h"
+#include "src/dawn/native/vulkan/VulkanError.h"
+#include "src/utils/assert.h"
+#include "src/utils/compiler.h"
+#include "src/utils/numeric.h"
 
 namespace dawn::native::vulkan {
 
@@ -320,8 +325,8 @@ VkImageMemoryBarrier BuildMemoryBarrier(const Texture* texture,
     barrier.pNext = nullptr;
     barrier.srcAccessMask = VulkanAccessFlags(lastUsage, format);
     barrier.dstAccessMask = VulkanAccessFlags(usage, format);
-    barrier.oldLayout = VulkanImageLayout(format, lastUsage);
-    barrier.newLayout = VulkanImageLayout(format, usage);
+    barrier.oldLayout = texture->VulkanImageLayout(lastUsage);
+    barrier.newLayout = texture->VulkanImageLayout(usage);
     barrier.image = texture->GetHandle();
     barrier.subresourceRange.aspectMask = VulkanAspectMask(range.aspects);
     barrier.subresourceRange.baseMipLevel = range.baseMipLevel;
@@ -409,7 +414,35 @@ VkComponentSwizzle VulkanComponentSwizzle(wgpu::ComponentSwizzle swizzle) {
         case wgpu::ComponentSwizzle::Undefined:
             DAWN_UNREACHABLE();
     }
+    DAWN_UNREACHABLE();
 }
+
+void MaybeConvertDepthStencilSwizzleOneToAlpha(bool isDepthOrStencilFormat,
+                                               const VulkanDeviceInfo& deviceInfo,
+                                               wgpu::TextureComponentSwizzle* swizzle) {
+    // Exit early if the format isn't depth or stencil.
+    if (!isDepthOrStencilFormat) {
+        return;
+    }
+
+    // Exit early if the device supports VK_COMPONENT_SWIZZLE_ONE for depth/stencil formats.
+    // This is enabled by the VK_KHR_maintenance5 extension.
+    // https://registry.khronos.org/vulkan/specs/latest/html/vkspec.html#textures-component-swizzle
+    if (deviceInfo.HasExt(DeviceExt::Maintenance5) &&
+        deviceInfo.propertiesMaintenance5.depthStencilSwizzleOneSupport == VK_TRUE) {
+        return;
+    }
+
+    for (auto* componentPtr : {&swizzle->r, &swizzle->g, &swizzle->b, &swizzle->a}) {
+        if (*componentPtr == wgpu::ComponentSwizzle::One) {
+            // Convert 'One' to 'Alpha' (which typically samples as 1.0)
+            // if the underlying Vulkan implementation doesn't support 'One' directly
+            // for depth/stencil formats.
+            *componentPtr = wgpu::ComponentSwizzle::A;
+        }
+    }
+}
+
 }  // namespace
 
 #define SIMPLE_FORMAT_MAPPING(X)                                                      \
@@ -561,8 +594,9 @@ VkFormat VulkanImageFormat(const Device* device, wgpu::TextureFormat format) {
                 return VulkanImageFormat(device, wgpu::TextureFormat::Depth24PlusStencil8);
             }
 
-        case wgpu::TextureFormat::External:
-            // The VkFormat is Undefined when TextureFormat::External is passed for YCbCr samplers.
+        case wgpu::TextureFormat::OpaqueYCbCrAndroid:
+            // The VkFormat is Undefined when TextureFormat::OpaqueYCbCrAndroid is passed for YCbCr
+            // samplers.
             return VK_FORMAT_UNDEFINED;
 
         // R8BG8A8Triplanar420Unorm format is only supported on macOS.
@@ -632,11 +666,14 @@ VkImageUsageFlags VulkanImageUsage(const DeviceBase* device,
         // If the sampled texture is a depth/stencil texture, its image layout will be set
         // to DEPTH_STENCIL_READ_ONLY_OPTIMAL in order to support readonly depth/stencil
         // attachment. That layout requires DEPTH_STENCIL_ATTACHMENT_BIT image usage.
-        if (format.HasDepthOrStencil() && format.isRenderable) {
+        if (format.HasDepthOrStencil() && format.IsRenderable()) {
             flags |= VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
         }
     }
     if (usage & wgpu::TextureUsage::StorageBinding) {
+        // Storage bit should only be included if the format actually supports a storage uage.
+        DAWN_ASSERT(format.SupportsReadOnlyStorageUsage() ||
+                    format.SupportsWriteOnlyStorageUsage());
         flags |= VK_IMAGE_USAGE_STORAGE_BIT;
     }
     if (usage & wgpu::TextureUsage::RenderAttachment) {
@@ -644,10 +681,13 @@ VkImageUsageFlags VulkanImageUsage(const DeviceBase* device,
             flags |= VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
         } else {
             flags |= VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
-            if (!format.IsMultiPlanar() && (usage & wgpu::TextureUsage::TextureBinding) &&
-                device->HasFeature(Feature::DawnLoadResolveTexture)) {
-                // Automatically set "input attachment" usage so that the texture would be
-                // used in ExpandResolveTexture subpass.
+
+            // Automatically set "input attachment" usage so that the texture can be used in
+            // ExpandResolveTexture subpass or with framebuffer fetch.
+            bool mayNeedToExpandTexture = !format.IsMultiPlanar() &&
+                                          usage & wgpu::TextureUsage::TextureBinding &&
+                                          device->HasFeature(Feature::DawnLoadResolveTexture);
+            if (mayNeedToExpandTexture || device->HasFeature(Feature::FramebufferFetch)) {
                 flags |= VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT;
             }
         }
@@ -663,34 +703,44 @@ VkImageUsageFlags VulkanImageUsage(const DeviceBase* device,
     return flags;
 }
 
+VkImageCreateFlags VulkanImageCreateFlags(const DeviceBase* device,
+                                          wgpu::TextureUsage usage,
+                                          const Format& format,
+                                          uint32_t sampleCount) {
+    VkImageCreateFlags vkCreateFlags = 0;
+
+    // If the MSAARenderToSingleSampled feature is enabled, textures with RenderAttachment usage
+    // need to have the VK_IMAGE_CREATE_MULTISAMPLED_RENDER_TO_SINGLE_SAMPLED_BIT_EXT flag set so
+    // that they can be used as a render target with an implicit sample count. syoussefi@ has
+    // confirmed that this is expected to be cheap or no cost on hardware with the extension.
+    if (device->HasFeature(Feature::MSAARenderToSingleSampled) &&
+        (usage & wgpu::TextureUsage::RenderAttachment) && sampleCount == 1 &&
+        !format.HasDepthOrStencil()) {
+        vkCreateFlags |= VK_IMAGE_CREATE_MULTISAMPLED_RENDER_TO_SINGLE_SAMPLED_BIT_EXT;
+    }
+
+    return vkCreateFlags;
+}
+
 // Chooses which Vulkan image layout should be used for the given Dawn usage. Note that this
 // layout must match the layout given to various Vulkan operations as well as the layout given
 // to descriptor set writes.
-VkImageLayout VulkanImageLayout(const Format& format, wgpu::TextureUsage usage) {
-    if (usage == wgpu::TextureUsage::None) {
-        return VK_IMAGE_LAYOUT_UNDEFINED;
+VkImageLayout VulkanImageLayout(const Format& format,
+                                wgpu::TextureUsage usage,
+                                wgpu::TextureUsage allowedUsage = wgpu::TextureUsage::None) {
+    if (allowedUsage == wgpu::TextureUsage::None) {
+        allowedUsage = usage;
     }
 
-    if (!wgpu::HasZeroOrOneBits(usage)) {
-        // sampled | (some sort of readonly depth-stencil aspect) is the only possible multi-bit
-        // usage, if more appear we will need additional special-casing.
-        DAWN_ASSERT(IsSubset(
-            usage, wgpu::TextureUsage::TextureBinding | kDepthReadOnlyStencilWritableAttachment |
-                       kDepthWritableStencilReadOnlyAttachment | kReadOnlyRenderAttachment));
-
-        if (IsSubset(kDepthReadOnlyStencilWritableAttachment, usage)) {
-            return VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_STENCIL_ATTACHMENT_OPTIMAL;
-        } else if (IsSubset(kDepthWritableStencilReadOnlyAttachment, usage)) {
-            return VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_STENCIL_READ_ONLY_OPTIMAL;
-        } else {
-            DAWN_ASSERT(
-                IsSubset(usage, kReadOnlyRenderAttachment | wgpu::TextureUsage::TextureBinding));
-            return VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
-        }
-    }
-
-    // Usage has a single bit so we can switch on its value directly.
+    // Note some of these cases have one bit, others have multiple bits.
+#if DAWN_COMPILER_IS(CLANG)
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wswitch"
+#endif
     switch (usage) {
+        case wgpu::TextureUsage::None:
+            return VK_IMAGE_LAYOUT_UNDEFINED;
+
         case wgpu::TextureUsage::CopyDst:
             return VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
 
@@ -700,8 +750,14 @@ VkImageLayout VulkanImageLayout(const Format& format, wgpu::TextureUsage usage) 
             // The sampled image can be used as a readonly depth/stencil attachment at the same
             // time if it is a depth/stencil renderable format, so the image layout need to be
             // VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL.
-            if (format.HasDepthOrStencil() && format.isRenderable) {
+            if (format.HasDepthOrStencil() && format.IsRenderable()) {
                 return VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
+            }
+            // Sampled textures can be used simultaneously as read only storage. If storage usage is
+            // allowed fall back to VK_IMAGE_LAYOUT_GENERAL.
+            // TODO(crbug.com/392121643): Investigate potential optimizations.
+            if (allowedUsage & (wgpu::TextureUsage::StorageBinding | kReadOnlyStorageTexture)) {
+                return VK_IMAGE_LAYOUT_GENERAL;
             }
             return VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
 
@@ -718,6 +774,7 @@ VkImageLayout VulkanImageLayout(const Format& format, wgpu::TextureUsage usage) 
             // VK_IMAGE_LAYOUT_GENERAL layout.
         case wgpu::TextureUsage::StorageBinding:
         case kReadOnlyStorageTexture:
+        case kReadOnlyStorageTexture | wgpu::TextureUsage::TextureBinding:
         case kWriteOnlyStorageTexture:
             return VK_IMAGE_LAYOUT_GENERAL;
 
@@ -728,7 +785,14 @@ VkImageLayout VulkanImageLayout(const Format& format, wgpu::TextureUsage usage) 
                 return VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
             }
 
+        case kDepthReadOnlyStencilWritableAttachment:
+        case kDepthReadOnlyStencilWritableAttachment | wgpu::TextureUsage::TextureBinding:
+            return VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_STENCIL_ATTACHMENT_OPTIMAL;
+        case kDepthWritableStencilReadOnlyAttachment:
+        case kDepthWritableStencilReadOnlyAttachment | wgpu::TextureUsage::TextureBinding:
+            return VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_STENCIL_READ_ONLY_OPTIMAL;
         case kReadOnlyRenderAttachment:
+        case kReadOnlyRenderAttachment | wgpu::TextureUsage::TextureBinding:
             return VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
 
         case kPresentReleaseTextureUsage:
@@ -748,10 +812,10 @@ VkImageLayout VulkanImageLayout(const Format& format, wgpu::TextureUsage usage) 
         case wgpu::TextureUsage::StorageAttachment:
             // TODO(dawn:1704): Support PLS on Vulkan.
             DAWN_UNREACHABLE();
-
-        case wgpu::TextureUsage::None:
-            break;
     }
+#if DAWN_COMPILER_IS(CLANG)
+#pragma clang diagnostic pop
+#endif
     DAWN_UNREACHABLE();
 }
 
@@ -832,11 +896,47 @@ void Texture::SetLabelHelper(const char* prefix) {
     SetDebugName(ToBackend(GetDevice()), mHandle, prefix, GetLabel());
 }
 
+void Texture::NotifySwapChainPresent() {
+    // When using an external swap chain texture, there's no way to determine frame boundaries since
+    // Dawn isn't managing the Vulkan swap chains. In this mode, external tools like RenderDoc
+    // will wait forever for a present that never happens. We handle this by using tool-specific
+    // hooks to inform them of the "presented" texture so it can determine frame
+    // boundaries and use its contents for the UI.
+    if (!mIsExternalSwapChainTexture) {
+        return;
+    }
+
+#if defined(DAWN_ENABLE_RENDERDOC)
+    Device* device = ToBackend(GetDevice());
+
+    // For RenderDoc, we expect the user to enable and use process injection to inject RenderDoc
+    // into the GPU process at startup. We start capturing all frames right away. The user has
+    // to kill the process or stop it from rendering (e.g. close or change tabs in Chrome).
+    if (auto renderDocApi = dawn::native::utils::GetRenderDocApi(device)) {
+        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-cstyle-cast) - C cast in C header macro.
+        void* renderDocDevicePtr = RENDERDOC_DEVICEPOINTER_FROM_VKINSTANCE(device->GetVkInstance());
+
+        // We signal the end of the current frame and the start of the next.
+        // This means we miss capturing the very first frame.
+        renderDocApi->EndFrameCapture(renderDocDevicePtr, nullptr);
+        renderDocApi->StartFrameCapture(renderDocDevicePtr, nullptr);
+    }
+#endif
+}
+
+void Texture::SetIsExternalSwapchainTexture(bool isSwapChainTexture) {
+    mIsExternalSwapChainTexture = isSwapChainTexture;
+}
+
+VkImageLayout Texture::VulkanImageLayout(wgpu::TextureUsage usage) const {
+    return dawn::native::vulkan::VulkanImageLayout(GetFormat(), usage, GetUsage());
+}
+
 void Texture::SetLabelImpl() {
     SetLabelHelper("Dawn_InternalTexture");
 }
 
-void Texture::DestroyImpl() {
+void Texture::DestroyImpl(DestroyReason reason) {
     // TODO(crbug.com/dawn/831): DestroyImpl is called from two places.
     // - It may be called if the texture is explicitly destroyed with APIDestroy.
     //   This case is NOT thread-safe and needs proper synchronization with other
@@ -845,8 +945,9 @@ void Texture::DestroyImpl() {
     //   is implicitly destroyed. This case is thread-safe because there are no
     //   other threads using the texture since there are no other live refs.
     mHandle = VK_NULL_HANDLE;
+    mIsExternalSwapChainTexture = false;
 
-    TextureBase::DestroyImpl();
+    TextureBase::DestroyImpl(reason);
 }
 
 VkImage Texture::GetHandle() const {
@@ -948,6 +1049,7 @@ void Texture::TransitionUsageForPassImpl(
         }
 
         imageBarriers->push_back(BuildMemoryBarrier(this, lastSyncInfo->usage, newUsage, range));
+        MarkDirtyInResourceTables();
 
         allLastUsages |= lastSyncInfo->usage;
         allNewUsages |= newUsage;
@@ -996,7 +1098,8 @@ void Texture::TransitionUsageNow(CommandRecordingContext* recordingContext,
         DAWN_ASSERT(srcStages != 0 && dstStages != 0);
         ToBackend(GetDevice())
             ->fn.CmdPipelineBarrier(recordingContext->commandBuffer, srcStages, dstStages, 0, 0,
-                                    nullptr, 0, nullptr, barriers.size(), barriers.data());
+                                    nullptr, 0, nullptr, checked_cast<uint32_t>(barriers.size()),
+                                    barriers.data());
     }
 }
 
@@ -1057,6 +1160,7 @@ void Texture::TransitionUsageAndGetResourceBarrierImpl(
             }
 
             imageBarriers->push_back(BuildMemoryBarrier(this, lastSyncInfo->usage, usage, range));
+            MarkDirtyInResourceTables();
 
             allLastUsages |= lastSyncInfo->usage;
             allLastShaderStages |= lastSyncInfo->shaderStages;
@@ -1085,6 +1189,7 @@ MaybeError Texture::ClearTexture(CommandRecordingContext* recordingContext,
     const bool isZero = clearValue == TextureBase::ClearValue::Zero;
     uint32_t uClearColor = isZero ? 0 : 1;
     float fClearColor = isZero ? 0.f : 1.f;
+    double dClearColor = double{fClearColor};
 
     VkImageSubresourceRange imageRange = {};
     imageRange.levelCount = 1;
@@ -1118,10 +1223,28 @@ MaybeError Texture::ClearTexture(CommandRecordingContext* recordingContext,
                 BeginRenderPassCmd beginCmd{};
                 beginCmd.width = mipSize.width;
                 beginCmd.height = mipSize.height;
+                beginCmd.renderArea = {0, 0, mipSize.width, mipSize.height};
 
                 TextureViewDescriptor viewDesc = {};
+                viewDesc.label = "Dawn_ClearTexture_View";
                 viewDesc.format = GetFormat().format;
-                viewDesc.dimension = wgpu::TextureViewDimension::e2D;
+
+                uint32_t depthSliceCount = 1;
+                switch (GetDimension()) {
+                    case wgpu::TextureDimension::e2D:
+                        viewDesc.dimension = wgpu::TextureViewDimension::e2D;
+                        break;
+                    case wgpu::TextureDimension::e3D:
+                        viewDesc.dimension = wgpu::TextureViewDimension::e3D;
+                        depthSliceCount = mipSize.depthOrArrayLayers;
+                        DAWN_ASSERT(layer == 0);
+                        break;
+                    case wgpu::TextureDimension::e1D:
+                    case wgpu::TextureDimension::Undefined:
+                        DAWN_UNREACHABLE();
+                        break;
+                }
+
                 viewDesc.baseMipLevel = level;
                 viewDesc.mipLevelCount = 1u;
                 viewDesc.baseArrayLayer = layer;
@@ -1129,27 +1252,34 @@ MaybeError Texture::ClearTexture(CommandRecordingContext* recordingContext,
                 // Inherit wgpu::TextureUsage::RenderAttachment, which may be an internal usage.
                 viewDesc.usage = wgpu::TextureUsage::None;
 
-                ColorAttachmentIndex ca0(uint8_t(0));
+                ColorAttachmentIndex ca0(uint8_t{0});
                 DAWN_TRY_ASSIGN(beginCmd.colorAttachments[ca0].view,
                                 device->CreateTextureView(this, &viewDesc));
 
                 RenderPassColorAttachment colorAttachment{};
                 colorAttachment.view = beginCmd.colorAttachments[ca0].view.Get();
+
                 beginCmd.colorAttachments[ca0].clearColor = colorAttachment.clearValue = {
-                    fClearColor, fClearColor, fClearColor, fClearColor};
+                    dClearColor, dClearColor, dClearColor, dClearColor};
                 beginCmd.colorAttachments[ca0].loadOp = colorAttachment.loadOp =
                     wgpu::LoadOp::Clear;
                 beginCmd.colorAttachments[ca0].storeOp = colorAttachment.storeOp =
                     wgpu::StoreOp::Store;
 
                 RenderPassDescriptor passDesc{};
-                passDesc.colorAttachmentCount = 1u;
-                passDesc.colorAttachments = &colorAttachment;
-                beginCmd.attachmentState = device->GetOrCreateAttachmentState(Unpack(&passDesc));
+                passDesc.colorAttachments = SpanFromRef<ColorAttachmentIndex>(colorAttachment);
 
-                DAWN_TRY(
-                    RecordBeginRenderPass(recordingContext, ToBackend(GetDevice()), &beginCmd));
-                ToBackend(GetDevice())->fn.CmdEndRenderPass(recordingContext->commandBuffer);
+                for (uint32_t depthSlice = 0; depthSlice < depthSliceCount; ++depthSlice) {
+                    beginCmd.colorAttachments[ca0].depthSlice = colorAttachment.depthSlice =
+                        depthSlice;
+
+                    beginCmd.attachmentState =
+                        device->GetOrCreateAttachmentState(Unpack(&passDesc));
+
+                    DAWN_TRY(
+                        RecordBeginRenderPass(recordingContext, ToBackend(GetDevice()), &beginCmd));
+                    RecordEndRenderPass(recordingContext, ToBackend(GetDevice()));
+                }
             }
         }
     } else if (GetFormat().HasDepthOrStencil()) {
@@ -1199,25 +1329,27 @@ MaybeError Texture::ClearTexture(CommandRecordingContext* recordingContext,
         // need to clear the texture with a copy from buffer
         DAWN_ASSERT(range.aspects == Aspect::Color || range.aspects == Aspect::Plane0 ||
                     range.aspects == Aspect::Plane1 || range.aspects == Aspect::Plane2);
-        const TexelBlockInfo& blockInfo = GetFormat().GetAspectInfo(range.aspects).block;
+        const TypedTexelBlockInfo& blockInfo = GetFormat().GetAspectInfo(range.aspects).block;
 
-        Extent3D largestMipSize =
-            GetMipLevelSingleSubresourcePhysicalSize(range.baseMipLevel, range.aspects);
+        BlockExtent3D largestMipSize = blockInfo.ToBlock(
+            GetMipLevelSingleSubresourcePhysicalSize(range.baseMipLevel, range.aspects));
 
-        uint32_t bytesPerRow = Align((largestMipSize.width / blockInfo.width) * blockInfo.byteSize,
+        uint64_t bytesPerRow = Align(blockInfo.ToBytes(largestMipSize.width),
                                      device->GetOptimalBytesPerRowAlignment());
-        uint64_t uploadSize = bytesPerRow * (largestMipSize.height / blockInfo.height) *
-                              largestMipSize.depthOrArrayLayers;
+        BlockCount blocksPerRow = blockInfo.BytesToBlocks(bytesPerRow);
+        BlockCount uploadBlocks =
+            blocksPerRow * largestMipSize.height * largestMipSize.depthOrArrayLayers;
+        uint64_t uploadSize = blockInfo.ToBytes(uploadBlocks);
 
         DAWN_TRY(device->GetDynamicUploader()->WithUploadReservation(
             uploadSize, blockInfo.byteSize, [&](UploadReservation reservation) -> MaybeError {
-                memset(reservation.mappedPointer, uClearColor, uploadSize);
+                std::ranges::fill(reservation.mappedData, std::byte(uClearColor));
 
                 std::vector<VkBufferImageCopy> regions;
                 for (uint32_t level = range.baseMipLevel;
                      level < range.baseMipLevel + range.levelCount; ++level) {
-                    Extent3D copySize =
-                        GetMipLevelSingleSubresourcePhysicalSize(level, range.aspects);
+                    BlockExtent3D copySize = blockInfo.ToBlock(
+                        GetMipLevelSingleSubresourcePhysicalSize(level, range.aspects));
                     imageRange.baseMipLevel = level;
                     for (uint32_t layer = range.baseArrayLayer;
                          layer < range.baseArrayLayer + range.layerCount; ++layer) {
@@ -1228,25 +1360,26 @@ MaybeError Texture::ClearTexture(CommandRecordingContext* recordingContext,
                             continue;
                         }
 
-                        TexelCopyBufferLayout dataLayout;
-                        dataLayout.offset = reservation.offsetInBuffer;
-                        dataLayout.rowsPerImage = copySize.height / blockInfo.height;
-                        dataLayout.bytesPerRow = bytesPerRow;
+                        BufferCopy bufferCopy;
+                        bufferCopy.offset = reservation.offsetInBuffer;
+                        bufferCopy.blocksPerRow = blocksPerRow;
+                        bufferCopy.rowsPerImage = copySize.height;
+
                         TextureCopy textureCopy;
                         textureCopy.aspect = range.aspects;
                         textureCopy.mipLevel = level;
-                        textureCopy.origin = {0, 0, layer};
+                        textureCopy.origin = {TexelCount{0u}, TexelCount{0u}, TexelCount{layer}};
                         textureCopy.texture = this;
 
                         regions.push_back(
-                            ComputeBufferImageCopyRegion(dataLayout, textureCopy, copySize));
+                            ComputeBufferImageCopyRegion(bufferCopy, textureCopy, copySize));
                     }
                 }
 
-                device->fn.CmdCopyBufferToImage(recordingContext->commandBuffer,
-                                                ToBackend(reservation.buffer)->GetHandle(),
-                                                GetHandle(), VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                                                regions.size(), regions.data());
+                device->fn.CmdCopyBufferToImage(
+                    recordingContext->commandBuffer, ToBackend(reservation.buffer)->GetHandle(),
+                    GetHandle(), VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                    checked_cast<uint32_t>(regions.size()), regions.data());
                 return {};
             }));
     }
@@ -1257,6 +1390,8 @@ MaybeError Texture::ClearTexture(CommandRecordingContext* recordingContext,
     }
     return {};
 }
+
+
 
 MaybeError Texture::EnsureSubresourceContentInitialized(CommandRecordingContext* recordingContext,
                                                         const SubresourceRange& range) {
@@ -1275,8 +1410,7 @@ VkImageLayout Texture::GetCurrentLayout(Aspect aspect,
                                         uint32_t arrayLayer,
                                         uint32_t mipLevel) const {
     DAWN_ASSERT(GetFormat().aspects == Aspect::Color);
-    return VulkanImageLayout(GetFormat(),
-                             mSubresourceLastSyncInfos.Get(aspect, arrayLayer, mipLevel).usage);
+    return VulkanImageLayout(mSubresourceLastSyncInfos.Get(aspect, arrayLayer, mipLevel).usage);
 }
 
 bool Texture::UseCombinedAspects() const {
@@ -1335,6 +1469,8 @@ MaybeError InternalTexture::Initialize(VkImageUsageFlags extraUsages) {
     createInfo.usage = VulkanImageUsage(device, GetInternalUsage(), GetFormat()) | extraUsages;
     createInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
     createInfo.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    createInfo.flags =
+        VulkanImageCreateFlags(device, GetInternalUsage(), GetFormat(), GetSampleCount());
 
     std::vector<VkFormat> viewFormats;
     bool requiresViewFormatsList = GetViewFormats().any();
@@ -1371,7 +1507,7 @@ MaybeError InternalTexture::Initialize(VkImageUsageFlags extraUsages) {
             viewFormats.push_back(VulkanImageFormat(device, viewFormat.format));
         }
 
-        imageFormatListInfo.viewFormatCount = viewFormats.size();
+        imageFormatListInfo.viewFormatCount = checked_cast<uint32_t>(viewFormats.size());
         imageFormatListInfo.pViewFormats = viewFormats.data();
     }
 
@@ -1419,7 +1555,7 @@ MaybeError InternalTexture::Initialize(VkImageUsageFlags extraUsages) {
         "BindImageMemory"));
 
     // crbug.com/1361662
-    // This works around an Intel Gen12 mesa bug due to CCS ambiguates stomping on each other.
+    // This works around an Intel Gen12 Mesa bug due to CCS ambiguates stomping on each other.
     // https://gitlab.freedesktop.org/mesa/mesa/-/issues/7301#note_1826367
     if (device->IsToggleEnabled(Toggle::VulkanClearGen12TextureWithCCSAmbiguateOnCreation)) {
         auto format = GetFormat().format;
@@ -1448,7 +1584,7 @@ MaybeError InternalTexture::Initialize(VkImageUsageFlags extraUsages) {
     return {};
 }
 
-void InternalTexture::DestroyImpl() {
+void InternalTexture::DestroyImpl(DestroyReason reason) {
     // TODO(crbug.com/dawn/831): DestroyImpl is called from two places.
     // - It may be called if the texture is explicitly destroyed with APIDestroy.
     //   This case is NOT thread-safe and needs proper synchronization with other
@@ -1464,7 +1600,7 @@ void InternalTexture::DestroyImpl() {
     device->GetResourceMemoryAllocator()->Deallocate(&mMemoryAllocation);
     mMemoryAllocation = ResourceMemoryAllocation();
 
-    Texture::DestroyImpl();
+    Texture::DestroyImpl(reason);
 }
 
 //
@@ -1502,7 +1638,7 @@ ImportedTextureBase::~ImportedTextureBase() {
     }
 }
 
-void ImportedTextureBase::DestroyImpl() {
+void ImportedTextureBase::DestroyImpl(DestroyReason reason) {
     // TODO(crbug.com/dawn/831): DestroyImpl is called from two places.
     // - It may be called if the texture is explicitly destroyed with APIDestroy.
     //   This case is NOT thread-safe and needs proper synchronization with other
@@ -1514,7 +1650,7 @@ void ImportedTextureBase::DestroyImpl() {
         ToBackend(GetDevice())->GetFencedDeleter()->DeleteWhenUnused(mPendingSemaphore);
         mPendingSemaphore = VK_NULL_HANDLE;
     }
-    Texture::DestroyImpl();
+    Texture::DestroyImpl(reason);
 }
 
 void ImportedTextureBase::TransitionEagerlyForExport(CommandRecordingContext* recordingContext) {
@@ -1719,6 +1855,9 @@ MaybeError ImportedTextureBase::OnAfterSubmit() {
     // The submit succeeded, we can replace the previous external semaphore with the pending one.
     if (mExternalSemaphoreHandle != kNullExternalSemaphoreHandle) {
         device->GetExternalSemaphoreService()->CloseHandle(mExternalSemaphoreHandle);
+        // Set the handle to null after it's been closed so that we don't accidentally attempt to
+        // use or close it again if the ExportSemaphore() below fails.
+        mExternalSemaphoreHandle = kNullExternalSemaphoreHandle;
     }
 
     DAWN_TRY_ASSIGN(mExternalSemaphoreHandle,
@@ -1745,7 +1884,7 @@ ResultOrError<Ref<ExternalVkImageTexture>> ExternalVkImageTexture::Create(
     return texture;
 }
 
-void ExternalVkImageTexture::DestroyImpl() {
+void ExternalVkImageTexture::DestroyImpl(DestroyReason reason) {
     // TODO(crbug.com/dawn/831): DestroyImpl is called from two places.
     // - It may be called if the texture is explicitly destroyed with APIDestroy.
     //   This case is NOT thread-safe and needs proper synchronization with other
@@ -1763,7 +1902,7 @@ void ExternalVkImageTexture::DestroyImpl() {
         mExternalAllocation = VK_NULL_HANDLE;
     }
 
-    ImportedTextureBase::DestroyImpl();
+    ImportedTextureBase::DestroyImpl(reason);
 }
 
 MaybeError ExternalVkImageTexture::Initialize(const ExternalImageDescriptorVk* descriptor,
@@ -1818,7 +1957,7 @@ MaybeError ExternalVkImageTexture::Initialize(const ExternalImageDescriptorVk* d
                 viewFormats.push_back(VulkanImageFormat(device, viewFormat.format));
             }
 
-            imageFormatListInfo.viewFormatCount = viewFormats.size();
+            imageFormatListInfo.viewFormatCount = checked_cast<uint32_t>(viewFormats.size());
             imageFormatListInfo.pViewFormats = viewFormats.data();
         }
     }
@@ -1890,7 +2029,7 @@ ResultOrError<Ref<SharedTexture>> SharedTexture::Create(
     return texture;
 }
 
-void SharedTexture::DestroyImpl() {
+void SharedTexture::DestroyImpl(DestroyReason reason) {
     // TODO(crbug.com/dawn/831): DestroyImpl is called from two places.
     // - It may be called if the texture is explicitly destroyed with APIDestroy.
     //   This case is NOT thread-safe and needs proper synchronization with other
@@ -1900,7 +2039,7 @@ void SharedTexture::DestroyImpl() {
     //   other threads using the texture since there are no other live refs.
     mSharedTextureMemoryObjects = {};
 
-    ImportedTextureBase::DestroyImpl();
+    ImportedTextureBase::DestroyImpl(reason);
 }
 
 void SharedTexture::Initialize(SharedTextureMemory* memory) {
@@ -1976,20 +2115,43 @@ MaybeError TextureView::Initialize(const UnpackedPtr<TextureViewDescriptor>& des
     usageInfo.usage = VulkanImageUsage(device, GetInternalUsage(), GetFormat());
     createInfo.pNext = &usageInfo;
 
+    // Compute and link the VkSamplerYCbCrConversion, if any is needed.
     VkSamplerYcbcrConversionInfo samplerYCbCrInfo = {};
-    if (auto* yCbCrVkDescriptor = descriptor.Get<YCbCrVkDescriptor>()) {
-        mIsYCbCr = true;
-        mYCbCrVkDescriptor = yCbCrVkDescriptor->WithTrivialFrontendDefaults();
-        mYCbCrVkDescriptor.nextInChain = nullptr;
+    if (GetTexture()->GetFormat().format == wgpu::TextureFormat::OpaqueYCbCrAndroid) {
+        auto stmContents = static_cast<SharedTextureMemoryContentsVk*>(
+            GetTexture()->GetSharedResourceMemoryContents());
+        mIsYCbCrFilterable = stmContents->IsYCbCrFilterable();
 
-        DAWN_TRY_ASSIGN(mSamplerYCbCrConversion,
-                        CreateSamplerYCbCrConversionCreateInfo(mYCbCrVkDescriptor, device));
+        YCbCrVkDescriptor yCbCr;
+        if (auto* yCbCrVkDescriptor = descriptor.Get<YCbCrVkDescriptor>()) {
+            // The YCbCr conversion can be specified by the user with the YCbCrVulkanSamplers
+            // feature.
+            DAWN_ASSERT(device->HasFeature(Feature::YCbCrVulkanSamplers));
+
+            yCbCr = WithTrivialFrontendDefaults(*yCbCrVkDescriptor);
+            yCbCr.nextInChain = nullptr;
+        } else {
+            // When using OpaqueYCbCrAndroidForExternalTexture, the YCbCr conversion is the same one
+            // that's going to be used for the ExternalTexture static samplers.
+            // TODO(https://crbug.com/497675620): Specialize the conversion at the same time as all
+            // the other state, in order to take advantage of hardware YCbCr to RGB conversion when
+            // present.
+            DAWN_ASSERT(device->HasFeature(Feature::OpaqueYCbCrAndroidForExternalTexture));
+
+            yCbCr = StaticSamplerSpecialization::GetYCbCrForTextureView(
+                static_cast<VkFormat>(stmContents->GetYCbCrVkDesc().vkFormat),
+                stmContents->GetYCbCrVkDesc().externalFormat);
+        }
+
+        // Create the VkSamplerYCbCrConversion and link it in the createInfo.
+        DAWN_TRY_ASSIGN(mSamplerYCbCrConversion, CreateSamplerYCbCrConversion(device, yCbCr));
 
         samplerYCbCrInfo.sType = VK_STRUCTURE_TYPE_SAMPLER_YCBCR_CONVERSION_INFO;
         samplerYCbCrInfo.pNext = nullptr;
         samplerYCbCrInfo.conversion = mSamplerYCbCrConversion;
-
         createInfo.pNext = &samplerYCbCrInfo;
+    } else {
+        DAWN_ASSERT(!descriptor.Has<YCbCrVkDescriptor>());
     }
 
     DAWN_TRY(CheckVkSuccess(
@@ -2017,7 +2179,7 @@ TextureView::TextureView(TextureBase* texture,
     : TextureViewBase(texture, descriptor), mTextureViewId(textureViewId) {}
 TextureView::~TextureView() {}
 
-void TextureView::DestroyImpl() {
+void TextureView::DestroyImpl(DestroyReason reason) {
     Device* device = ToBackend(GetTexture()->GetDevice());
 
     if (mSamplerYCbCrConversion != VK_NULL_HANDLE) {
@@ -2076,9 +2238,23 @@ VkImageViewCreateInfo TextureView::GetCreateInfo(wgpu::TextureFormat format,
         createInfo.format = VulkanImageFormat(device, format);
     }
 
-    createInfo.components = VkComponentMapping{
-        VulkanComponentSwizzle(GetSwizzleRed()), VulkanComponentSwizzle(GetSwizzleGreen()),
-        VulkanComponentSwizzle(GetSwizzleBlue()), VulkanComponentSwizzle(GetSwizzleAlpha())};
+    bool isDepthOrStencilFormat = GetTexture()->GetFormat().HasDepthOrStencil();
+    const wgpu::TextureComponentSwizzle kDefaultSwizzle =
+        isDepthOrStencilFormat ? kR001Swizzle : kRGBASwizzle;
+
+    auto swizzle = ComposeSwizzle(kDefaultSwizzle, GetSwizzle());
+    if (swizzle == kDefaultSwizzle) {
+        // We must use identity swizzle for render views.
+        // https://docs.vulkan.org/spec/latest/chapters/renderpass.html#VUID-VkFramebufferCreateInfo-pAttachments-00884
+        createInfo.components = VkComponentMapping{VK_COMPONENT_SWIZZLE_R, VK_COMPONENT_SWIZZLE_G,
+                                                   VK_COMPONENT_SWIZZLE_B, VK_COMPONENT_SWIZZLE_A};
+    } else {
+        MaybeConvertDepthStencilSwizzleOneToAlpha(isDepthOrStencilFormat, device->GetDeviceInfo(),
+                                                  &swizzle);
+        createInfo.components = VkComponentMapping{
+            VulkanComponentSwizzle(swizzle.r), VulkanComponentSwizzle(swizzle.g),
+            VulkanComponentSwizzle(swizzle.b), VulkanComponentSwizzle(swizzle.a)};
+    }
 
     const SubresourceRange& subresources = GetSubresourceRange();
     createInfo.subresourceRange.baseMipLevel = subresources.baseMipLevel;
@@ -2116,13 +2292,13 @@ ResultOrError<VkImageView> TextureView::GetOrCreate2DViewOn3D(uint32_t depthSlic
     return view;
 }
 
-bool TextureView::IsYCbCr() const {
-    return mIsYCbCr;
+bool TextureView::IsYCbCrFilterable() const {
+    DAWN_ASSERT(IsYCbCr());
+    return mIsYCbCrFilterable;
 }
 
-YCbCrVkDescriptor TextureView::GetYCbCrVkDescriptor() const {
-    DAWN_ASSERT(IsYCbCr());
-    return mYCbCrVkDescriptor;
+VkImageLayout TextureView::VulkanImageLayout(wgpu::TextureUsage usage) const {
+    return dawn::native::vulkan::VulkanImageLayout(GetFormat(), usage, GetUsage());
 }
 
 void TextureView::SetLabelImpl() {

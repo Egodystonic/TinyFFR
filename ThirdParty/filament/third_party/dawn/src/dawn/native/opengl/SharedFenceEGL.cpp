@@ -25,15 +25,16 @@
 // OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-#include "dawn/native/opengl/SharedFenceEGL.h"
+#include "src/dawn/native/opengl/SharedFenceEGL.h"
 
 #include <utility>
 
-#include "dawn/native/ChainUtils.h"
-#include "dawn/native/SystemHandle.h"
-#include "dawn/native/opengl/DeviceGL.h"
-#include "dawn/native/opengl/EGLFunctions.h"
-#include "dawn/native/opengl/PhysicalDeviceGL.h"
+#include "src/dawn/common/SystemHandle.h"
+#include "src/dawn/native/ChainUtils.h"
+#include "src/dawn/native/opengl/DeviceGL.h"
+#include "src/dawn/native/opengl/DisplayEGL.h"
+#include "src/dawn/native/opengl/EGLFunctions.h"
+#include "src/dawn/native/opengl/PhysicalDeviceGL.h"
 
 namespace dawn::native::opengl {
 ResultOrError<Ref<SharedFence>> SharedFenceEGL::Create(
@@ -44,8 +45,7 @@ ResultOrError<Ref<SharedFence>> SharedFenceEGL::Create(
     DAWN_INVALID_IF(descriptor->handle < 0, "File descriptor (%d) was invalid.",
                     descriptor->handle);
 
-    SystemHandle handleForSyncCreation;
-    DAWN_TRY_ASSIGN(handleForSyncCreation, SystemHandle::Duplicate(descriptor->handle));
+    SystemHandle handleForSyncCreation = SystemHandle::Duplicate(descriptor->handle);
 
     const EGLint attribs[] = {
         EGL_SYNC_NATIVE_FENCE_FD_ANDROID,
@@ -53,20 +53,27 @@ ResultOrError<Ref<SharedFence>> SharedFenceEGL::Create(
         EGL_NONE,
     };
 
-    DisplayEGL* display = ToBackend(device->GetPhysicalDevice())->GetDisplay();
+    return device->ExecuteGL(
+        ExecutionQueueBase::SubmitMode::Passive,
+        [&](const OpenGLFunctions& gl) -> ResultOrError<Ref<SharedFence>> {
+            DisplayEGL* display = ToBackend(device->GetPhysicalDevice())->GetDisplay();
+            Ref<WrappedEGLSync> sync;
+            EGLint fdForSharedFence;
 
-    Ref<WrappedEGLSync> sync;
-    DAWN_TRY_ASSIGN(sync, WrappedEGLSync::Create(display, EGL_SYNC_NATIVE_FENCE_ANDROID, attribs));
+            DAWN_TRY_ASSIGN(
+                sync, WrappedEGLSync::Create(display, gl, EGL_SYNC_NATIVE_FENCE_ANDROID, attribs));
 
-    // If EGLSync creation succeeded, the sync now owns the handle.
-    handleForSyncCreation.Detach();
+            // If EGLSync creation succeeded, the sync now owns the handle.
+            handleForSyncCreation.Detach();
 
-    EGLint fdForSharedFence;
-    DAWN_TRY_ASSIGN(fdForSharedFence, sync->DupFD());
+            DAWN_TRY_ASSIGN(fdForSharedFence, sync->DupFD(gl));
 
-    auto fence = AcquireRef(new SharedFenceEGL(device, label, wgpu::SharedFenceType::SyncFD,
-                                               SystemHandle::Acquire(fdForSharedFence), sync));
-    return fence;
+            auto fence =
+                AcquireRef(new SharedFenceEGL(device, label, wgpu::SharedFenceType::SyncFD,
+                                              SystemHandle::Acquire(fdForSharedFence), sync));
+            return fence;
+        });
+
 #else
     DAWN_UNREACHABLE();
 #endif
@@ -99,8 +106,12 @@ MaybeError SharedFenceEGL::ServerWait(uint64_t signaledValue) {
     // All GL sync objects are binary, this should be validated at SharedTextureMemory::BeginAccess.
     DAWN_ASSERT(signaledValue == 1);
 
-    DAWN_TRY(mSync->Wait());
-    return {};
+    Device* device = ToBackend(GetDevice());
+    Ref<WrappedEGLSync> sync = mSync;
+    return device->EnqueueGL([sync](const OpenGLFunctions& gl) -> MaybeError {
+        DAWN_TRY(sync->Wait(gl));
+        return {};
+    });
 }
 
 MaybeError SharedFenceEGL::ExportInfoImpl(UnpackedPtr<SharedFenceExportInfo>& info) const {

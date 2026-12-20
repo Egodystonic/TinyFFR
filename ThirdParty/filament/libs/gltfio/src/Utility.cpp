@@ -22,20 +22,31 @@
 
 #include <private/utils/Tracing.h>
 
+#include <backend/DriverEnums.h>
+
+#include <utils/JobSystem.h>
 #include <utils/Log.h>
+#include <utils/Panic.h>
 
 #define CGLTF_IMPLEMENTATION
 #include <cgltf.h>
 #include <meshoptimizer.h>
 
+#include <algorithm>
+#include <cstdlib>
+#include <limits>
+#include <memory>
+#include <utility>
+#include <vector>
+
 namespace filament::gltfio::utility {
 
 using namespace utils;
 
-void decodeDracoMeshes(cgltf_data const* gltf, cgltf_primitive const* prim,
+bool decodeDracoMeshes(cgltf_data const* gltf, cgltf_primitive const* prim,
         DracoCache* dracoCache) {
     if (!prim->has_draco_mesh_compression) {
-        return;
+        return false;
     }
 
     // For a given primitive and attribute, find the corresponding accessor.
@@ -54,13 +65,15 @@ void decodeDracoMeshes(cgltf_data const* gltf, cgltf_primitive const* prim,
     DracoMesh* mesh = dracoCache->findOrCreateMesh(draco.buffer_view);
     if (!mesh) {
         slog.e << "Cannot decompress mesh, Draco decoding error." << io::endl;
-        return;
+        return false;
     }
 
     // Copy over the decompressed data, converting the data type if necessary.
     if (prim->indices && !mesh->getFaceIndices(prim->indices)) {
-        return;
+        return false;
     }
+
+    bool decoded = prim->indices != nullptr;
 
     // Go through each attribute in the decompressed mesh.
     for (cgltf_size i = 0; i < draco.attributes_count; i++) {
@@ -81,27 +94,153 @@ void decodeDracoMeshes(cgltf_data const* gltf, cgltf_primitive const* prim,
         if (!mesh->getVertexAttributes(id, accessor)) {
             break;
         }
+        decoded = true;
     }
+    return decoded;
 }
 
-void decodeMeshoptCompression(cgltf_data* data) {
+bool decodeMeshoptCompression(cgltf_data* data, bool* decoded, JobSystem* js) {
+    struct FreeDeleter {
+        void operator()(void* ptr) const noexcept { free(ptr); }
+    };
+    using ScopedMalloc = std::unique_ptr<uint8_t, FreeDeleter>;
+
+    struct MeshoptDecodeTask {
+        cgltf_buffer_view* view;
+        cgltf_meshopt_compression const* compression;
+        uint8_t const* source;
+        ScopedMalloc destination;
+        int error = 0;
+    };
+    std::vector<MeshoptDecodeTask> tasks;
+
     for (size_t i = 0; i < data->buffer_views_count; ++i) {
-        if (!data->buffer_views[i].has_meshopt_compression) {
+        cgltf_buffer_view& view = data->buffer_views[i];
+        if (!view.has_meshopt_compression || view.data != nullptr) {
             continue;
         }
-        cgltf_meshopt_compression* compression = &data->buffer_views[i].meshopt_compression;
-        const uint8_t* source = (const uint8_t*) compression->buffer->data;
-        assert_invariant(source);
-        source += compression->offset;
+        cgltf_meshopt_compression* compression = &view.meshopt_compression;
+        if (!compression->buffer || !compression->buffer->data) {
+            slog.e << "gltfio: meshopt decompression failed, missing buffer data." << io::endl;
+            return false;
+        }
 
-        // This memory is freed by cgltf.
-        void* destination = malloc(compression->count * compression->stride);
-        assert_invariant(destination);
+        if (compression->offset > compression->buffer->size ||
+            compression->size > compression->buffer->size - compression->offset) {
+            slog.e << "gltfio: meshopt decompression failed, buffer bounds exceeded." << io::endl;
+            return false;
+        }
 
-        UTILS_UNUSED_IN_RELEASE int error = 0;
+        const uint8_t* source = (const uint8_t*) compression->buffer->data + compression->offset;
+
+        if (compression->stride == 0) {
+            slog.e << "gltfio: meshopt decompression failed, stride is 0." << io::endl;
+            return false;
+        }
+
+        size_t const theoreticalMaxCount = std::numeric_limits<size_t>::max() / compression->stride;
+        if (compression->count > theoreticalMaxCount) {
+            slog.e << "gltfio: meshopt decompression exceeds maximum count of " << theoreticalMaxCount
+                   << " (actual=" << compression->count << ") given stride of " << compression->stride
+                   << "." << io::endl;
+            return false;
+        }
+
+        // Validate meshopt preconditions to prevent out-of-bounds writes.
         switch (compression->mode) {
-            case cgltf_meshopt_compression_mode_invalid:
+            case cgltf_meshopt_compression_mode_attributes:
+                // Vertex decoder decodes in 4-byte chunks with an internal 256-byte cache.
+                if (compression->stride % 4 != 0 || compression->stride > 256) {
+                    slog.e << "gltfio: meshopt decompression failed, "
+                           << "invalid attributes stride." << io::endl;
+                    return false;
+                }
                 break;
+            case cgltf_meshopt_compression_mode_triangles:
+                // Triangle decoder writes 3 indices per batch; non-multiple of 3 overruns buffer.
+                if (compression->count % 3 != 0) {
+                    slog.e << "gltfio: meshopt decompression failed, "
+                           << "count must be divisible by 3 for TRIANGLES mode." << io::endl;
+                    return false;
+                }
+                [[fallthrough]];
+            case cgltf_meshopt_compression_mode_indices:
+                // Index decoders only support 2-byte (uint16) or 4-byte (uint32) indices.
+                if (compression->stride != 2 && compression->stride != 4) {
+                    slog.e << "gltfio: meshopt decompression failed, "
+                           << "stride must be 2 or 4 for index decoding." << io::endl;
+                    return false;
+                }
+                // Filters are only applicable to vertex attribute buffers.
+                if (compression->filter != cgltf_meshopt_compression_filter_none) {
+                    slog.e << "gltfio: meshopt decompression failed, "
+                           << "filter is not allowed for index decoding." << io::endl;
+                    return false;
+                }
+                break;
+            default:
+                slog.e << "gltfio: meshopt decompression failed, unsupported mode ("
+                       << static_cast<int>(compression->mode) << ")." << io::endl;
+                return false;
+        }
+
+        switch (compression->filter) {
+            case cgltf_meshopt_compression_filter_none:
+                break;
+            case cgltf_meshopt_compression_filter_octahedral:
+                // Octahedral filter requires 4-byte (snorm8) or 8-byte (snorm16) unit vectors.
+                if (compression->stride != 4 && compression->stride != 8) {
+                    slog.e << "gltfio: meshopt decompression failed, "
+                           << "octahedral filter requires stride 4 or 8." << io::endl;
+                    return false;
+                }
+                break;
+            case cgltf_meshopt_compression_filter_quaternion:
+                // Quaternion filter requires 8-byte (4 x snorm16) normalized quaternions.
+                if (compression->stride != 8) {
+                    slog.e << "gltfio: meshopt decompression failed, "
+                           << "quaternion filter requires stride 8." << io::endl;
+                    return false;
+                }
+                break;
+            case cgltf_meshopt_compression_filter_exponential:
+                // Exponential filter operates on 4-byte floating-point components.
+                if (compression->stride % 4 != 0) {
+                    slog.e << "gltfio: meshopt decompression failed, "
+                           << "exponential filter requires stride multiple of 4." << io::endl;
+                    return false;
+                }
+                break;
+            default:
+                slog.e << "gltfio: meshopt decompression failed, unsupported filter ("
+                       << static_cast<int>(compression->filter) << ")." << io::endl;
+                return false;
+        }
+
+        const size_t decodedSize = compression->count * compression->stride;
+
+        // Ownership is transferred to cgltf_buffer_view::data on success (freed by cgltf_free).
+        ScopedMalloc destination(static_cast<uint8_t*>(malloc(decodedSize)));
+        if (UTILS_UNLIKELY(!destination)) {
+            slog.e << "gltfio: meshopt decompression allocation failed ("
+                   << decodedSize << " bytes)" << io::endl;
+            return false;
+        }
+
+        tasks.push_back({
+            .view = &view,
+            .compression = compression,
+            .source = source,
+            .destination = std::move(destination),
+        });
+    }
+
+    auto runTask = [](MeshoptDecodeTask* task) {
+        cgltf_meshopt_compression const* compression = task->compression;
+        void* destination = task->destination.get();
+        uint8_t const* source = task->source;
+        int error = 0;
+        switch (compression->mode) {
             case cgltf_meshopt_compression_mode_attributes:
                 error = meshopt_decodeVertexBuffer(destination, compression->count,
                         compression->stride, source, compression->size);
@@ -118,7 +257,11 @@ void decodeMeshoptCompression(cgltf_data* data) {
                 assert_invariant(false);
                 break;
         }
-        assert_invariant(!error);
+
+        if (error != 0) {
+            task->error = error;
+            return;
+        }
 
         switch (compression->filter) {
             case cgltf_meshopt_compression_filter_none:
@@ -136,9 +279,50 @@ void decodeMeshoptCompression(cgltf_data* data) {
                 assert_invariant(false);
                 break;
         }
+    };
 
-        data->buffer_views[i].data = destination;
+    if (tasks.size() <= 1 || js == nullptr) {
+        for (auto& task : tasks) {
+            runTask(&task);
+        }
+    } else {
+        constexpr size_t MAX_BATCH_SIZE = JobSystem::MAX_JOB_COUNT / 2;
+        for (size_t offset = 0; offset < tasks.size(); offset += MAX_BATCH_SIZE) {
+            const size_t batchSize = std::min(tasks.size() - offset, MAX_BATCH_SIZE);
+            JobSystem::Job* parent = js->createJob();
+            for (size_t j = 0; j < batchSize; ++j) {
+                MeshoptDecodeTask* tptr = &tasks[offset + j];
+                JobSystem::Job* job = parent ?
+                        jobs::createJob(*js, parent, [tptr, &runTask] { runTask(tptr); }) : nullptr;
+                if (UTILS_LIKELY(job)) {
+                    js->run(job);
+                } else {
+                    runTask(tptr);
+                }
+            }
+            if (parent) {
+                js->runAndWait(parent);
+            }
+        }
     }
+
+    for (auto const& task : tasks) {
+        if (task.error != 0) {
+            slog.e << "gltfio: meshopt decompression failed with error " << task.error
+                   << io::endl;
+            return false;
+        }
+    }
+
+    for (auto& task : tasks) {
+        assert_invariant(task.view->data == nullptr);
+        task.view->data = task.destination.release();
+    }
+
+    if (decoded) {
+        *decoded = !tasks.empty();
+    }
+    return true;
 }
 
 bool primitiveHasVertexColor(cgltf_primitive* inPrim) {
@@ -158,8 +342,20 @@ bool primitiveHasVertexColor(cgltf_primitive* inPrim) {
 // exist in the glTF we need to compute it manually. This is a bit of a cheat, cgltf_calc_size is
 // private but its implementation file is available in this cpp file.
 uint32_t computeBindingSize(cgltf_accessor const* accessor) {
+    if (accessor->count == 0) {
+        return 0;
+    }
     cgltf_size element_size = cgltf_calc_size(accessor->type, accessor->component_type);
-    return uint32_t(accessor->stride * (accessor->count - 1) + element_size);
+    cgltf_size stride = accessor->stride > 0 ? accessor->stride : element_size;
+    if (stride > 0 && accessor->count - 1 >
+                              (std::numeric_limits<cgltf_size>::max() - element_size) / stride) {
+        return 0;
+    }
+    cgltf_size size = stride * (accessor->count - 1) + element_size;
+    if (size > std::numeric_limits<uint32_t>::max()) {
+        return 0;
+    }
+    return uint32_t(size);
 }
 
 void convertBytesToShorts(uint16_t* dst, uint8_t const* src, size_t count) {
@@ -204,6 +400,67 @@ bool requiresPacking(cgltf_accessor const* accessor) {
             assert_invariant(false);
             return true;
     }
+}
+
+math::float3 dequantizeBounds(cgltf_accessor const* accessor, float const* bound) {
+    math::float3 const value{ bound[0], bound[1], bound[2] };
+    if (!accessor->normalized) {
+        return value;
+    }
+    // glTF 2.0 normalized integer decoding; signed values are clamped to -1.
+    switch (accessor->component_type) {
+        case cgltf_component_type_r_8:
+            return max(value / 127.0f, math::float3{ -1.0f });
+        case cgltf_component_type_r_8u:
+            return value / 255.0f;
+        case cgltf_component_type_r_16:
+            return max(value / 32767.0f, math::float3{ -1.0f });
+        case cgltf_component_type_r_16u:
+            return value / 65535.0f;
+        default:
+            return value;
+    }
+}
+
+bool isUploadableIndexAccessor(cgltf_accessor const* accessor) {
+    // A sparse accessor's contents are not the raw bytes of its bufferView, so a straight copy of
+    // (count * componentSize) bytes would upload the wrong data.
+    //
+    // TODO: sparse index accessors are valid glTF, so rejecting one fails a conforming asset.
+    // Unpack them with cgltf_accessor_read_index() instead.
+    if (UTILS_UNLIKELY(accessor->is_sparse)) {
+        return false;
+    }
+
+    // Anything other than SCALAR makes cgltf_calc_size() a multiple of the component size, which is
+    // what makes the upload size exceed the allocated capacity.
+    if (accessor->type != cgltf_type_scalar) {
+        return false;
+    }
+
+    cgltf_size const componentSize = cgltf_component_size(accessor->component_type);
+    if (componentSize == 0) {
+        return false;
+    }
+
+    // A byteStride on the referenced bufferView is forbidden for indices. Allowing one would make
+    // the source span (stride * (count - 1) + componentSize) bytes while the destination only holds
+    // (count * componentSize).
+    if (accessor->stride != componentSize) {
+        return false;
+    }
+
+    // Two ceilings apply: IndexBuffer::Builder::indexCount() caps the index count at
+    // backend::MAX_INDEX_COUNT, and (count * componentSize) must not wrap size_t. Comparing against
+    // the smaller of the two keeps both bounds effective where cgltf_size is 32 bits, as it is on
+    // WASM.
+    cgltf_size const maxCount = std::min(cgltf_size(backend::MAX_INDEX_COUNT),
+            cgltf_size(std::numeric_limits<size_t>::max() / componentSize));
+    if (accessor->count > maxCount) {
+        return false;
+    }
+
+    return true;
 }
 
 bool loadCgltfBuffers(cgltf_data const* gltf, char const* gltfPath,
@@ -254,12 +511,10 @@ bool loadCgltfBuffers(cgltf_data const* gltf, char const* gltfPath,
 
     FILAMENT_TRACING_NAME_END(FILAMENT_TRACING_CATEGORY_GLTFIO);
 
-#ifndef NDEBUG
     if (cgltf_validate((cgltf_data*) gltf) != cgltf_result_success) {
         slog.e << "Failed cgltf validation." << io::endl;
         return false;
     }
-#endif
     return true;
 }
 

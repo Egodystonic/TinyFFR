@@ -31,6 +31,13 @@ import java.util.concurrent.ConcurrentHashMap;
 /**
  * Lite version of {@link GeneratedMessage}.
  *
+ * <p>Users should generally ignore this class and use the MessageLite interface instead.
+ *
+ * <p>This class is intended to only be extended by protoc created gencode. It is not intended or
+ * supported to extend this class, and any protected methods may be removed without it being
+ * considered a breaking change as long as all supported gencode does not depend on the changed
+ * methods.
+ *
  * @author kenton@google.com Kenton Varda
  */
 public abstract class GeneratedMessageLite<
@@ -59,27 +66,27 @@ public abstract class GeneratedMessageLite<
   /** For use by generated code only. Lazily initialized to reduce allocations. */
   protected UnknownFieldSetLite unknownFields = UnknownFieldSetLite.getDefaultInstance();
 
-  boolean isMutable() {
+  final boolean isMutable() {
     return (memoizedSerializedSize & MUTABLE_FLAG_MASK) != 0;
   }
 
-  void markImmutable() {
+  final void markImmutable() {
     memoizedSerializedSize &= ~MUTABLE_FLAG_MASK;
   }
 
-  int getMemoizedHashCode() {
+  final int getMemoizedHashCode() {
     return memoizedHashCode;
   }
 
-  void setMemoizedHashCode(int value) {
+  final void setMemoizedHashCode(int value) {
     memoizedHashCode = value;
   }
 
-  void clearMemoizedHashCode() {
+  final void clearMemoizedHashCode() {
     memoizedHashCode = UNINITIALIZED_HASH_CODE;
   }
 
-  boolean hashCodeIsNotMemoized() {
+  final boolean hashCodeIsNotMemoized() {
     return UNINITIALIZED_HASH_CODE == getMemoizedHashCode();
   }
 
@@ -102,7 +109,7 @@ public abstract class GeneratedMessageLite<
   }
 
   @SuppressWarnings("unchecked") // Guaranteed by runtime.
-  MessageType newMutableInstance() {
+  final MessageType newMutableInstance() {
     return (MessageType) dynamicMethod(MethodToInvoke.NEW_MUTABLE_INSTANCE, null, null);
   }
 
@@ -136,7 +143,7 @@ public abstract class GeneratedMessageLite<
     return getMemoizedHashCode();
   }
 
-  int computeHashCode() {
+  final int computeHashCode() {
     return Protobuf.getInstance().schemaFor(this).hashCode(this);
   }
 
@@ -175,7 +182,7 @@ public abstract class GeneratedMessageLite<
    *
    * @return {@code true} unless the tag is an end-group tag.
    */
-  protected boolean parseUnknownField(int tag, CodedInputStream input) throws IOException {
+  protected final boolean parseUnknownField(int tag, CodedInputStream input) throws IOException {
     // This will avoid the allocation of unknown fields when a group tag is encountered.
     if (WireFormat.getTagWireType(tag) == WireFormat.WIRETYPE_END_GROUP) {
       return false;
@@ -186,39 +193,41 @@ public abstract class GeneratedMessageLite<
   }
 
   /** Called by subclasses to parse an unknown field. For use by generated code only. */
-  protected void mergeVarintField(int tag, int value) {
+  protected final void mergeVarintField(int tag, int value) {
     ensureUnknownFieldsInitialized();
     unknownFields.mergeVarintField(tag, value);
   }
 
   /** Called by subclasses to parse an unknown field. For use by generated code only. */
-  protected void mergeLengthDelimitedField(int fieldNumber, ByteString value) {
+  protected final void mergeLengthDelimitedField(int fieldNumber, ByteString value) {
     ensureUnknownFieldsInitialized();
     unknownFields.mergeLengthDelimitedField(fieldNumber, value);
   }
 
   /** Called by subclasses to complete parsing. For use by generated code only. */
-  protected void makeImmutable() {
+  protected final void makeImmutable() {
     Protobuf.getInstance().schemaFor(this).makeImmutable(this);
     markImmutable();
   }
 
   @SuppressWarnings("unchecked") // Guaranteed by runtime.
   protected final <
-          MessageType extends GeneratedMessageLite<MessageType, BuilderType>,
-          BuilderType extends GeneratedMessageLite.Builder<MessageType, BuilderType>>
-      BuilderType createBuilder() {
-    return (BuilderType) dynamicMethod(MethodToInvoke.NEW_BUILDER, null, null);
+          MessageType2 extends GeneratedMessageLite<MessageType2, BuilderType2>,
+          BuilderType2 extends GeneratedMessageLite.Builder<MessageType2, BuilderType2>>
+      BuilderType2 createBuilder() {
+    return (BuilderType2) dynamicMethod(MethodToInvoke.NEW_BUILDER, null, null);
   }
 
+  @SuppressWarnings("unchecked") // Guaranteed by runtime.
   protected final <
-          MessageType extends GeneratedMessageLite<MessageType, BuilderType>,
-          BuilderType extends GeneratedMessageLite.Builder<MessageType, BuilderType>>
-      BuilderType createBuilder(MessageType prototype) {
-    return ((BuilderType) createBuilder()).mergeFrom(prototype);
+          MessageType2 extends GeneratedMessageLite<MessageType2, BuilderType2>,
+          BuilderType2 extends GeneratedMessageLite.Builder<MessageType2, BuilderType2>>
+      BuilderType2 createBuilder(MessageType2 prototype) {
+    return ((BuilderType2) createBuilder()).mergeFrom(prototype);
   }
 
   @Override
+  @SuppressWarnings("unchecked") // Guaranteed by runtime.
   public final boolean isInitialized() {
     return isInitialized((MessageType) this, /* shouldMemoize= */ true);
   }
@@ -277,12 +286,12 @@ public abstract class GeneratedMessageLite<
           Object arg0,
           Object arg1);
 
-  void clearMemoizedSerializedSize() {
+  final void clearMemoizedSerializedSize() {
     setMemoizedSerializedSize(UNINITIALIZED_SERIALIZED_SIZE);
   }
 
   @Override
-  int getMemoizedSerializedSize() {
+  final int getMemoizedSerializedSize() {
     return memoizedSerializedSize & MEMOIZED_SERIALIZED_SIZE_MASK;
   }
 
@@ -303,6 +312,7 @@ public abstract class GeneratedMessageLite<
   }
 
   @Override
+  @SuppressWarnings("rawtypes")
   int getSerializedSize(
           Schema schema) {
     if (isMutable()) {
@@ -332,6 +342,7 @@ public abstract class GeneratedMessageLite<
     return getSerializedSize(null);
   }
 
+  @SuppressWarnings("unchecked")
   private int computeSerializedSize(
           Schema<?> nullableSchema) {
     if (nullableSchema == null) {
@@ -343,11 +354,11 @@ public abstract class GeneratedMessageLite<
   }
 
   /** Constructs a {@link MessageInfo} for this message type. */
-  Object buildMessageInfo() throws Exception {
+  final Object buildMessageInfo() throws Exception {
     return dynamicMethod(MethodToInvoke.BUILD_MESSAGE_INFO, null, null);
   }
 
-  private static Map<Class<?>, GeneratedMessageLite<?, ?>> defaultInstanceMap =
+  private static final Map<Class<?>, GeneratedMessageLite<?, ?>> defaultInstanceMap =
       new ConcurrentHashMap<>();
 
   @SuppressWarnings("unchecked")
@@ -604,8 +615,8 @@ public abstract class GeneratedMessageLite<
      *
      * @return {@code true} unless the tag is an end-group tag.
      */
-    protected <MessageType extends MessageLite> boolean parseUnknownField(
-        MessageType defaultInstance,
+    protected <MessageType2 extends MessageLite> boolean parseUnknownField(
+        MessageType2 defaultInstance,
         CodedInputStream input,
         ExtensionRegistryLite extensionRegistry,
         int tag)
@@ -614,7 +625,7 @@ public abstract class GeneratedMessageLite<
 
       // TODO: How much bytecode would be saved by not requiring the generated code to
       //     provide the default instance?
-      GeneratedExtension<MessageType, ?> extension =
+      GeneratedExtension<MessageType2, ?> extension =
           extensionRegistry.findLiteExtensionByNumber(defaultInstance, fieldNumber);
 
       return parseExtension(input, extensionRegistry, extension, tag, fieldNumber);
@@ -734,8 +745,8 @@ public abstract class GeneratedMessageLite<
      *
      * @return {@code true} unless the tag is an end-group tag.
      */
-    protected <MessageType extends MessageLite> boolean parseUnknownFieldAsMessageSet(
-        MessageType defaultInstance,
+    protected <MessageType2 extends MessageLite> boolean parseUnknownFieldAsMessageSet(
+        MessageType2 defaultInstance,
         CodedInputStream input,
         ExtensionRegistryLite extensionRegistry,
         int tag)
@@ -764,8 +775,8 @@ public abstract class GeneratedMessageLite<
      * @param input the stream to parse from
      * @param extensionRegistry the registry to use when parsing
      */
-    private <MessageType extends MessageLite> void mergeMessageSetExtensionFromCodedStream(
-        MessageType defaultInstance,
+    private <MessageType2 extends MessageLite> void mergeMessageSetExtensionFromCodedStream(
+        MessageType2 defaultInstance,
         CodedInputStream input,
         ExtensionRegistryLite extensionRegistry)
         throws IOException {
@@ -1132,7 +1143,7 @@ public abstract class GeneratedMessageLite<
           final Internal.EnumLiteMap<?> enumTypeMap,
           final int number,
           final WireFormat.FieldType type,
-          final Class singularType) {
+          final Class<?> singularType) {
     return new GeneratedExtension<ContainingType, Type>(
         containingTypeDefaultInstance,
         defaultValue,
@@ -1151,7 +1162,7 @@ public abstract class GeneratedMessageLite<
           final int number,
           final WireFormat.FieldType type,
           final boolean isPacked,
-          final Class singularType) {
+          final Class<?> singularType) {
     @SuppressWarnings("unchecked") // Subclasses ensure Type is a List
     Type emptyList = (Type) ProtobufArrayList.emptyList();
     return new GeneratedExtension<ContainingType, Type>(
@@ -1214,9 +1225,14 @@ public abstract class GeneratedMessageLite<
     }
 
     @Override
+    public boolean internalMessageIsImmutable(Object message) {
+      return message instanceof MessageLite;
+    }
+
+    @Override
     @SuppressWarnings("unchecked")
-    public MessageLite.Builder internalMergeFrom(MessageLite.Builder to, MessageLite from) {
-      return ((Builder) to).mergeFrom((GeneratedMessageLite) from);
+    public void internalMergeFrom(Object to, Object from) {
+      ((Builder) to).mergeFrom((GeneratedMessageLite) from);
     }
 
     @Override
@@ -1228,7 +1244,7 @@ public abstract class GeneratedMessageLite<
   // =================================================================
 
   /** Calls Class.getMethod and throws a RuntimeException if it fails. */
-  @SuppressWarnings("unchecked")
+  @SuppressWarnings({"unchecked", "rawtypes"})
   static Method getMethodOrDie(Class clazz, String name, Class... params) {
     try {
       return clazz.getMethod(name, params);
@@ -1280,7 +1296,7 @@ public abstract class GeneratedMessageLite<
         final Type defaultValue,
         final MessageLite messageDefaultInstance,
         final ExtensionDescriptor descriptor,
-        final Class singularType) {
+        final Class<?> singularType) {
       // Defensive checks to verify the correct initialization order of
       // GeneratedExtensions and their related GeneratedMessages.
       if (containingTypeDefaultInstance == null) {

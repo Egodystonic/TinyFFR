@@ -287,6 +287,14 @@ io::ostream& operator<<(io::ostream& out, TextureFormat format) {
         CASE(TextureFormat, SRGB8_ALPHA8_ASTC_10x10)
         CASE(TextureFormat, SRGB8_ALPHA8_ASTC_12x10)
         CASE(TextureFormat, SRGB8_ALPHA8_ASTC_12x12)
+        CASE(TextureFormat, R16)
+        CASE(TextureFormat, R16_SNORM)
+        CASE(TextureFormat, RG16)
+        CASE(TextureFormat, RG16_SNORM)
+        CASE(TextureFormat, RGB16)
+        CASE(TextureFormat, RGB16_SNORM)
+        CASE(TextureFormat, RGBA16)
+        CASE(TextureFormat, RGBA16_SNORM)
         CASE(TextureFormat, UNUSED)
     }
     return out;
@@ -467,7 +475,8 @@ io::ostream& operator<<(io::ostream& out, RenderPassParams const& params) {
     << ", bottom=" << params.viewport.bottom
     << ", width=" << params.viewport.width
     << ", height=" << params.viewport.height
-    << ", clearColor=" << params.clearColor
+    << ", clearColor={" << params.clearColor[0] << ", " << params.clearColor[1] << ", "
+                        << params.clearColor[2] << ", " << params.clearColor[3] << "}"
     << ", clearDepth=" << params.clearDepth
     << ", clearStencil=" << params.clearStencil << "}";
     return out;

@@ -41,6 +41,12 @@ namespace {
 
 class IR_SingleEntryPointTest : public TransformTest {
   protected:
+    void SetUp() override {
+        TransformTest::SetUp();
+        mod.properties.Add(Property::kAllowMultipleEntryPoints, Property::kAllowOverrides,
+                           Property::kAllowBufferTypes);
+    }
+
     /// @returns a new entry point called @p name that references @p refs
     Function* EntryPoint(const char* name, std::initializer_list<Value*> refs = {}) {
         auto* func = Func(name, std::move(refs));
@@ -100,6 +106,12 @@ TEST_F(IR_SingleEntryPointTest, EntryPointNotFound) {
     auto result = SingleEntryPoint(mod, "foo");
     ASSERT_TRUE(result != Success);
     EXPECT_EQ(result.Failure().reason, "entry point 'foo' not found");
+}
+
+TEST_F(IR_SingleEntryPointTest, MultipleEntryPointPropertyRemoved) {
+    EntryPoint("main");
+    Run(SingleEntryPoint, "main");
+    EXPECT_FALSE(mod.properties.Contains(Property::kAllowMultipleEntryPoints));
 }
 
 TEST_F(IR_SingleEntryPointTest, NoChangesNeeded) {
@@ -319,7 +331,6 @@ $B1: {  # root
 
     EXPECT_EQ(src, str());
 
-    capabilities = core::ir::Capabilities{core::ir::Capability::kAllowOverrides};
     Run(SingleEntryPoint, "foo");
 
     EXPECT_EQ(expect, str());
@@ -330,12 +341,12 @@ TEST_F(IR_SingleEntryPointTest, DirectOverridesWithInitializer) {
     Value* init2 = nullptr;
     Value* init3 = nullptr;
     b.Append(mod.root_block, [&] {
-        init1 = b.Multiply(ty.i32(), 2_i, 4_i)->Result();
-        auto* x = b.Multiply(ty.i32(), 2_i, 4_i);
-        init2 = b.Add(ty.i32(), x, 4_i)->Result();
+        init1 = b.Multiply(2_i, 4_i)->Result();
+        auto* x = b.Multiply(2_i, 4_i);
+        init2 = b.Add(x, 4_i)->Result();
 
-        auto* y = b.Multiply(ty.i32(), 3_i, 5_i);
-        init3 = b.Add(ty.i32(), y, 5_i)->Result();
+        auto* y = b.Multiply(3_i, 5_i);
+        init3 = b.Add(y, 5_i)->Result();
     });
 
     auto* o1 = Override("o1", 1, init1);
@@ -392,7 +403,6 @@ $B1: {  # root
 
     EXPECT_EQ(src, str());
 
-    capabilities = core::ir::Capabilities{core::ir::Capability::kAllowOverrides};
     Run(SingleEntryPoint, "foo");
 
     EXPECT_EQ(expect, str());
@@ -587,7 +597,6 @@ $B1: {  # root
 
     EXPECT_EQ(src, str());
 
-    capabilities = core::ir::Capabilities{core::ir::Capability::kAllowOverrides};
     Run(SingleEntryPoint, "foo");
 
     EXPECT_EQ(expect, str());
@@ -814,7 +823,6 @@ $B1: {  # root
 
     EXPECT_EQ(src, str());
 
-    capabilities = core::ir::Capabilities{core::ir::Capability::kAllowOverrides};
     Run(SingleEntryPoint, "foo");
 
     EXPECT_EQ(expect, str());
@@ -865,7 +873,6 @@ $B1: {  # root
 
     EXPECT_EQ(src, str());
 
-    capabilities = core::ir::Capabilities{core::ir::Capability::kAllowOverrides};
     Run(SingleEntryPoint, "foo");
 
     EXPECT_EQ(expect, str());
@@ -879,17 +886,26 @@ TEST_F(IR_SingleEntryPointTest, OverrideInArrayType) {
     core::ir::Value* v2 = nullptr;
     b.Append(mod.root_block, [&] {
         auto* c1 = ty.Get<core::ir::type::ValueArrayCount>(o1);
-        auto* a1 = ty.Get<core::type::Array>(ty.i32(), c1, 4u, 4u, 4u, 4u);
+        auto* a1 = ty.Get<core::type::Array>(ty.i32(), c1, 4u);
 
         auto* c2 = ty.Get<core::ir::type::ValueArrayCount>(o2);
-        auto* a2 = ty.Get<core::type::Array>(ty.i32(), c2, 4u, 4u, 4u, 4u);
+        auto* a2 = ty.Get<core::type::Array>(ty.i32(), c2, 4u);
 
         v1 = b.Var("a", ty.ptr(workgroup, a1, read_write))->Result();
         v2 = b.Var("b", ty.ptr(workgroup, a2, read_write))->Result();
     });
 
-    EntryPoint("foo", {v1});
-    EntryPoint("bar", {v2});
+    auto foo = b.ComputeFunction("foo");
+    b.Append(foo->Block(), [&] {
+        b.Let(v1->Type())->SetValue(v1);
+        b.Return(foo);
+    });
+
+    auto bar = b.ComputeFunction("bar");
+    b.Append(bar->Block(), [&] {
+        b.Let(v2->Type())->SetValue(v2);
+        b.Return(bar);
+    });
 
     auto* src = R"(
 $B1: {  # root
@@ -899,13 +915,13 @@ $B1: {  # root
   %b:ptr<workgroup, array<i32, %o2>, read_write> = var undef
 }
 
-%foo = @fragment func():void {
+%foo = @compute @workgroup_size(1u, 1u, 1u) func():void {
   $B2: {
     %6:ptr<workgroup, array<i32, %o1>, read_write> = let %a
     ret
   }
 }
-%bar = @fragment func():void {
+%bar = @compute @workgroup_size(1u, 1u, 1u) func():void {
   $B3: {
     %8:ptr<workgroup, array<i32, %o2>, read_write> = let %b
     ret
@@ -919,7 +935,7 @@ $B1: {  # root
   %a:ptr<workgroup, array<i32, %o1>, read_write> = var undef
 }
 
-%foo = @fragment func():void {
+%foo = @compute @workgroup_size(1u, 1u, 1u) func():void {
   $B2: {
     %4:ptr<workgroup, array<i32, %o1>, read_write> = let %a
     ret
@@ -929,7 +945,6 @@ $B1: {  # root
 
     EXPECT_EQ(src, str());
 
-    capabilities = core::ir::Capabilities{core::ir::Capability::kAllowOverrides};
     Run(SingleEntryPoint, "foo");
 
     EXPECT_EQ(expect, str());
@@ -940,7 +955,7 @@ TEST_F(IR_SingleEntryPointTest, OverrideWithComplexIncludingOverride) {
     b.Append(mod.root_block, [&] {
         auto* x = b.Override("x", ty.u32());
         x->SetOverrideId({2});
-        auto* add = b.Add(ty.u32(), x, 4_u);
+        auto* add = b.Add(x, 4_u);
         o = b.Override(Source{{1, 2}}, "a", ty.u32());
         o->SetOverrideId({1});
         o->SetInitializer(add->Result());
@@ -991,7 +1006,6 @@ $B1: {  # root
 
     EXPECT_EQ(src, str());
 
-    capabilities = core::ir::Capabilities{core::ir::Capability::kAllowOverrides};
     Run(SingleEntryPoint, "foo");
 
     EXPECT_EQ(expect, str());
@@ -1003,7 +1017,7 @@ TEST_F(IR_SingleEntryPointTest, OverrideInitVar) {
     b.Append(mod.root_block, [&] {
         x = b.Override("x", ty.u32());
         x->SetOverrideId({2});
-        auto* add = b.Add(ty.u32(), x, 3_u);
+        auto* add = b.Add(x, 3_u);
         auto* var_local =
             b.Var("a", core::AddressSpace::kPrivate, ty.u32(), core::Access::kReadWrite);
         var_local->SetInitializer(add->Result());
@@ -1043,7 +1057,6 @@ $B1: {  # root
 
     EXPECT_EQ(src, str());
 
-    capabilities = core::ir::Capabilities{core::ir::Capability::kAllowOverrides};
     Run(SingleEntryPoint, "foo");
 
     EXPECT_EQ(expect, str());
@@ -1055,8 +1068,8 @@ TEST_F(IR_SingleEntryPointTest, OverrideInitVarIntermediateUnused) {
     b.Append(mod.root_block, [&] {
         x = b.Override("x", ty.u32());
         x->SetOverrideId({2});
-        auto* add_a = b.Add(ty.u32(), x, 3_u);
-        auto* add_b = b.Add(ty.u32(), x, 3_u);
+        auto* add_a = b.Add(x, 3_u);
+        auto* add_b = b.Add(x, 3_u);
         auto* var_local =
             b.Var("a", core::AddressSpace::kPrivate, ty.u32(), core::Access::kReadWrite);
         auto* var_local_b =
@@ -1101,7 +1114,6 @@ $B1: {  # root
 
     EXPECT_EQ(src, str());
 
-    capabilities = core::ir::Capabilities{core::ir::Capability::kAllowOverrides};
     Run(SingleEntryPoint, "foo");
 
     EXPECT_EQ(expect, str());
@@ -1113,7 +1125,7 @@ TEST_F(IR_SingleEntryPointTest, OverideInitVarUnused) {
     b.Append(mod.root_block, [&] {
         x = b.Override("x", ty.u32());
         x->SetOverrideId({2});
-        auto* add = b.Add(ty.u32(), x, 3_u);
+        auto* add = b.Add(x, 3_u);
         auto* var_local =
             b.Var("a", core::AddressSpace::kPrivate, ty.u32(), core::Access::kReadWrite);
         var_local->SetInitializer(add->Result());
@@ -1145,7 +1157,6 @@ $B1: {  # root
 
     EXPECT_EQ(src, str());
 
-    capabilities = core::ir::Capabilities{core::ir::Capability::kAllowOverrides};
     Run(SingleEntryPoint, "foo");
 
     EXPECT_EQ(expect, str());
@@ -1161,8 +1172,8 @@ TEST_F(IR_SingleEntryPointTest, OverrideCondConstExprFailure) {
         auto* constexpr_if = b.ConstExprIf(cond);
         constexpr_if->SetResult(b.InstructionResult(ty.bool_()));
         b.Append(constexpr_if->True(), [&] {
-            auto* three = b.Divide(ty.f32(), one_f32, 0.0_f);
-            auto* four = b.Equal(ty.bool_(), three, 0.0_f);
+            auto* three = b.Divide(one_f32, 0.0_f);
+            auto* four = b.Equal(three, 0.0_f);
             b.ExitIf(constexpr_if, four);
         });
         b.Append(constexpr_if->False(), [&] { b.ExitIf(constexpr_if, false); });
@@ -1237,10 +1248,57 @@ $B1: {  # root
 
     EXPECT_EQ(src, str());
 
-    capabilities = core::ir::Capabilities{core::ir::Capability::kAllowOverrides};
     Run(SingleEntryPoint, "foo");
 
     EXPECT_EQ(expect, str());
+}
+
+TEST_F(IR_SingleEntryPointTest, OverrideSizedBuffer) {
+    auto* o = Override("x", 0);
+    core::ir::Var* v = nullptr;
+    core::ir::Value* add = nullptr;
+    const core::ir::type::ValueArrayCount* c1 = nullptr;
+    const core::type::Type* b1 = nullptr;
+    b.Append(mod.root_block, [&] {
+        add = b.Add(o, 2_i)->Result();
+        c1 = ty.Get<core::ir::type::ValueArrayCount>(add);
+        b1 = ty.Get<core::type::Buffer>(c1);
+        v = b.Var("v", ty.ptr(workgroup, b1));
+    });
+    auto* param = b.FunctionParam("param", ty.ptr(workgroup, b1));
+    auto* func = b.Function("foo", ty.void_());
+    func->SetParams({param});
+    b.Append(func->Block(), [&] { b.Return(func); });
+    auto* ep = b.ComputeFunction("ep", 1_u, 1_u, 1_u);
+    b.Append(ep->Block(), [&] {
+        b.Call(ty.void_(), func, v);
+        b.Return(ep);
+    });
+    auto* src = R"(
+$B1: {  # root
+  %x:i32 = override undef @id(0)
+  %2:i32 = add %x, 2i
+  %v:ptr<workgroup, buffer<%2>, read_write> = var undef
+}
+
+%foo = func(%param:ptr<workgroup, buffer<%2>, read_write>):void {
+  $B2: {
+    ret
+  }
+}
+%ep = @compute @workgroup_size(1u, 1u, 1u) func():void {
+  $B3: {
+    %7:void = call %foo, %v
+    ret
+  }
+}
+)";
+
+    EXPECT_EQ(src, str());
+
+    Run(SingleEntryPoint, "ep");
+
+    EXPECT_EQ(src, str());
 }
 
 }  // namespace

@@ -17,17 +17,20 @@
 #include "OpenGLDriver.h"
 
 #include "CommandStreamDispatcher.h"
-#include "GLTexture.h"
+#include "gl_headers.h"
 #include "GLMemoryMappedBuffer.h"
+#include "GLTexture.h"
 #include "GLUtils.h"
 #include "OpenGLContext.h"
 #include "OpenGLDriverFactory.h"
 #include "OpenGLProgram.h"
+#include "OpenGLState.h"
 #include "OpenGLTimerQuery.h"
 #include "SystraceProfile.h"
-#include "gl_headers.h"
 
-#include <backend/platforms/OpenGLPlatform.h>
+#include <private/backend/CommandStream.h>
+#include <private/backend/Dispatcher.h>
+#include <private/backend/DriverApi.h>
 
 #include <backend/BufferDescriptor.h>
 #include <backend/CallbackHandler.h>
@@ -37,31 +40,32 @@
 #include <backend/Handle.h>
 #include <backend/PipelineState.h>
 #include <backend/Platform.h>
+#include <backend/platforms/OpenGLPlatform.h>
 #include <backend/Program.h>
 #include <backend/TargetBufferInfo.h>
 
-#include "private/backend/CommandStream.h"
-#include "private/backend/Dispatcher.h"
-#include "private/backend/DriverApi.h"
-
+#include <private/utils/FeatureFlagManager.h>
 #include <private/utils/Tracing.h>
 
-#include <type_traits>
 #include <utils/BitmaskEnum.h>
+#include <utils/compiler.h>
 #include <utils/CString.h>
-#include <utils/ImmutableCString.h>
+#include <utils/debug.h>
 #include <utils/FixedCapacityVector.h>
+#include <utils/ImmutableCString.h>
 #include <utils/Invocable.h>
 #include <utils/Logger.h>
+#include <utils/ostream.h>
 #include <utils/Panic.h>
 #include <utils/Slice.h>
-#include <utils/compiler.h>
-#include <utils/debug.h>
-#include <utils/ostream.h>
 
+#include <math/mat3.h>
 #include <math/vec2.h>
 #include <math/vec3.h>
-#include <math/mat3.h>
+
+#if defined(__EMSCRIPTEN__)
+#include <emscripten.h>
+#endif
 
 #include <algorithm>
 #include <chrono>
@@ -77,10 +81,6 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
-
-#if defined(__EMSCRIPTEN__)
-#include <emscripten.h>
-#endif
 
 #if defined(__clang__)
 #pragma clang diagnostic push
@@ -126,6 +126,7 @@
 
 #if DEBUG_MARKER_LEVEL == DEBUG_MARKER_PROFILE
 #   define DEBUG_MARKER()
+#   define DEBUG_MARKER_NAME(name)
 #   define PROFILE_MARKER(marker) PROFILE_SCOPE(marker);
 #   if DEBUG_GROUP_MARKER_LEVEL != DEBUG_GROUP_MARKER_NONE
 #      error PROFILING is exclusive; group markers must be disabled.
@@ -135,12 +136,14 @@
 #   endif
 #elif DEBUG_MARKER_LEVEL > DEBUG_MARKER_NONE
 #   define DEBUG_MARKER() DebugMarker _debug_marker(*this, __func__);
+#   define DEBUG_MARKER_NAME(name) DebugMarker _debug_marker(*this, name);
 #   define PROFILE_MARKER(marker) DEBUG_MARKER()
 #   if DEBUG_MARKER_LEVEL & DEBUG_MARKER_PROFILE
 #      error PROFILING is exclusive; all other debug features must be disabled.
 #   endif
 #else
 #   define DEBUG_MARKER()
+#   define DEBUG_MARKER_NAME(name)
 #   define PROFILE_MARKER(marker)
 #endif
 
@@ -285,15 +288,20 @@ OpenGLDriver::DebugMarker::~DebugMarker() noexcept {
 
 // ------------------------------------------------------------------------------------------------
 
-OpenGLDriver::OpenGLDriver(OpenGLPlatform* platform, const Platform::DriverConfig& driverConfig) noexcept
-        : mPlatform(*platform),
+OpenGLDriver::OpenGLDriver(OpenGLPlatform* platform,
+        const Platform::DriverConfig& driverConfig) noexcept
+        : OpenGLDriverBase(driverConfig),
+          mPlatform(*platform),
           mContext(mPlatform, driverConfig),
           mShaderCompilerService(*this),
-          mHandleAllocator("Handles",
-                  driverConfig.handleArenaSize,
-                  driverConfig.disableHandleUseAfterFreeCheck,
-                  driverConfig.disableHeapHandleTags),
-          mDriverConfig(driverConfig),
+          mHandleAllocator("Handles", driverConfig.handleArenaSize,
+                  (driverConfig.featureFlagManager
+                                  ? driverConfig.featureFlagManager->features.backend
+                                            .disable_handle_use_after_free_check
+                                  : false),
+                  (driverConfig.featureFlagManager ? driverConfig.featureFlagManager->features
+                                                             .backend.disable_heap_handle_tags
+                                                   : false)),
           mCurrentPushConstants(new(std::nothrow) PushConstantBundle{}) {
     // set a reasonable default value for our stream array
     mTexturesWithStreamsAttached.reserve(8);
@@ -312,6 +320,54 @@ OpenGLDriver::OpenGLDriver(OpenGLPlatform* platform, const Platform::DriverConfi
 #endif
 
     mShaderCompilerService.init();
+
+    // Create the backend thread's state after mContext is fully initialized
+    mBackendState = mContext.createState();
+    assert_invariant(mBackendState);
+
+    if (driverConfig.asynchronousMode != AsynchronousMode::NONE) {
+        mJobQueue = JobQueue::create();
+
+        // The threaded worker needs its own GL context shared with the main one. If the platform
+        // doesn't support extra contexts, createContext() is a no-op and the worker would issue
+        // GL commands without a current context, so fall back to the amortization mode.
+        bool const threadWorkerRequested =
+                driverConfig.asynchronousMode == AsynchronousMode::THREAD_PREFERRED;
+
+        bool const useThreadWorker = threadWorkerRequested &&
+                UTILS_HAS_THREADING && mPlatform.isExtraContextSupported();
+
+        if (UTILS_UNLIKELY(threadWorkerRequested && !useThreadWorker)) {
+            LOG(INFO) << "Asynchronous mode: THREAD_PREFERRED requested, but "
+                      << (UTILS_HAS_THREADING ? "the platform doesn't support additional GL "
+                                                "contexts" : "threading is not available")
+                      << ". Falling back to amortization on the backend thread.";
+        }
+
+        if (useThreadWorker) {
+            ThreadWorker::Config threadWorkerConfig{
+                "JobQueueThreadWorker",
+                JobSystem::Priority::NORMAL,
+                [this]() {
+                    mPlatform.createContext(true);
+                    mWorkerState = mContext.createState();
+                    assert_invariant(mWorkerState);
+                },
+                [this]() {
+                    mContext.destroyState(mWorkerState);
+                    mWorkerState = nullptr;
+                    mPlatform.releaseContext();
+                },
+            };
+            mJobWorker = ThreadWorker::create(mJobQueue, std::move(threadWorkerConfig));
+        } else {
+            // The worker operates on the same backend (engine) thread for the Amortization mode,
+            // so use the same state.
+            mWorkerState = mBackendState;
+            mJobWorker = AmortizationWorker::create(mJobQueue,
+                    driverConfig.asynchronousFrameBudget);
+        }
+    }
 }
 
 OpenGLDriver::~OpenGLDriver() noexcept { // NOLINT(modernize-use-equals-default)
@@ -330,6 +386,12 @@ Dispatcher OpenGLDriver::getDispatcher() const noexcept {
     return dispatcher;
 }
 
+void OpenGLDriver::execute(std::function<void(void)> const& fn) {
+    // Async uploads run on a shared worker context, so every batch must see their writes.
+    waitIfWorkerSyncPending();
+    DriverBase::execute(fn);
+}
+
 // ------------------------------------------------------------------------------------------------
 // Driver interface concrete implementation
 // ------------------------------------------------------------------------------------------------
@@ -342,7 +404,7 @@ void OpenGLDriver::terminate() {
 
 #ifndef FILAMENT_SILENCE_NOT_SUPPORTED_BY_ES2
     // and make sure to execute all the GpuCommandCompleteOps callbacks
-    executeGpuCommandsCompleteOps();
+    executeGpuCommandsCompleteOps(true);
 
     // as well as the FrameCompleteOps callbacks
     if (UTILS_UNLIKELY(!mFrameCompleteOps.empty())) {
@@ -359,8 +421,27 @@ void OpenGLDriver::terminate() {
     delete mCurrentPushConstants;
     mCurrentPushConstants = nullptr;
 
-    mContext.terminate();
+    // Flush all pending asynchronous tasks. Some tasks may end up posting follow-up operations to
+    // the `ServiceThread` (e.g., via CountdownCallbackHandler or any user-provided handlers). So we
+    // early stop the ServiceThread to ensure these are processed as well. Tasks posted to the main
+    // thread (due to no user handler) during this process are handled later by `Driver::purge`
+    // within `FEngine::shutdown`.
+    if (getJobWorker()) {
+        getJobWorker()->terminate();
+    }
+    if constexpr (UTILS_HAS_THREADING) {
+        // Flush any callbacks the drained jobs posted via scheduleCallback().
+        stopServiceThread();
+    }
 
+    waitIfWorkerSyncPending();
+
+    // wait for the GPU again because JobWorker might have queued more work.
+    glFinish();
+    mWorkerSync.terminate();
+
+    mContext.destroyState(mBackendState);
+    mBackendState = nullptr;
     mPlatform.terminate();
 }
 
@@ -373,15 +454,32 @@ utils::FixedCapacityVector<ShaderLanguage> OpenGLDriver::getShaderLanguages(
     return { mContext.isES2() ? ShaderLanguage::ESSL1 : ShaderLanguage::ESSL3 };
 }
 
+void OpenGLDriver::syncIfSharedContext() noexcept {
+    // Amortization runs on the backend context and needs no cross-context sync.
+    if (&getWorkerState() != &getBackendState()) {
+        mWorkerSync.signal(mContext.hasFences());
+    }
+}
+
+void OpenGLDriver::waitIfWorkerSyncPending() noexcept {
+    if (UTILS_UNLIKELY(mWorkerSync.wait())) {
+        getBackendState().rebindSharedObjects();
+        decltype(mInvalidDescriptorSetBindings) allSets;
+        allSets.setValue((1 << MAX_DESCRIPTOR_SET_COUNT) - 1);
+        mInvalidDescriptorSetBindings |= allSets;
+        CHECK_GL_ERROR()
+    }
+}
+
 // ------------------------------------------------------------------------------------------------
 // Change and track GL state
 // ------------------------------------------------------------------------------------------------
 void OpenGLDriver::resetState(int) {
-    mContext.resetState();
+    getBackendState().syncState();
 }
 
 void OpenGLDriver::bindSampler(GLuint const unit, GLuint const sampler) noexcept {
-    mContext.bindSampler(unit, sampler);
+    getBackendState().bindSampler(unit, sampler);
 }
 
 void OpenGLDriver::setPushConstant(ShaderStage const stage, uint8_t const index,
@@ -412,7 +510,8 @@ void OpenGLDriver::setPushConstant(ShaderStage const stage, uint8_t const index,
     if (std::holds_alternative<bool>(value)) {
         assert_invariant(type == ConstantType::BOOL);
         bool const bval = std::get<bool>(value);
-        glUniform1i(location, bval ? 1 : 0);
+        // This must be the 'ui' version of glUniform1 due to a crash on M-series macbooks.
+        glUniform1ui(location, bval ? 1 : 0);
     } else if (std::holds_alternative<float>(value)) {
         assert_invariant(type == ConstantType::FLOAT);
         float const fval = std::get<float>(value);
@@ -426,14 +525,15 @@ void OpenGLDriver::setPushConstant(ShaderStage const stage, uint8_t const index,
 
 void OpenGLDriver::bindTexture(GLuint const unit, GLTexture const* t) noexcept {
     assert_invariant(t != nullptr);
-    mContext.bindTexture(unit, t->gl.target, t->gl.id, t->gl.external);
+    getBackendState().bindTexture(unit, t->gl.target, t->gl.id, t->gl.external);
 }
 
 bool OpenGLDriver::useProgram(OpenGLProgram* p) noexcept {
     bool success = true;
     if (mBoundProgram != p) {
-        // compile/link the program if needed and call glUseProgram
-        success = p->use(this, mContext);
+        // compile/link the program if needed and call glUseProgram.
+        // This call may block until the program linking process is complete.
+        success = p->use(this, getBackendState());
         assert_invariant(success == p->isValid());
         if (success) {
             // TODO: we could even improve this if the program could tell us which of the descriptors
@@ -458,7 +558,7 @@ bool OpenGLDriver::useProgram(OpenGLProgram* p) noexcept {
 
 
 void OpenGLDriver::setRasterState(RasterState const rs) noexcept {
-    auto& gl = mContext;
+    auto& gl = getBackendState();
 
     mRenderPassColorWrite |= rs.colorWrite;
     mRenderPassDepthWrite |= rs.depthWrite;
@@ -518,7 +618,7 @@ void OpenGLDriver::setRasterState(RasterState const rs) noexcept {
 }
 
 void OpenGLDriver::setStencilState(StencilState const ss) noexcept {
-    auto& gl = mContext;
+    auto& gl = getBackendState();
 
     mRenderPassStencilWrite |= ss.stencilWrite;
 
@@ -572,11 +672,23 @@ Handle<HwVertexBuffer> OpenGLDriver::createVertexBufferS() noexcept {
     return initHandle<GLVertexBuffer>();
 }
 
+Handle<HwVertexBuffer> OpenGLDriver::createVertexBufferAsyncS() noexcept {
+    return initHandle<GLVertexBuffer>();
+}
+
 Handle<HwIndexBuffer> OpenGLDriver::createIndexBufferS() noexcept {
     return initHandle<GLIndexBuffer>();
 }
 
+Handle<HwIndexBuffer> OpenGLDriver::createIndexBufferAsyncS() noexcept {
+    return initHandle<GLIndexBuffer>();
+}
+
 Handle<HwBufferObject> OpenGLDriver::createBufferObjectS() noexcept {
+    return initHandle<GLBufferObject>();
+}
+
+Handle<HwBufferObject> OpenGLDriver::createBufferObjectAsyncS() noexcept {
     return initHandle<GLBufferObject>();
 }
 
@@ -592,11 +704,19 @@ Handle<HwTexture> OpenGLDriver::createTextureS() noexcept {
     return initHandle<GLTexture>();
 }
 
+Handle<HwTexture> OpenGLDriver::createTextureAsyncS() noexcept {
+    return initHandle<GLTexture>();
+}
+
 Handle<HwTexture> OpenGLDriver::createTextureViewS() noexcept {
     return initHandle<GLTexture>();
 }
 
 Handle<HwTexture> OpenGLDriver::createTextureViewSwizzleS() noexcept {
+    return initHandle<GLTexture>();
+}
+
+Handle<HwTexture> OpenGLDriver::createTextureViewSwizzleAsyncS() noexcept {
     return initHandle<GLTexture>();
 }
 
@@ -614,6 +734,30 @@ Handle<HwTexture> OpenGLDriver::createTextureExternalImagePlaneS() noexcept {
 
 Handle<HwTexture> OpenGLDriver::importTextureS() noexcept {
     return initHandle<GLTexture>();
+}
+
+Handle<HwTexture> OpenGLDriver::importTextureAsyncS() noexcept {
+    return initHandle<GLTexture>();
+}
+
+AsyncCallId OpenGLDriver::update3DImageAsyncS() noexcept {
+    assert_invariant(getJobQueue());
+    return getJobQueue()->issueJobId();
+}
+
+AsyncCallId OpenGLDriver::setVertexBufferObjectAsyncS() noexcept {
+    assert_invariant(getJobQueue());
+    return getJobQueue()->issueJobId();
+}
+
+AsyncCallId OpenGLDriver::updateBufferObjectAsyncS() noexcept {
+    assert_invariant(getJobQueue());
+    return getJobQueue()->issueJobId();
+}
+
+AsyncCallId OpenGLDriver::updateIndexBufferAsyncS() noexcept {
+    assert_invariant(getJobQueue());
+    return getJobQueue()->issueJobId();
 }
 
 Handle<HwRenderTarget> OpenGLDriver::createDefaultRenderTargetS() noexcept {
@@ -641,7 +785,11 @@ Handle<HwSwapChain> OpenGLDriver::createSwapChainHeadlessS() noexcept {
 }
 
 Handle<HwTimerQuery> OpenGLDriver::createTimerQueryS() noexcept {
-    return initHandle<GLTimerQuery>();
+    Handle<HwTimerQuery> tqh = initHandle<GLTimerQuery>();
+    // The state must be constructed here, as a synchronous call to getTimerQueryValue might happen
+    // before createTimerQueryR is executed on the backend thread.
+    handle_cast<GLTimerQuery*>(tqh)->state = std::make_shared<GLTimerQuery::State>();
+    return tqh;
 }
 
 Handle<HwDescriptorSetLayout> OpenGLDriver::createDescriptorSetLayoutS() noexcept {
@@ -654,6 +802,11 @@ Handle<HwDescriptorSet> OpenGLDriver::createDescriptorSetS() noexcept {
 
 MemoryMappedBufferHandle OpenGLDriver::mapBufferS() noexcept {
     return initHandle<GLMemoryMappedBuffer>();
+}
+
+AsyncCallId OpenGLDriver::queueCommandAsyncS() noexcept {
+    assert_invariant(getJobQueue());
+    return getJobQueue()->issueJobId();
 }
 
 void OpenGLDriver::createVertexBufferInfoR(
@@ -673,8 +826,42 @@ void OpenGLDriver::createVertexBufferR(
         Handle<HwVertexBufferInfo> vbih,
         ImmutableCString&& tag) {
     DEBUG_MARKER()
-    construct<GLVertexBuffer>(vbh, vertexCount, vbih);
+    construct<GLVertexBuffer>(vbh, vertexCount, vbih, false);
     mHandleAllocator.associateTagToHandle(vbh.getId(), std::move(tag));
+}
+
+void OpenGLDriver::createVertexBufferAsyncR(Handle<HwVertexBuffer> vbh,
+        uint32_t vertexCount, Handle<HwVertexBufferInfo> vbih,
+        CallbackHandler* handler, AsyncCallback const callback,
+        void* user, ImmutableCString&& tag) {
+    // For object creation, the object should be constructed first to determine the initial settings
+    // early. For example, the `asynchronous` field needs to be decided at this stage so that
+    // subsequent backend APIs can handle operations based on this setting.
+    construct<GLVertexBuffer>(vbh, vertexCount, vbih, true);
+    mHandleAllocator.associateTagToHandle(vbh.getId(), std::move(tag));
+
+    assert_invariant(getJobQueue());
+
+    // The job push is ordering-only: no GL commands are issued in the worker
+    // thread (createVertexBuffer doesn't allocate GPU memory). The push exists
+    // to fire the callback after any previously-queued worker jobs.
+    getJobQueue()->push([this, handler, callback, user]() mutable {
+        DEBUG_MARKER_NAME("createVertexBufferAsyncR")
+        scheduleAsyncCallback(handler, callback, user, AsyncCallStatus::COMPLETED);
+    });
+}
+
+void OpenGLDriver::createIndexBufferCommon(OpenGLState& gl, Handle<HwIndexBuffer> ibh, ElementType const elementType,
+        uint32_t indexCount, BufferUsage const usage, utils::ImmutableCString&& tag) {
+    uint8_t const elementSize = static_cast<uint8_t>(getElementTypeSize(elementType));
+    GLIndexBuffer* ib = handle_cast<GLIndexBuffer*>(ibh);
+    glGenBuffers(1, &ib->gl.buffer);
+    GLsizeiptr const size = elementSize * GLsizeiptr(indexCount);
+    gl.bindVertexArray(nullptr);
+    gl.bindBuffer(GL_ELEMENT_ARRAY_BUFFER, ib->gl.buffer);
+    glBufferData(GL_ELEMENT_ARRAY_BUFFER, size, nullptr, getBufferUsage(usage));
+    CHECK_GL_ERROR()
+    mHandleAllocator.associateTagToHandle(ibh.getId(), std::move(tag));
 }
 
 void OpenGLDriver::createIndexBufferR(
@@ -685,36 +872,64 @@ void OpenGLDriver::createIndexBufferR(
         ImmutableCString&& tag) {
     DEBUG_MARKER()
 
-    auto& gl = mContext;
     uint8_t const elementSize = static_cast<uint8_t>(getElementTypeSize(elementType));
-    GLIndexBuffer* ib = construct<GLIndexBuffer>(ibh, elementSize, indexCount);
-    glGenBuffers(1, &ib->gl.buffer);
-    GLsizeiptr const size = elementSize * GLsizeiptr(indexCount);
-    gl.bindVertexArray(nullptr);
-    gl.bindBuffer(GL_ELEMENT_ARRAY_BUFFER, ib->gl.buffer);
-    glBufferData(GL_ELEMENT_ARRAY_BUFFER, size, nullptr, getBufferUsage(usage));
-    CHECK_GL_ERROR()
-    mHandleAllocator.associateTagToHandle(ibh.getId(), std::move(tag));
+    // For object creation, the object should be constructed first to determine the initial settings
+    // early. For example, the `asynchronous` field needs to be decided at this stage so that
+    // subsequent backend APIs can handle operations based on this setting.
+    construct<GLIndexBuffer>(ibh, elementSize, indexCount, false);
+
+    createIndexBufferCommon(getBackendState(), ibh, elementType, indexCount, usage, std::move(tag));
 }
 
-void OpenGLDriver::createBufferObjectR(Handle<HwBufferObject> boh, uint32_t byteCount,
-        BufferObjectBinding bindingType, BufferUsage usage, ImmutableCString&& tag) {
-    DEBUG_MARKER()
-    assert_invariant(byteCount > 0);
+void OpenGLDriver::createIndexBufferAsyncR(
+        Handle<HwIndexBuffer> ibh,
+        ElementType const elementType,
+        uint32_t indexCount,
+        BufferUsage const usage,
+        CallbackHandler* handler, AsyncCallback const callback, void* user,
+        ImmutableCString&& tag) {
+    uint8_t const elementSize = static_cast<uint8_t>(getElementTypeSize(elementType));
+    // For object creation, the object should be constructed first to determine the initial settings
+    // early. For example, the `asynchronous` field needs to be decided at this stage so that
+    // subsequent backend APIs can handle operations based on this setting.
+    construct<GLIndexBuffer>(ibh, elementSize, indexCount, true);
 
-    auto& gl = mContext;
+    assert_invariant(getJobQueue());
+
+    getJobQueue()->push([this, ibh, elementType, indexCount, usage, handler, callback, user,
+            tag=std::move(tag)]() mutable {
+        DEBUG_MARKER_NAME("createIndexBufferAsyncR")
+        createIndexBufferCommon(getWorkerState(), ibh, elementType, indexCount, usage, std::move(tag));
+        syncIfSharedContext();
+        scheduleAsyncCallback(handler, callback, user, AsyncCallStatus::COMPLETED);
+    });
+}
+
+// setVertexBufferObject copies the name as soon as it runs, so the name is made on the backend
+// thread even when the rest of the creation goes to the worker.
+void OpenGLDriver::createBufferObjectName(Handle<HwBufferObject> boh,
+        BufferObjectBinding bindingType) {
+    GLBufferObject* bo = handle_cast<GLBufferObject*>(boh);
+    if (UTILS_UNLIKELY(bindingType == BufferObjectBinding::UNIFORM && getBackendState().isES2())) {
+        bo->gl.id = ++mLastAssignedEmulatedUboId;
+    } else {
+        bo->gl.binding = getBufferBindingType(bindingType);
+        glGenBuffers(1, &bo->gl.id);
+    }
+}
+
+void OpenGLDriver::createBufferObjectCommon(OpenGLState& gl, Handle<HwBufferObject> boh, uint32_t byteCount,
+        BufferObjectBinding bindingType, BufferUsage usage, utils::ImmutableCString&& tag) {
+    assert_invariant(byteCount > 0);
     if (bindingType == BufferObjectBinding::VERTEX) {
         gl.bindVertexArray(nullptr);
     }
 
-    GLBufferObject* bo = construct<GLBufferObject>(boh, byteCount, bindingType, usage);
+    GLBufferObject* bo = handle_cast<GLBufferObject*>(boh);
     if (UTILS_UNLIKELY(bindingType == BufferObjectBinding::UNIFORM && gl.isES2())) {
-        bo->gl.id = ++mLastAssignedEmulatedUboId;
         bo->gl.buffer = malloc(byteCount);
         memset(bo->gl.buffer, 0, byteCount);
     } else {
-        bo->gl.binding = getBufferBindingType(bindingType);
-        glGenBuffers(1, &bo->gl.id);
         gl.bindBuffer(bo->gl.binding, bo->gl.id);
         glBufferData(bo->gl.binding, byteCount, nullptr, getBufferUsage(usage));
     }
@@ -723,20 +938,49 @@ void OpenGLDriver::createBufferObjectR(Handle<HwBufferObject> boh, uint32_t byte
     mHandleAllocator.associateTagToHandle(boh.getId(), std::move(tag));
 }
 
+void OpenGLDriver::createBufferObjectR(Handle<HwBufferObject> boh, uint32_t byteCount,
+        BufferObjectBinding bindingType, BufferUsage usage, ImmutableCString&& tag) {
+    DEBUG_MARKER()
+
+    // For object creation, the object should be constructed first to determine the initial settings
+    // early. For example, the `asynchronous` field needs to be decided at this stage so that
+    // subsequent backend APIs can handle operations based on this setting.
+    construct<GLBufferObject>(boh, byteCount, bindingType, usage, false);
+
+    createBufferObjectName(boh, bindingType);
+    createBufferObjectCommon(getBackendState(), boh, byteCount, bindingType, usage, std::move(tag));
+}
+
+void OpenGLDriver::createBufferObjectAsyncR(Handle<HwBufferObject> boh, uint32_t byteCount,
+        BufferObjectBinding bindingType, BufferUsage usage, CallbackHandler* handler,
+        AsyncCallback const callback, void* user, ImmutableCString&& tag) {
+    // For object creation, the object should be constructed first to determine the initial settings
+    // early. For example, the `asynchronous` field needs to be decided at this stage so that
+    // subsequent backend APIs can handle operations based on this setting.
+    construct<GLBufferObject>(boh, byteCount, bindingType, usage, true);
+
+    createBufferObjectName(boh, bindingType);
+
+    assert_invariant(getJobQueue());
+
+    getJobQueue()->push([this, boh, byteCount, bindingType, usage, handler, callback, user,
+            tag=std::move(tag)]() mutable {
+        DEBUG_MARKER_NAME("createBufferObjectAsyncR")
+        createBufferObjectCommon(getWorkerState(), boh, byteCount, bindingType, usage, std::move(tag));
+        syncIfSharedContext();
+        scheduleAsyncCallback(handler, callback, user, AsyncCallStatus::COMPLETED);
+    });
+}
+
 void OpenGLDriver::createRenderPrimitiveR(Handle<HwRenderPrimitive> rph,
         Handle<HwVertexBuffer> vbh, Handle<HwIndexBuffer> ibh,
         PrimitiveType const pt, ImmutableCString&& tag) {
     DEBUG_MARKER()
 
-    auto& gl = mContext;
-
-    GLIndexBuffer const* const ib = handle_cast<const GLIndexBuffer*>(ibh);
-    assert_invariant(ib->elementSize == 2 || ib->elementSize == 4);
+    auto& gl = getBackendState();
 
     GLVertexBuffer const* const vb = handle_cast<GLVertexBuffer*>(vbh);
     GLRenderPrimitive* const rp = handle_cast<GLRenderPrimitive*>(rph);
-    rp->gl.indicesShift = (ib->elementSize == 4u) ? 2u : 1u;
-    rp->gl.indicesType  = (ib->elementSize == 4u) ? GL_UNSIGNED_INT : GL_UNSIGNED_SHORT;
     rp->gl.vertexBufferWithObjects = vbh;
     rp->type = pt;
     rp->vbih = vb->vbih;
@@ -754,8 +998,17 @@ void OpenGLDriver::createRenderPrimitiveR(Handle<HwRenderPrimitive> rph,
     // later in draw() or bindRenderPrimitive(). At this point, the HwVertexBuffer might not
     // have all its buffers set.
 
-    // this records the index buffer into the currently bound VAO
-    gl.bindBuffer(GL_ELEMENT_ARRAY_BUFFER, ib->gl.buffer);
+    // The index buffer handle is optional: a null `ibh` indicates an attribute-less /
+    // non-indexed render primitive. In that case we leave the VAO's GL_ELEMENT_ARRAY_BUFFER
+    // unbound and skip the indexShift/Type setup — the draw call will use glDrawArrays*.
+    if (ibh) {
+        GLIndexBuffer const* const ib = handle_cast<const GLIndexBuffer*>(ibh);
+        assert_invariant(ib->elementSize == 2 || ib->elementSize == 4);
+        rp->gl.indicesShift = (ib->elementSize == 4u) ? 2u : 1u;
+        rp->gl.indicesType  = (ib->elementSize == 4u) ? GL_UNSIGNED_INT : GL_UNSIGNED_SHORT;
+        // this records the index buffer into the currently bound VAO
+        gl.bindBuffer(GL_ELEMENT_ARRAY_BUFFER, ib->gl.buffer);
+    }
 
     CHECK_GL_ERROR()
     mHandleAllocator.associateTagToHandle(rph.getId(), std::move(tag));
@@ -770,12 +1023,10 @@ void OpenGLDriver::createProgramR(Handle<HwProgram> ph, Program&& program, Immut
 }
 
 UTILS_NOINLINE
-void OpenGLDriver::textureStorage(GLTexture* t,
+void OpenGLDriver::textureStorage(OpenGLState& gl, GLTexture* t,
         uint32_t const width, uint32_t const height, uint32_t const depth, bool useProtectedMemory) noexcept {
 
-    auto& gl = mContext;
-
-    bindTexture(OpenGLContext::DUMMY_TEXTURE_BINDING, t);
+    gl.bindTexture(OpenGLContext::DUMMY_TEXTURE_BINDING, t->gl.target, t->gl.id, t->gl.external);
     gl.activeTexture(OpenGLContext::DUMMY_TEXTURE_BINDING);
 
 #ifdef GL_EXT_protected_textures
@@ -843,7 +1094,7 @@ void OpenGLDriver::textureStorage(GLTexture* t,
                 // NOTE: if there is a mix of texture and renderbuffers, "fixed_sample_locations" must be true
                 // NOTE: what's the benefit of setting "fixed_sample_locations" to false?
 
-                if (mContext.isAtLeastGL<4, 3>() || mContext.isAtLeastGLES<3, 1>()) {
+                if (gl.isAtLeastGL<4, 3>() || gl.isAtLeastGLES<3, 1>()) {
                     // only supported from GL 4.3 and GLES 3.1 headers
                     glTexStorage2DMultisample(t->gl.target, t->samples, t->gl.internalFormat,
                             GLsizei(width), GLsizei(height), GL_TRUE);
@@ -870,11 +1121,9 @@ void OpenGLDriver::textureStorage(GLTexture* t,
     t->depth = depth;
 }
 
-void OpenGLDriver::createTextureR(Handle<HwTexture> th, SamplerType target, uint8_t levels,
+void OpenGLDriver::createTextureCommon(OpenGLState& gl, Handle<HwTexture> th, SamplerType target, uint8_t levels,
         TextureFormat format, uint8_t samples, uint32_t width, uint32_t height, uint32_t depth,
         TextureUsage usage, ImmutableCString&& tag) {
-    DEBUG_MARKER()
-
     GLenum internalFormat = getInternalFormat(format);
     assert_invariant(internalFormat);
 
@@ -893,15 +1142,27 @@ void OpenGLDriver::createTextureR(Handle<HwTexture> th, SamplerType target, uint
         usage |= TextureUsage::SAMPLEABLE;
     }
 
-    auto const& gl = mContext;
     samples = std::clamp(samples, uint8_t(1u), uint8_t(gl.gets.max_samples));
-    GLTexture* t = construct<GLTexture>(th, target, levels, samples, width, height, depth, format, usage);
+    GLTexture* t = handle_cast<GLTexture*>(th);
+
+    // Overwrite the updated `usage`.
+    t->usage = usage;
+
     if (UTILS_LIKELY(usage & TextureUsage::SAMPLEABLE)) {
 
         if (UTILS_UNLIKELY(gl.isES2())) {
             // on ES2, format and internal format must match
             // FIXME: handle compressed texture format
             internalFormat = textureFormatToFormatAndType(format).first;
+#if !defined(FILAMENT_IOS)
+            if (mContext.ext.EXT_texture_sRGB) {
+                if (format == TextureFormat::SRGB8_A8) {
+                    internalFormat = GL_SRGB_ALPHA_EXT;
+                } else if (format == TextureFormat::SRGB8) {
+                    internalFormat = GL_SRGB_EXT;
+                }
+            }
+#endif  // !defined(FILAMENT_IOS)
         }
 
         if (UTILS_UNLIKELY(t->target == SamplerType::SAMPLER_EXTERNAL)) {
@@ -951,7 +1212,7 @@ void OpenGLDriver::createTextureR(Handle<HwTexture> th, SamplerType target, uint
 #endif
             }
 
-            textureStorage(t, width, height, depth, bool(usage & TextureUsage::PROTECTED));
+            textureStorage(gl, t, width, height, depth, bool(usage & TextureUsage::PROTECTED));
         }
     } else {
         t->gl.internalFormat = internalFormat;
@@ -962,6 +1223,47 @@ void OpenGLDriver::createTextureR(Handle<HwTexture> th, SamplerType target, uint
 
     CHECK_GL_ERROR()
     mHandleAllocator.associateTagToHandle(th.getId(), std::move(tag));
+}
+
+void OpenGLDriver::createTextureR(Handle<HwTexture> th, SamplerType target, uint8_t levels,
+        TextureFormat format, uint8_t samples, uint32_t width, uint32_t height, uint32_t depth,
+        TextureUsage usage, ImmutableCString&& tag) {
+    DEBUG_MARKER()
+
+    // For object creation, the object should be constructed first to determine the initial settings
+    // early. For example, the `asynchronous` field needs to be decided at this stage so that
+    // subsequent backend APIs can handle operations based on this setting.
+    construct<GLTexture>(th, target, levels, samples, width, height, depth, format, usage, false);
+
+    createTextureCommon(getBackendState(), th, target, levels, format, samples, width, height, depth, usage,
+            std::move(tag));
+}
+
+void OpenGLDriver::createTextureAsyncR(Handle<HwTexture> th, SamplerType target, uint8_t levels,
+        TextureFormat format, uint8_t samples, uint32_t width, uint32_t height, uint32_t depth,
+        TextureUsage usage, CallbackHandler* handler, AsyncCallback const callback,
+        void* user, ImmutableCString&& tag) {
+    // For object creation, the object should be constructed first to determine the initial settings
+    // early. For example, the `asynchronous` field needs to be decided at this stage so that
+    // subsequent backend APIs can handle operations based on this setting.
+    construct<GLTexture>(th, target, levels, samples, width, height, depth, format, usage, true);
+
+    assert_invariant(getJobQueue());
+
+    getJobQueue()->push([this, th, target, levels, format, samples, width, height, depth, usage,
+            handler, callback, user, tag=std::move(tag)]() mutable {
+        DEBUG_MARKER_NAME("createTextureAsyncR")
+        createTextureCommon(getWorkerState(), th, target, levels, format, samples, width, height, depth, usage,
+                std::move(tag));
+        syncIfSharedContext();
+        scheduleAsyncCallback(handler, callback, user, AsyncCallStatus::COMPLETED);
+    });
+}
+
+void OpenGLDriver::ensureTextureRef(GLTexture const* src) {
+    if (!src->ref) {
+        src->ref = initHandle<GLTextureRef>();
+    }
 }
 
 void OpenGLDriver::createTextureViewR(Handle<HwTexture> th,
@@ -975,10 +1277,7 @@ void OpenGLDriver::createTextureViewR(Handle<HwTexture> th,
     FILAMENT_CHECK_PRECONDITION(!src->gl.imported)
             << "TextureView can't be created on imported textures";
 
-    if (!src->ref) {
-        // lazily create the ref handle, because most textures will never get a texture view
-        src->ref = initHandle<GLTextureRef>();
-    }
+    ensureTextureRef(src);
 
     GLTexture* t = construct<GLTexture>(th,
             src->target,
@@ -986,17 +1285,16 @@ void OpenGLDriver::createTextureViewR(Handle<HwTexture> th,
             src->samples,
             src->width, src->height, src->depth,
             src->format,
-            src->usage);
+            src->usage,
+            src->asynchronous);
 
     t->gl = src->gl;
     t->gl.sidecarRenderBufferMS = 0;
     t->gl.sidecarSamples = 1;
 
     auto srcBaseLevel = src->gl.baseLevel;
-    auto srcMaxLevel = src->gl.maxLevel;
-    if (srcBaseLevel > srcMaxLevel) {
+    if (srcBaseLevel > src->gl.maxLevel) {
         srcBaseLevel = 0;
-        srcMaxLevel = 127;
     }
     t->gl.baseLevel = int8_t(std::min(127, srcBaseLevel + baseLevel));
     t->gl.maxLevel  = int8_t(std::min(127, srcBaseLevel + baseLevel + levelCount - 1));
@@ -1005,17 +1303,15 @@ void OpenGLDriver::createTextureViewR(Handle<HwTexture> th,
     t->ref = src->ref;
     GLTextureRef* ref = handle_cast<GLTextureRef*>(t->ref);
     assert_invariant(ref);
-    ref->count++;
+    ref->count.fetch_add(1, std::memory_order_relaxed);
 
     CHECK_GL_ERROR()
     mHandleAllocator.associateTagToHandle(th.getId(), std::move(tag));
 }
 
-void OpenGLDriver::createTextureViewSwizzleR(Handle<HwTexture> th, Handle<HwTexture> srch,
-        TextureSwizzle const r, TextureSwizzle const g, TextureSwizzle const b, TextureSwizzle const a,
-        ImmutableCString&& tag) {
-
-    DEBUG_MARKER()
+void OpenGLDriver::createTextureViewSwizzleCommon(Handle<HwTexture> th, Handle<HwTexture> srch,
+        TextureSwizzle const r, TextureSwizzle const g, TextureSwizzle const b,
+        TextureSwizzle const a, ImmutableCString&& tag) {
     GLTexture const* const src = handle_cast<GLTexture const*>(srch);
 
     FILAMENT_CHECK_PRECONDITION(any(src->usage & TextureUsage::SAMPLEABLE))
@@ -1024,19 +1320,9 @@ void OpenGLDriver::createTextureViewSwizzleR(Handle<HwTexture> th, Handle<HwText
     FILAMENT_CHECK_PRECONDITION(!src->gl.imported)
                     << "TextureView can't be created on imported textures";
 
-    if (!src->ref) {
-        // lazily create the ref handle, because most textures will never get a texture view
-        src->ref = initHandle<GLTextureRef>();
-    }
+    assert_invariant(src->ref);
 
-    GLTexture* t = construct<GLTexture>(th,
-            src->target,
-            src->levels,
-            src->samples,
-            src->width, src->height, src->depth,
-            src->format,
-            src->usage);
-
+    GLTexture* t = handle_cast<GLTexture*>(th);
     t->gl = src->gl;
     t->gl.baseLevel = src->gl.baseLevel;
     t->gl.maxLevel = src->gl.maxLevel;
@@ -1071,10 +1357,52 @@ void OpenGLDriver::createTextureViewSwizzleR(Handle<HwTexture> th, Handle<HwText
     t->ref = src->ref;
     GLTextureRef* const ref = handle_cast<GLTextureRef*>(t->ref);
     assert_invariant(ref);
-    ref->count++;
+    ref->count.fetch_add(1, std::memory_order_relaxed);
 
     CHECK_GL_ERROR()
     mHandleAllocator.associateTagToHandle(th.getId(), std::move(tag));
+}
+
+void OpenGLDriver::createTextureViewSwizzleR(Handle<HwTexture> th, Handle<HwTexture> srch,
+        TextureSwizzle const r, TextureSwizzle const g, TextureSwizzle const b, TextureSwizzle const a,
+        ImmutableCString&& tag) {
+    DEBUG_MARKER()
+
+    // For object creation, the object should be constructed first to determine the initial settings
+    // early. For example, the `asynchronous` field needs to be decided at this stage so that
+    // subsequent backend APIs can handle operations based on this setting.
+    GLTexture const* const src = handle_cast<GLTexture const*>(srch);
+    construct<GLTexture>(th, src->target, src->levels, src->samples, src->width, src->height,
+            src->depth, src->format, src->usage, src->asynchronous);
+
+    ensureTextureRef(src);
+
+    createTextureViewSwizzleCommon(th, srch, r, g, b, a, std::move(tag));
+}
+
+void OpenGLDriver::createTextureViewSwizzleAsyncR(Handle<HwTexture> th, Handle<HwTexture> srch,
+        TextureSwizzle const r, TextureSwizzle const g, TextureSwizzle const b, TextureSwizzle const a,
+        CallbackHandler* handler, AsyncCallback const callback, void* user,
+        ImmutableCString&& tag) {
+    // For object creation, the object should be constructed first to determine the initial settings
+    // early. For example, the `asynchronous` field needs to be decided at this stage so that
+    // subsequent backend APIs can handle operations based on this setting.
+    GLTexture const* const src = handle_cast<GLTexture const*>(srch);
+    construct<GLTexture>(th, src->target, src->levels, src->samples, src->width, src->height,
+            src->depth, src->format, src->usage, src->asynchronous);
+
+    ensureTextureRef(src);
+
+    assert_invariant(getJobQueue());
+
+    // No GL commands are issued in the worker thread, so no flush is needed. The job push
+    // keeps ordering, because src->gl is filled in by an earlier async createTexture job.
+    getJobQueue()->push([this, th, srch, r, g, b, a, handler, callback, user,
+            tag=std::move(tag)]() mutable {
+        DEBUG_MARKER_NAME("createTextureViewSwizzleAsyncR")
+        createTextureViewSwizzleCommon(th, srch, r, g, b, a, std::move(tag));
+        scheduleAsyncCallback(handler, callback, user, AsyncCallStatus::COMPLETED);
+    });
 }
 
 void OpenGLDriver::createTextureExternalImage2R(Handle<HwTexture> th, SamplerType target,
@@ -1085,7 +1413,7 @@ void OpenGLDriver::createTextureExternalImage2R(Handle<HwTexture> th, SamplerTyp
     usage |= TextureUsage::SAMPLEABLE;
     usage &= ~TextureUsage::UPLOADABLE;
 
-    auto const& gl = mContext;
+    auto const& gl = getBackendState();
     GLenum internalFormat = getInternalFormat(format);
     if (UTILS_UNLIKELY(gl.isES2())) {
         // on ES2, format and internal format must match
@@ -1094,7 +1422,17 @@ void OpenGLDriver::createTextureExternalImage2R(Handle<HwTexture> th, SamplerTyp
     }
     assert_invariant(internalFormat);
 
-    GLTexture* const t = construct<GLTexture>(th, target, 1, 1, width, height, 1, format, usage);
+    uint8_t levels = mPlatform.getExternalImageMipLevels(image); // 1 unless mipmap-complete
+    assert_invariant(levels >= 1);
+    if (UTILS_UNLIKELY(levels > 1 && target != SamplerType::SAMPLER_2D)) {
+        // Only a GL_TEXTURE_2D import can be mipmapped: GL_TEXTURE_EXTERNAL_OES doesn't support
+        // mipmaps and its material sampler is authored as samplerExternalOES, which cannot be
+        // bound to a GL_TEXTURE_2D. Keep those imports single-level.
+        LOG(WARNING) << "External image has mipmaps, but the texture is not SAMPLER_2D; only "
+                        "the base level will be sampled.";
+        levels = 1;
+    }
+    GLTexture* const t = construct<GLTexture>(th, target, levels, 1, width, height, 1, format, usage, false);
     assert_invariant(t);
 
     t->externalTexture = mPlatform.createExternalImageTexture();
@@ -1109,6 +1447,9 @@ void OpenGLDriver::createTextureExternalImage2R(Handle<HwTexture> th, SamplerTyp
         } else {
             t->externalTexture->target = getTextureTargetNotExternal(target);
         }
+        // tell the platform how many levels we sized this texture for, so that it imports the
+        // image with a matching number of levels.
+        t->externalTexture->levels = levels;
 
         t->gl.target = t->externalTexture->target;
         t->gl.id = t->externalTexture->id;
@@ -1116,12 +1457,12 @@ void OpenGLDriver::createTextureExternalImage2R(Handle<HwTexture> th, SamplerTyp
         // because it's not used anywhere for anything important.
         t->gl.internalFormat = internalFormat;
         t->gl.baseLevel = 0;
-        t->gl.maxLevel = 0;
+        t->gl.maxLevel = levels - 1;
         t->gl.external = true; // forces bindTexture() call (they're never cached)
     }
 
     bindTexture(OpenGLContext::DUMMY_TEXTURE_BINDING, t);
-    if (mPlatform.setExternalImage(image, t->externalTexture)) {
+    if (t->externalTexture && mPlatform.setExternalImage(image, t->externalTexture)) {
         // the target and id can be reset each time
         t->gl.target = t->externalTexture->target;
         t->gl.id = t->externalTexture->id;
@@ -1137,7 +1478,7 @@ void OpenGLDriver::createTextureExternalImageR(Handle<HwTexture> th, SamplerType
     usage |= TextureUsage::SAMPLEABLE;
     usage &= ~TextureUsage::UPLOADABLE;
 
-    auto const& gl = mContext;
+    auto const& gl = getBackendState();
     GLenum internalFormat = getInternalFormat(format);
     if (UTILS_UNLIKELY(gl.isES2())) {
         // on ES2, format and internal format must match
@@ -1146,7 +1487,7 @@ void OpenGLDriver::createTextureExternalImageR(Handle<HwTexture> th, SamplerType
     }
     assert_invariant(internalFormat);
 
-    GLTexture* const t = construct<GLTexture>(th, target, 1, 1, width, height, 1, format, usage);
+    GLTexture* const t = construct<GLTexture>(th, target, 1, 1, width, height, 1, format, usage, false);
     assert_invariant(t);
 
     t->externalTexture = mPlatform.createExternalImageTexture();
@@ -1172,7 +1513,7 @@ void OpenGLDriver::createTextureExternalImageR(Handle<HwTexture> th, SamplerType
     }
 
     bindTexture(OpenGLContext::DUMMY_TEXTURE_BINDING, t);
-    if (mPlatform.setExternalImage(image, t->externalTexture)) {
+    if (t->externalTexture && mPlatform.setExternalImage(image, t->externalTexture)) {
         // the target and id can be reset each time
         t->gl.target = t->externalTexture->target;
         t->gl.id = t->externalTexture->id;
@@ -1186,14 +1527,11 @@ void OpenGLDriver::createTextureExternalImagePlaneR(Handle<HwTexture> th,
     // not relevant for the OpenGL backend
 }
 
-void OpenGLDriver::importTextureR(Handle<HwTexture> th, intptr_t const id,
+void OpenGLDriver::importTextureCommon(OpenGLState& gl, Handle<HwTexture> th, intptr_t const id,
         SamplerType target, uint8_t levels, TextureFormat format, uint8_t samples,
         uint32_t width, uint32_t height, uint32_t depth, TextureUsage usage, ImmutableCString&& tag) {
-    DEBUG_MARKER()
-
-    auto const& gl = mContext;
-    samples = std::clamp(samples, uint8_t(1u), uint8_t(gl.gets.max_samples));
-    GLTexture* t = construct<GLTexture>(th, target, levels, samples, width, height, depth, format, usage);
+    GLTexture* t = handle_cast<GLTexture*>(th);
+    t->samples = std::clamp(samples, uint8_t(1u), uint8_t(gl.gets.max_samples));
 
     t->gl.id = GLuint(id);
     t->gl.imported = true;
@@ -1244,10 +1582,48 @@ void OpenGLDriver::importTextureR(Handle<HwTexture> th, intptr_t const id,
     mHandleAllocator.associateTagToHandle(th.getId(), std::move(tag));
 }
 
+void OpenGLDriver::importTextureR(Handle<HwTexture> th, intptr_t const id,
+        SamplerType target, uint8_t levels, TextureFormat format, uint8_t samples,
+        uint32_t width, uint32_t height, uint32_t depth, TextureUsage usage, ImmutableCString&& tag) {
+    DEBUG_MARKER()
+
+    // For object creation, the object should be constructed first to determine the initial settings
+    // early. For example, the `asynchronous` field needs to be decided at this stage so that
+    // subsequent backend APIs can handle operations based on this setting.
+    construct<GLTexture>(th, target, levels, samples, width, height, depth, format, usage, false);
+
+    importTextureCommon(getBackendState(), th, id, target, levels, format, samples, width, height, depth, usage,
+            std::move(tag));
+}
+
+void OpenGLDriver::importTextureAsyncR(Handle<HwTexture> th, intptr_t const id,
+        SamplerType target, uint8_t levels, TextureFormat format, uint8_t samples,
+        uint32_t width, uint32_t height, uint32_t depth, TextureUsage usage,
+        CallbackHandler* handler, AsyncCallback const callback, void* user,
+        ImmutableCString&& tag) {
+
+    // For object creation, the object should be constructed first to determine the initial settings
+    // early. For example, the `asynchronous` field needs to be decided at this stage so that
+    // subsequent backend APIs can handle operations based on this setting.
+    construct<GLTexture>(th, target, levels, samples, width, height, depth, format, usage, true);
+
+    assert_invariant(getJobQueue());
+
+    // No GL commands are issued in the worker thread, so no flush is needed. The job push
+    // fires the callback after any previously queued worker jobs.
+    getJobQueue()->push([this, th, id, target, levels, format, samples, width, height, depth, usage,
+            handler, callback, user, tag=std::move(tag)]() mutable {
+        DEBUG_MARKER_NAME("importTextureAsyncR")
+        importTextureCommon(getWorkerState(), th, id, target, levels, format, samples, width, height, depth, usage,
+            std::move(tag));
+        scheduleAsyncCallback(handler, callback, user, AsyncCallStatus::COMPLETED);
+    });
+}
+
 void OpenGLDriver::updateVertexArrayObject(GLRenderPrimitive* rp, GLVertexBuffer const* vb) {
     // NOTE: this is called often and must be as efficient as possible.
 
-    auto& gl = mContext;
+    auto& gl = getBackendState();
 
 #ifndef NDEBUG
     if (UTILS_LIKELY(gl.ext.OES_vertex_array_object)) {
@@ -1269,8 +1645,12 @@ void OpenGLDriver::updateVertexArrayObject(GLRenderPrimitive* rp, GLVertexBuffer
         const auto& attribute = vbi->attributes[i];
         const uint8_t bi = attribute.buffer;
         if (bi != Attribute::BUFFER_UNUSED) {
-            // if a buffer is defined it must not be invalid.
-            assert_invariant(vb->gl.buffers[bi]);
+            if (UTILS_VERY_UNLIKELY(!vb->gl.buffers[bi])) {
+                // if a buffer is defined it must not be invalid, we try to gracefully handle it though
+                // since it is a situation the user can easily create, and can't be easily caught on
+                // the filament frontend.
+                continue;
+            }
 
             // if we're on ES2, the user shouldn't use FLAG_INTEGER_TARGET
             assert_invariant(!(gl.isES2() && (attribute.flags & Attribute::FLAG_INTEGER_TARGET)));
@@ -1344,7 +1724,6 @@ void OpenGLDriver::framebufferTexture(TargetBufferInfo const& binfo,
     GLTexture* t = handle_cast<GLTexture*>(binfo.handle);
 
     assert_invariant(t);
-    assert_invariant(t->target != SamplerType::SAMPLER_EXTERNAL);
     assert_invariant(rt->width  <= valueForLevel(binfo.level, t->width) &&
            rt->height <= valueForLevel(binfo.level, t->height));
 
@@ -1409,7 +1788,7 @@ void OpenGLDriver::framebufferTexture(TargetBufferInfo const& binfo,
             break;
     }
 
-    auto& gl = mContext;
+    auto& gl = getBackendState();
 
     GLenum target = GL_TEXTURE_2D;
     if (any(t->usage & TextureUsage::SAMPLEABLE)) {
@@ -1418,6 +1797,7 @@ void OpenGLDriver::framebufferTexture(TargetBufferInfo const& binfo,
             case SamplerType::SAMPLER_3D:
             case SamplerType::SAMPLER_2D_ARRAY:
             case SamplerType::SAMPLER_CUBEMAP_ARRAY:
+            case SamplerType::SAMPLER_EXTERNAL:
                 // this could be GL_TEXTURE_2D_MULTISAMPLE or GL_TEXTURE_2D_ARRAY
                 target = t->gl.target;
                 // note: multi-sampled textures can't have mipmaps
@@ -1425,10 +1805,6 @@ void OpenGLDriver::framebufferTexture(TargetBufferInfo const& binfo,
             case SamplerType::SAMPLER_CUBEMAP:
                 target = getCubemapTarget(binfo.layer);
                 // note: cubemaps can't be multi-sampled
-                break;
-            case SamplerType::SAMPLER_EXTERNAL:
-                // This is an error. We have asserted in debug build.
-                target = t->gl.target;
                 break;
         }
     }
@@ -1458,6 +1834,7 @@ void OpenGLDriver::framebufferTexture(TargetBufferInfo const& binfo,
             case GL_TEXTURE_CUBE_MAP_POSITIVE_Z:
             case GL_TEXTURE_CUBE_MAP_NEGATIVE_Z:
             case GL_TEXTURE_2D:
+            case GL_TEXTURE_EXTERNAL_OES:
 #if defined(BACKEND_OPENGL_LEVEL_GLES31)
             case GL_TEXTURE_2D_MULTISAMPLE:
 #endif
@@ -1465,9 +1842,15 @@ void OpenGLDriver::framebufferTexture(TargetBufferInfo const& binfo,
                     glFramebufferTexture2D(GL_FRAMEBUFFER, attachment,
                             target, t->gl.id, binfo.level);
                 } else {
-                    assert_invariant(target == GL_TEXTURE_2D);
+                    // in principle, it's possible to have a renderbuffer that's external
+                    // (it filament this never happens, currently)
+                    assert_invariant(target == GL_TEXTURE_2D || target == GL_TEXTURE_EXTERNAL_OES);
                     glFramebufferRenderbuffer(GL_FRAMEBUFFER, attachment,
                             GL_RENDERBUFFER, t->gl.id);
+
+                    // Clear the resolve bit for this particular attachment. Note that other attachment(s)
+                    // might be sampleable, so this does not necessarily prevent the resolve from occurring.
+                    resolveFlags = TargetBufferFlags::NONE;
                 }
                 break;
             case GL_TEXTURE_3D:
@@ -1607,6 +1990,11 @@ void OpenGLDriver::framebufferTexture(TargetBufferInfo const& binfo,
         CHECK_GL_ERROR()
     }
 
+    // We don't need to resolve attachments that match the rendertarget's sample count.
+    if (rt->gl.samples == t->samples) {
+        resolveFlags = TargetBufferFlags::NONE;
+    }
+
     rt->gl.resolve |= resolveFlags;
 
     CHECK_GL_ERROR()
@@ -1619,7 +2007,7 @@ void OpenGLDriver::renderBufferStorage(GLuint const rbo, GLenum internalformat, 
     if (samples > 1) {
 #ifndef __EMSCRIPTEN__
 #ifdef GL_EXT_multisampled_render_to_texture
-        auto& gl = mContext;
+        auto& gl = getBackendState();
         if (gl.ext.EXT_multisampled_render_to_texture ||
             gl.ext.EXT_multisampled_render_to_texture2) {
             glext::glRenderbufferStorageMultisampleEXT(GL_RENDERBUFFER,
@@ -1652,7 +2040,9 @@ void OpenGLDriver::createDefaultRenderTargetR(
     rt->gl.isDefault = true;
     rt->gl.fbo = 0; // the actual id is resolved at binding time
     rt->gl.samples = 1;
-    // FIXME: these flags should reflect the actual attachments present
+    // for the default render target, the attachments (i.e. targets) are unknown until the swapChain is bound
+    // (via OpenGLPlatform::makeCurrent()). Here we initialize the field with some reasonable defaults, but
+    // these will be ignored in begin/endRenderPass()
     rt->targets = TargetBufferFlags::COLOR0 | TargetBufferFlags::DEPTH;
     mHandleAllocator.associateTagToHandle(rth.getId(), std::move(tag));
 }
@@ -1730,6 +2120,10 @@ void OpenGLDriver::createRenderTargetR(Handle<HwRenderTarget> rth,
             if (any(targets & getTargetBufferFlagsAt(i))) {
                 assert_invariant(color[i].handle);
                 rt->gl.color[i] = handle_cast<GLTexture*>(color[i].handle);
+                TextureFormat const format = rt->gl.color[i]->format;
+                rt->gl.colorClearKind[i] = isUnsignedIntFormat(format) ?
+                        ColorClearKind::UnsignedInt : isSignedIntFormat(format) ?
+                                ColorClearKind::SignedInt : ColorClearKind::Float;
                 framebufferTexture(color[i], rt, GL_COLOR_ATTACHMENT0 + i, layerCount);
                 bufs[i] = GL_COLOR_ATTACHMENT0 + i;
                 checkDimensions(rt->gl.color[i], color[i].level);
@@ -1790,16 +2184,16 @@ void OpenGLDriver::createFenceR(Handle<HwFence> fh, ImmutableCString&& tag) {
     GLFence* const f = handle_cast<GLFence*>(fh);
     assert_invariant(f->state);
 
-    bool const platformCanCreateFence = mPlatform.canCreateFence();
-
-    if (mContext.isES2() || platformCanCreateFence) {
-        std::lock_guard const lock(f->state->lock);
-        if (platformCanCreateFence) {
+    if (mPlatform.canCreateFence()) {
+        signalFence([&] {
             f->fence = mPlatform.createFence();
-            f->state->cond.notify_all();
-        } else {
-            f->state->status = FenceStatus::ERROR;
-        }
+        });
+        return;
+    }
+
+    if (!mContext.hasFences()) {
+        // this would happen on ES2
+        f->state->status = FenceStatus::ERROR;
         return;
     }
 
@@ -1807,13 +2201,15 @@ void OpenGLDriver::createFenceR(Handle<HwFence> fh, ImmutableCString&& tag) {
     // This is the case where we need to use OpenGL fences, as soon as we return, the user
     // is allowed to destroy the fence, so we need to keep a reference to the internal state.
     std::weak_ptr<GLFence::State> const weak = f->state;
-    whenGpuCommandsComplete([weak] {
+    whenGpuCommandsComplete([weak, this] {
         if (auto const state = weak.lock()) {
-            std::lock_guard const lock(state->lock);
-            state->status = FenceStatus::CONDITION_SATISFIED;
-            state->cond.notify_all();
+            signalFence([&] {
+                state->status = FenceStatus::CONDITION_SATISFIED;
+            });
         }
     });
+#else
+    f->state->status = FenceStatus::ERROR;
 #endif
 }
 
@@ -1842,6 +2238,13 @@ void OpenGLDriver::createSwapChainR(Handle<HwSwapChain> sch, void* nativeWindow,
     GLSwapChain* sc = handle_cast<GLSwapChain*>(sch);
     sc->swapChain = mPlatform.createSwapChain(nativeWindow, flags);
 
+    // TODO: This is a bit fragile, instead we should ask the SwapChain for its actual attachments.
+    //       But this requires an API change in the platform. So we can do that later if needed.
+    sc->attachments = TargetBufferFlags::COLOR | TargetBufferFlags::DEPTH;
+    if (flags & SWAP_CHAIN_CONFIG_HAS_STENCIL_BUFFER) {
+        sc->attachments |= TargetBufferFlags::STENCIL;
+    }
+
 #if !defined(__EMSCRIPTEN__)
     // note: in practice this should never happen on Android
     FILAMENT_CHECK_POSTCONDITION(sc->swapChain) << "createSwapChain(" << nativeWindow << ", "
@@ -1864,6 +2267,13 @@ void OpenGLDriver::createSwapChainHeadlessR(Handle<HwSwapChain> sch,
     GLSwapChain* sc = handle_cast<GLSwapChain*>(sch);
     sc->swapChain = mPlatform.createSwapChain(width, height, flags);
 
+    // TODO: This is a bit fragile, instead we should ask the SwapChain for its actual attachments.
+    //       But this requires an API change in the platform. So we can do that later if needed.
+    sc->attachments = TargetBufferFlags::COLOR | TargetBufferFlags::DEPTH;
+    if (flags & SWAP_CHAIN_CONFIG_HAS_STENCIL_BUFFER) {
+        sc->attachments |= TargetBufferFlags::STENCIL;
+    }
+
 #if !defined(__EMSCRIPTEN__)
     // note: in practice this should never happen on Android
     FILAMENT_CHECK_POSTCONDITION(sc->swapChain)
@@ -1883,7 +2293,7 @@ void OpenGLDriver::createSwapChainHeadlessR(Handle<HwSwapChain> sch,
 void OpenGLDriver::createTimerQueryR(Handle<HwTimerQuery> tqh, ImmutableCString&& tag) {
     DEBUG_MARKER()
     GLTimerQuery* tq = handle_cast<GLTimerQuery*>(tqh);
-    mContext.createTimerQuery(tq);
+    getBackendState().createTimerQuery(tq);
     mHandleAllocator.associateTagToHandle(tqh.getId(), std::move(tag));
 }
 
@@ -1898,15 +2308,15 @@ void OpenGLDriver::createDescriptorSetR(Handle<HwDescriptorSet> dsh,
         Handle<HwDescriptorSetLayout> dslh, ImmutableCString&& tag) {
     DEBUG_MARKER()
     GLDescriptorSetLayout const* dsl = handle_cast<GLDescriptorSetLayout*>(dslh);
-    construct<GLDescriptorSet>(dsh, mContext, dslh, dsl);
-    mHandleAllocator.associateTagToHandle(dslh.getId(), std::move(tag));
+    construct<GLDescriptorSet>(dsh, getBackendState(), dslh, dsl);
+    mHandleAllocator.associateTagToHandle(dsh.getId(), std::move(tag));
 }
 
 void OpenGLDriver::mapBufferR(MemoryMappedBufferHandle mmbh,
         BufferObjectHandle boh, size_t offset,
         size_t size, MapBufferAccessFlags access, ImmutableCString&& tag) {
     DEBUG_MARKER()
-    construct<GLMemoryMappedBuffer>(mmbh, mContext, mHandleAllocator, boh, offset, size, access);
+    construct<GLMemoryMappedBuffer>(mmbh, getBackendState(), mHandleAllocator, boh, offset, size, access);
     mHandleAllocator.associateTagToHandle(mmbh.getId(), std::move(tag));
 }
 
@@ -1922,38 +2332,76 @@ void OpenGLDriver::destroyVertexBufferInfo(Handle<HwVertexBufferInfo> vbih) {
     }
 }
 
+void OpenGLDriver::destroyVertexBufferCommon(Handle<HwVertexBuffer> vbh) {
+    GLVertexBuffer const* vb = handle_cast<const GLVertexBuffer*>(vbh);
+    destruct(vbh, vb);
+}
+
 void OpenGLDriver::destroyVertexBuffer(Handle<HwVertexBuffer> vbh) {
     DEBUG_MARKER()
     if (vbh) {
         GLVertexBuffer const* vb = handle_cast<const GLVertexBuffer*>(vbh);
-        destruct(vbh, vb);
+        if (vb->asynchronous) {
+            getJobQueue()->push([this, vbh]() {
+                destroyVertexBufferCommon(vbh);
+            });
+        } else {
+            destroyVertexBufferCommon(vbh);
+        }
     }
+}
+
+void OpenGLDriver::destroyIndexBufferCommon(OpenGLState& gl, Handle<HwIndexBuffer> ibh) {
+    GLIndexBuffer const* ib = handle_cast<const GLIndexBuffer*>(ibh);
+    gl.deleteBuffer(ib->gl.buffer, GL_ELEMENT_ARRAY_BUFFER);
+    destruct(ibh, ib);
 }
 
 void OpenGLDriver::destroyIndexBuffer(Handle<HwIndexBuffer> ibh) {
     DEBUG_MARKER()
 
     if (ibh) {
-        auto& gl = mContext;
         GLIndexBuffer const* ib = handle_cast<const GLIndexBuffer*>(ibh);
-        gl.deleteBuffer(ib->gl.buffer, GL_ELEMENT_ARRAY_BUFFER);
-        destruct(ibh, ib);
+        if (ib->asynchronous) {
+            // The worker deletes the name, so drop it from the backend cache here.
+            getBackendState().unbindBuffer(GL_ELEMENT_ARRAY_BUFFER, ib->gl.buffer);
+            getJobQueue()->push([this, ibh]() {
+                destroyIndexBufferCommon(getWorkerState(), ibh);
+            });
+        } else {
+            destroyIndexBufferCommon(getBackendState(), ibh);
+        }
     }
+}
+
+void OpenGLDriver::destroyBufferObjectCommon(OpenGLState& gl, Handle<HwBufferObject> boh) {
+    GLBufferObject const* bo = handle_cast<const GLBufferObject*>(boh);
+    // check we're not destroying a buffer that has active mappings
+    assert_invariant(bo->mappingCount == 0);
+    if (UTILS_UNLIKELY(bo->bindingType == BufferObjectBinding::UNIFORM && gl.isES2())) {
+        free(bo->gl.buffer);
+    } else {
+        gl.deleteBuffer(bo->gl.id, bo->gl.binding);
+    }
+    destruct(boh, bo);
 }
 
 void OpenGLDriver::destroyBufferObject(Handle<HwBufferObject> boh) {
     DEBUG_MARKER()
+
     if (boh) {
-        auto& gl = mContext;
         GLBufferObject const* bo = handle_cast<const GLBufferObject*>(boh);
-        // check we're not destroying a buffer that has active mappings
-        assert_invariant(bo->mappingCount == 0);
-        if (UTILS_UNLIKELY(bo->bindingType == BufferObjectBinding::UNIFORM && gl.isES2())) {
-            free(bo->gl.buffer);
+        if (bo->asynchronous) {
+            // The worker deletes the name, so drop it from the backend cache here.
+            if (!(bo->bindingType == BufferObjectBinding::UNIFORM && getBackendState().isES2())) {
+                getBackendState().unbindBuffer(bo->gl.binding, bo->gl.id);
+            }
+            getJobQueue()->push([this, boh]() {
+                destroyBufferObjectCommon(getWorkerState(), boh);
+            });
         } else {
-            gl.deleteBuffer(bo->gl.id, bo->gl.binding);
+            destroyBufferObjectCommon(getBackendState(), boh);
         }
-        destruct(boh, bo);
     }
 }
 
@@ -1961,7 +2409,7 @@ void OpenGLDriver::destroyRenderPrimitive(Handle<HwRenderPrimitive> rph) {
     DEBUG_MARKER()
 
     if (rph) {
-        auto& gl = mContext;
+        auto& gl = getBackendState();
         GLRenderPrimitive const* rp = handle_cast<const GLRenderPrimitive*>(rph);
         gl.deleteVertexArray(rp->gl.vao[gl.contextIndex]);
 
@@ -1972,7 +2420,7 @@ void OpenGLDriver::destroyRenderPrimitive(Handle<HwRenderPrimitive> rph) {
         GLuint const nameInOtherContext = rp->gl.vao[otherContextIndex];
         if (UTILS_UNLIKELY(nameInOtherContext)) {
             gl.destroyWithContext(otherContextIndex,
-                    [name = nameInOtherContext](OpenGLContext& gl) {
+                    [name = nameInOtherContext](OpenGLState& gl) {
                 gl.deleteVertexArray(name);
             });
         }
@@ -1989,53 +2437,70 @@ void OpenGLDriver::destroyProgram(Handle<HwProgram> ph) {
     }
 }
 
+void OpenGLDriver::destroyTextureCommon(OpenGLState& gl, Handle<HwTexture> th) {
+    GLTexture* t = handle_cast<GLTexture*>(th);
+    if (UTILS_LIKELY(!t->gl.imported)) {
+        if (UTILS_LIKELY(t->usage & TextureUsage::SAMPLEABLE)) {
+            // Unbind even if views still share the name. The last reference may be dropped on
+            // the other thread, which can't clear this cache.
+            gl.unbindTexture(t->gl.target, t->gl.id);
+            // drop a reference
+            uint16_t count = 0;
+            if (UTILS_UNLIKELY(t->ref)) {
+                // the common case is that we don't have a ref handle
+                GLTextureRef* const ref = handle_cast<GLTextureRef*>(t->ref);
+                uint16_t const prev = ref->count.fetch_sub(1, std::memory_order_acq_rel);
+                assert_invariant(prev > 0);
+                count = prev - 1;
+                if (count == 0) {
+                    destruct(t->ref, ref);
+                }
+            }
+            if (count == 0) {
+                // if this was the last reference, we destroy the refcount as well as
+                // the GL texture name itself.
+                if (UTILS_UNLIKELY(t->hwStream)) {
+                    detachStream(t);
+                }
+                if (UTILS_UNLIKELY(t->externalTexture)) {
+                    mPlatform.destroyExternalImageTexture(t->externalTexture);
+                } else {
+                    glDeleteTextures(1, &t->gl.id);
+                }
+            } else {
+                // The Handle<HwTexture> is always destroyed. For extra precaution we also
+                // check that the GLTexture has a trivial destructor.
+                static_assert(std::is_trivially_destructible_v<GLTexture>);
+            }
+        } else {
+            assert_invariant(t->gl.target == GL_RENDERBUFFER);
+            glDeleteRenderbuffers(1, &t->gl.id);
+        }
+        if (t->gl.sidecarRenderBufferMS) {
+            glDeleteRenderbuffers(1, &t->gl.sidecarRenderBufferMS);
+        }
+    } else {
+        gl.unbindTexture(t->gl.target, t->gl.id);
+    }
+    destruct(th, t);
+}
+
 void OpenGLDriver::destroyTexture(Handle<HwTexture> th) {
     DEBUG_MARKER()
 
     if (th) {
-        auto& gl = mContext;
         GLTexture* t = handle_cast<GLTexture*>(th);
-
-        if (UTILS_LIKELY(!t->gl.imported)) {
-            if (UTILS_LIKELY(t->usage & TextureUsage::SAMPLEABLE)) {
-                // drop a reference
-                uint16_t count = 0;
-                if (UTILS_UNLIKELY(t->ref)) {
-                    // the common case is that we don't have a ref handle
-                    GLTextureRef* const ref = handle_cast<GLTextureRef*>(t->ref);
-                    count = --(ref->count);
-                    if (count == 0) {
-                        destruct(t->ref, ref);
-                    }
-                }
-                if (count == 0) {
-                    // if this was the last reference, we destroy the refcount as well as
-                    // the GL texture name itself.
-                    gl.unbindTexture(t->gl.target, t->gl.id);
-                    if (UTILS_UNLIKELY(t->hwStream)) {
-                        detachStream(t);
-                    }
-                    if (UTILS_UNLIKELY(t->externalTexture)) {
-                        mPlatform.destroyExternalImageTexture(t->externalTexture);
-                    } else {
-                        glDeleteTextures(1, &t->gl.id);
-                    }
-                } else {
-                    // The Handle<HwTexture> is always destroyed. For extra precaution we also
-                    // check that the GLTexture has a trivial destructor.
-                    static_assert(std::is_trivially_destructible_v<GLTexture>);
-                }
-            } else {
-                assert_invariant(t->gl.target == GL_RENDERBUFFER);
-                glDeleteRenderbuffers(1, &t->gl.id);
+        if (t->asynchronous) {
+            // The worker may delete the name, so drop it from the backend cache here.
+            if (t->gl.imported || any(t->usage & TextureUsage::SAMPLEABLE)) {
+                getBackendState().unbindTexture(t->gl.target, t->gl.id);
             }
-            if (t->gl.sidecarRenderBufferMS) {
-                glDeleteRenderbuffers(1, &t->gl.sidecarRenderBufferMS);
-            }
+            getJobQueue()->push([this, th]() {
+                destroyTextureCommon(getWorkerState(), th);
+            });
         } else {
-            gl.unbindTexture(t->gl.target, t->gl.id);
+            destroyTextureCommon(getBackendState(), th);
         }
-        destruct(th, t);
     }
 }
 
@@ -2043,7 +2508,7 @@ void OpenGLDriver::destroyRenderTarget(Handle<HwRenderTarget> rth) {
     DEBUG_MARKER()
 
     if (rth) {
-        auto& gl = mContext;
+        auto& gl = getBackendState();
         GLRenderTarget const* rt = handle_cast<GLRenderTarget*>(rth);
         if (rt->gl.fbo) {
             // first unbind this framebuffer if needed
@@ -2085,8 +2550,25 @@ void OpenGLDriver::destroySwapChain(Handle<HwSwapChain> sch) {
 
     if (sch) {
         GLSwapChain const* sc = handle_cast<GLSwapChain*>(sch);
+        getBackendState().unbindFramebuffer(GL_FRAMEBUFFER);
         mPlatform.destroySwapChain(sc->swapChain);
         destruct(sch, sc);
+    }
+}
+
+void OpenGLDriver::setFrameRate(Handle<HwSwapChain> sch, float const frameRate,
+        Platform::FrameRateCompatibility const compatibility,
+        Platform::ChangeFrameRateStrategy const strategy) {
+    DEBUG_MARKER()
+
+    if (sch) {
+        GLSwapChain const* const sc = handle_cast<GLSwapChain*>(sch);
+        if (sc && sc->swapChain) {
+            int const err = mPlatform.setFrameRate(sc->swapChain, frameRate, compatibility, strategy);
+            if (err < 0) {
+                LOG(WARNING) << "Platform::setFrameRate returned an error: " << err;
+            }
+        }
     }
 }
 
@@ -2133,7 +2615,7 @@ void OpenGLDriver::destroyTimerQuery(Handle<HwTimerQuery> tqh) {
 
     if (tqh) {
         GLTimerQuery* tq = handle_cast<GLTimerQuery*>(tqh);
-        mContext.destroyTimerQuery(tq);
+        getBackendState().destroyTimerQuery(tq);
         destruct(tqh, tq);
     }
 }
@@ -2164,7 +2646,7 @@ void OpenGLDriver::unmapBuffer(MemoryMappedBufferHandle mmbh) {
     DEBUG_MARKER()
     if (mmbh) {
         GLMemoryMappedBuffer* const mmb = handle_cast<GLMemoryMappedBuffer*>(mmbh);
-        mmb->unmap(mContext, mHandleAllocator);
+        mmb->unmap(getBackendState(), mHandleAllocator);
         destruct(mmbh, mmb);
     }
 }
@@ -2289,7 +2771,7 @@ mat3f OpenGLDriver::getStreamTransformMatrix(Handle<HwStream> sh) {
 void OpenGLDriver::destroyFence(Handle<HwFence> fh) {
     if (fh) {
         GLFence const* const f = handle_cast<GLFence*>(fh);
-        if (mPlatform.canCreateFence() || mContext.isES2()) {
+        if (mPlatform.canCreateFence()) {
             mPlatform.destroyFence(f->fence);
         }
         // note: it's invalid to call this during a fenceWait(fh) on another thread. For this
@@ -2298,15 +2780,15 @@ void OpenGLDriver::destroyFence(Handle<HwFence> fh) {
     }
 }
 
-void OpenGLDriver::fenceCancel(FenceHandle fh) {
+void OpenGLDriver::fenceCancel(Handle<HwFence> fh) {
     // Even though this is a synchronous call, the fence handle must be (and stay) valid
     assert_invariant(fh);
     GLFence const* const f = handle_cast<GLFence*>(fh);
     assert_invariant(f->state);
 
-    std::lock_guard const lock(f->state->lock);
-    f->state->status = FenceStatus::ERROR;
-    f->state->cond.notify_all();
+    signalFence([&] {
+        f->state->status = FenceStatus::ERROR;
+    });
 }
 
 FenceStatus OpenGLDriver::getFenceStatus(Handle<HwFence> fh) {
@@ -2324,47 +2806,60 @@ FenceStatus OpenGLDriver::fenceWait(FenceHandle fh, uint64_t const timeout) {
     using namespace std::chrono;
     auto const now = steady_clock::now();
     steady_clock::time_point until = steady_clock::time_point::max();
-    if (now <= steady_clock::time_point::max() - nanoseconds(timeout)) {
+    if (timeout != FENCE_WAIT_FOR_EVER &&
+        timeout <= (uint64_t)nanoseconds::max().count() &&
+        now <= steady_clock::time_point::max() - nanoseconds(timeout)) {
         until = now + nanoseconds(timeout);
     }
 
     // we don't need to acquire a reference to f->state here because `f` already has one, and
     // `f` is not supposed to become invalid while we wait.
 
-    bool const platformCanCreateFence = mPlatform.canCreateFence();
-    if (mContext.isES2() || platformCanCreateFence) {
-        if (platformCanCreateFence) {
-            std::unique_lock lock(f->state->lock);
-            if (f->fence == nullptr) {
-                // we've been called before the fence was created asynchronously,
-                // so we need to wait for that, before using the real fence.
-                // By construction, "f" can't be destroyed while we wait, because its
-                // construction call is in the queue and a destroy call will have to come later.
-                f->state->cond.wait_until(lock, until, [f] {
-                    return f->fence != nullptr;
-                });
-                if (f->fence == nullptr) {
-                    // the only possible choice here is that we timed out
-                    assert_invariant(f->state->status == FenceStatus::TIMEOUT_EXPIRED);
-                    return FenceStatus::TIMEOUT_EXPIRED;
-                }
-            }
-            lock.unlock();
-            // here we know that we have the platform fence
-            assert_invariant(f->fence);
-            return mPlatform.waitFence(f->fence, timeout);
+    if (mPlatform.canCreateFence()) {
+        // we've been called before the fence was created asynchronously,
+        // so we need to wait for that, before using the real fence.
+        // By construction, "f" can't be destroyed while we wait, because its
+        // construction call is in the queue and a destroy call will have to come later.
+        FenceStatus status = waitForFence([f] {
+            return f->fence != nullptr;
+        }, until);
+
+        if (status == FenceStatus::ERROR) {
+            return FenceStatus::ERROR;
         }
-        // platform doesn't support fences -- nothing we can do.
+
+        if (f->fence == nullptr) {
+            // the only possible choice here is that we timed out
+            assert_invariant(status == FenceStatus::TIMEOUT_EXPIRED);
+            return FenceStatus::TIMEOUT_EXPIRED;
+        }
+        // here we know that we have the platform fence
+        assert_invariant(f->fence);
+        return mPlatform.waitFence(f->fence, timeout);
+    }
+
+    if (!mContext.hasFences()) {
+        // this would be the case on ES2
         return FenceStatus::ERROR;
     }
 
     // This is the case where we need to use OpenGL fences
 #ifndef FILAMENT_SILENCE_NOT_SUPPORTED_BY_ES2
-    std::unique_lock lock(f->state->lock);
-    f->state->cond.wait_until(lock, until, [f] {
-        return f->state->status != FenceStatus::TIMEOUT_EXPIRED;
-    });
-    return f->state->status;
+    FenceStatus result = FenceStatus::TIMEOUT_EXPIRED;
+    FenceStatus status = waitForFence([&] {
+        if (f->state->status != FenceStatus::TIMEOUT_EXPIRED) {
+            result = f->state->status;
+            return true;
+        }
+        return false;
+    }, until);
+
+    if (status == FenceStatus::ERROR) {
+        return FenceStatus::ERROR;
+    }
+    return result;
+#else
+    return FenceStatus::ERROR;
 #endif
 }
 
@@ -2418,7 +2913,22 @@ bool OpenGLDriver::isTextureFormatSupported(TextureFormat const format) {
         return  ext.EXT_texture_compression_bptc;
     }
     if (isASTCCompression(format)) {
-        return ext.KHR_texture_compression_astc_hdr;
+        return ext.KHR_texture_compression_astc_ldr ||
+               ext.KHR_texture_compression_astc_hdr ||
+               ext.WEBGL_compressed_texture_astc;
+    }
+    switch (format) {
+        case TextureFormat::R16:
+        case TextureFormat::R16_SNORM:
+        case TextureFormat::RG16:
+        case TextureFormat::RG16_SNORM:
+        case TextureFormat::RGB16:
+        case TextureFormat::RGB16_SNORM:
+        case TextureFormat::RGBA16:
+        case TextureFormat::RGBA16_SNORM:
+            return ext.EXT_texture_norm16;
+        default:
+            break;
     }
     if (mContext.isES2()) {
         return textureFormatToFormatAndType(format).first != GL_NONE;
@@ -2453,11 +2963,53 @@ bool OpenGLDriver::isTextureFormatMipmappable(TextureFormat const format) {
     }
 }
 
+bool OpenGLDriver::isTextureFormatFilterable(TextureFormat format) {
+    auto const& gl = getBackendState();
+    switch (format) {
+        case TextureFormat::R8:
+        case TextureFormat::RG8:
+        case TextureFormat::RGB8:
+        case TextureFormat::RGB565:
+        case TextureFormat::RGBA4:
+        case TextureFormat::RGB5_A1:
+        case TextureFormat::RGBA8:
+        case TextureFormat::RGBA8_SNORM:
+        case TextureFormat::RGB10_A2:
+        case TextureFormat::SRGB8:
+        case TextureFormat::SRGB8_A8:
+        case TextureFormat::R11F_G11F_B10F:
+        case TextureFormat::RGB9_E5:
+            return true;
+        case TextureFormat::R16:
+        case TextureFormat::R16_SNORM:
+        case TextureFormat::RG16:
+        case TextureFormat::RG16_SNORM:
+        case TextureFormat::RGB16:
+        case TextureFormat::RGB16_SNORM:
+        case TextureFormat::RGBA16:
+        case TextureFormat::RGBA16_SNORM:
+            return gl.ext.EXT_texture_norm16;
+        case TextureFormat::R16F:
+        case TextureFormat::RG16F:
+        case TextureFormat::RGB16F:
+        case TextureFormat::RGBA16F:
+            return gl.ext.OES_texture_half_float_linear;
+        case TextureFormat::R32F:
+        case TextureFormat::RG32F:
+        case TextureFormat::RGB32F:
+        case TextureFormat::RGBA32F:
+            return gl.ext.OES_texture_float_linear;
+        default:
+            return false;
+    }
+    return true;
+}
+
 bool OpenGLDriver::isRenderTargetFormatSupported(TextureFormat const format) {
     // Supported formats per http://docs.gl/es3/glRenderbufferStorage, note that desktop OpenGL may
     // support more formats, but it requires querying GL_INTERNALFORMAT_SUPPORTED which is not
     // available in OpenGL ES.
-    auto const& gl = mContext;
+    auto const& gl = getBackendState();
     if (UTILS_UNLIKELY(gl.isES2())) {
         auto [es2format, type] = textureFormatToFormatAndType(format);
         return es2format != GL_NONE && type != GL_NONE;
@@ -2501,6 +3053,12 @@ bool OpenGLDriver::isRenderTargetFormatSupported(TextureFormat const format) {
         case TextureFormat::SRGB8:
             return mContext.isAtLeastGL<4, 5>();
 
+        // 16-bit normalized formats from GL_EXT_texture_norm16.
+        case TextureFormat::R16:
+        case TextureFormat::RG16:
+        case TextureFormat::RGBA16:
+            return gl.ext.EXT_texture_norm16;
+
         // Half-float formats, requires extension.
         case TextureFormat::R16F:
         case TextureFormat::RG16F:
@@ -2533,7 +3091,7 @@ bool OpenGLDriver::isRenderTargetFormatSupported(TextureFormat const format) {
 }
 
 bool OpenGLDriver::isFrameBufferFetchSupported() {
-    auto const& gl = mContext;
+    auto const& gl = getBackendState();
     return gl.ext.EXT_shader_framebuffer_fetch;
 }
 
@@ -2542,7 +3100,7 @@ bool OpenGLDriver::isFrameBufferFetchMultiSampleSupported() {
 }
 
 bool OpenGLDriver::isFrameTimeSupported() {
-    return TimerQueryFactory::isGpuTimeSupported();
+    return mContext.isGpuTimeSupported();
 }
 
 bool OpenGLDriver::isAutoDepthResolveSupported() {
@@ -2568,13 +3126,14 @@ bool OpenGLDriver::isProtectedContentSupported() {
     return mPlatform.isProtectedContextSupported();
 }
 
+
 bool OpenGLDriver::isStereoSupported() {
     // Instanced-stereo requires instancing and EXT_clip_cull_distance.
     // Multiview-stereo requires ES 3.0 and OVR_multiview2.
     if (UTILS_UNLIKELY(mContext.isES2())) {
         return false;
     }
-    switch (mDriverConfig.stereoscopicType) {
+    switch (getDriverConfig().stereoscopicType) {
         case StereoscopicType::INSTANCED:
             return mContext.ext.EXT_clip_cull_distance;
         case StereoscopicType::MULTIVIEW:
@@ -2593,7 +3152,9 @@ bool OpenGLDriver::isParallelShaderCompileSupported() {
     // GL-specific. It would also be nice to inform the engine that they're working with this fake
     // amortized system, but this fact will become implicit when we generalize this feature for all
     // backends.
-    if (mDriverConfig.disableAmortizedShaderCompile) {
+    auto featureFlagManager = getDriverConfig().featureFlagManager;
+    if (featureFlagManager &&
+            featureFlagManager->features.backend.disable_amortized_shader_compile) {
         return mShaderCompilerService.isParallelShaderCompileSupported();
     }
     return true;
@@ -2615,6 +3176,10 @@ bool OpenGLDriver::isDepthClampSupported() {
     return getContext().ext.EXT_depth_clamp;
 }
 
+bool OpenGLDriver::isAsynchronousModeEnabled() {
+    return getJobQueue() != nullptr;
+}
+
 bool OpenGLDriver::isWorkaroundNeeded(Workaround const workaround) {
     switch (workaround) {
         case Workaround::SPLIT_EASU:
@@ -2631,6 +3196,8 @@ bool OpenGLDriver::isWorkaroundNeeded(Workaround const workaround) {
             return mContext.bugs.disable_depth_precache_for_default_material;
         case Workaround::EMULATE_SRGB_SWAPCHAIN:
             return mContext.isES2() && !mPlatform.isSRGBSwapChainSupported();
+        case Workaround::DISABLE_MATERIAL_INSTANCE_UNIFORM_BATCHING:
+            return mContext.bugs.disable_material_instance_uniform_batching;
         default:
             return false;
     }
@@ -2675,6 +3242,26 @@ size_t OpenGLDriver::getMaxTextureSize(SamplerType const target) {
 
 size_t OpenGLDriver::getMaxArrayTextureLayers() {
     return mContext.gets.max_array_texture_layers;
+}
+
+size_t OpenGLDriver::getMaxTextureCount(ShaderStage const stage) {
+    return size_t(stage == ShaderStage::VERTEX ? mContext.gets.max_vertex_texture_image_units
+                                               : mContext.gets.max_texture_image_units);
+}
+
+size_t OpenGLDriver::getMaxSamplerCount(ShaderStage const stage) {
+    // In GL, a texture unit holds both the texture and its sampler.
+    return getMaxTextureCount(stage);
+}
+
+size_t OpenGLDriver::getExternalTextureCost() {
+    // OES_EGL_image_external allows an external texture to use up to 3 texture units, but the
+    // actual number (GL_REQUIRED_TEXTURE_IMAGE_UNITS_OES) is only known per texture.
+    return 2;
+}
+
+size_t OpenGLDriver::getExternalSamplerCost() {
+    return getExternalTextureCost();
 }
 
 size_t OpenGLDriver::getUniformBufferOffsetAlignment() {
@@ -2756,7 +3343,7 @@ void OpenGLDriver::makeCurrent(Handle<HwSwapChain> schDraw, Handle<HwSwapChain> 
                     }
                 }
                 // OpenGL context is about to change, unbind everything
-                mContext.unbindEverything();
+                getBackendState().unbindEverything();
             },
             [this](size_t const index) {
                 for (auto const t: mTexturesWithStreamsAttached) {
@@ -2768,7 +3355,7 @@ void OpenGLDriver::makeCurrent(Handle<HwSwapChain> schDraw, Handle<HwSwapChain> 
                             glGenTextures(1, &t->gl.id);
                         }
                         mPlatform.attach(t->hwStream->stream, t->gl.id);
-                        mContext.updateTexImage(GL_TEXTURE_EXTERNAL_OES, t->gl.id);
+                        getBackendState().updateTexImage(GL_TEXTURE_EXTERNAL_OES, t->gl.id);
                     }
                 }
 
@@ -2778,7 +3365,10 @@ void OpenGLDriver::makeCurrent(Handle<HwSwapChain> schDraw, Handle<HwSwapChain> 
                 mInvalidDescriptorSetBindings |= changed;
 
                 // OpenGL context has changed, resynchronize the state with the cache
-                mContext.synchronizeStateAndCache(index);
+                getBackendState().synchronizeStateAndCache(index);
+                // PlatformEGL recreates the protected context on each switch.
+                mWorkerSync.onContextChanged();
+                waitIfWorkerSyncPending();
                 DLOG(INFO) << "*** OpenGL context change : " << (index ? "protected" : "default");
             });
 
@@ -2788,18 +3378,16 @@ void OpenGLDriver::makeCurrent(Handle<HwSwapChain> schDraw, Handle<HwSwapChain> 
     // When a GL context is first attached to a window, width and height are set to the
     // dimensions of that window.
     // So basically, our viewport/scissor can be reset to "something" here.
-    mContext.state.window.viewport = {};
-    mContext.state.window.scissor = {};
+    getBackendState().state.window.viewport = {};
+    getBackendState().state.window.scissor = {};
 }
 
 // ------------------------------------------------------------------------------------------------
 // Updating driver objects
 // ------------------------------------------------------------------------------------------------
 
-void OpenGLDriver::setVertexBufferObject(Handle<HwVertexBuffer> vbh,
+void OpenGLDriver::setVertexBufferObjectCommon(Handle<HwVertexBuffer> vbh,
         uint32_t const index, Handle<HwBufferObject> boh) {
-   DEBUG_MARKER()
-
     GLVertexBuffer* vb = handle_cast<GLVertexBuffer *>(vbh);
     GLBufferObject const* bo = handle_cast<GLBufferObject *>(boh);
 
@@ -2819,11 +3407,24 @@ void OpenGLDriver::setVertexBufferObject(Handle<HwVertexBuffer> vbh,
     CHECK_GL_ERROR()
 }
 
-void OpenGLDriver::updateIndexBuffer(
-        Handle<HwIndexBuffer> ibh, BufferDescriptor&& p, uint32_t const byteOffset) {
+void OpenGLDriver::setVertexBufferObject(Handle<HwVertexBuffer> vbh,
+        uint32_t const index, Handle<HwBufferObject> boh) {
+    DEBUG_MARKER()
+    setVertexBufferObjectCommon(vbh, index, boh);
+}
+
+void OpenGLDriver::setVertexBufferObjectAsyncR(AsyncCallId jobId, Handle<HwVertexBuffer> vbh,
+        uint32_t const index, Handle<HwBufferObject> boh, CallbackHandler* handler,
+        AsyncCallback const callback, void* user) {
     DEBUG_MARKER()
 
-    auto& gl = mContext;
+    // No GL command to issue, only a buffer name and a version to set, which the draws read.
+    runAsyncCallNow(getJobQueue(), jobId, handler, callback, user,
+            [&] { setVertexBufferObjectCommon(vbh, index, boh); });
+}
+
+void OpenGLDriver::updateIndexBufferCommon(OpenGLState& gl, Handle<HwIndexBuffer> ibh, BufferDescriptor&& p,
+            uint32_t const byteOffset) {
     GLIndexBuffer const* ib = handle_cast<GLIndexBuffer *>(ibh);
     assert_invariant(ib->elementSize == 2 || ib->elementSize == 4);
 
@@ -2836,11 +3437,29 @@ void OpenGLDriver::updateIndexBuffer(
     CHECK_GL_ERROR()
 }
 
-void OpenGLDriver::updateBufferObject(
-        Handle<HwBufferObject> boh, BufferDescriptor&& bd, uint32_t const byteOffset) {
+void OpenGLDriver::updateIndexBuffer(
+        Handle<HwIndexBuffer> ibh, BufferDescriptor&& p, uint32_t const byteOffset) {
     DEBUG_MARKER()
+    updateIndexBufferCommon(getBackendState(), ibh, std::move(p), byteOffset);
+}
 
-    auto& gl = mContext;
+void OpenGLDriver::updateIndexBufferAsyncR(AsyncCallId jobId, Handle<HwIndexBuffer> ibh,
+        BufferDescriptor&& p, uint32_t const byteOffset, CallbackHandler* handler,
+        AsyncCallback const callback, void* user) {
+    promoteToAsync(handle_cast<GLIndexBuffer*>(ibh));
+
+    getJobQueue()->push([this, ibh, byteOffset,
+            bufferRelease = AsyncBufferRelease(this, std::move(p)),
+            completion = AsyncCompletion(this, handler, callback, user)]() mutable {
+        DEBUG_MARKER_NAME("updateIndexBufferAsyncR")
+        updateIndexBufferCommon(getWorkerState(), ibh, bufferRelease.detach(), byteOffset);
+        syncIfSharedContext();
+        completion.schedule(AsyncCallStatus::COMPLETED);
+    }, jobId);
+}
+
+void OpenGLDriver::updateBufferObjectCommon(
+        OpenGLState& gl, Handle<HwBufferObject> boh, BufferDescriptor&& bd, uint32_t const byteOffset) {
     GLBufferObject* bo = handle_cast<GLBufferObject *>(boh);
 
     assert_invariant(bd.size + byteOffset <= bo->byteCount);
@@ -2871,6 +3490,27 @@ void OpenGLDriver::updateBufferObject(
     CHECK_GL_ERROR()
 }
 
+void OpenGLDriver::updateBufferObject(
+        Handle<HwBufferObject> boh, BufferDescriptor&& bd, uint32_t const byteOffset) {
+    DEBUG_MARKER()
+    updateBufferObjectCommon(getBackendState(), boh, std::move(bd), byteOffset);
+}
+
+void OpenGLDriver::updateBufferObjectAsyncR(AsyncCallId jobId, Handle<HwBufferObject> boh,
+        BufferDescriptor&& bd, uint32_t const byteOffset, CallbackHandler* handler,
+        AsyncCallback const callback, void* user) {
+    promoteToAsync(handle_cast<GLBufferObject*>(boh));
+
+    getJobQueue()->push([this, boh, byteOffset,
+            bufferRelease = AsyncBufferRelease(this, std::move(bd)),
+            completion = AsyncCompletion(this, handler, callback, user)]() mutable {
+        DEBUG_MARKER_NAME("updateBufferObjectAsyncR")
+        updateBufferObjectCommon(getWorkerState(), boh, bufferRelease.detach(), byteOffset);
+        syncIfSharedContext();
+        completion.schedule(AsyncCallStatus::COMPLETED);
+    }, jobId);
+}
+
 void OpenGLDriver::updateBufferObjectUnsynchronized(
         Handle<HwBufferObject> boh, BufferDescriptor&& bd, uint32_t const byteOffset) {
     DEBUG_MARKER()
@@ -2889,11 +3529,12 @@ void OpenGLDriver::updateBufferObjectUnsynchronized(
         assert_invariant(bo->gl.id);
         assert_invariant(bd.size + byteOffset <= bo->byteCount);
 
-        if (bo->gl.binding != GL_UNIFORM_BUFFER) {
+        if (bo->gl.binding != GL_UNIFORM_BUFFER ||
+                getBackendState().bugs.disable_map_buffer_for_updates) {
             // TODO: use updateBuffer() for all types of buffer? Make sure GL supports that.
             updateBufferObject(boh, std::move(bd), byteOffset);
         } else {
-            auto& gl = mContext;
+            auto& gl = getBackendState();
             gl.bindBuffer(bo->gl.binding, bo->gl.id);
 retry:
             void* const vaddr = glMapBufferRange(bo->gl.binding, byteOffset, GLsizeiptr(bd.size),
@@ -2922,7 +3563,7 @@ retry:
 void OpenGLDriver::resetBufferObject(Handle<HwBufferObject> boh) {
     DEBUG_MARKER()
 
-    auto& gl = mContext;
+    auto& gl = getBackendState();
     GLBufferObject const* bo = handle_cast<GLBufferObject*>(boh);
 
     if (UTILS_UNLIKELY(bo->bindingType == BufferObjectBinding::UNIFORM && gl.isES2())) {
@@ -2934,26 +3575,51 @@ void OpenGLDriver::resetBufferObject(Handle<HwBufferObject> boh) {
     }
 }
 
+void OpenGLDriver::update3DImageCommon(OpenGLState& gl, Handle<HwTexture> th,
+        uint32_t const level, uint32_t const xoffset, uint32_t const yoffset, uint32_t const zoffset,
+        uint32_t const width, uint32_t const height, uint32_t const depth,
+        PixelBufferDescriptor&& data) {
+    GLTexture const* t = handle_cast<GLTexture *>(th);
+    if (data.type == PixelDataType::COMPRESSED) {
+        setCompressedTextureData(gl, t,
+                level, xoffset, yoffset, zoffset, width, height, depth, std::move(data));
+    } else {
+        setTextureData(gl, t,
+                level, xoffset, yoffset, zoffset, width, height, depth, std::move(data));
+    }
+}
+
 void OpenGLDriver::update3DImage(Handle<HwTexture> th,
         uint32_t const level, uint32_t const xoffset, uint32_t const yoffset, uint32_t const zoffset,
         uint32_t const width, uint32_t const height, uint32_t const depth,
         PixelBufferDescriptor&& data) {
     DEBUG_MARKER()
+    update3DImageCommon(getBackendState(), th, level, xoffset, yoffset, zoffset, width, height, depth,
+            std::move(data));
+}
 
-    GLTexture const* t = handle_cast<GLTexture *>(th);
-    if (data.type == PixelDataType::COMPRESSED) {
-        setCompressedTextureData(t,
-                level, xoffset, yoffset, zoffset, width, height, depth, std::move(data));
-    } else {
-        setTextureData(t,
-                level, xoffset, yoffset, zoffset, width, height, depth, std::move(data));
-    }
+void OpenGLDriver::update3DImageAsyncR(AsyncCallId jobId, Handle<HwTexture> th,
+        uint32_t const level, uint32_t const xoffset, uint32_t const yoffset, uint32_t const zoffset,
+        uint32_t const width, uint32_t const height, uint32_t const depth,
+        PixelBufferDescriptor&& data, CallbackHandler* handler,
+        AsyncCallback const callback, void* user) {
+    promoteToAsync(handle_cast<GLTexture*>(th));
+
+    getJobQueue()->push([this, th, level, xoffset, yoffset, zoffset, width, height, depth,
+            bufferRelease = AsyncBufferRelease(this, std::move(data)),
+            completion = AsyncCompletion(this, handler, callback, user)]() mutable {
+        DEBUG_MARKER_NAME("update3DImageAsync")
+        update3DImageCommon(getWorkerState(), th, level, xoffset, yoffset, zoffset, width, height, depth,
+                bufferRelease.detach());
+        syncIfSharedContext();
+        completion.schedule(AsyncCallStatus::COMPLETED);
+    }, jobId);
 }
 
 void OpenGLDriver::generateMipmaps(Handle<HwTexture> th) {
     DEBUG_MARKER()
 
-    auto& gl = mContext;
+    auto& gl = getBackendState();
     GLTexture const* t = handle_cast<GLTexture *>(th);
 #if defined(BACKEND_OPENGL_LEVEL_GLES31)
     assert_invariant(t->gl.target != GL_TEXTURE_2D_MULTISAMPLE);
@@ -2968,11 +3634,10 @@ void OpenGLDriver::generateMipmaps(Handle<HwTexture> th) {
     CHECK_GL_ERROR()
 }
 
-void OpenGLDriver::setTextureData(GLTexture const* t, uint32_t const level,
+void OpenGLDriver::setTextureData(OpenGLState& gl, GLTexture const* t, uint32_t const level,
         uint32_t const xoffset, uint32_t const yoffset, uint32_t const zoffset,
         uint32_t const width, uint32_t const height, uint32_t const depth,
         PixelBufferDescriptor&& p) {
-    auto& gl = mContext;
 
     assert_invariant(t != nullptr);
     assert_invariant(xoffset + width <= std::max(1u, t->width >> level));
@@ -2986,7 +3651,7 @@ void OpenGLDriver::setTextureData(GLTexture const* t, uint32_t const level,
 
     GLenum glFormat;
     GLenum glType;
-    if (mContext.isES2()) {
+    if (gl.isES2()) {
         auto const formatAndType = textureFormatToFormatAndType(t->format);
         glFormat = formatAndType.first;
         glType = formatAndType.second;
@@ -3018,7 +3683,7 @@ void OpenGLDriver::setTextureData(GLTexture const* t, uint32_t const level,
             // fallthrough...
         case SamplerType::SAMPLER_2D:
             // NOTE: GL_TEXTURE_2D_MULTISAMPLE is not allowed
-            bindTexture(OpenGLContext::DUMMY_TEXTURE_BINDING, t);
+            gl.bindTexture(OpenGLContext::DUMMY_TEXTURE_BINDING, t->gl.target, t->gl.id, t->gl.external);
             gl.activeTexture(OpenGLContext::DUMMY_TEXTURE_BINDING);
             assert_invariant(t->gl.target == GL_TEXTURE_2D);
             glTexSubImage2D(t->gl.target, GLint(level),
@@ -3029,7 +3694,7 @@ void OpenGLDriver::setTextureData(GLTexture const* t, uint32_t const level,
             assert_invariant(!gl.isES2());
 #ifndef FILAMENT_SILENCE_NOT_SUPPORTED_BY_ES2
             assert_invariant(zoffset + depth <= std::max(1u, t->depth >> level));
-            bindTexture(OpenGLContext::DUMMY_TEXTURE_BINDING, t);
+            gl.bindTexture(OpenGLContext::DUMMY_TEXTURE_BINDING, t->gl.target, t->gl.id, t->gl.external);
             gl.activeTexture(OpenGLContext::DUMMY_TEXTURE_BINDING);
             assert_invariant(t->gl.target == GL_TEXTURE_3D);
             glTexSubImage3D(t->gl.target, GLint(level),
@@ -3043,7 +3708,7 @@ void OpenGLDriver::setTextureData(GLTexture const* t, uint32_t const level,
 #ifndef FILAMENT_SILENCE_NOT_SUPPORTED_BY_ES2
             assert_invariant(zoffset + depth <= t->depth);
             // NOTE: GL_TEXTURE_2D_MULTISAMPLE is not allowed
-            bindTexture(OpenGLContext::DUMMY_TEXTURE_BINDING, t);
+            gl.bindTexture(OpenGLContext::DUMMY_TEXTURE_BINDING, t->gl.target, t->gl.id, t->gl.external);
             gl.activeTexture(OpenGLContext::DUMMY_TEXTURE_BINDING);
             assert_invariant(t->gl.target == GL_TEXTURE_2D_ARRAY ||
                     t->gl.target == GL_TEXTURE_CUBE_MAP_ARRAY);
@@ -3054,7 +3719,7 @@ void OpenGLDriver::setTextureData(GLTexture const* t, uint32_t const level,
             break;
         case SamplerType::SAMPLER_CUBEMAP: {
             assert_invariant(t->gl.target == GL_TEXTURE_CUBE_MAP);
-            bindTexture(OpenGLContext::DUMMY_TEXTURE_BINDING, t);
+            gl.bindTexture(OpenGLContext::DUMMY_TEXTURE_BINDING, t->gl.target, t->gl.id, t->gl.external);
             gl.activeTexture(OpenGLContext::DUMMY_TEXTURE_BINDING);
 
             assert_invariant(width == height);
@@ -3077,11 +3742,10 @@ void OpenGLDriver::setTextureData(GLTexture const* t, uint32_t const level,
     CHECK_GL_ERROR()
 }
 
-void OpenGLDriver::setCompressedTextureData(GLTexture const* t, uint32_t const level,
+void OpenGLDriver::setCompressedTextureData(OpenGLState& gl, GLTexture const* t, uint32_t const level,
         uint32_t const xoffset, uint32_t const yoffset, uint32_t const zoffset,
         uint32_t const width, uint32_t const height, uint32_t const depth,
         PixelBufferDescriptor&& p) {
-    auto& gl = mContext;
 
     assert_invariant(xoffset + width <= std::max(1u, t->width >> level));
     assert_invariant(yoffset + height <= std::max(1u, t->height >> level));
@@ -3106,7 +3770,7 @@ void OpenGLDriver::setCompressedTextureData(GLTexture const* t, uint32_t const l
             // fallthrough...
         case SamplerType::SAMPLER_2D:
             // NOTE: GL_TEXTURE_2D_MULTISAMPLE is not allowed
-            bindTexture(OpenGLContext::DUMMY_TEXTURE_BINDING, t);
+            gl.bindTexture(OpenGLContext::DUMMY_TEXTURE_BINDING, t->gl.target, t->gl.id, t->gl.external);
             gl.activeTexture(OpenGLContext::DUMMY_TEXTURE_BINDING);
             assert_invariant(t->gl.target == GL_TEXTURE_2D);
             glCompressedTexSubImage2D(t->gl.target, GLint(level),
@@ -3117,7 +3781,7 @@ void OpenGLDriver::setCompressedTextureData(GLTexture const* t, uint32_t const l
         case SamplerType::SAMPLER_3D:
             assert_invariant(!gl.isES2());
 #ifndef FILAMENT_SILENCE_NOT_SUPPORTED_BY_ES2
-            bindTexture(OpenGLContext::DUMMY_TEXTURE_BINDING, t);
+            gl.bindTexture(OpenGLContext::DUMMY_TEXTURE_BINDING, t->gl.target, t->gl.id, t->gl.external);
             gl.activeTexture(OpenGLContext::DUMMY_TEXTURE_BINDING);
             assert_invariant(t->gl.target == GL_TEXTURE_3D);
             glCompressedTexSubImage3D(t->gl.target, GLint(level),
@@ -3140,7 +3804,7 @@ void OpenGLDriver::setCompressedTextureData(GLTexture const* t, uint32_t const l
             break;
         case SamplerType::SAMPLER_CUBEMAP: {
             assert_invariant(t->gl.target == GL_TEXTURE_CUBE_MAP);
-            bindTexture(OpenGLContext::DUMMY_TEXTURE_BINDING, t);
+            gl.bindTexture(OpenGLContext::DUMMY_TEXTURE_BINDING, t->gl.target, t->gl.id, t->gl.external);
             gl.activeTexture(OpenGLContext::DUMMY_TEXTURE_BINDING);
 
             assert_invariant(width == height);
@@ -3172,7 +3836,7 @@ void OpenGLDriver::setupExternalImage(void* image) {
 }
 
 void OpenGLDriver::setExternalStream(Handle<HwTexture> th, Handle<HwStream> sh) {
-    auto const& gl = mContext;
+    auto const& gl = getBackendState();
     if (gl.ext.OES_EGL_image_external_essl3) {
         DEBUG_MARKER()
 
@@ -3202,7 +3866,7 @@ void OpenGLDriver::attachStream(GLTexture* t, GLStream* hwStream) {
     switch (hwStream->streamType) {
         case StreamType::NATIVE:
             mPlatform.attach(hwStream->stream, t->gl.id);
-            mContext.updateTexImage(GL_TEXTURE_EXTERNAL_OES, t->gl.id);
+            getBackendState().updateTexImage(GL_TEXTURE_EXTERNAL_OES, t->gl.id);
             break;
         case StreamType::ACQUIRED:
             break;
@@ -3212,7 +3876,7 @@ void OpenGLDriver::attachStream(GLTexture* t, GLStream* hwStream) {
 
 UTILS_NOINLINE
 void OpenGLDriver::detachStream(GLTexture* t) noexcept {
-    auto& gl = mContext;
+    auto& gl = getBackendState();
     auto& texturesWithStreamsAttached = mTexturesWithStreamsAttached;
     auto const pos = std::find(texturesWithStreamsAttached.begin(), texturesWithStreamsAttached.end(), t);
     if (pos != texturesWithStreamsAttached.end()) {
@@ -3224,6 +3888,8 @@ void OpenGLDriver::detachStream(GLTexture* t) noexcept {
         case StreamType::NATIVE:
             mPlatform.detach(t->hwStream->stream);
             // ^ this deletes the texture id
+            // We still need to call unbind to update the bookkeeping.
+            gl.unbindTexture(t->gl.target, t->gl.id);
             break;
         case StreamType::ACQUIRED:
             gl.unbindTexture(t->gl.target, t->gl.id);
@@ -3267,7 +3933,7 @@ void OpenGLDriver::replaceStream(GLTexture* texture, GLStream* newStream) noexce
                 glGenTextures(1, &texture->gl.id);
             }
             mPlatform.attach(newStream->stream, texture->gl.id);
-            mContext.updateTexImage(GL_TEXTURE_EXTERNAL_OES, texture->gl.id);
+            getBackendState().updateTexImage(GL_TEXTURE_EXTERNAL_OES, texture->gl.id);
             break;
         case StreamType::ACQUIRED:
             // Just re-use the old texture id.
@@ -3280,13 +3946,13 @@ void OpenGLDriver::replaceStream(GLTexture* texture, GLStream* newStream) noexce
 void OpenGLDriver::beginTimerQuery(Handle<HwTimerQuery> tqh) {
     DEBUG_MARKER()
     GLTimerQuery* tq = handle_cast<GLTimerQuery*>(tqh);
-    mContext.beginTimeElapsedQuery(tq);
+    getBackendState().beginTimeElapsedQuery(tq);
 }
 
 void OpenGLDriver::endTimerQuery(Handle<HwTimerQuery> tqh) {
     DEBUG_MARKER()
     GLTimerQuery* tq = handle_cast<GLTimerQuery*>(tqh);
-    mContext.endTimeElapsedQuery(*this, tq);
+    getBackendState().endTimeElapsedQuery(*this, tq);
 }
 
 TimerQueryResult OpenGLDriver::getTimerQueryValue(Handle<HwTimerQuery> tqh, uint64_t* elapsedTime) {
@@ -3307,7 +3973,7 @@ void OpenGLDriver::beginRenderPass(Handle<HwRenderTarget> rth,
 
     getShaderCompilerService().tick();
 
-    auto& gl = mContext;
+    auto& gl = getBackendState();
 
     mRenderPassTarget = rth;
     mRenderPassParams = params;
@@ -3319,28 +3985,16 @@ void OpenGLDriver::beginRenderPass(Handle<HwRenderTarget> rth,
     assert_invariant(!rt->gl.isDefault || mCurrentDrawSwapChain);
     mRec709OutputColorspace = rt->gl.isDefault ? mCurrentDrawSwapChain->rec709 : false;
 
-    const TargetBufferFlags clearFlags = params.flags.clear & rt->targets;
-    TargetBufferFlags discardFlags = params.flags.discardStart & rt->targets;
+    // for the default renderTarget the attachments come from the current swapChain
+    TargetBufferFlags const rtAttachments = rt->gl.isDefault ? mCurrentDrawSwapChain->attachments : rt->targets;
+    TargetBufferFlags const clearFlags = params.flags.clear & rtAttachments;
+    TargetBufferFlags discardFlags = params.flags.discardStart & rtAttachments;
 
     GLuint const fbo = gl.bindFramebuffer(GL_FRAMEBUFFER, rt->gl.fbo);
     CHECK_GL_FRAMEBUFFER_STATUS(GL_FRAMEBUFFER)
 
     // each render-pass starts with a disabled scissor
     gl.disable(GL_SCISSOR_TEST);
-
-    if (gl.ext.EXT_discard_framebuffer
-            && !gl.bugs.disable_invalidate_framebuffer) {
-        AttachmentArray attachments; // NOLINT
-        if (GLsizei const attachmentCount = getAttachments(attachments, discardFlags, !fbo)) {
-            gl.procs.invalidateFramebuffer(GL_FRAMEBUFFER, attachmentCount, attachments.data());
-        }
-        CHECK_GL_ERROR()
-    } else {
-        // It's important to clear the framebuffer before drawing, as it resets
-        // the fb to a known state (resets fb compression and possibly other things).
-        // So we use glClear instead of glInvalidateFramebuffer
-        clearWithRasterPipe(discardFlags & ~clearFlags, { 0.0f }, 0.0f, 0);
-    }
 
     if (rt->gl.fbo_read) {
         // we have a multi-sample RenderTarget with non multi-sample attachments (i.e. this is the
@@ -3353,9 +4007,26 @@ void OpenGLDriver::beginRenderPass(Handle<HwRenderTarget> rth,
         discardFlags |= rt->gl.resolve;
     }
 
+    // we don't discard attachments that are cleared (because clear is an implicit discard)
+    TargetBufferFlags const discardOnlyFlags = discardFlags & ~clearFlags;
+
+    if (any(discardOnlyFlags)) {
+        if (gl.ext.EXT_discard_framebuffer && !gl.bugs.disable_invalidate_framebuffer) {
+            AttachmentArray attachments; // NOLINT
+            if (GLsizei const attachmentCount = getAttachments(attachments, discardOnlyFlags, !fbo)) {
+                gl.procs.invalidateFramebuffer(GL_FRAMEBUFFER, attachmentCount, attachments.data());
+            }
+            CHECK_GL_ERROR()
+        } else {
+            // It's important to clear the framebuffer before drawing, as it resets
+            // the fb to a known state (resets fb compression and possibly other things).
+            // So we use glClear instead of glInvalidateFramebuffer
+            clearWithRasterPipe(discardOnlyFlags, math::double4{ 0.0, 0.0, 0.0, 0.0 }, 0.0f, 0);
+        }
+    }
+
     if (any(clearFlags)) {
-        clearWithRasterPipe(clearFlags,
-                params.clearColor, GLfloat(params.clearDepth), GLint(params.clearStencil));
+        clearWithRasterPipe(clearFlags, params.clearColor, GLfloat(params.clearDepth), GLint(params.clearStencil));
     }
 
     // we need to reset those after we call clearWithRasterPipe()
@@ -3372,20 +4043,20 @@ void OpenGLDriver::beginRenderPass(Handle<HwRenderTarget> rth,
 
 #ifndef NDEBUG
     // clear the discarded (but not the cleared ones) buffers in debug builds
-    clearWithRasterPipe(discardFlags & ~clearFlags,
-            { 1, 0, 0, 1 }, 1.0, 0);
+    clearWithRasterPipe(discardOnlyFlags, math::double4{ 1.0, 0.0, 0.0, 1.0 }, 1.0, 0);
 #endif
 }
 
 void OpenGLDriver::endRenderPass(int) {
     DEBUG_MARKER()
-    auto& gl = mContext;
+    auto& gl = getBackendState();
 
     assert_invariant(mRenderPassTarget); // endRenderPass() called without beginRenderPass()?
 
     GLRenderTarget const* const rt = handle_cast<GLRenderTarget*>(mRenderPassTarget);
 
-    TargetBufferFlags discardFlags = mRenderPassParams.flags.discardEnd & rt->targets;
+    TargetBufferFlags const rtAttachments = rt->gl.isDefault ? mCurrentDrawSwapChain->attachments : rt->targets;
+    TargetBufferFlags discardFlags = mRenderPassParams.flags.discardEnd & rtAttachments;
     if (rt->gl.fbo_read) {
         resolvePass(ResolveAction::STORE, rt, discardFlags);
     }
@@ -3426,10 +4097,10 @@ void OpenGLDriver::endRenderPass(int) {
 
 #ifndef NDEBUG
     // clear the discarded buffers in debug builds
-    mContext.bindFramebuffer(GL_FRAMEBUFFER, rt->gl.fbo);
-    mContext.disable(GL_SCISSOR_TEST);
+    getBackendState().bindFramebuffer(GL_FRAMEBUFFER, rt->gl.fbo);
+    getBackendState().disable(GL_SCISSOR_TEST);
     clearWithRasterPipe(discardFlags,
-            { 0, 1, 0, 1 }, 1.0, 0);
+            math::double4{ 0.0, 1.0, 0.0, 1.0 }, 1.0, 0);
 #endif
 
     mRenderPassTarget.clear();
@@ -3449,7 +4120,7 @@ void OpenGLDriver::resolvePass(ResolveAction const action, GLRenderTarget const*
 
 #ifndef FILAMENT_SILENCE_NOT_SUPPORTED_BY_ES2
     assert_invariant(rt->gl.fbo_read);
-    auto& gl = mContext;
+    auto& gl = getBackendState();
     const TargetBufferFlags resolve = rt->gl.resolve & ~discardFlags;
     GLbitfield const mask = getAttachmentBitfield(resolve);
     if (UTILS_UNLIKELY(mask)) {
@@ -3528,7 +4199,7 @@ GLsizei OpenGLDriver::getAttachments(AttachmentArray& attachments,
 void OpenGLDriver::setScissor(Viewport const& scissor) noexcept {
     constexpr uint32_t maxvalu = std::numeric_limits<int32_t>::max();
 
-    auto& gl = mContext;
+    auto& gl = getBackendState();
 
     // TODO: disable scissor when it is bigger than the current surface?
     if (scissor.left == 0 && scissor.bottom == 0 &&
@@ -3550,7 +4221,7 @@ void OpenGLDriver::setScissor(Viewport const& scissor) noexcept {
 void OpenGLDriver::insertEventMarker(char const* string) {
 #ifndef __EMSCRIPTEN__
 #ifdef GL_EXT_debug_marker
-    auto const& gl = mContext;
+    auto const& gl = getBackendState();
     if (gl.ext.EXT_debug_marker) {
         glInsertEventMarkerEXT(GLsizei(strlen(string)), string);
     }
@@ -3602,11 +4273,9 @@ void OpenGLDriver::stopCapture(int) {
 // Read-back ops
 // ------------------------------------------------------------------------------------------------
 
-void OpenGLDriver::readPixels(Handle<HwRenderTarget> src,
-        uint32_t const x, uint32_t const y, uint32_t width, uint32_t height,
-        PixelBufferDescriptor&& p) {
-    DEBUG_MARKER()
-    auto& gl = mContext;
+void OpenGLDriver::readPixelsFromBoundFramebuffer(uint32_t const x, uint32_t const y,
+        uint32_t width, uint32_t height, PixelBufferDescriptor&& p) {
+    auto& gl = getBackendState();
 
     GLenum const glFormat = getFormat(p.format);
     GLenum const glType = getType(p.type);
@@ -3638,8 +4307,6 @@ void OpenGLDriver::readPixels(Handle<HwRenderTarget> src,
      *                                  of the buffer.
      */
 
-    GLRenderTarget const* s = handle_cast<GLRenderTarget const*>(src);
-
     using PBD = PixelBufferDescriptor;
 
     // The PBO only needs to accommodate the area we're reading, with alignment.
@@ -3649,7 +4316,6 @@ void OpenGLDriver::readPixels(Handle<HwRenderTarget> src,
     if (UTILS_UNLIKELY(gl.isES2())) {
         void* buffer = malloc(pboSize);
         if (buffer) {
-            gl.bindFramebuffer(GL_FRAMEBUFFER, s->gl.fbo_read ? s->gl.fbo_read : s->gl.fbo);
             glReadPixels(GLint(x), GLint(y), GLint(width), GLint(height), glFormat, glType, buffer);
             CHECK_GL_ERROR()
 
@@ -3673,10 +4339,6 @@ void OpenGLDriver::readPixels(Handle<HwRenderTarget> src,
     }
 
 #ifndef FILAMENT_SILENCE_NOT_SUPPORTED_BY_ES2
-    // glReadPixel doesn't resolve automatically, but it does with the auto-resolve extension,
-    // which we're always emulating. So if we have a resolved fbo (fbo_read), use that instead.
-    gl.bindFramebuffer(GL_READ_FRAMEBUFFER, s->gl.fbo_read ? s->gl.fbo_read : s->gl.fbo);
-
     GLuint pbo;
     glGenBuffers(1, &pbo);
     gl.bindBuffer(GL_PIXEL_PACK_BUFFER, pbo);
@@ -3690,7 +4352,7 @@ void OpenGLDriver::readPixels(Handle<HwRenderTarget> src,
     auto* const pUserBuffer = new PixelBufferDescriptor(std::move(p));
     whenGpuCommandsComplete([this, width, height, pbo, pboSize, pUserBuffer]() mutable {
         PixelBufferDescriptor& p = *pUserBuffer;
-        auto& gl = mContext;
+        auto& gl = getBackendState();
         gl.bindBuffer(GL_PIXEL_PACK_BUFFER, pbo);
         void const* vaddr = nullptr;
 #if defined(__EMSCRIPTEN__)
@@ -3728,9 +4390,88 @@ void OpenGLDriver::readPixels(Handle<HwRenderTarget> src,
 #endif
 }
 
+void OpenGLDriver::readPixels(Handle<HwRenderTarget> src, uint32_t const x, uint32_t const y,
+        uint32_t width, uint32_t height, PixelBufferDescriptor&& p) {
+    DEBUG_MARKER()
+    auto& gl = getBackendState();
+
+    GLRenderTarget const* s = handle_cast<GLRenderTarget const*>(src);
+
+    if (UTILS_UNLIKELY(gl.isES2())) {
+        gl.bindFramebuffer(GL_FRAMEBUFFER, s->gl.fbo_read ? s->gl.fbo_read : s->gl.fbo);
+        readPixelsFromBoundFramebuffer(x, y, width, height, std::move(p));
+        return;
+    }
+
+#ifndef FILAMENT_SILENCE_NOT_SUPPORTED_BY_ES2
+    // glReadPixel doesn't resolve automatically, but it does with the auto-resolve extension,
+    // which we're always emulating. So if we have a resolved fbo (fbo_read), use that instead.
+    gl.bindFramebuffer(GL_READ_FRAMEBUFFER, s->gl.fbo_read ? s->gl.fbo_read : s->gl.fbo);
+    readPixelsFromBoundFramebuffer(x, y, width, height, std::move(p));
+#endif
+}
+
+void OpenGLDriver::readTexture(Handle<HwTexture> src, uint8_t level, uint16_t layer, uint32_t x,
+        uint32_t y, uint32_t width, uint32_t height, PixelBufferDescriptor&& p) {
+    DEBUG_MARKER()
+    auto& gl = getBackendState();
+
+    // readTexture() requires GLES 3.0+ features such as GL_READ_FRAMEBUFFER and
+    // glFramebufferTextureLayer, so we wrap it in FILAMENT_SILENCE_NOT_SUPPORTED_BY_ES2.
+#ifndef FILAMENT_SILENCE_NOT_SUPPORTED_BY_ES2
+    if (UTILS_UNLIKELY(gl.isES2())) {
+        // This is not supported on ES2 (at least not in this driver)
+        scheduleDestroy(std::move(p));
+        return;
+    }
+
+    GLTexture const* s = handle_cast<GLTexture*>(src);
+    assert_invariant(s);
+    assert_invariant(s->target != SamplerType::SAMPLER_3D);
+
+    GLuint fbo = 0;
+    glGenFramebuffers(1, &fbo);
+    gl.bindFramebuffer(GL_READ_FRAMEBUFFER, fbo);
+
+    GLenum const attachment = GL_COLOR_ATTACHMENT0;
+
+    switch (s->target) {
+        case SamplerType::SAMPLER_2D:
+            if (any(s->usage & TextureUsage::SAMPLEABLE)) {
+                glFramebufferTexture2D(GL_READ_FRAMEBUFFER, attachment, GL_TEXTURE_2D, s->gl.id,
+                        level);
+            } else {
+                glFramebufferRenderbuffer(GL_READ_FRAMEBUFFER, attachment, GL_RENDERBUFFER,
+                        s->gl.id);
+            }
+            break;
+        case SamplerType::SAMPLER_CUBEMAP:
+            glFramebufferTexture2D(GL_READ_FRAMEBUFFER, attachment,
+                    GL_TEXTURE_CUBE_MAP_POSITIVE_X + layer, s->gl.id, level);
+            break;
+        case SamplerType::SAMPLER_2D_ARRAY:
+        case SamplerType::SAMPLER_CUBEMAP_ARRAY:
+            glFramebufferTextureLayer(GL_READ_FRAMEBUFFER, attachment, s->gl.id, level, layer);
+            break;
+        default:
+            // This should not happen (e.g. 3D textures are excluded)
+            break;
+    }
+
+    CHECK_GL_FRAMEBUFFER_STATUS(GL_READ_FRAMEBUFFER)
+
+    readPixelsFromBoundFramebuffer(x, y, width, height, std::move(p));
+
+    gl.unbindFramebuffer(GL_READ_FRAMEBUFFER);
+    glDeleteFramebuffers(1, &fbo);
+#else
+    scheduleDestroy(std::move(p));
+#endif
+}
+
 void OpenGLDriver::readBufferSubData(BufferObjectHandle boh,
         uint32_t const offset, uint32_t size, BufferDescriptor&& p) {
-    UTILS_UNUSED_IN_RELEASE auto& gl = mContext;
+    UTILS_UNUSED_IN_RELEASE auto& gl = getBackendState();
     assert_invariant(!gl.isES2());
 
 #ifndef FILAMENT_SILENCE_NOT_SUPPORTED_BY_ES2
@@ -3754,7 +4495,7 @@ void OpenGLDriver::readBufferSubData(BufferObjectHandle boh,
         auto* pUserBuffer = new BufferDescriptor(std::move(p));
         whenGpuCommandsComplete([this, size, pbo, pUserBuffer]() mutable {
             BufferDescriptor& p = *pUserBuffer;
-            auto& gl = mContext;
+            auto& gl = getBackendState();
             gl.bindBuffer(GL_PIXEL_PACK_BUFFER, pbo);
             if (void const* vaddr = glMapBufferRange(GL_PIXEL_PACK_BUFFER, 0, size, GL_MAP_READ_BIT)) {
                 memcpy(p.buffer, vaddr, size);
@@ -3809,12 +4550,18 @@ void OpenGLDriver::whenGpuCommandsComplete(const std::function<void()>& fn) {
     CHECK_GL_ERROR()
 }
 
-void OpenGLDriver::executeGpuCommandsCompleteOps() noexcept { // NOLINT(*-exception-escape)
+// NOLINTNEXTLINE(*-exception-escape)
+void OpenGLDriver::executeGpuCommandsCompleteOps(bool const afterFinish) noexcept {
     auto& v = mGpuCommandCompleteOps;
     auto it = v.begin();
     while (it != v.end()) {
         auto const& [sync, fn] = *it;
-        GLenum const syncStatus = glClientWaitSync(sync, 0, 0u);
+        GLenum syncStatus = glClientWaitSync(sync, 0, 0u);
+        if (syncStatus == GL_TIMEOUT_EXPIRED && afterFinish) {
+            // glFinish() has returned, so the commands are complete. WebGL still reports the
+            // fence as unsignaled because it only updates sync status between browser tasks.
+            syncStatus = GL_ALREADY_SIGNALED;
+        }
         switch (syncStatus) {
             case GL_TIMEOUT_EXPIRED:
                 // not ready
@@ -3856,7 +4603,7 @@ void OpenGLDriver::beginFrame(
         UTILS_UNUSED int64_t const refreshIntervalNs,
         UTILS_UNUSED uint32_t const frameId) {
     PROFILE_MARKER(PROFILE_NAME_BEGINFRAME)
-    auto& gl = mContext;
+    auto& gl = getBackendState();
     insertEventMarker("beginFrame");
     mPlatform.beginFrame(monotonic_clock_ns, refreshIntervalNs, frameId);
     if (UTILS_UNLIKELY(!mTexturesWithStreamsAttached.empty())) {
@@ -3892,6 +4639,11 @@ void OpenGLDriver::setFrameCompletedCallback(Handle<HwSwapChain>,
     DEBUG_MARKER()
 }
 
+bool OpenGLDriver::isPresentationTimeSupported() {
+    // this is a synchronous call
+    return mPlatform.isPresentationTimeSupported();
+}
+
 void OpenGLDriver::setPresentationTime(int64_t const monotonic_clock_ns) {
     DEBUG_MARKER()
     mPlatform.setPresentationTime(monotonic_clock_ns);
@@ -3903,7 +4655,7 @@ void OpenGLDriver::endFrame(UTILS_UNUSED uint32_t const frameId) {
     // WebGL builds are single-threaded so users might manipulate various GL state after we're
     // done with the frame. We do NOT officially support using Filament in this way, but we can
     // at least do some minimal safety things here, such as resetting the VAO to 0.
-    auto& gl = mContext;
+    auto& gl = getBackendState();
     gl.bindVertexArray(nullptr);
     for (int unit = OpenGLContext::DUMMY_TEXTURE_BINDING; unit >= 0; unit--) {
         gl.bindTexture(unit, GL_TEXTURE_2D, 0, false);
@@ -3916,6 +4668,19 @@ void OpenGLDriver::endFrame(UTILS_UNUSED uint32_t const frameId) {
     //glFinish();
     mPlatform.endFrame(frameId);
     insertEventMarker("endFrame");
+
+    // Queued async jobs run after the frame's own work.
+    if (getJobWorker()) {
+        getJobWorker()->processFrame();
+    }
+}
+
+void OpenGLDriver::skipFrame(SkipFrameFlags const flags) {
+    tick(0);
+
+    if (none(flags & SkipFrameFlags::DEFER_ASYNC_WORK) && getJobWorker()) {
+        getJobWorker()->processFrame();
+    }
 }
 
 void OpenGLDriver::updateDescriptorSetBuffer(
@@ -3925,7 +4690,7 @@ void OpenGLDriver::updateDescriptorSetBuffer(
         uint32_t const offset, uint32_t const size) {
     GLDescriptorSet* ds = handle_cast<GLDescriptorSet*>(dsh);
     GLBufferObject* bo = boh ? handle_cast<GLBufferObject*>(boh) : nullptr;
-    ds->update(mContext, binding, bo, offset, size);
+    ds->update(getBackendState(), binding, bo, offset, size);
 }
 
 void OpenGLDriver::updateDescriptorSetTexture(
@@ -3934,18 +4699,18 @@ void OpenGLDriver::updateDescriptorSetTexture(
         TextureHandle th,
         SamplerParams const params) {
     GLDescriptorSet* ds = handle_cast<GLDescriptorSet*>(dsh);
-    ds->update(mContext, mHandleAllocator, binding, th, params);
+    ds->update(getBackendState(), mHandleAllocator, binding, th, params);
 }
 
 void OpenGLDriver::copyToMemoryMappedBuffer(MemoryMappedBufferHandle mmbh, size_t offset,
         BufferDescriptor&& data) {
     GLMemoryMappedBuffer* const mmb = handle_cast<GLMemoryMappedBuffer*>(mmbh);
-    mmb->copy(mContext, *this, offset, std::move(data));
+    mmb->copy(getBackendState(), *this, offset, std::move(data));
 }
 
 void OpenGLDriver::flush(int) {
     DEBUG_MARKER()
-    auto const& gl = mContext;
+    auto const& gl = getBackendState();
     if (!gl.bugs.disable_glFlush) {
         glFlush();
     }
@@ -3953,9 +4718,13 @@ void OpenGLDriver::flush(int) {
 
 void OpenGLDriver::finish(int) {
     DEBUG_MARKER()
+    if (getJobWorker()) {
+        getJobWorker()->drain();
+    }
+    waitIfWorkerSyncPending();
     glFinish();
 #ifndef FILAMENT_SILENCE_NOT_SUPPORTED_BY_ES2
-    executeGpuCommandsCompleteOps();
+    executeGpuCommandsCompleteOps(true);
     assert_invariant(mGpuCommandCompleteOps.empty());
 #endif
     executeEveryNowAndThenOps();
@@ -3969,44 +4738,66 @@ void OpenGLDriver::finish(int) {
 
 UTILS_NOINLINE
 void OpenGLDriver::clearWithRasterPipe(TargetBufferFlags const clearFlags,
-        float4 const& linearColor, GLfloat const depth, GLint const stencil) noexcept {
+        ClearColorValue const& clearColor, GLfloat const depth, GLint const stencil) noexcept {
 
     if (any(clearFlags & TargetBufferFlags::COLOR_ALL)) {
-        mContext.colorMask(GL_TRUE);
+        getBackendState().colorMask(GL_TRUE);
     }
     if (any(clearFlags & TargetBufferFlags::DEPTH)) {
-        mContext.depthMask(GL_TRUE);
+        getBackendState().depthMask(GL_TRUE);
     }
     if (any(clearFlags & TargetBufferFlags::STENCIL)) {
-        mContext.stencilMaskSeparate(0xFF, mContext.state.stencil.back.stencilMask);
+        getBackendState().stencilMaskSeparate(0xFF, getBackendState().state.stencil.back.stencilMask);
     }
 
 #ifndef FILAMENT_SILENCE_NOT_SUPPORTED_BY_ES2
     if (UTILS_LIKELY(!mContext.isES2())) {
-        if (any(clearFlags & TargetBufferFlags::COLOR0)) {
-            glClearBufferfv(GL_COLOR, 0, linearColor.v);
-        }
-        if (any(clearFlags & TargetBufferFlags::COLOR1)) {
-            glClearBufferfv(GL_COLOR, 1, linearColor.v);
-        }
-        if (any(clearFlags & TargetBufferFlags::COLOR2)) {
-            glClearBufferfv(GL_COLOR, 2, linearColor.v);
-        }
-        if (any(clearFlags & TargetBufferFlags::COLOR3)) {
-            glClearBufferfv(GL_COLOR, 3, linearColor.v);
-        }
-        if (any(clearFlags & TargetBufferFlags::COLOR4)) {
-            glClearBufferfv(GL_COLOR, 4, linearColor.v);
-        }
-        if (any(clearFlags & TargetBufferFlags::COLOR5)) {
-            glClearBufferfv(GL_COLOR, 5, linearColor.v);
-        }
-        if (any(clearFlags & TargetBufferFlags::COLOR6)) {
-            glClearBufferfv(GL_COLOR, 6, linearColor.v);
-        }
-        if (any(clearFlags & TargetBufferFlags::COLOR7)) {
-            glClearBufferfv(GL_COLOR, 7, linearColor.v);
-        }
+        GLRenderTarget const* rt = handle_cast<GLRenderTarget*>(mRenderPassTarget);
+        auto clearColorBuffer = [&](int i, TargetBufferFlags flag) {
+            if (!any(clearFlags & flag)) {
+                return;
+            }
+            // Dispatch by the kind cached on the render target at attachment-set time. Calling
+            // the wrong glClearBuffer*v variant on an integer attachment is undefined in GL.
+            switch (rt->gl.colorClearKind[i]) {
+                case ColorClearKind::Float: {
+                    GLfloat const v[4] = {
+                            static_cast<GLfloat>(clearColor[0]),
+                            static_cast<GLfloat>(clearColor[1]),
+                            static_cast<GLfloat>(clearColor[2]),
+                            static_cast<GLfloat>(clearColor[3]) };
+                    glClearBufferfv(GL_COLOR, i, v);
+                    break;
+                }
+                case ColorClearKind::SignedInt: {
+                    GLint const v[4] = {
+                            static_cast<GLint>(clearColor[0]),
+                            static_cast<GLint>(clearColor[1]),
+                            static_cast<GLint>(clearColor[2]),
+                            static_cast<GLint>(clearColor[3]) };
+                    glClearBufferiv(GL_COLOR, i, v);
+                    break;
+                }
+                case ColorClearKind::UnsignedInt: {
+                    GLuint const v[4] = {
+                            static_cast<GLuint>(clearColor[0]),
+                            static_cast<GLuint>(clearColor[1]),
+                            static_cast<GLuint>(clearColor[2]),
+                            static_cast<GLuint>(clearColor[3]) };
+                    glClearBufferuiv(GL_COLOR, i, v);
+                    break;
+                }
+            }
+        };
+        clearColorBuffer(0, TargetBufferFlags::COLOR0);
+        clearColorBuffer(1, TargetBufferFlags::COLOR1);
+        clearColorBuffer(2, TargetBufferFlags::COLOR2);
+        clearColorBuffer(3, TargetBufferFlags::COLOR3);
+        clearColorBuffer(4, TargetBufferFlags::COLOR4);
+        clearColorBuffer(5, TargetBufferFlags::COLOR5);
+        clearColorBuffer(6, TargetBufferFlags::COLOR6);
+        clearColorBuffer(7, TargetBufferFlags::COLOR7);
+
         if ((clearFlags & TargetBufferFlags::DEPTH_AND_STENCIL) == TargetBufferFlags::DEPTH_AND_STENCIL) {
             glClearBufferfi(GL_DEPTH_STENCIL, 0, depth, stencil);
         } else {
@@ -4020,9 +4811,14 @@ void OpenGLDriver::clearWithRasterPipe(TargetBufferFlags const clearFlags,
     } else
 #endif
     {
+        // ES2 has no integer-format color attachments, so a float clear is always correct here.
         GLbitfield mask = 0;
         if (any(clearFlags & TargetBufferFlags::COLOR0)) {
-            glClearColor(linearColor.r, linearColor.g, linearColor.b, linearColor.a);
+            glClearColor(
+                    static_cast<float>(clearColor[0]),
+                    static_cast<float>(clearColor[1]),
+                    static_cast<float>(clearColor[2]),
+                    static_cast<float>(clearColor[3]));
             mask |= GL_COLOR_BUFFER_BIT;
         }
         if (any(clearFlags & TargetBufferFlags::DEPTH)) {
@@ -4066,7 +4862,7 @@ void OpenGLDriver::blit(
         Handle<HwTexture> src, uint8_t const dstLevel, uint8_t const dstLayer, uint2 const srcOrigin,
         uint2 const size) {
     DEBUG_MARKER()
-    UTILS_UNUSED_IN_RELEASE auto& gl = mContext;
+    UTILS_UNUSED_IN_RELEASE auto& gl = getBackendState();
     assert_invariant(!gl.isES2());
 
 #ifndef FILAMENT_SILENCE_NOT_SUPPORTED_BY_ES2
@@ -4198,7 +4994,7 @@ void OpenGLDriver::blitDEPRECATED(TargetBufferFlags const buffers,
     // Note: blitDEPRECATED is only used by Renderer::copyFrame
 
     DEBUG_MARKER()
-    UTILS_UNUSED_IN_RELEASE auto& gl = mContext;
+    UTILS_UNUSED_IN_RELEASE auto& gl = getBackendState();
     assert_invariant(!gl.isES2());
 
     FILAMENT_CHECK_PRECONDITION(buffers == TargetBufferFlags::COLOR0)
@@ -4259,7 +5055,7 @@ void OpenGLDriver::blitDEPRECATED(TargetBufferFlags const buffers,
 
 void OpenGLDriver::bindPipeline(PipelineState const& state) {
     DEBUG_MARKER()
-    auto& gl = mContext;
+    auto& gl = getBackendState();
     setRasterState(state.rasterState);
     setStencilState(state.stencilState);
     gl.polygonOffset(state.polygonOffset.slope, state.polygonOffset.constant);
@@ -4272,7 +5068,7 @@ void OpenGLDriver::bindPipeline(PipelineState const& state) {
 
 void OpenGLDriver::bindRenderPrimitive(Handle<HwRenderPrimitive> rph) {
     DEBUG_MARKER()
-    auto& gl = mContext;
+    auto& gl = getBackendState();
 
     GLRenderPrimitive* const rp = handle_cast<GLRenderPrimitive*>(rph);
 
@@ -4298,6 +5094,9 @@ void OpenGLDriver::bindDescriptorSet(
 
     if (UTILS_UNLIKELY(!dsh)) {
         mBoundDescriptorSets[set].dsh = dsh;
+#ifndef NDEBUG
+        mBoundDescriptorSets[set].tag = "null";
+#endif
         mInvalidDescriptorSetBindings.set(set, true);
         mInvalidDescriptorSetBindingOffsets.set(set, true);
         return;
@@ -4319,6 +5118,9 @@ void OpenGLDriver::bindDescriptorSet(
         // `offsets` data's lifetime will end when this function returns. We have to make a copy.
         // (the data is allocated inside the CommandStream)
         mBoundDescriptorSets[set].dsh = dsh;
+#ifndef NDEBUG
+        mBoundDescriptorSets[set].tag = mHandleAllocator.getHandleTag(dsh.getId());
+#endif
         assert_invariant(offsets.data() != nullptr || ds->getDynamicBufferCount() == 0);
         std::copy_n(offsets.data(), ds->getDynamicBufferCount(),
                 mBoundDescriptorSets[set].offsets.data());
@@ -4330,7 +5132,7 @@ void OpenGLDriver::updateDescriptors(bitset8 const invalidDescriptorSets) noexce
     auto const offsetOnly = mInvalidDescriptorSetBindingOffsets & ~mInvalidDescriptorSetBindings;
     invalidDescriptorSets.forEachSetBit([this, offsetOnly,
             &boundDescriptorSets = mBoundDescriptorSets,
-            &context = mContext,
+            &state = getBackendState(),
             &boundProgram = *mBoundProgram](size_t const set) {
         assert_invariant(set < MAX_DESCRIPTOR_SET_COUNT);
         auto const& entry = boundDescriptorSets[set];
@@ -4343,7 +5145,7 @@ void OpenGLDriver::updateDescriptors(bitset8 const invalidDescriptorSets) noexce
                 ds->validate(mHandleAllocator, mCurrentSetLayout[set]);
             }
 #endif
-            ds->bind(context, mHandleAllocator, boundProgram,
+            ds->bind(state, mHandleAllocator, boundProgram,
                     set, entry.offsets.data(), offsetOnly[set]);
         }
     });
@@ -4372,9 +5174,47 @@ void OpenGLDriver::draw2(uint32_t const indexOffset, uint32_t const indexCount, 
 
 #ifndef FILAMENT_SILENCE_NOT_SUPPORTED_BY_ES2
     GLRenderPrimitive const* const rp = mBoundRenderPrimitive;
+    if (UTILS_UNLIKELY(!rp)) {
+        return;
+    }
     glDrawElementsInstanced(GLenum(rp->type), GLsizei(indexCount),
             rp->gl.getIndicesType(),
             reinterpret_cast<const void*>(indexOffset << rp->gl.indicesShift),
+            GLsizei(instanceCount));
+#endif
+
+#if FILAMENT_ENABLE_MATDBG
+    CHECK_GL_ERROR_NON_FATAL()
+#else
+    CHECK_GL_ERROR()
+#endif
+}
+
+void OpenGLDriver::drawArrays(uint32_t const vertexOffset, uint32_t const vertexCount,
+        uint32_t const instanceCount) {
+    DEBUG_MARKER()
+    // Attribute-less rendering depends on gl_VertexID, which is unavailable on GLES2 /
+    // FEATURE_LEVEL_0. The frontend (VertexBuffer::Builder::build) rejects attribute-less
+    // VertexBuffers at FEATURE_LEVEL_0, so this path should never execute on ES2.
+    assert_invariant(!mContext.isES2());
+    assert_invariant(mBoundRenderPrimitive);
+#if FILAMENT_ENABLE_MATDBG
+    if (UTILS_UNLIKELY(!mValidProgram)) {
+        return;
+    }
+#endif
+    assert_invariant(mBoundProgram);
+    assert_invariant(mValidProgram);
+
+    auto const invalidDescriptorSets =
+            mInvalidDescriptorSetBindings | mInvalidDescriptorSetBindingOffsets;
+    if (UTILS_UNLIKELY(invalidDescriptorSets.any())) {
+        updateDescriptors(invalidDescriptorSets);
+    }
+
+#ifndef FILAMENT_SILENCE_NOT_SUPPORTED_BY_ES2
+    GLRenderPrimitive const* const rp = mBoundRenderPrimitive;
+    glDrawArraysInstanced(GLenum(rp->type), GLint(vertexOffset), GLsizei(vertexCount),
             GLsizei(instanceCount));
 #endif
 
@@ -4467,6 +5307,25 @@ void OpenGLDriver::dispatchCompute(Handle<HwProgram> program, uint3 const workGr
 #else
     CHECK_GL_ERROR()
 #endif
+}
+
+void OpenGLDriver::queueCommandAsyncR(AsyncCallId jobId, Invocable<void()>&& command, CallbackHandler* handler,
+        AsyncCallback const callback, void* user) {
+    assert_invariant(getJobQueue());
+    getJobQueue()->push([this, command=std::move(command),
+            completion = AsyncCompletion(this, handler, callback, user)]() mutable {
+        (void)this; // only used by DEBUG_MARKER_NAME, which is compiled out by default
+        DEBUG_MARKER_NAME("queueCommandAsync")
+        if (command) {
+            command();
+        }
+        completion.schedule(AsyncCallStatus::COMPLETED);
+    }, jobId);
+}
+
+bool OpenGLDriver::cancelAsyncJob(AsyncCallId jobId) {
+    assert_invariant(getJobQueue());
+    return getJobQueue()->cancel(jobId);
 }
 
 // explicit instantiation of the Dispatcher

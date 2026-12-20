@@ -17,7 +17,7 @@
 #ifndef TNT_FILAMENT_UNIFORMBUFFER_H
 #define TNT_FILAMENT_UNIFORMBUFFER_H
 
-#include "private/backend/DriverApi.h"
+#include <private/backend/DriverApi.h>
 
 #include <backend/BufferDescriptor.h>
 
@@ -33,8 +33,8 @@
 
 #include <type_traits>
 
-#include <stdint.h>
 #include <stddef.h>
+#include <stdint.h>
 #include <string.h>
 
 namespace filament {
@@ -173,16 +173,10 @@ public:
     // helper functions
 
     backend::BufferDescriptor toBufferDescriptor(backend::DriverApi& driver) const noexcept {
-        return toBufferDescriptor(driver, 0, getSize());
-    }
-
-    // copy the UBO data and cleans the dirty bits
-    backend::BufferDescriptor toBufferDescriptor(
-            backend::DriverApi& driver, size_t const offset, size_t const size) const noexcept {
         backend::BufferDescriptor p;
-        p.size = size;
+        p.size = getSize();
         p.buffer = driver.allocate(p.size); // TODO: use out-of-line buffer if too large
-        memcpy(p.buffer, static_cast<const char*>(getBuffer()) + offset, p.size); // inlined
+        memcpy(p.buffer, getBuffer(), p.size); // inlined
         clean();
         return p;
     }

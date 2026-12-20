@@ -18,19 +18,17 @@
 #define TNT_FILAMENT_DETAILS_MATERIALINSTANCE_H
 
 #include "downcast.h"
-
+#include "LocalProgramCache.h"
 #include "UniformBuffer.h"
-
-#include "ds/DescriptorSet.h"
 
 #include "details/BufferAllocator.h"
 #include "details/Engine.h"
 
-#include "private/backend/DriverApi.h"
-
-#include <filament/MaterialInstance.h>
+#include "ds/DescriptorSet.h"
 
 #include <private/filament/Variant.h>
+
+#include <filament/MaterialInstance.h>
 
 #include <backend/DriverEnums.h>
 #include <backend/Handle.h>
@@ -42,9 +40,11 @@
 #include <tsl/robin_map.h>
 
 #include <algorithm>
+#include <atomic>
 #include <limits>
-#include <mutex>
+#include <memory>
 #include <string_view>
+#include <variant>
 
 #include <stddef.h>
 #include <stdint.h>
@@ -66,7 +66,7 @@ public:
     ~FMaterialInstance() noexcept;
 
     void terminate(FEngine& engine);
-    
+
     void commit(FEngine& engine) const;
 
     void commit(FEngine::DriverApi& driver, UboManager* uboManager) const;
@@ -85,11 +85,42 @@ public:
 
     UniformBuffer const& getUniformBuffer() const noexcept { return mUniforms; }
 
+    void compile(backend::CompilerPriorityQueue priority, UserVariantFilterMask variantSpec,
+            backend::CallbackHandler* handler,
+            utils::Invocable<void(MaterialInstance*)>&& callback) noexcept;
+
+    // prepareProgram creates the program for the material's given variant at the backend level.
+    // Must be called outside of backend render pass.
+    // Must be called before getProgram() below.
+    backend::Handle<backend::HwProgram> prepareProgram(backend::DriverApi& driver,
+            Variant const variant, DynamicSpecConstKey const specKey,
+            backend::CompilerPriorityQueue const priorityQueue) const noexcept {
+        flushSpecializationConstants();
+        return getPrograms().prepareProgram(driver, variant, specKey, priorityQueue);
+    }
+
+    // getProgram returns the backend program for the material's given variant.
+    // Must be called after prepareProgram().
+    //
+    // See also Material::getProgram().
+    [[nodiscard]]
+    backend::Handle<backend::HwProgram> getProgram(Variant const variant,
+            DynamicSpecConstKey const specKey) const noexcept {
+#if FILAMENT_ENABLE_MATDBG
+        updateActiveProgramsForMatdbg(variant);
+#endif
+        return getPrograms().getProgram(variant, specKey);
+    }
+
     void setScissor(uint32_t const left, uint32_t const bottom, uint32_t const width, uint32_t const height) noexcept {
         constexpr uint32_t maxvalu = std::numeric_limits<int32_t>::max();
         mScissorRect = { int32_t(left), int32_t(bottom),
                 std::min(width, maxvalu), std::min(height, maxvalu) };
         mHasScissor = true;
+    }
+
+    void setScissor(backend::Viewport const& viewport) noexcept {
+        setScissor(viewport.left, viewport.bottom, viewport.width, viewport.height);
     }
 
     void unsetScissor() noexcept {
@@ -101,6 +132,8 @@ public:
     backend::Viewport const& getScissor() const noexcept { return mScissorRect; }
 
     bool hasScissor() const noexcept { return mHasScissor; }
+
+    backend::RasterState getRasterState() const noexcept;
 
     backend::CullingMode getCullingMode() const noexcept { return mCulling; }
 
@@ -249,10 +282,14 @@ public:
             backend::Handle<backend::HwTexture> texture, backend::SamplerParams params);
 
     using MaterialInstance::setParameter;
+    using MaterialInstance::setConstant;
 
 private:
     friend class FMaterial;
     friend class MaterialInstance;
+
+    // Cannot inline since it inspects the FMaterial class.
+    LocalProgramCache const& getPrograms() const noexcept;
 
     template<size_t Size>
     void setParameterUntypedImpl(std::string_view name, const void* value);
@@ -272,6 +309,19 @@ private:
     template<typename T>
     T getParameterImpl(std::string_view name) const;
 
+    template<typename T>
+    void setConstantImpl(std::string_view name, T value);
+
+    template<typename T>
+    T getConstantImpl(std::string_view name) const;
+
+    void flushSpecializationConstants() const noexcept;
+
+#if FILAMENT_ENABLE_MATDBG
+    // Called by getProgram() to update active program list for matdbg UI.
+    void updateActiveProgramsForMatdbg(Variant const variant) const noexcept;
+#endif
+
     // keep these grouped, they're accessed together in the render-loop
     FMaterial const* mMaterial = nullptr;
 
@@ -279,12 +329,21 @@ private:
         FTexture const* texture;
         backend::SamplerParams params;
     };
+    using TextureParameterMap = tsl::robin_map<backend::descriptor_binding_t, TextureParameter>;
+
+    struct InstancePrograms {
+        LocalProgramCache programs;
+        utils::FixedCapacityVector<backend::Program::SpecializationConstant>
+                pendingSpecializationConstants;
+    };
 
     std::variant<BufferAllocator::AllocationId, backend::Handle<backend::HwBufferObject>> mUboData;
-    BufferAllocator::allocation_size_t mUboOffset = 0;
-    tsl::robin_map<backend::descriptor_binding_t, TextureParameter> mTextureParameters;
+    std::unique_ptr<TextureParameterMap> mTextureParameters;
     mutable DescriptorSet mDescriptorSet;
     UniformBuffer mUniforms;
+
+    // HACK: Mutable so that prepareProgram() can update specialization constants.
+    mutable std::unique_ptr<InstancePrograms> mInstancePrograms;
 
     backend::PolygonOffset mPolygonOffset{};
     backend::StencilState mStencilState{};
@@ -305,6 +364,9 @@ private:
     const bool mUseUboBatching : 1;
     TransparencyMode mTransparencyMode : 2;
 
+    mutable std::atomic<bool> mMissingSamplersWarned{ false };
+    BufferAllocator::allocation_size_t mUboOffset = 0;
+
     uint64_t mMaterialSortingKey = 0;
 
     // Scissor rectangle is specified as: Left Bottom Width Height.
@@ -315,7 +377,6 @@ private:
 
     utils::CString mName;
     mutable utils::bitset64 mMissingSamplerDescriptors{};
-    mutable std::once_flag mMissingSamplersFlag;
 };
 
 FILAMENT_DOWNCAST(MaterialInstance)

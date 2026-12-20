@@ -28,8 +28,8 @@
 #ifndef SRC_DAWN_NATIVE_OPENGL_BINDGROUPGL_H_
 #define SRC_DAWN_NATIVE_OPENGL_BINDGROUPGL_H_
 
-#include "dawn/common/PlacementAllocated.h"
-#include "dawn/native/BindGroup.h"
+#include "src/dawn/common/PlacementAllocated.h"
+#include "src/dawn/native/BindGroup.h"
 
 namespace dawn::native::opengl {
 
@@ -38,9 +38,9 @@ class Device;
 class BindGroup final : public BindGroupBase, public PlacementAllocated {
   public:
     static ResultOrError<Ref<BindGroup>> Create(Device* device,
-                                                const BindGroupDescriptor* descriptor);
+                                                const UnpackedPtr<BindGroupDescriptor>& descriptor);
 
-    BindGroup(Device* device, const BindGroupDescriptor* descriptor);
+    BindGroup(Device* device, const UnpackedPtr<BindGroupDescriptor>& descriptor);
 
   private:
     ~BindGroup() override;

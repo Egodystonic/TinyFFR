@@ -176,6 +176,7 @@ filament::backend::VulkanPlatform::ExternalImageMetadata tffr_vulkan_platform::e
 	result.filamentUsage = filament::backend::TextureUsage::SAMPLEABLE;
 	result.width = imported->width;
 	result.height = imported->height;
+	result.mipLevels = 1;
 	result.layers = 1;
 	result.samples = VK_SAMPLE_COUNT_1_BIT;
 	result.format = imported->format;
@@ -184,7 +185,7 @@ filament::backend::VulkanPlatform::ExternalImageMetadata tffr_vulkan_platform::e
 	return result;
 }
 
-filament::backend::VulkanPlatform::ImageData tffr_vulkan_platform::createVkImageFromExternal(ExternalImageHandleRef image) const {
+filament::backend::VulkanPlatform::ImageData tffr_vulkan_platform::createVkImageFromExternal(ExternalImageHandleRef image, uint32_t, uint32_t) const {
 	auto imported = static_cast<tffr_imported_vk_image const*>(image.get());
 	ImageData result {};
 	if (imported == nullptr) return result;

@@ -1,24 +1,20 @@
 diff --git a/src/google/protobuf/repeated_ptr_field.cc b/src/google/protobuf/repeated_ptr_field.cc
-index 517230563ca88..f923dfd45e4e7 100644
+index e50ab2a..b0bf875 100644
 --- a/src/google/protobuf/repeated_ptr_field.cc
 +++ b/src/google/protobuf/repeated_ptr_field.cc
-@@ -131,7 +131,8 @@ memswap<ArenaOffsetHelper<RepeatedPtrFieldBase>::value>(
-     char* PROTOBUF_RESTRICT, char* PROTOBUF_RESTRICT);
- 
- template <>
--void RepeatedPtrFieldBase::MergeFrom<std::string>(
-+PROTOBUF_EXPORT_TEMPLATE_DEFINE void
-+RepeatedPtrFieldBase::MergeFrom<std::string>(
-     const RepeatedPtrFieldBase& from) {
-   Prefetch5LinesFrom1Line(&from);
-   ABSL_DCHECK_NE(&from, this);
-@@ -198,7 +199,8 @@ void RepeatedPtrFieldBase::MergeFromConcreteMessage(
+@@ -171,6 +171,7 @@ PROTOBUF_ALWAYS_INLINE void RepeatedPtrFieldBase::MergeFromInternal(
  }
  
  template <>
--void RepeatedPtrFieldBase::MergeFrom<MessageLite>(
-+PROTOBUF_EXPORT_TEMPLATE_DEFINE void
-+RepeatedPtrFieldBase::MergeFrom<MessageLite>(
-     const RepeatedPtrFieldBase& from) {
-   Prefetch5LinesFrom1Line(&from);
-   ABSL_DCHECK_NE(&from, this);
++PROTOBUF_EXPORT_TEMPLATE_DEFINE
+ void RepeatedPtrFieldBase::MergeFrom<std::string>(
+     const RepeatedPtrFieldBase& from, Arena* arena) {
+   MergeFromInternal<std::string>(
+@@ -227,6 +228,7 @@ void RepeatedPtrFieldBase::MergeFromConcreteMessage(
+ }
+ 
+ template <>
++PROTOBUF_EXPORT_TEMPLATE_DEFINE
+ void RepeatedPtrFieldBase::MergeFrom<MessageLite>(
+     const RepeatedPtrFieldBase& from, Arena* arena) {
+   ABSL_DCHECK(from.current_size_ > 0);

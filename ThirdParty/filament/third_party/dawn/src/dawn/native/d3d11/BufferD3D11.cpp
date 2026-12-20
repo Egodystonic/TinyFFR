@@ -25,27 +25,29 @@
 // OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-#include "dawn/native/d3d11/BufferD3D11.h"
+#include "src/dawn/native/d3d11/BufferD3D11.h"
 
 #include <algorithm>
 #include <memory>
 #include <utility>
 #include <vector>
 
-#include "dawn/common/Alloc.h"
-#include "dawn/common/Assert.h"
-#include "dawn/common/Constants.h"
-#include "dawn/common/Math.h"
-#include "dawn/native/ChainUtils.h"
-#include "dawn/native/CommandBuffer.h"
-#include "dawn/native/DynamicUploader.h"
-#include "dawn/native/d3d/D3DError.h"
-#include "dawn/native/d3d11/DeviceD3D11.h"
-#include "dawn/native/d3d11/PhysicalDeviceD3D11.h"
-#include "dawn/native/d3d11/QueueD3D11.h"
-#include "dawn/native/d3d11/UtilsD3D11.h"
 #include "dawn/platform/DawnPlatform.h"
-#include "dawn/platform/tracing/TraceEvent.h"
+#include "src/dawn/common/Constants.h"
+#include "src/dawn/common/Math.h"
+#include "src/dawn/native/ChainUtils.h"
+#include "src/dawn/native/CommandBuffer.h"
+#include "src/dawn/native/DynamicUploader.h"
+#include "src/dawn/native/d3d/D3DError.h"
+#include "src/dawn/native/d3d11/DeviceD3D11.h"
+#include "src/dawn/native/d3d11/PhysicalDeviceD3D11.h"
+#include "src/dawn/native/d3d11/QueueD3D11.h"
+#include "src/dawn/native/d3d11/UtilsD3D11.h"
+#include "src/dawn/platform/tracing/TraceEvent.h"
+#include "src/utils/assert.h"
+#include "src/utils/compiler.h"
+#include "src/utils/heap_array.h"
+#include "src/utils/numeric.h"
 
 namespace dawn::native::d3d11 {
 
@@ -54,7 +56,7 @@ class ScopedCommandRecordingContext;
 namespace {
 
 // Max size for a CPU buffer.
-constexpr uint64_t kMaxCPUUploadBufferSize = 64 * 1024;
+constexpr uint64_t kMaxCPUUploadBufferSize = 64ULL * 1024;
 
 constexpr wgpu::BufferUsage kCopyUsages =
     wgpu::BufferUsage::CopySrc | wgpu::BufferUsage::CopyDst | kInternalCopySrcBuffer;
@@ -157,7 +159,43 @@ bool CanUseCPUUploadBuffer(const Device* device, wgpu::BufferUsage usage, size_t
            !device->IsToggleEnabled(Toggle::D3D11DisableCPUUploadBuffers);
 }
 
+bool CanMappableUseDefaultStorage(const Device* device, wgpu::BufferUsage usage) {
+    DAWN_ASSERT(IsMappable(usage));
+    if (!device->GetDeviceInfo().supportsMapOnDefaultBuffer ||
+        device->IsToggleEnabled(Toggle::D3D11DisableMapOnDefaultBuffers)) {
+        return false;
+    }
+    if (usage & wgpu::BufferUsage::Uniform) {
+        return false;
+    }
+    if (!device->GetDeviceInfo().isUMA && (usage & wgpu::BufferUsage::MapWrite)) {
+        // On non-UMA, prefer not using DEFAULT storage for MapWrite buffers because CPU writes
+        // are likely slower when the storage resides in VRAM.
+        return false;
+    }
+    // Default storage cannot be used with Vertex, Index or Indirect usage.
+    // See
+    // https://microsoft.github.io/DirectX-Specs/d3d/archive/D3D11_3_FunctionalSpec.htm#5.6.1.3%20Map()%20on%20DEFAULT%20Buffers%20used%20as%20SRVs%20or%20UAVs
+    return !(usage &
+             (wgpu::BufferUsage::Vertex | wgpu::BufferUsage::Index | wgpu::BufferUsage::Indirect));
+}
+
 constexpr size_t kConstantBufferUpdateAlignment = 16;
+
+wgpu::MapMode GetAutoMapMode(DeviceBase* device, wgpu::BufferUsage usage) {
+    if (!device->IsToggleEnabled(Toggle::AutoMapBackendBuffer) || !IsMappable(usage)) {
+        return wgpu::MapMode::None;
+    }
+
+    wgpu::MapMode mode = wgpu::MapMode::None;
+    if (usage & wgpu::BufferUsage::MapWrite) {
+        mode |= wgpu::MapMode::Write;
+    }
+    if (usage & wgpu::BufferUsage::MapRead) {
+        mode |= wgpu::MapMode::Read;
+    }
+    return mode;
+}
 
 }  // namespace
 
@@ -168,33 +206,51 @@ class UploadBuffer final : public Buffer {
     UploadBuffer(DeviceBase* device, const UnpackedPtr<BufferDescriptor>& descriptor)
         : Buffer(device,
                  descriptor,
-                 /*internalMappableFlags=*/kMappableBufferUsages) {}
+                 /*internalMappableFlags=*/kMappableBufferUsages,
+                 /*autoMapMode=*/wgpu::MapMode::None) {}
     ~UploadBuffer() override = default;
 
   private:
+    // BufferBase implementations
+    MaybeError MapAtCreationImpl() override {
+        mMappedData = mUploadData.data();
+        // MapAtCreation does the zeroization on the front-end side.
+        return {};
+    }
+
+    MaybeError MapAsyncImpl(wgpu::MapMode mode, size_t offset, size_t size) override {
+        mMappedData = mUploadData.data();
+        return EnsureDataInitialized(nullptr);
+    }
+    void UnmapImpl(BufferState oldState, BufferState newState) override { mMappedData = nullptr; }
+
+    // d3d11::Buffer implementations
     MaybeError InitializeInternal() override {
-        mUploadData = std::unique_ptr<uint8_t[]>(AllocNoThrow<uint8_t>(GetAllocatedSize()));
-        if (mUploadData == nullptr) {
+        mUploadData =
+            // SAFETY: This allocation takes the place of a GPU allocation in a GPU-backed Buffer,
+            // so its initialization is ensured in the same way.
+            DAWN_UNSAFE_BUFFERS(
+                HeapArray<uint8_t>::Uninit(checked_cast<size_t>(GetAllocatedSize()), std::nothrow));
+        if (!mUploadData) {
             return DAWN_OUT_OF_MEMORY_ERROR("Failed to allocate memory for buffer uploading.");
         }
         return {};
     }
 
-    MaybeError MapInternal(const ScopedCommandRecordingContext* commandContext,
-                           wgpu::MapMode) override {
-        mMappedData = mUploadData.get();
+    MaybeError MapInternal(const ScopedCommandRecordingContext*, wgpu::MapMode) override {
+        mMappedData = mUploadData.data();
         return {};
     }
 
-    void UnmapInternal(const ScopedCommandRecordingContext* commandContext) override {
-        mMappedData = nullptr;
-    }
+    void UnmapInternal(const ScopedCommandRecordingContext*) override { mMappedData = nullptr; }
 
     MaybeError ClearInternal(const ScopedCommandRecordingContext* commandContext,
                              uint8_t clearValue,
                              uint64_t offset,
                              uint64_t size) override {
-        memset(mUploadData.get() + offset, clearValue, size);
+        std::ranges::fill(
+            mUploadData.subspan(checked_cast<size_t>(offset), checked_cast<size_t>(size)),
+            clearValue);
         return {};
     }
 
@@ -204,7 +260,8 @@ class UploadBuffer final : public Buffer {
                               Buffer* destination,
                               uint64_t destinationOffset) override {
         return destination->WriteInternal(commandContext, destinationOffset,
-                                          mUploadData.get() + sourceOffset, size);
+                                          DAWN_UNSAFE_TODO(mUploadData.data() + sourceOffset), size,
+                                          /*isInitialWrite=*/false);
     }
 
     MaybeError CopyFromD3DInternal(const ScopedCommandRecordingContext* commandContext,
@@ -220,142 +277,16 @@ class UploadBuffer final : public Buffer {
     MaybeError WriteInternal(const ScopedCommandRecordingContext* commandContext,
                              uint64_t offset,
                              const void* data,
-                             size_t size) override {
-        const auto* src = static_cast<const uint8_t*>(data);
-        std::copy(src, src + size, mUploadData.get() + offset);
+                             size_t size,
+                             bool isInitialWrite) override {
+        // TODO(https://crbug.com/524406299): Use Span::CopyFrom.
+        std::ranges::copy(
+            DAWN_UNSAFE_TODO(Span<const uint8_t>{static_cast<const uint8_t*>(data), size}),
+            mUploadData.subspan(checked_cast<size_t>(offset)).begin());
         return {};
     }
 
-    std::unique_ptr<uint8_t[]> mUploadData;
-};
-
-// Buffer that supports mapping and copying.
-class StagingBuffer final : public Buffer {
-  public:
-    StagingBuffer(DeviceBase* device, const UnpackedPtr<BufferDescriptor>& descriptor)
-        : Buffer(device, descriptor, /*internalMappableFlags=*/kMappableBufferUsages) {}
-
-  private:
-    void DestroyImpl() override {
-        // TODO(crbug.com/dawn/831): DestroyImpl is called from two places.
-        // - It may be called if the buffer is explicitly destroyed with APIDestroy.
-        //   This case is NOT thread-safe and needs proper synchronization with other
-        //   simultaneous uses of the buffer.
-        // - It may be called when the last ref to the buffer is dropped and the buffer
-        //   is implicitly destroyed. This case is thread-safe because there are no
-        //   other threads using the buffer since there are no other live refs.
-        Buffer::DestroyImpl();
-
-        mD3d11Buffer = nullptr;
-    }
-
-    void SetLabelImpl() override {
-        SetDebugName(ToBackend(GetDevice()), mD3d11Buffer.Get(), "Dawn_StagingBuffer", GetLabel());
-    }
-
-    MaybeError InitializeInternal() override {
-        DAWN_ASSERT(IsStaging(GetInternalUsage()));
-
-        D3D11_BUFFER_DESC bufferDescriptor;
-        bufferDescriptor.ByteWidth = mAllocatedSize;
-        bufferDescriptor.Usage = D3D11_USAGE_STAGING;
-        bufferDescriptor.BindFlags = 0;
-        // D3D11 doesn't allow copying between buffer and texture.
-        //  - For buffer to texture copy, we need to use a staging(mappable) texture, and memcpy the
-        //    data from the staging buffer to the staging texture first. So D3D11_CPU_ACCESS_READ is
-        //    needed for MapWrite usage.
-        //  - For texture to buffer copy, we may need copy texture to a staging (mappable)
-        //    texture, and then memcpy the data from the staging texture to the staging buffer. So
-        //    D3D11_CPU_ACCESS_WRITE is needed to MapRead usage.
-        bufferDescriptor.CPUAccessFlags = D3D11_CPU_ACCESS_READ | D3D11_CPU_ACCESS_WRITE;
-        bufferDescriptor.MiscFlags = 0;
-        bufferDescriptor.StructureByteStride = 0;
-
-        DAWN_TRY(
-            CheckOutOfMemoryHRESULT(ToBackend(GetDevice())
-                                        ->GetD3D11Device()
-                                        ->CreateBuffer(&bufferDescriptor, nullptr, &mD3d11Buffer),
-                                    "ID3D11Device::CreateBuffer"));
-
-        return {};
-    }
-
-    MaybeError MapInternal(const ScopedCommandRecordingContext* commandContext,
-                           wgpu::MapMode) override {
-        DAWN_ASSERT(IsMappable(GetInternalUsage()));
-        DAWN_ASSERT(!mMappedData);
-
-        // Always map buffer with D3D11_MAP_READ_WRITE even for mapping wgpu::MapMode:Read, because
-        // we need write permission to initialize the buffer.
-        // TODO(dawn:1705): investigate the performance impact of mapping with D3D11_MAP_READ_WRITE.
-        D3D11_MAPPED_SUBRESOURCE mappedResource;
-        DAWN_TRY(CheckHRESULT(commandContext->Map(mD3d11Buffer.Get(),
-                                                  /*Subresource=*/0, D3D11_MAP_READ_WRITE,
-                                                  /*MapFlags=*/0, &mappedResource),
-                              "ID3D11DeviceContext::Map"));
-        mMappedData = static_cast<uint8_t*>(mappedResource.pData);
-
-        return {};
-    }
-
-    void UnmapInternal(const ScopedCommandRecordingContext* commandContext) override {
-        DAWN_ASSERT(mMappedData);
-        commandContext->Unmap(mD3d11Buffer.Get(),
-                              /*Subresource=*/0);
-        mMappedData = nullptr;
-    }
-
-    MaybeError CopyToInternal(const ScopedCommandRecordingContext* commandContext,
-                              uint64_t sourceOffset,
-                              size_t size,
-                              Buffer* destination,
-                              uint64_t destinationOffset) override {
-        return destination->CopyFromD3DInternal(commandContext, mD3d11Buffer.Get(), sourceOffset,
-                                                size, destinationOffset);
-    }
-
-    MaybeError CopyFromD3DInternal(const ScopedCommandRecordingContext* commandContext,
-                                   ID3D11Buffer* d3d11SourceBuffer,
-                                   uint64_t sourceOffset,
-                                   size_t size,
-                                   uint64_t destinationOffset) override {
-        D3D11_BOX srcBox;
-        srcBox.left = static_cast<UINT>(sourceOffset);
-        srcBox.top = 0;
-        srcBox.front = 0;
-        srcBox.right = static_cast<UINT>(sourceOffset + size);
-        srcBox.bottom = 1;
-        srcBox.back = 1;
-
-        DAWN_ASSERT(d3d11SourceBuffer);
-
-        commandContext->CopySubresourceRegion(mD3d11Buffer.Get(), /*DstSubresource=*/0,
-                                              /*DstX=*/destinationOffset,
-                                              /*DstY=*/0,
-                                              /*DstZ=*/0, d3d11SourceBuffer, /*SrcSubresource=*/0,
-                                              &srcBox);
-
-        return {};
-    }
-
-    MaybeError WriteInternal(const ScopedCommandRecordingContext* commandContext,
-                             uint64_t offset,
-                             const void* data,
-                             size_t size) override {
-        if (size == 0) {
-            return {};
-        }
-
-        ScopedMap scopedMap;
-        DAWN_TRY_ASSIGN(scopedMap, ScopedMap::Create(commandContext, this, wgpu::MapMode::Write));
-
-        DAWN_ASSERT(scopedMap.GetMappedData());
-        memcpy(scopedMap.GetMappedData() + offset, data, size);
-
-        return {};
-    }
-
-    ComPtr<ID3D11Buffer> mD3d11Buffer;
+    HeapArray<uint8_t> mUploadData;
 };
 
 bool CanAddStorageUsageToBufferWithoutSideEffects(const Device* device,
@@ -374,14 +305,21 @@ bool CanAddStorageUsageToBufferWithoutSideEffects(const Device* device,
         return false;
     }
 
+    if (IsMappable(originalUsage) && CanMappableUseDefaultStorage(device, originalUsage)) {
+        // If we can use DEFAULT storage for mappable buffers then adding Storage usage is OK.
+        return true;
+    }
+
     const bool requiresUAV = storageUsage & (wgpu::BufferUsage::Storage | kInternalStorageBuffer);
     // Check supports for writeable storage usage:
     if (requiresUAV) {
-        // D3D11 mappable buffers cannot be used as UAV natively. So avoid that.
+        // D3D11 mappable buffers cannot be used as UAV unless MapOnDefaultBuffers is supported.
+        // So avoid that.
         return !(originalUsage & kMappableBufferUsages);
     }
 
-    // Read-only storage buffer cannot be mapped for read natively. Avoid that.
+    // Read-only storage buffer cannot be mapped for read unless MapOnDefaultBuffers is
+    // supported. So avoid that.
     DAWN_ASSERT(storageUsage == kReadOnlyStorageBuffer);
     return !(originalUsage & wgpu::BufferUsage::MapRead);
 }
@@ -391,24 +329,16 @@ ResultOrError<Ref<Buffer>> Buffer::Create(Device* device,
                                           const UnpackedPtr<BufferDescriptor>& descriptor,
                                           const ScopedCommandRecordingContext* commandContext,
                                           bool allowUploadBufferEmulation) {
-    const auto actualUsage =
-        ComputeInternalBufferUsages(device, descriptor->usage, descriptor->size);
+    const auto actualUsage = ComputeInternalBufferUsages(device, descriptor->usage,
+                                                         checked_cast<size_t>(descriptor->size));
     bool useUploadBuffer = allowUploadBufferEmulation;
-    useUploadBuffer &= CanUseCPUUploadBuffer(device, actualUsage, descriptor->size);
+    useUploadBuffer &=
+        CanUseCPUUploadBuffer(device, actualUsage, checked_cast<size_t>(descriptor->size));
     Ref<Buffer> buffer;
     if (useUploadBuffer) {
         buffer = AcquireRef(new UploadBuffer(device, descriptor));
-    } else if (IsStaging(actualUsage)) {
-        buffer = AcquireRef(new StagingBuffer(device, descriptor));
     } else {
-        const auto& devInfo = ToBackend(device->GetPhysicalDevice())->GetDeviceInfo();
-        // Use D3D11_MAP_WRITE_NO_OVERWRITE when possible to guarantee driver that we don't
-        // overwrite data in use by GPU. MapAsync() already ensures that any GPU commands using this
-        // buffer already finish. In return driver won't try to stall CPU for mapping access.
-        D3D11_MAP mapWriteMode = devInfo.supportsMapNoOverwriteDynamicBuffers
-                                     ? D3D11_MAP_WRITE_NO_OVERWRITE
-                                     : D3D11_MAP_WRITE;
-        buffer = AcquireRef(new GPUUsableBuffer(device, descriptor, mapWriteMode));
+        buffer = AcquireRef(new GPUUsableBuffer(device, descriptor));
     }
     DAWN_TRY(buffer->Initialize(descriptor->mappedAtCreation, commandContext));
     return buffer;
@@ -416,19 +346,22 @@ ResultOrError<Ref<Buffer>> Buffer::Create(Device* device,
 
 Buffer::Buffer(DeviceBase* device,
                const UnpackedPtr<BufferDescriptor>& descriptor,
-               wgpu::BufferUsage internalMappableFlags)
-    : BufferBase(device, descriptor), mInternalMappableFlags(internalMappableFlags) {}
+               wgpu::BufferUsage internalMappableFlags,
+               wgpu::MapMode autoMapMode)
+    : BufferBase(device, descriptor),
+      mInternalMappableFlags(internalMappableFlags),
+      mAutoMapMode(autoMapMode) {}
 
 MaybeError Buffer::Initialize(bool mappedAtCreation,
                               const ScopedCommandRecordingContext* commandContext) {
     // TODO(dawn:1705): handle mappedAtCreation for NonzeroClearResourcesOnCreationForTesting
 
     // Allocate at least 4 bytes so clamped accesses are always in bounds.
-    uint64_t size = std::max(GetSize(), uint64_t(4u));
+    uint64_t size = std::max(GetSize(), uint64_t{4});
     // The validation layer requires:
     // ByteWidth must be 12 or larger to be used with D3D11_RESOURCE_MISC_DRAWINDIRECT_ARGS.
     if (GetInternalUsage() & wgpu::BufferUsage::Indirect) {
-        size = std::max(size, uint64_t(12u));
+        size = std::max(size, uint64_t{12});
     }
     size_t alignment = D3D11BufferSizeAlignment(GetInternalUsage());
     // Check for overflow, bufferDescriptor.ByteWidth is a UINT.
@@ -442,29 +375,26 @@ MaybeError Buffer::Initialize(bool mappedAtCreation,
 
     SetLabelImpl();
 
-    if (!mappedAtCreation) {
+    // The buffers with mappedAtCreation == true will be initialized in
+    // BufferBase::MapAtCreation().
+    if (!mappedAtCreation &&
+        GetDevice()->IsToggleEnabled(Toggle::NonzeroClearResourcesOnCreationForTesting)) {
+        auto scopedUseDuringCreation = UseInternal();
         if (commandContext) {
-            DAWN_TRY(ClearInitialResource(commandContext));
+            DAWN_TRY(ClearWholeBuffer(commandContext, 1u));
         } else {
             auto tmpCommandContext =
                 ToBackend(GetDevice()->GetQueue())
                     ->GetScopedPendingCommandContext(QueueBase::SubmitMode::Normal);
-            DAWN_TRY(ClearInitialResource(&tmpCommandContext));
+            DAWN_TRY(ClearWholeBuffer(&tmpCommandContext, 1u));
         }
     }
 
-    return {};
-}
-
-MaybeError Buffer::ClearInitialResource(const ScopedCommandRecordingContext* commandContext) {
-    if (GetDevice()->IsToggleEnabled(Toggle::NonzeroClearResourcesOnCreationForTesting)) {
-        DAWN_TRY(ClearWholeBuffer(commandContext, 1u));
+    // Mark padding as cleared if there's no padding.
+    if (GetAllocatedSize() == GetSize()) {
+        mPaddingCleared = true;
     }
 
-    // Initialize the padding bytes to zero.
-    if (GetDevice()->IsToggleEnabled(Toggle::LazyClearResourceOnFirstUse)) {
-        DAWN_TRY(ClearPaddingInternal(commandContext));
-    }
     return {};
 }
 
@@ -483,10 +413,28 @@ bool Buffer::IsCPUReadable() const {
 }
 
 MaybeError Buffer::MapAtCreationImpl() {
-    DAWN_ASSERT(IsCPUWritable());
-    auto commandContext = ToBackend(GetDevice()->GetQueue())
-                              ->GetScopedPendingCommandContext(QueueBase::SubmitMode::Normal);
-    return MapInternal(&commandContext, wgpu::MapMode::Write);
+    DAWN_ASSERT(IsCPUWritableAtCreation());
+    // Use Try variant to avoid blocking if the CommandContext lock is already held (e.g., by
+    // another thread or during Queue::Submit). MapAtCreation must return immediately with a
+    // mappable pointer, so if the lock isn't available, we fall back to temporary storage and
+    // defer the actual D3D11 buffer mapping until UnmapIfNeeded. At that point, the
+    // CommandContext will already be acquired (e.g., during TrackUsage before GPU submission),
+    // and we can safely map the real D3D11 buffer and transfer the temporary storage contents
+    // to it via memcpy.
+    std::optional<ScopedCommandRecordingContext> maybeCommandContext =
+        ToBackend(GetDevice()->GetQueue())
+            ->TryGetScopedPendingCommandContext(QueueBase::SubmitMode::Normal);
+    if (maybeCommandContext.has_value()) {
+        return MapInternal(&maybeCommandContext.value(), mAutoMapMode | wgpu::MapMode::Write);
+    }
+
+    // Lock could not be acquired, use temporary storage instead.
+    mMapAtCreationData =
+        // SAFETY: Frontend is responsible for initializing MapAtCreation memory.
+        DAWN_UNSAFE_BUFFERS(
+            HeapArray<uint8_t>::Uninit(checked_cast<size_t>(GetAllocatedSize()), std::nothrow));
+    mMappedData = mMapAtCreationData.data();
+    return {};
 }
 
 MaybeError Buffer::MapInternal(const ScopedCommandRecordingContext* commandContext,
@@ -500,62 +448,162 @@ void Buffer::UnmapInternal(const ScopedCommandRecordingContext* commandContext) 
     DAWN_UNREACHABLE();
 }
 
+MaybeError Buffer::UnmapIfNeeded(const ScopedCommandRecordingContext* commandContext) {
+    if (mMappedData == nullptr) {
+        return {};
+    }
+
+    if (mMapAtCreationData) {
+        // We used temporary storage for MapAtCreation, now copy it to the actual buffer
+        mMappedData = nullptr;
+        ScopedMap scopedMap;
+        DAWN_TRY_ASSIGN(scopedMap, ScopedMap::Create(commandContext, this, wgpu::MapMode::Write));
+        DAWN_ASSERT(scopedMap.GetMappedData());
+        std::ranges::copy(mMapAtCreationData, scopedMap.GetMappedData());
+        mMapAtCreationData = {};
+        return {};
+    }
+
+    UnmapInternal(commandContext);
+    return {};
+}
+
+MaybeError Buffer::TrackUsage(const ScopedCommandRecordingContext* commandContext,
+                              ExecutionSerial pendingSerial) {
+    if (GetLastUsageSerial() == pendingSerial) {
+        return {};
+    }
+    // We need to unmap buffer before it can be used in the queue.
+    DAWN_TRY(UnmapIfNeeded(commandContext));
+    MarkUsedInPendingCommands(pendingSerial);
+
+    // If automatic mapping is enabled, schedule the buffer to be re-mapped after GPU usage.
+    if (mAutoMapMode != wgpu::MapMode::None) {
+        mMapRequest.mode = mAutoMapMode;
+        ToBackend(GetDevice()->GetQueue())->ScheduleBufferMapping(&mMapRequest, pendingSerial);
+    }
+
+    return {};
+}
+
 MaybeError Buffer::MapAsyncImpl(wgpu::MapMode mode, size_t offset, size_t size) {
     DAWN_ASSERT((mode == wgpu::MapMode::Write && IsCPUWritable()) ||
                 (mode == wgpu::MapMode::Read && IsCPUReadable()));
 
-    mMapReadySerial = mLastUsageSerial;
+    // With automatic mapping, the buffer will be actually mapped/unmapped at queue
+    // boundaries, so MapAsync is a no-op.
+    if (mAutoMapMode != wgpu::MapMode::None) {
+        // Lazily do the 1st map if the buffer is not used in any queue yet.
+        if (GetLastUsageSerial() == kBeginningOfGPUTime && !mMappedData) {
+            DAWN_TRY(MapAtCreationImpl());
+        }
+        return {};
+    }
+
+    auto deviceGuard = GetDevice()->GetGuard();
+
+    const ExecutionSerial lastUsageSerial = GetLastUsageSerial();
     const ExecutionSerial completedSerial = GetDevice()->GetQueue()->GetCompletedCommandSerial();
     // We may run into map stall in case that the buffer is still being used by previous submitted
-    // commands. To avoid that, instead we ask Queue to do the map later when mLastUsageSerial has
+    // commands. To avoid that, instead we ask Queue to do the map later when last usage serial has
     // passed.
-    if (mMapReadySerial > completedSerial) {
-        ToBackend(GetDevice()->GetQueue())->TrackPendingMapBuffer({this}, mode, mMapReadySerial);
+    if (lastUsageSerial > completedSerial) {
+        mMapRequest.mode = mode;
+        ToBackend(GetDevice()->GetQueue())->ScheduleBufferMapping(&mMapRequest, lastUsageSerial);
     } else {
         auto commandContext = ToBackend(GetDevice()->GetQueue())
                                   ->GetScopedPendingCommandContext(QueueBase::SubmitMode::Normal);
-        DAWN_TRY(FinalizeMap(&commandContext, completedSerial, mode));
+        DAWN_TRY(TryMapNow(&commandContext, completedSerial, mode));
     }
 
     return {};
 }
 
-MaybeError Buffer::FinalizeMap(ScopedCommandRecordingContext* commandContext,
-                               ExecutionSerial completedSerial,
-                               wgpu::MapMode mode) {
-    // Needn't map the buffer if this is for a previous mapAsync that was cancelled.
-    if (completedSerial >= mMapReadySerial) {
-        // Map then initialize data using mapped pointer.
-        // The mapped pointer is always writable because:
-        // - If mode is Write, then it's already writable.
-        // - If mode is Read, it's only possible to map staging buffer. In that case,
-        // D3D11_MAP_READ_WRITE will be used, hence the mapped pointer will also be writable.
-        // TODO(dawn:1705): make sure the map call is not blocked by the GPU operations.
-        DAWN_TRY(MapInternal(commandContext, mode));
-
-        DAWN_TRY(EnsureDataInitialized(commandContext));
+// The difference between FinalizeMapImpl and TryMapNow is that:
+// - FinalizeMapImpl() is triggered by front-end's serial control.
+//   - It's called after Queue::CheckAndUpdateCompletedSerials() and before user's mapping callback.
+//   - FinalizeMapImpl() will always be called  for each MapAsync regardless of whether automatic
+//   mapping is enabled or not.
+// - TryMapNow() is triggered by Queue::CheckAndUpdateCompletedSerials().
+//   - If automatic mapping is disabled, it's scheduled for each MapAsync.
+//   - else, it's scheduled once after the queue finishes using the buffer.
+MaybeError Buffer::TryMapNow(ScopedCommandRecordingContext* commandContext,
+                             ExecutionSerial completedSerial,
+                             wgpu::MapMode mode) {
+    // If the buffer was used again after the remap was scheduled, skip this remap.
+    // This should only happen with automatic mapping where the buffer is scheduled to be
+    // re-mapped, but then used again in a subsequent submit before the original serial completed.
+    if (completedSerial < GetLastUsageSerial()) {
+        DAWN_ASSERT(mAutoMapMode != wgpu::MapMode::None);
+        return {};
     }
+
+    DAWN_ASSERT(GetDevice()->IsLockedByCurrentThreadIfNeeded());
+
+    // Trigger any deferred unmaps.
+    // TODO(crbug.com/345471009): Consider reuse the mapped pointer and skip mapping again if
+    // the previous map mode is the same as the current map mode.
+    DAWN_TRY(UnmapIfNeeded(commandContext));
+
+    // Map then initialize data using mapped pointer.
+    // The mapped pointer is always writable because:
+    // - If mode is Write, then it's already writable.
+    // - If mode is Read, it's only possible to map staging buffer. In that case,
+    // D3D11_MAP_READ_WRITE will be used, hence the mapped pointer will also be writable.
+    // The memory will be initialized from the CPU, if needed, in FinalizeMapImpl.
+    //
+    // TODO(dawn:1705): make sure the map call is not blocked by the GPU operations.
+    DAWN_TRY(MapInternal(commandContext, mode));
 
     return {};
 }
 
-void Buffer::UnmapImpl() {
+MaybeError Buffer::FinalizeMapImpl(BufferState newState) {
+    if (newState == BufferState::MappedAtCreation) {
+        return {};
+    }
+
+    // This can only happen if the prior Map call has failed.
+    DAWN_INTERNAL_ERROR_IF(mMappedData == nullptr, "Buffer failed to be mapped.");
+
+    // Ensure data is initialized before completing the MapAsync event and giving it to the user.
+    DAWN_TRY(EnsureDataInitialized(nullptr));
+
+    return {};
+}
+
+void Buffer::UnmapImpl(BufferState oldState, BufferState newState) {
     DAWN_ASSERT(IsMappable(GetInternalUsage()));
-    mMapReadySerial = kMaxExecutionSerial;
-    if (mMappedData) {
-        auto commandContext = ToBackend(GetDevice()->GetQueue())
-                                  ->GetScopedPendingCommandContext(QueueBase::SubmitMode::Normal);
-        UnmapInternal(&commandContext);
+
+    // With automatic mapping, the buffer stays mapped, so Unmap is a no-op.
+    if (mAutoMapMode != wgpu::MapMode::None) {
+        return;
     }
+
+    // Cancel any pending scheduled map. Note we don't cancel here if newState is Destroyed, since
+    // it should be handled in DestroyImpl instead. DestroyImpl knows whether the reason is early
+    // destroy or dtor, and can decide to call CancelScheduledBufferMapping accordingly.
+    if (newState != BufferState::Destroyed) {
+        ToBackend(GetDevice()->GetQueue())->CancelScheduledBufferMapping(this);
+    }
+
+    // The actual unmap will be deferred until the buffer is used by the queue or we need to map
+    // again. This avoids the need to lock the CommandContext here just to call D3D11's Unmap
+    // function, and instead defers the call to a moment where the CommandContext is already
+    // acquired.
 }
 
-void* Buffer::GetMappedPointerImpl() {
-    // The frontend asks that the pointer returned is from the start of the resource
-    // irrespective of the offset passed in MapAsyncImpl, which is what mMappedData is.
-    return mMappedData;
+Span<std::byte> Buffer::GetMappedRangeImpl(size_t offset, size_t size) {
+    // TODO(https://crbug.com/501491697): Replace mMappedData with some form of span, which will
+    // require changing or updating the logic that checks for mMappedData != nullptr to know if the
+    // buffer is mapped.
+    Span<std::byte> wholeMappedRange =
+        DAWN_UNSAFE_TODO({reinterpret_cast<std::byte*>(mMappedData.Load()),
+                          checked_cast<size_t>(GetAllocatedSize())});
+    return wholeMappedRange.subspan(offset, size);
 }
 
-void Buffer::DestroyImpl() {
+void Buffer::DestroyImpl(DestroyReason reason) {
     // TODO(crbug.com/dawn/831): DestroyImpl is called from two places.
     // - It may be called if the buffer is explicitly destroyed with APIDestroy.
     //   This case is NOT thread-safe and needs proper synchronization with other
@@ -563,13 +611,38 @@ void Buffer::DestroyImpl() {
     // - It may be called when the last ref to the buffer is dropped and the buffer
     //   is implicitly destroyed. This case is thread-safe because there are no
     //   other threads using the buffer since there are no other live refs.
-    BufferBase::DestroyImpl();
-    if (mMappedData) {
-        UnmapImpl();
+    BufferBase::DestroyImpl(reason);
+
+    // Cancel any pending map schedule. Even though front-end guarantees that Destroy() cannot run
+    // in parallel with Queue operations, it doesn't do the same for Device::Tick(),
+    // Instance::ProcessEvents() or WaitAny(). Thus a scheduled map triggered by those functions
+    // would race with Destroy() if we don't do a cancel here.
+    if (reason != DestroyReason::CppDestructor && IsMappable(GetInternalUsage())) {
+        ToBackend(GetDevice()->GetQueue())->CancelScheduledBufferMapping(this);
+    }
+
+    // If buffer is still mapped, we need to unmap it before releasing the D3D11 resource. If we
+    // don't do that, there might be some issues on certain drivers such as Intel's.
+    // Note: The front-end guarantees that DestroyImpl cannot run concurrently with MapAsync,
+    // UnmapImpl, or Queue operations, so accessing mMappedData here is safe. Additionally, since
+    // no Queue operation can use this buffer anymore, it won't be scheduled for a remap after a
+    // cancel above.
+    if (mMappedData != nullptr && !mMapAtCreationData) {
+        // We don't need to unmap if the mapping was done on a shadow copy because no real
+        // buffer is mapped yet.
+        ToBackend(GetDevice())->DeferUnmapDestroyedBuffer(GetD3D11MappedBuffer());
+        mMappedData = nullptr;
     }
 }
 
+std::optional<DeviceGuard> Buffer::UseDeviceGuardForDestroy() {
+    return std::nullopt;
+}
+
 MaybeError Buffer::EnsureDataInitialized(const ScopedCommandRecordingContext* commandContext) {
+    // Clear padding on first use, regardless of initialization state.
+    DAWN_TRY(EnsurePaddingInitialized(commandContext));
+
     if (!NeedsInitialization()) {
         return {};
     }
@@ -582,6 +655,9 @@ MaybeError Buffer::EnsureDataInitializedAsDestination(
     const ScopedCommandRecordingContext* commandContext,
     uint64_t offset,
     uint64_t size) {
+    // Clear padding on first use as destination, regardless of initialization state.
+    DAWN_TRY(EnsurePaddingInitialized(commandContext));
+
     if (!NeedsInitialization()) {
         return {};
     }
@@ -598,6 +674,9 @@ MaybeError Buffer::EnsureDataInitializedAsDestination(
 MaybeError Buffer::EnsureDataInitializedAsDestination(
     const ScopedCommandRecordingContext* commandContext,
     const CopyTextureToBufferCmd* copy) {
+    // Clear padding on first use as destination, regardless of initialization state.
+    DAWN_TRY(EnsurePaddingInitialized(commandContext));
+
     if (!NeedsInitialization()) {
         return {};
     }
@@ -614,7 +693,7 @@ MaybeError Buffer::EnsureDataInitializedAsDestination(
 MaybeError Buffer::InitializeToZero(const ScopedCommandRecordingContext* commandContext) {
     DAWN_ASSERT(NeedsInitialization());
 
-    DAWN_TRY(ClearWholeBuffer(commandContext, uint8_t(0u)));
+    DAWN_TRY(ClearWholeBuffer(commandContext, uint8_t{0}));
     SetInitialized(true);
     GetDevice()->IncrementLazyClearCountForTesting();
 
@@ -640,13 +719,9 @@ MaybeError Buffer::Clear(const ScopedCommandRecordingContext* commandContext,
         return {};
     }
 
-    // Map the buffer if it is possible, so EnsureDataInitializedAsDestination() and ClearInternal()
-    // can write the mapped memory directly.
-    ScopedMap scopedMap;
-    DAWN_TRY_ASSIGN(scopedMap, ScopedMap::Create(commandContext, this, wgpu::MapMode::Write));
-
     // For non-staging buffers, we can use UpdateSubresource to write the data.
     DAWN_TRY(EnsureDataInitializedAsDestination(commandContext, offset, size));
+
     return ClearInternal(commandContext, clearValue, offset, size);
 }
 
@@ -663,12 +738,22 @@ MaybeError Buffer::ClearInternal(const ScopedCommandRecordingContext* commandCon
 
     // TODO(dawn:1705): use a reusable zero staging buffer to clear the buffer to avoid this CPU to
     // GPU copy.
-    std::vector<uint8_t> clearData(size, clearValue);
-    return WriteInternal(commandContext, offset, clearData.data(), size);
+    std::vector<uint8_t> clearData(checked_cast<size_t>(size), clearValue);
+    return WriteInternal(commandContext, offset, clearData.data(), checked_cast<size_t>(size),
+                         /*isInitialWrite=*/true);
+}
+
+MaybeError Buffer::EnsurePaddingInitialized(const ScopedCommandRecordingContext* commandContext) {
+    if (mPaddingCleared) [[likely]] {
+        return {};
+    }
+    DAWN_TRY(ClearPaddingInternal(commandContext));
+    mPaddingCleared = true;
+    return {};
 }
 
 MaybeError Buffer::ClearPaddingInternal(const ScopedCommandRecordingContext* commandContext) {
-    uint32_t paddingBytes = GetAllocatedSize() - GetSize();
+    uint32_t paddingBytes = static_cast<uint32_t>(GetAllocatedSize() - GetSize());
     if (paddingBytes == 0) {
         return {};
     }
@@ -679,21 +764,20 @@ MaybeError Buffer::ClearPaddingInternal(const ScopedCommandRecordingContext* com
     return {};
 }
 
+ComPtr<ID3D11Buffer> Buffer::GetD3D11MappedBuffer() {
+    return nullptr;
+}
+
 MaybeError Buffer::Write(const ScopedCommandRecordingContext* commandContext,
                          uint64_t offset,
                          const void* data,
                          size_t size) {
     DAWN_ASSERT(size != 0);
 
-    MarkUsedInPendingCommands();
-    // Map the buffer if it is possible, so EnsureDataInitializedAsDestination() and WriteInternal()
-    // can write the mapped memory directly.
-    ScopedMap scopedMap;
-    DAWN_TRY_ASSIGN(scopedMap, ScopedMap::Create(commandContext, this, wgpu::MapMode::Write));
-
     // For non-staging buffers, we can use UpdateSubresource to write the data.
     DAWN_TRY(EnsureDataInitializedAsDestination(commandContext, offset, size));
-    return WriteInternal(commandContext, offset, data, size);
+
+    return WriteInternal(commandContext, offset, data, size, /*isInitialWrite=*/false);
 }
 
 // static
@@ -727,6 +811,7 @@ ResultOrError<Buffer::ScopedMap> Buffer::ScopedMap::Create(
         return ScopedMap(commandContext, buffer, /*needsUnmap=*/false);
     }
 
+    // The memory will be initialized from the CPU, if needed, in FinalizeMapImpl.
     DAWN_TRY(buffer->MapInternal(commandContext, mode));
     return ScopedMap(commandContext, buffer, /*needsUnmap=*/true);
 }
@@ -767,7 +852,7 @@ void Buffer::ScopedMap::Reset() {
 }
 
 uint8_t* Buffer::ScopedMap::GetMappedData() const {
-    return mBuffer ? mBuffer->mMappedData.get() : nullptr;
+    return mBuffer ? static_cast<uint8_t*>(mBuffer->mMappedData) : nullptr;
 }
 
 // GPUUsableBuffer::Storage
@@ -782,16 +867,18 @@ class GPUUsableBuffer::Storage : public RefCounted, NonCopyable {
 
         switch (mD3d11Usage) {
             case D3D11_USAGE_STAGING:
-                mMappableCopyableFlags |= kMappableBufferUsages | wgpu::BufferUsage::CopyDst;
-                break;
-            case D3D11_USAGE_DYNAMIC:
-                mMappableCopyableFlags |= wgpu::BufferUsage::MapWrite;
-                break;
             case D3D11_USAGE_DEFAULT:
                 mMappableCopyableFlags |= wgpu::BufferUsage::CopyDst;
                 break;
             default:
                 break;
+        }
+
+        if (desc.CPUAccessFlags & D3D11_CPU_ACCESS_READ) {
+            mMappableCopyableFlags |= wgpu::BufferUsage::MapRead;
+        }
+        if (desc.CPUAccessFlags & D3D11_CPU_ACCESS_WRITE) {
+            mMappableCopyableFlags |= wgpu::BufferUsage::MapWrite;
         }
 
         mIsConstantBuffer = desc.BindFlags & D3D11_BIND_CONSTANT_BUFFER;
@@ -807,7 +894,7 @@ class GPUUsableBuffer::Storage : public RefCounted, NonCopyable {
 
     bool IsCPUWritable() const { return mMappableCopyableFlags & wgpu::BufferUsage::MapWrite; }
     bool IsCPUReadable() const { return mMappableCopyableFlags & wgpu::BufferUsage::MapRead; }
-    bool IsStaging() const { return IsCPUReadable(); }
+    bool IsDynamic() const { return mD3d11Usage == D3D11_USAGE_DYNAMIC; }
     bool SupportsCopyDst() const { return mMappableCopyableFlags & wgpu::BufferUsage::CopyDst; }
     bool IsGPUWritable() const { return mD3d11Usage == D3D11_USAGE_DEFAULT; }
 
@@ -821,16 +908,25 @@ class GPUUsableBuffer::Storage : public RefCounted, NonCopyable {
 
 // GPUUsableBuffer
 GPUUsableBuffer::GPUUsableBuffer(DeviceBase* device,
-                                 const UnpackedPtr<BufferDescriptor>& descriptor,
-                                 D3D11_MAP mapWriteMode)
-    : Buffer(device,
-             descriptor,
-             /*internalMappableFlags=*/descriptor->usage & kMappableBufferUsages),
-      mD3DMapWriteMode(mapWriteMode) {}
+                                 const UnpackedPtr<BufferDescriptor>& descriptor)
+    : Buffer(
+          device,
+          descriptor,
+          /*internalMappableFlags=*/
+          [](const UnpackedPtr<BufferDescriptor>& descriptor) {
+              wgpu::BufferUsage mappableFlags = descriptor->usage & kMappableBufferUsages;
+              if (descriptor->usage & wgpu::BufferUsage::MapRead) {
+                  // Staging buffer can be both mapped read & write.
+                  mappableFlags |= wgpu::BufferUsage::MapWrite;
+              }
+              return mappableFlags;
+          }(descriptor),
+          /*autoMapMode=*/
+          GetAutoMapMode(device, descriptor->usage)) {}
 
 GPUUsableBuffer::~GPUUsableBuffer() = default;
 
-void GPUUsableBuffer::DestroyImpl() {
+void GPUUsableBuffer::DestroyImpl(DestroyReason reason) {
     // TODO(crbug.com/dawn/831): DestroyImpl is called from two places.
     // - It may be called if the buffer is explicitly destroyed with APIDestroy.
     //   This case is NOT thread-safe and needs proper synchronization with other
@@ -838,14 +934,13 @@ void GPUUsableBuffer::DestroyImpl() {
     // - It may be called when the last ref to the buffer is dropped and the buffer
     //   is implicitly destroyed. This case is thread-safe because there are no
     //   other threads using the buffer since there are no other live refs.
-    Buffer::DestroyImpl();
+    Buffer::DestroyImpl(reason);
 
     mSRVCache.clear();
     mUAVCache.clear();
 
     mLastUpdatedStorage = nullptr;
-    mCPUWritableStorage = nullptr;
-    mMappedStorage = nullptr;
+    mMappableStorage = nullptr;
 
     mStorages = {};
 }
@@ -866,6 +961,7 @@ void GPUUsableBuffer::SetStorageLabel(StorageType storageType) {
             "Dawn_CPUWritableNonConstantBuffer",
             "Dawn_GPUWritableNonConstantBuffer",
             "Dawn_Staging",
+            "Dawn_MappableAndGPUWritable",
         };
 
     if (!mStorages[storageType]) {
@@ -877,11 +973,23 @@ void GPUUsableBuffer::SetStorageLabel(StorageType storageType) {
 }
 
 MaybeError GPUUsableBuffer::InitializeInternal() {
-    DAWN_ASSERT(!IsStaging(GetInternalUsage()));
-
     mStorages = {};
 
     wgpu::BufferUsage usagesToHandle = GetInternalUsage();
+
+    // If the buffer has MapRead usage, allocate a staging storage for both MapRead & MapWrite.
+    // Example: If user creates a buffer with MapWrite + MapRead + Vertex usages:
+    // - We will allocate:
+    //   - A storage for both MapWrite + MapRead.
+    //   - A storage for Vertex usage.
+    //   - This will require a copy for vertex input whenever the user maps the buffer (either for
+    //   writing or reading).
+    //   - This is acceptable since a buffer with both MapWrite + MapRead is rare.
+    if ((usagesToHandle & wgpu::BufferUsage::MapRead) || IsStaging(usagesToHandle)) {
+        DAWN_TRY_ASSIGN(mLastUpdatedStorage, GetOrCreateStorage(StorageType::Staging));
+        mMappableStorage = mLastUpdatedStorage;
+        usagesToHandle &= ~kStagingUsages;
+    }
 
     // We need to create a separate storage for uniform usage, because D3D11 doesn't allow constant
     // buffer to be used for other purposes.
@@ -897,7 +1005,7 @@ MaybeError GPUUsableBuffer::InitializeInternal() {
             usagesToHandle &= ~wgpu::BufferUsage::MapWrite;
             DAWN_TRY_ASSIGN(mLastUpdatedStorage,
                             GetOrCreateStorage(StorageType::CPUWritableConstantBuffer));
-            mCPUWritableStorage = mLastUpdatedStorage;
+            mMappableStorage = mLastUpdatedStorage;
         } else {
             // For constant buffer, the only supported GPU op is copy. So create one storage for
             // that.
@@ -912,30 +1020,23 @@ MaybeError GPUUsableBuffer::InitializeInternal() {
     }
 
     // Create separate storage for non-constant buffer usages if required.
-    if (!IsStaging(usagesToHandle)) {
-        if (usagesToHandle & wgpu::BufferUsage::MapWrite) {
-            // Note: we only need one CPU writable storage. If there are both const buffer and
-            // non-const buffer usages, we favor CPU writable const buffer first. Since that's most
-            // likely the common use case where users want to update const buffer on CPU.
-            DAWN_ASSERT(mCPUWritableStorage == nullptr);
-            usagesToHandle &= ~wgpu::BufferUsage::MapWrite;
-            // If a buffer is created with both Storage and MapWrite usages, then
-            // we will lazily create a GPU writable storage later. Note: we favor CPU writable
-            // over GPU writable when creating non-constant buffer storage. This is to optimize
-            // the most common cases where MapWrite buffers are mostly updated by CPU.
-            DAWN_TRY_ASSIGN(mLastUpdatedStorage,
-                            GetOrCreateStorage(StorageType::CPUWritableNonConstantBuffer));
-            mCPUWritableStorage = mLastUpdatedStorage;
-        } else {
-            usagesToHandle &= ~wgpu::BufferUsage::CopyDst;
-            DAWN_TRY_ASSIGN(mLastUpdatedStorage,
-                            GetOrCreateStorage(StorageType::GPUWritableNonConstantBuffer));
-        }
-    }
-
-    // Special storage for staging.
-    if (IsMappable(usagesToHandle)) {
-        DAWN_TRY_ASSIGN(mLastUpdatedStorage, GetOrCreateStorage(StorageType::Staging));
+    if (usagesToHandle & wgpu::BufferUsage::MapWrite) {
+        // Note: we only need one CPU writable storage. If there are both const buffer and
+        // non-const buffer usages, we favor CPU writable const buffer first. Since that's most
+        // likely the common use case where users want to update const buffer on CPU.
+        DAWN_ASSERT(mMappableStorage == nullptr);
+        usagesToHandle &= ~wgpu::BufferUsage::MapWrite;
+        // If a buffer is created with both Storage and MapWrite usages, then
+        // we will lazily create a GPU writable storage later. Note: we favor CPU writable
+        // over GPU writable when creating non-constant buffer storage. This is to optimize
+        // the most common cases where MapWrite buffers are mostly updated by CPU.
+        DAWN_TRY_ASSIGN(mLastUpdatedStorage,
+                        GetOrCreateStorage(StorageType::CPUWritableNonConstantBuffer));
+        mMappableStorage = mLastUpdatedStorage;
+    } else {
+        usagesToHandle &= ~wgpu::BufferUsage::CopyDst;
+        DAWN_TRY_ASSIGN(mLastUpdatedStorage,
+                        GetOrCreateStorage(StorageType::GPUWritableNonConstantBuffer));
     }
 
     return {};
@@ -946,8 +1047,17 @@ ResultOrError<GPUUsableBuffer::Storage*> GPUUsableBuffer::GetOrCreateStorage(
     if (mStorages[storageType]) {
         return mStorages[storageType].Get();
     }
+
+    Device* device = ToBackend(GetDevice());
+    auto AliasToMappableAndGPUWritableStorage = [&]() -> ResultOrError<Storage*> {
+        // Share a single MappableAndGPUWritable storage.
+        DAWN_TRY_ASSIGN(mStorages[storageType],
+                        GetOrCreateStorage(StorageType::MappableAndGPUWritable));
+        return mStorages[storageType].Get();
+    };
+
     D3D11_BUFFER_DESC bufferDescriptor;
-    bufferDescriptor.ByteWidth = GetAllocatedSize();
+    bufferDescriptor.ByteWidth = checked_cast<UINT>(GetAllocatedSize());
     bufferDescriptor.StructureByteStride = 0;
 
     switch (storageType) {
@@ -966,8 +1076,11 @@ ResultOrError<GPUUsableBuffer::Storage*> GPUUsableBuffer::GetOrCreateStorage(
         case StorageType::CPUWritableNonConstantBuffer: {
             // Need to exclude GPU writable usages because CPU writable buffer is not GPU writable
             // in D3D11.
-            auto nonUniformUsage =
-                GetInternalUsage() & ~(kD3D11GPUWriteUsages | wgpu::BufferUsage::Uniform);
+            // TODO(crbug.com/479047477): We don't use MappableAndGPUWritable storage since
+            // D3D11_USAGE_DYNAMIC seems to have better CPU write performance than
+            // D3D11_USAGE_DEFAULT even on UMA devices.
+            const auto nonUniformUsage =
+                GetInternalUsage() & ~(wgpu::BufferUsage::Uniform | kD3D11GPUWriteUsages);
             bufferDescriptor.Usage = D3D11_USAGE_DYNAMIC;
             bufferDescriptor.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
             bufferDescriptor.BindFlags = D3D11BufferBindFlags(nonUniformUsage);
@@ -980,19 +1093,39 @@ ResultOrError<GPUUsableBuffer::Storage*> GPUUsableBuffer::GetOrCreateStorage(
             }
         } break;
         case StorageType::GPUWritableNonConstantBuffer: {
+            auto nonUniformUsage = GetInternalUsage() & ~wgpu::BufferUsage::Uniform;
+            // Try to unify CPU and GPU writable storages if possible.
+            if (IsMappable(nonUniformUsage) &&
+                CanMappableUseDefaultStorage(device, nonUniformUsage)) {
+                return AliasToMappableAndGPUWritableStorage();
+            }
             // Need to exclude mapping usages.
-            const auto nonUniformUsage =
-                GetInternalUsage() & ~(kMappableBufferUsages | wgpu::BufferUsage::Uniform);
+            nonUniformUsage = nonUniformUsage & ~kMappableBufferUsages;
             bufferDescriptor.Usage = D3D11_USAGE_DEFAULT;
             bufferDescriptor.CPUAccessFlags = 0;
             bufferDescriptor.BindFlags = D3D11BufferBindFlags(nonUniformUsage);
             bufferDescriptor.MiscFlags = D3D11BufferMiscFlags(nonUniformUsage);
         } break;
         case StorageType::Staging: {
+            auto nonUniformUsage = GetInternalUsage() & ~wgpu::BufferUsage::Uniform;
+            // Try to use MapOnDefaultBuffers feature if possible.
+            if (CanMappableUseDefaultStorage(device, nonUniformUsage)) {
+                return AliasToMappableAndGPUWritableStorage();
+            }
             bufferDescriptor.Usage = D3D11_USAGE_STAGING;
             bufferDescriptor.CPUAccessFlags = D3D11_CPU_ACCESS_READ | D3D11_CPU_ACCESS_WRITE;
             bufferDescriptor.BindFlags = 0;
             bufferDescriptor.MiscFlags = 0;
+        } break;
+        case StorageType::MappableAndGPUWritable: {
+            const auto nonUniformUsage =
+                GetInternalUsage() & ~(kMappableBufferUsages | wgpu::BufferUsage::Uniform);
+            bufferDescriptor.Usage = D3D11_USAGE_DEFAULT;
+            // TODO(crbug.com/479047477): Investigate the performance of including both read &
+            // write accesses.
+            bufferDescriptor.CPUAccessFlags = D3D11_CPU_ACCESS_READ | D3D11_CPU_ACCESS_WRITE;
+            bufferDescriptor.BindFlags = D3D11BufferBindFlags(nonUniformUsage);
+            bufferDescriptor.MiscFlags = D3D11BufferMiscFlags(nonUniformUsage);
         } break;
         case StorageType::Count:
             DAWN_UNREACHABLE();
@@ -1035,6 +1168,9 @@ MaybeError GPUUsableBuffer::SyncStorage(const ScopedCommandRecordingContext* com
 
     DAWN_ASSERT(commandContext);
 
+    // Must not have pending unmap.
+    DAWN_CHECK(!mMappedData);
+
     if (dstStorage->SupportsCopyDst()) {
         commandContext->CopyResource(dstStorage->GetD3D11Buffer(),
                                      mLastUpdatedStorage->GetD3D11Buffer());
@@ -1061,14 +1197,14 @@ MaybeError GPUUsableBuffer::SyncStorage(const ScopedCommandRecordingContext* com
                                                   /*Subresource=*/0, D3D11_MAP_WRITE_DISCARD,
                                                   /*MapFlags=*/0, &mappedDstResource),
                               "ID3D11DeviceContext::Map dst"));
-        memcpy(mappedDstResource.pData, srcData, size);
+        DAWN_UNSAFE_TODO(memcpy(mappedDstResource.pData, srcData, size));
         commandContext->Unmap(dst,
                               /*Subresource=*/0);
         return {};
     };
 
     auto result = MapAndCopy(commandContext, dstStorage->GetD3D11Buffer(), mappedSrcResource.pData,
-                             GetAllocatedSize());
+                             checked_cast<size_t>(GetAllocatedSize()));
 
     commandContext->Unmap(stagingStorage->GetD3D11Buffer(),
                           /*Subresource=*/0);
@@ -1089,10 +1225,12 @@ void GPUUsableBuffer::IncrStorageRevAndMakeLatest(
     dstStorage->SetRevision(dstStorage->GetRevision() + 1);
     mLastUpdatedStorage = dstStorage;
 
-    if (dstStorage->IsGPUWritable() && IsMappable(GetInternalUsage())) {
+    if (dstStorage->IsGPUWritable() && IsMappable(GetInternalUsage()) &&
+        dstStorage != mMappableStorage) {
         // If this buffer is mappable and the last updated storage is GPU writable, we need to
         // update the staging storage when the command buffer is flushed.
         // This is to make sure the staging storage will contain the up-to-date GPU modified data.
+        // Note: we only do this if the mappable and GPU writable storages are separate.
         commandContext->AddBufferForSyncingWithCPU(this);
     }
 }
@@ -1114,63 +1252,51 @@ MaybeError GPUUsableBuffer::SyncGPUWritesToStaging(
 MaybeError GPUUsableBuffer::MapInternal(const ScopedCommandRecordingContext* commandContext,
                                         wgpu::MapMode mode) {
     DAWN_ASSERT(!mMappedData);
+    DAWN_ASSERT(mMappableStorage);
 
-    D3D11_MAP mapType;
-    Storage* storage;
-    if (mode == wgpu::MapMode::Write) {
-        DAWN_ASSERT(!mCPUWritableStorage->IsStaging());
-        mapType = mD3DMapWriteMode;
-        storage = mCPUWritableStorage;
+    if (mMappableStorage->IsDynamic()) {
+        DAWN_ASSERT(mode == wgpu::MapMode::Write);
+        // Dynamic buffer can only use D3D11_MAP_WRITE_NO_OVERWRITE
+        mD3DMapTypeUsed = D3D11_MAP_WRITE_NO_OVERWRITE;
     } else {
-        // Always map buffer with D3D11_MAP_READ_WRITE if possible even for mapping
-        // wgpu::MapMode:Read, because we need write permission to initialize the buffer.
-        // TODO(dawn:1705): investigate the performance impact of mapping with
-        // D3D11_MAP_READ_WRITE.
-        mapType = D3D11_MAP_READ_WRITE;
-        // If buffer has MapRead usage, a staging storage should already be created in
-        // InitializeInternal().
-        storage = mStorages[StorageType::Staging].Get();
+        if (NeedsInitialization() || mode == (wgpu::MapMode::Read | wgpu::MapMode::Write)) {
+            // Map buffer with D3D11_MAP_READ_WRITE because we need write permission to initialize
+            // the buffer.
+            // TODO(dawn:1705): investigate the performance impact of mapping with
+            // D3D11_MAP_READ_WRITE.
+            mD3DMapTypeUsed = D3D11_MAP_READ_WRITE;
+        } else {
+            if (mode & wgpu::MapMode::Read) {
+                mD3DMapTypeUsed = D3D11_MAP_READ;
+            } else {
+                mD3DMapTypeUsed = D3D11_MAP_WRITE;
+            }
+        }
     }
 
-    DAWN_ASSERT(storage);
-
     // Sync previously modified content before mapping.
-    DAWN_TRY(SyncStorage(commandContext, storage));
+    DAWN_TRY(SyncStorage(commandContext, mMappableStorage));
 
     D3D11_MAPPED_SUBRESOURCE mappedResource;
-    DAWN_TRY(CheckHRESULT(commandContext->Map(storage->GetD3D11Buffer(),
-                                              /*Subresource=*/0, mapType,
+    DAWN_TRY(CheckHRESULT(commandContext->Map(mMappableStorage->GetD3D11Buffer(),
+                                              /*Subresource=*/0, mD3DMapTypeUsed,
                                               /*MapFlags=*/0, &mappedResource),
                           "ID3D11DeviceContext::Map"));
     mMappedData = static_cast<uint8_t*>(mappedResource.pData);
-    mMappedStorage = storage;
 
     return {};
 }
 
 void GPUUsableBuffer::UnmapInternal(const ScopedCommandRecordingContext* commandContext) {
     DAWN_ASSERT(mMappedData);
-    commandContext->Unmap(mMappedStorage->GetD3D11Buffer(),
+    DAWN_ASSERT(mMappableStorage);
+    commandContext->Unmap(mMappableStorage->GetD3D11Buffer(),
                           /*Subresource=*/0);
     mMappedData = nullptr;
-    // Since D3D11_MAP_READ_WRITE is used even for MapMode::Read, we need to increment the
-    // revision.
-    IncrStorageRevAndMakeLatest(commandContext, mMappedStorage);
-
-    auto* stagingStorage = mStorages[StorageType::Staging].Get();
-
-    if (stagingStorage && mLastUpdatedStorage != stagingStorage) {
-        // If we have staging buffer (for MapRead), it has to be updated so later when user calls
-        // Map + Read on this buffer, the stall might be avoided. Note: This is uncommon case where
-        // the buffer is created with both MapRead & MapWrite. Technically it's impossible for the
-        // following code to return error. Because in staging storage case, only CopyResource()
-        // needs to be used. No extra allocations needed.
-        [[maybe_unused]] bool hasError =
-            GetDevice()->ConsumedError(SyncStorage(commandContext, stagingStorage));
-        DAWN_ASSERT(!hasError);
+    // Only increment revision if the buffer was mapped for writing.
+    if (mD3DMapTypeUsed != D3D11_MAP_READ) {
+        IncrStorageRevAndMakeLatest(commandContext, mMappableStorage);
     }
-
-    mMappedStorage = nullptr;
 }
 
 ResultOrError<ID3D11Buffer*> GPUUsableBuffer::GetD3D11ConstantBuffer(
@@ -1240,8 +1366,8 @@ GPUUsableBuffer::CreateD3D11ShaderResourceViewFromD3DBuffer(ID3D11Buffer* d3d11B
                                                             uint64_t offset,
                                                             uint64_t originalSize) {
     uint64_t size = Align(originalSize, 4);
-    DAWN_ASSERT(IsAligned(offset, 4u));
-    DAWN_ASSERT(size <= GetAllocatedSize());
+    DAWN_CHECK(IsAligned(offset, 4u));
+    DAWN_CHECK(size <= GetAllocatedSize());
     UINT firstElement = static_cast<UINT>(offset / 4);
     UINT numElements = static_cast<UINT>(size / 4);
 
@@ -1265,8 +1391,8 @@ GPUUsableBuffer::CreateD3D11UnorderedAccessViewFromD3DBuffer(ID3D11Buffer* d3d11
                                                              uint64_t offset,
                                                              uint64_t originalSize) {
     uint64_t size = Align(originalSize, 4);
-    DAWN_ASSERT(IsAligned(offset, 4u));
-    DAWN_ASSERT(size <= GetAllocatedSize());
+    DAWN_CHECK(IsAligned(offset, 4u));
+    DAWN_CHECK(size <= GetAllocatedSize());
 
     UINT firstElement = static_cast<UINT>(offset / 4);
     UINT numElements = static_cast<UINT>(size / 4);
@@ -1287,7 +1413,7 @@ GPUUsableBuffer::CreateD3D11UnorderedAccessViewFromD3DBuffer(ID3D11Buffer* d3d11
     return std::move(uav);
 }
 
-ResultOrError<ComPtr<ID3D11ShaderResourceView>> GPUUsableBuffer::UseAsSRV(
+ResultOrError<ID3D11ShaderResourceView*> GPUUsableBuffer::UseAsSRV(
     const ScopedCommandRecordingContext* commandContext,
     uint64_t offset,
     uint64_t size) {
@@ -1298,18 +1424,19 @@ ResultOrError<ComPtr<ID3D11ShaderResourceView>> GPUUsableBuffer::UseAsSRV(
     auto key = std::make_tuple(d3dBuffer, offset, size);
     auto ite = mSRVCache.find(key);
     if (ite != mSRVCache.end()) {
-        return ite->second;
+        return ite->second.Get();
     }
 
     ComPtr<ID3D11ShaderResourceView> srv;
     DAWN_TRY_ASSIGN(srv, CreateD3D11ShaderResourceViewFromD3DBuffer(d3dBuffer, offset, size));
 
-    mSRVCache[key] = srv;
+    ID3D11ShaderResourceView* srvPtr = srv.Get();
+    mSRVCache[key] = std::move(srv);
 
-    return std::move(srv);
+    return srvPtr;
 }
 
-ResultOrError<ComPtr<ID3D11UnorderedAccessView>> GPUUsableBuffer::UseAsUAV(
+ResultOrError<ID3D11UnorderedAccessView*> GPUUsableBuffer::UseAsUAV(
     const ScopedCommandRecordingContext* commandContext,
     uint64_t offset,
     uint64_t size) {
@@ -1317,23 +1444,25 @@ ResultOrError<ComPtr<ID3D11UnorderedAccessView>> GPUUsableBuffer::UseAsUAV(
     DAWN_TRY_ASSIGN(storage, GetOrCreateStorage(StorageType::GPUWritableNonConstantBuffer));
     DAWN_TRY(SyncStorage(commandContext, storage));
 
-    ComPtr<ID3D11UnorderedAccessView1> uav;
+    ID3D11UnorderedAccessView1* uav;
     {
         auto key = std::make_tuple(storage->GetD3D11Buffer(), offset, size);
         auto ite = mUAVCache.find(key);
         if (ite != mUAVCache.end()) {
-            uav = ite->second;
+            uav = ite->second.Get();
         } else {
-            DAWN_TRY_ASSIGN(uav, CreateD3D11UnorderedAccessViewFromD3DBuffer(
-                                     storage->GetD3D11Buffer(), offset, size));
-            mUAVCache[key] = uav;
+            ComPtr<ID3D11UnorderedAccessView1> newUav;
+            DAWN_TRY_ASSIGN(newUav, CreateD3D11UnorderedAccessViewFromD3DBuffer(
+                                        storage->GetD3D11Buffer(), offset, size));
+            uav = newUav.Get();
+            mUAVCache[key] = std::move(newUav);
         }
     }
 
     // Since UAV will modify the storage's content, increment its revision.
     IncrStorageRevAndMakeLatest(commandContext, storage);
 
-    return ComPtr<ID3D11UnorderedAccessView>(std::move(uav));
+    return uav;
 }
 
 MaybeError GPUUsableBuffer::UpdateD3D11ConstantBuffer(
@@ -1363,35 +1492,38 @@ MaybeError GPUUsableBuffer::UpdateD3D11ConstantBuffer(
         } else {
             DAWN_ASSERT(firstTimeUpdate);
             // For offset we align to lower value (<= offset).
-            alignedOffset = Align(offset - (kConstantBufferUpdateAlignment - 1),
-                                  kConstantBufferUpdateAlignment);
+            alignedOffset = checked_cast<size_t>(Align(
+                offset - (kConstantBufferUpdateAlignment - 1), kConstantBufferUpdateAlignment));
         }
         size_t alignedEnd;
         if (requiresFullAllocatedSizeWrite) {
-            alignedEnd = GetAllocatedSize();
+            alignedEnd = checked_cast<size_t>(GetAllocatedSize());
         } else {
-            alignedEnd = Align(offset + size, kConstantBufferUpdateAlignment);
+            alignedEnd = checked_cast<size_t>(Align(offset + size, kConstantBufferUpdateAlignment));
         }
         size_t alignedSize = alignedEnd - alignedOffset;
 
-        DAWN_ASSERT((alignedSize % kConstantBufferUpdateAlignment) == 0);
-        DAWN_ASSERT(alignedSize <= GetAllocatedSize());
+        DAWN_CHECK((alignedSize % kConstantBufferUpdateAlignment) == 0);
+        DAWN_CHECK(alignedSize <= checked_cast<size_t>(GetAllocatedSize()));
         DAWN_ASSERT(offset >= alignedOffset);
 
         // Extra bytes on the left of offset we could write to. This is only valid if
         // firstTimeUpdate = true.
-        size_t leftExtraBytes = offset - alignedOffset;
+        size_t leftExtraBytes = checked_cast<size_t>(offset) - alignedOffset;
         DAWN_ASSERT(leftExtraBytes == 0 || firstTimeUpdate);
 
         // The layout of the buffer is like this:
         // |..........................| leftExtraBytes |     data   | ............... |
         // |<----------------- offset ---------------->|<-- size -->|
         // |<----- alignedOffset ---->|<--------- alignedSize --------->|
-        std::unique_ptr<uint8_t[]> alignedBuffer;
+        HeapArray<uint8_t> alignedBuffer;
         if (size != alignedSize) {
-            alignedBuffer.reset(new uint8_t[alignedSize]);
-            std::memcpy(alignedBuffer.get() + leftExtraBytes, data, size);
-            data = alignedBuffer.get();
+            // SAFETY: The copy() should initialize all memory that actually gets read.
+            alignedBuffer = DAWN_UNSAFE_BUFFERS(HeapArray<uint8_t>::Uninit(alignedSize));
+            std::ranges::copy(
+                DAWN_UNSAFE_TODO(Span<const uint8_t>{static_cast<const uint8_t*>(data), size}),
+                alignedBuffer.begin() + sign_cast(leftExtraBytes));
+            data = alignedBuffer.data();
         }
 
         D3D11_BOX dstBox;
@@ -1414,12 +1546,16 @@ MaybeError GPUUsableBuffer::UpdateD3D11ConstantBuffer(
     // transfer the data to constant buffer.
     Ref<BufferBase> stagingBuffer;
     DAWN_TRY_ASSIGN(stagingBuffer, ToBackend(GetDevice())->GetStagingBuffer(commandContext, size));
-    stagingBuffer->MarkUsedInPendingCommands();
-    DAWN_TRY(ToBackend(stagingBuffer)->WriteInternal(commandContext, 0, data, size));
-    DAWN_TRY(ToBackend(stagingBuffer.Get())
-                 ->CopyToInternal(commandContext,
-                                  /*sourceOffset=*/0,
-                                  /*size=*/size, this, offset));
+    {
+        auto scopedUseStaging = stagingBuffer->UseInternal();
+        DAWN_TRY(ToBackend(stagingBuffer)
+                     ->WriteInternal(commandContext, 0, data, size,
+                                     /*isInitialWrite=*/true));
+        DAWN_TRY(ToBackend(stagingBuffer.Get())
+                     ->CopyToInternal(commandContext,
+                                      /*sourceOffset=*/0,
+                                      /*size=*/size, this, offset));
+    }
     ToBackend(GetDevice())->ReturnStagingBuffer(std::move(stagingBuffer));
 
     return {};
@@ -1428,22 +1564,35 @@ MaybeError GPUUsableBuffer::UpdateD3D11ConstantBuffer(
 MaybeError GPUUsableBuffer::WriteInternal(const ScopedCommandRecordingContext* commandContext,
                                           uint64_t offset,
                                           const void* data,
-                                          size_t size) {
+                                          size_t size,
+                                          bool isInitialWrite) {
     if (size == 0) {
         return {};
     }
 
-    // Map the buffer if it is possible, so WriteInternal() can write the mapped memory
+    // Map the buffer if it is possible, so WriteInternal() can write to the mapped memory
     // directly.
-    if (IsCPUWritable() &&
-        mLastUsageSerial <= GetDevice()->GetQueue()->GetCompletedCommandSerial()) {
+    // TODO(crbug.com/345471009): Consider mapping the buffer for non-clearing writes when
+    // it's not in use by the GPU. This would avoid allocating additional GPU storage.
+    // However, checking GetLastUsageSerial() is unreliable here because Queue::Submit()
+    // may have already updated it before entering this function. In practice, this is
+    // uncommon for mappable buffers since users typically update them via MapAsync when
+    // they know the buffer is idle.
+    const bool alreadyMappedForWrite = mMappedData && mD3DMapTypeUsed != D3D11_MAP_READ;
+    if ((IsCPUWritable() && isInitialWrite) || alreadyMappedForWrite) {
+        // If buffer is already mapped, creating ScopedMap is a no-op.
         ScopedMap scopedMap;
         DAWN_TRY_ASSIGN(scopedMap, ScopedMap::Create(commandContext, this, wgpu::MapMode::Write));
 
         DAWN_ASSERT(scopedMap.GetMappedData());
-        memcpy(scopedMap.GetMappedData() + offset, data, size);
+        DAWN_UNSAFE_TODO(memcpy(scopedMap.GetMappedData() + offset, data, size));
+
         return {};
     }
+
+    // Mark the buffer as used in pending commands if the mapping path above wasn't taken.
+    // Mapped writes complete synchronously and don't require tracking.
+    DAWN_TRY(TrackUsage(commandContext, GetDevice()->GetQueue()->GetPendingCommandSerial()));
 
     // WriteInternal() can be called with GetAllocatedSize(). We treat it as a full buffer write
     // as well.
@@ -1458,7 +1607,12 @@ MaybeError GPUUsableBuffer::WriteInternal(const ScopedCommandRecordingContext* c
         DAWN_TRY_ASSIGN(gpuCopyableStorage, GetOrCreateDstCopyableStorage());
     }
 
-    if (!fullSizeWrite) {
+    if (fullSizeWrite) {
+        // If this is a full overwrite, no need to copy the old content.
+        // Just need to copy the revision number.
+        DAWN_ASSERT(mLastUpdatedStorage);
+        gpuCopyableStorage->SetRevision(mLastUpdatedStorage->GetRevision());
+    } else {
         DAWN_TRY(SyncStorage(commandContext, gpuCopyableStorage));
     }
 
@@ -1498,6 +1652,8 @@ MaybeError GPUUsableBuffer::CopyToInternal(const ScopedCommandRecordingContext* 
                                            size_t size,
                                            Buffer* destination,
                                            uint64_t destinationOffset) {
+    DAWN_TRY(TrackUsage(commandContext, GetDevice()->GetQueue()->GetPendingCommandSerial()));
+
     ID3D11Buffer* d3d11SourceBuffer = mLastUpdatedStorage->GetD3D11Buffer();
 
     return destination->CopyFromD3DInternal(commandContext, d3d11SourceBuffer, sourceOffset, size,
@@ -1509,6 +1665,8 @@ MaybeError GPUUsableBuffer::CopyFromD3DInternal(const ScopedCommandRecordingCont
                                                 uint64_t sourceOffset,
                                                 size_t size,
                                                 uint64_t destinationOffset) {
+    DAWN_TRY(TrackUsage(commandContext, GetDevice()->GetQueue()->GetPendingCommandSerial()));
+
     D3D11_BOX srcBox;
     srcBox.left = static_cast<UINT>(sourceOffset);
     srcBox.top = 0;
@@ -1518,12 +1676,16 @@ MaybeError GPUUsableBuffer::CopyFromD3DInternal(const ScopedCommandRecordingCont
     srcBox.back = 1;
 
     Storage* gpuCopyableStorage;
-    DAWN_TRY_ASSIGN(gpuCopyableStorage, GetOrCreateDstCopyableStorage());
-    DAWN_TRY(SyncStorage(commandContext, gpuCopyableStorage));
+    if (mLastUpdatedStorage->SupportsCopyDst()) {
+        gpuCopyableStorage = mLastUpdatedStorage;
+    } else {
+        DAWN_TRY_ASSIGN(gpuCopyableStorage, GetOrCreateDstCopyableStorage());
+        DAWN_TRY(SyncStorage(commandContext, gpuCopyableStorage));
+    }
 
     commandContext->CopySubresourceRegion(
         gpuCopyableStorage->GetD3D11Buffer(), /*DstSubresource=*/0,
-        /*DstX=*/destinationOffset,
+        /*DstX=*/checked_cast<UINT>(destinationOffset),
         /*DstY=*/0,
         /*DstZ=*/0, d3d11SourceBuffer, /*SrcSubresource=*/0, &srcBox);
 
@@ -1559,7 +1721,8 @@ MaybeError GPUUsableBuffer::PredicatedClear(
 
     // TODO(350493305): Change function signature to accept a single uint64_t value.
     // So that we don't need to allocate a vector here.
-    absl::InlinedVector<uint8_t, sizeof(uint64_t)> clearData(size, clearValue);
+    absl::InlinedVector<uint8_t, sizeof(uint64_t)> clearData(checked_cast<size_t>(size),
+                                                             clearValue);
 
     // The update will *NOT* be performed if the predicate's data is false.
     commandContext->GetD3D11DeviceContext3()->SetPredication(predicate, false);
@@ -1574,6 +1737,10 @@ MaybeError GPUUsableBuffer::PredicatedClear(
     IncrStorageRevAndMakeLatest(commandContext, gpuWritableStorage);
 
     return {};
+}
+
+ComPtr<ID3D11Buffer> GPUUsableBuffer::GetD3D11MappedBuffer() {
+    return mMappedData ? mMappableStorage->GetD3D11Buffer() : nullptr;
 }
 
 }  // namespace dawn::native::d3d11

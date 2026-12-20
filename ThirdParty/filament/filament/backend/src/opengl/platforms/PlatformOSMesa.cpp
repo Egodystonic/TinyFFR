@@ -16,11 +16,15 @@
 
 #include <backend/platforms/PlatformOSMesa.h>
 
-#include <utils/Log.h>
+#include <utils/debug.h>
+#include <utils/Logger.h>
 #include <utils/Panic.h>
+#include <utils/ThreadUtils.h>
+
+#include <algorithm>
+#include <memory>
 
 #include <dlfcn.h>
-#include <memory>
 
 #if defined(__linux__)
 // This is to ensure that linking during compilation will not fail even if
@@ -112,6 +116,18 @@ private:
 
 }// anonymous namespace
 
+void PlatformOSMesa::bindDummyBuffer() noexcept {
+    OSMesaAPI* api = (OSMesaAPI*) mOsMesaApi;
+    assert_invariant(api);
+    assert_invariant(mDummyBuffer);
+
+    auto result = api->fOSMesaMakeCurrent(mContext, (BackingType*) mDummyBuffer.get(),
+            BACKING_GL_TYPE, 1, 1);
+    FILAMENT_CHECK_POSTCONDITION(result == GL_TRUE) << "OSMesaMakeCurrent failed for dummy buffer!";
+
+    mCurrentSwapChain = nullptr;
+}
+
 Driver* PlatformOSMesa::createDriver(void* sharedGLContext,
         const DriverConfig& driverConfig) {
 
@@ -127,15 +143,16 @@ Driver* PlatformOSMesa::createDriver(void* sharedGLContext,
         0,
     };
 
-    FILAMENT_CHECK_PRECONDITION(sharedGLContext == nullptr)
-            << "shared GL context is not supported with PlatformOSMesa";
-    mContext = api->fOSMesaCreateContextAttribs(attribs, NULL);
+    mContext = api->fOSMesaCreateContextAttribs(attribs, (OSMesaContext) sharedGLContext);
+
+    // OSMesa retains the raw pointer given to OSMesaMakeCurrent and may write to it at any point
+    // (e.g. from glFinish()), so the bound buffer must outlive the binding. We keep a 1x1 buffer
+    // owned by the platform to act as a parking spot whenever no swapchain is current.
+    mDummyBuffer = std::make_unique<uint8_t[]>(1 * 1 * 4 * sizeof(BackingType));
 
     // We need to do a no-op makecurrent here so that the context will be in a correct state before
     // any GL calls.
-    auto chain = createSwapChain(1, 1, 0);
-    makeCurrent(ContextType::UNPROTECTED, chain, nullptr);
-    destroySwapChain(chain);
+    bindDummyBuffer();
 
     int result = bluegl::bind();
     FILAMENT_CHECK_POSTCONDITION(!result) << "Unable to load OpenGL entry points.";
@@ -145,11 +162,85 @@ Driver* PlatformOSMesa::createDriver(void* sharedGLContext,
 
 void PlatformOSMesa::terminate() noexcept {
     OSMesaAPI* api = (OSMesaAPI*) mOsMesaApi;
+
+    for (auto& it: mAdditionalContexts) {
+        api->fOSMesaDestroyContext(it.second.context);
+    }
+    mAdditionalContexts.clear();
+
     api->fOSMesaDestroyContext(mContext);
     delete api;
     mOsMesaApi = nullptr;
 
     bluegl::unbind();
+}
+
+bool PlatformOSMesa::isExtraContextSupported() const noexcept { return true; }
+
+void PlatformOSMesa::createContext(bool shared) {
+    std::thread::id currentThreadId = utils::ThreadUtils::getThreadId();
+
+    {
+        std::shared_lock<std::shared_mutex> lock(mAdditionalContextsLock);
+        auto it = mAdditionalContexts.find(currentThreadId);
+        if (it != mAdditionalContexts.end()) {
+            LOG(WARNING) << "Shared context is already created for this thread";
+            return;
+        }
+    }
+
+    OSMesaAPI* api = (OSMesaAPI*) mOsMesaApi;
+
+    static constexpr int attribs[] = {
+        OSMESA_FORMAT, GL_RGBA,
+        OSMESA_DEPTH_BITS, 24,
+        OSMESA_STENCIL_BITS, 8,
+        OSMESA_ACCUM_BITS, 0,
+        OSMESA_PROFILE, OSMESA_CORE_PROFILE,
+        0,
+    };
+
+    OSMesaContext context = api->fOSMesaCreateContextAttribs(attribs, shared ? mContext : NULL);
+    if (!context) {
+        LOG(ERROR) << "Failed to create shared context";
+        return;
+    }
+
+    // OSMesa requires a non-null buffer to make a context current. Since we don't have a window
+    // or swapchain here, we use a dummy 1x1 buffer.
+    auto buffer = std::make_unique<uint8_t[]>(1 * 1 * 4 * sizeof(BackingType));
+
+    auto result = api->fOSMesaMakeCurrent(context, buffer.get(), BACKING_GL_TYPE, 1, 1);
+    FILAMENT_CHECK_POSTCONDITION(result == GL_TRUE)
+            << "OSMesaMakeCurrent failed for extra context!";
+
+    std::lock_guard<std::shared_mutex> lock(mAdditionalContextsLock);
+    mAdditionalContexts[currentThreadId] = { context, std::move(buffer) };
+}
+
+void PlatformOSMesa::releaseContext() noexcept {
+    std::thread::id currentThreadId = utils::ThreadUtils::getThreadId();
+    OSMesaContext context = nullptr;
+    std::unique_ptr<uint8_t[]> buffer;
+
+    {
+        std::lock_guard<std::shared_mutex> lock(mAdditionalContextsLock);
+        auto it = mAdditionalContexts.find(currentThreadId);
+        if (it == mAdditionalContexts.end()) {
+            LOG(WARNING) << "Attempted to destroy non-existing shared context";
+            return;
+        }
+        context = it->second.context;
+        buffer = std::move(it->second.buffer);
+        mAdditionalContexts.erase(it);
+    }
+
+    OSMesaAPI* api = (OSMesaAPI*) mOsMesaApi;
+    if (api) {
+        // Passing NULL as the context is the standard way to unbind in OSMesa.
+        api->fOSMesaMakeCurrent(NULL, NULL, 0, 0, 0);
+        api->fOSMesaDestroyContext(context);
+    }
 }
 
 Platform::SwapChain* PlatformOSMesa::createSwapChain(void* nativeWindow, uint64_t flags) noexcept {
@@ -165,6 +256,14 @@ Platform::SwapChain* PlatformOSMesa::createSwapChain(uint32_t width, uint32_t he
 
 void PlatformOSMesa::destroySwapChain(Platform::SwapChain* swapChain) noexcept {
     OSMesaSwapchain* impl = (OSMesaSwapchain*) swapChain;
+
+    // OSMesa holds onto the raw pointer of the currently bound buffer and will write to it on the
+    // next flush (e.g. the glFinish() issued while the driver terminates). Park the context on the
+    // dummy buffer before releasing this swapchain's storage, otherwise we corrupt the heap.
+    if (mCurrentSwapChain == swapChain) {
+        bindDummyBuffer();
+    }
+
     delete impl;
 }
 
@@ -176,6 +275,8 @@ bool PlatformOSMesa::makeCurrent(ContextType type, SwapChain* drawSwapChain,
     auto result = api->fOSMesaMakeCurrent(mContext, (BackingType*) impl->buffer.get(),
             BACKING_GL_TYPE, impl->width, impl->height);
     FILAMENT_CHECK_POSTCONDITION(result == GL_TRUE) << "OSMesaMakeCurrent failed!";
+
+    mCurrentSwapChain = drawSwapChain;
 
     return true;
 }

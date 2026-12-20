@@ -14,9 +14,9 @@
  * limitations under the License.
  */
 
-#include <gtest/gtest.h>
-
 #include <utils/RefCountedMap.h>
+
+#include <gtest/gtest.h>
 
 using namespace utils;
 
@@ -79,8 +79,10 @@ TEST(RefCountedMapTest, ValueType_GetsValue) {
 
 TEST(RefCountedMapTest, ValueType_CanReleaseNullValue) {
     RefCountedMap<KeyType, ValueType> map;
-    map.acquire(1);
+    EXPECT_EQ(map.acquire(1), nullptr);
+    EXPECT_FALSE(map.empty());
     map.release(1, [](ValueType& it) { ADD_FAILURE(); });
+    EXPECT_TRUE(map.empty());
 }
 
 #ifdef GTEST_HAS_DEATH_TEST
@@ -163,8 +165,10 @@ TEST(RefCountedMapTest, PlainPointerType_GetsValue) {
 
 TEST(RefCountedMapTest, PlainPointerType_CanReleaseNullValue) {
     RefCountedMap<KeyType, PlainPointerType> map;
-    map.acquire(1);
+    EXPECT_EQ(map.acquire(1), nullptr);
+    EXPECT_FALSE(map.empty());
     map.release(1, [](ValueType& it) { ADD_FAILURE(); });
+    EXPECT_TRUE(map.empty());
 }
 
 #ifdef GTEST_HAS_DEATH_TEST
@@ -229,7 +233,7 @@ TEST(RefCountedMapTest, SmartPointerType_GetsValue) {
     RefCountedMap<KeyType, SmartPointerType> map;
     RefCountedMap<KeyType, SmartPointerType> const& constMap = map;
 
-    ValueType* a1 = map.acquire(1, []() { return std::make_unique<size_t>(1); });
+    map.acquire(1, []() { return std::make_unique<size_t>(1); });
 
     ValueType& v1 = map.get(1);
     EXPECT_EQ(v1, 1);
@@ -240,8 +244,10 @@ TEST(RefCountedMapTest, SmartPointerType_GetsValue) {
 
 TEST(RefCountedMapTest, SmartPointerType_CanReleaseNullValue) {
     RefCountedMap<KeyType, SmartPointerType> map;
-    map.acquire(1);
+    EXPECT_EQ(map.acquire(1), nullptr);
+    EXPECT_FALSE(map.empty());
     map.release(1, [](ValueType& it) { ADD_FAILURE(); });
+    EXPECT_TRUE(map.empty());
 }
 
 #ifdef GTEST_HAS_DEATH_TEST
@@ -261,3 +267,81 @@ TEST(RefCountedMapTest, SmartPointerType_PanicsIfGetsNullValue) {
     ASSERT_DEATH(map.get(1), "");
 }
 #endif // GTEST_HAS_DEATH_TEST
+
+struct TaggedKey {
+    size_t id;
+    size_t tag;
+    mutable size_t* lastComparedTag = nullptr;
+    bool operator==(TaggedKey const& rhs) const {
+        if (lastComparedTag) *lastComparedTag = rhs.tag;
+        if (rhs.lastComparedTag) *rhs.lastComparedTag = tag;
+        return id == rhs.id;
+    }
+    struct Hash {
+        size_t operator()(TaggedKey const& k) const { return std::hash<size_t>{}(k.id); }
+    };
+};
+
+TEST(RefCountedMapTest, LruRecycling) {
+    RefCountedMap<TaggedKey, SmartPointerType, TaggedKey::Hash> map("RefCountedMapTest", 1);
+    bool factoryCalled = false;
+    auto factory = [&]() {
+        factoryCalled = true;
+        return std::make_unique<size_t>(100);
+    };
+
+    // 1. Acquire K1 with stored key (tag = 100). Ref=1.
+    ValueType* v1 = map.acquire(TaggedKey{ 1, 100 }, factory);
+    ASSERT_NE(v1, nullptr);
+    EXPECT_EQ(*v1, 100);
+    EXPECT_TRUE(factoryCalled);
+
+    // 2. Release K1 using a distinct lookup key (tag = 200). Ref=0. Moves entry to LRU.
+    map.release(TaggedKey{ 1, 200 });
+    EXPECT_TRUE(map.empty());
+
+    // 3. Acquire K1 again using another distinct lookup key (tag = 300).
+    // Verifies that step 2 (release) stored the original key (tag = 100) into the LRU cache
+    // rather than the temporary lookup key (tag = 200).
+    size_t storedInLruTag = 0;
+    factoryCalled = false;
+    ValueType* v2 = map.acquire(TaggedKey{ 1, 300, &storedInLruTag }, factory);
+    ASSERT_NE(v2, nullptr);
+    EXPECT_EQ(*v2, 100);
+    EXPECT_FALSE(factoryCalled);
+    EXPECT_EQ(v1, v2);
+    EXPECT_EQ(storedInLruTag, 100u);
+
+    // 4. Release K1 using lookup key (tag = 400).
+    // Verifies that step 3 (acquire) re-inserted the stored key (tag = 100) from the LRU cache
+    // into mMap rather than the temporary lookup key (tag = 300).
+    size_t storedInMapTag = 0;
+    map.release(TaggedKey{ 1, 400, &storedInMapTag });
+    EXPECT_EQ(storedInMapTag, 100u);
+}
+
+TEST(RefCountedMapTest, ClearLruCache) {
+    RefCountedMap<KeyType, ValueType> map("RefCountedMapTest", 2);
+    int destroyed = 0;
+    auto releaser = [&](ValueType& v) { destroyed++; };
+
+    // Acquire and release two items to fill LRU
+    map.acquire(1, []{ return 10; });
+    map.release(1, releaser);
+    map.acquire(2, []{ return 20; });
+    map.release(2, releaser);
+
+    // LRU size 2. Destroyed 0.
+    EXPECT_EQ(destroyed, 0);
+
+    map.clearLruCache(releaser);
+
+    EXPECT_EQ(destroyed, 2);
+
+    // Check they are gone (revival fails)
+    bool factoryCalled = false;
+    map.acquire(1, [&]{ factoryCalled = true; return 11; });
+    EXPECT_TRUE(factoryCalled);
+
+    map.release(1, releaser);
+}

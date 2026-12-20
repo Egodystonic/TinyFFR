@@ -25,46 +25,45 @@
 // OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-#include "dawn/native/metal/ShaderModuleMTL.h"
-
-#include "dawn/common/MatchVariant.h"
-#include "dawn/common/Range.h"
-#include "dawn/native/Adapter.h"
-#include "dawn/native/BindGroupLayout.h"
-#include "dawn/native/CacheRequest.h"
-#include "dawn/native/Serializable.h"
-#include "dawn/native/TintUtils.h"
-#include "dawn/native/metal/BindGroupLayoutMTL.h"
-#include "dawn/native/metal/DeviceMTL.h"
-#include "dawn/native/metal/PipelineLayoutMTL.h"
-#include "dawn/native/metal/RenderPipelineMTL.h"
-#include "dawn/native/metal/UtilsMetal.h"
-#include "dawn/native/stream/BlobSource.h"
-#include "dawn/native/stream/ByteVectorSink.h"
-#include "dawn/native/utils/WGPUHelpers.h"
-#include "dawn/platform/DawnPlatform.h"
-#include "dawn/platform/metrics/HistogramMacros.h"
-#include "dawn/platform/tracing/TraceEvent.h"
+#include "src/dawn/native/metal/ShaderModuleMTL.h"
 
 #include <tint/tint.h>
 
 #include <sstream>
 
+#include "dawn/platform/DawnPlatform.h"
+#include "src/dawn/common/MatchVariant.h"
+#include "src/dawn/common/Range.h"
+#include "src/dawn/native/Adapter.h"
+#include "src/dawn/native/BindGroupLayout.h"
+#include "src/dawn/native/CacheRequest.h"
+#include "src/dawn/native/Serializable.h"
+#include "src/dawn/native/TintUtils.h"
+#include "src/dawn/native/metal/BindGroupLayoutMTL.h"
+#include "src/dawn/native/metal/DeviceMTL.h"
+#include "src/dawn/native/metal/ImmediatesLayoutMTL.h"
+#include "src/dawn/native/metal/PipelineLayoutMTL.h"
+#include "src/dawn/native/metal/RenderPipelineMTL.h"
+#include "src/dawn/native/metal/UtilsMetal.h"
+#include "src/dawn/native/stream/BlobSource.h"
+#include "src/dawn/native/stream/ByteVectorSink.h"
+#include "src/dawn/native/utils/WGPUHelpers.h"
+#include "src/dawn/platform/metrics/HistogramMacros.h"
+#include "src/dawn/platform/tracing/TraceEvent.h"
+
 namespace dawn::native::metal {
 namespace {
 
 using OptionalVertexPullingTransformConfig = std::optional<tint::VertexPullingConfig>;
-using SubstituteOverrideConfig = std::unordered_map<tint::OverrideId, double>;
 
 #define MSL_COMPILATION_REQUEST_MEMBERS(X)                                           \
     X(SingleShaderStage, stage)                                                      \
     X(ShaderModuleBase::ShaderModuleHash, shaderModuleHash)                          \
     X(UnsafeUnserializedValue<ShaderModuleBase::ScopedUseTintProgram>, inputProgram) \
-    X(SubstituteOverrideConfig, substituteOverrideConfig)                            \
     X(LimitsForCompilationRequest, limits)                                           \
     X(UnsafeUnserializedValue<LimitsForCompilationRequest>, adapterSupportedLimits)  \
+    X(uint32_t, minSubgroupSize)                                                     \
     X(uint32_t, maxSubgroupSize)                                                     \
-    X(std::string, entryPointName)                                                   \
     X(bool, usesSubgroupMatrix)                                                      \
     X(bool, useStrictMath)                                                           \
     X(bool, disableSymbolRenaming)                                                   \
@@ -106,11 +105,10 @@ namespace dawn::native::metal {
 ResultOrError<Ref<ShaderModule>> ShaderModule::Create(
     Device* device,
     const UnpackedPtr<ShaderModuleDescriptor>& descriptor,
-    const std::vector<tint::wgsl::Extension>& internalExtensions,
-    ShaderModuleParseResult* parseResult) {
-    Ref<ShaderModule> module = AcquireRef(new ShaderModule(device, descriptor, internalExtensions));
-    DAWN_TRY(module->Initialize(parseResult));
-    return module;
+    const std::vector<tint::wgsl::Extension>& internalExtensions) {
+    Ref<ShaderModule> shader = AcquireRef(new ShaderModule(device, descriptor, internalExtensions));
+    shader->Initialize();
+    return shader;
 }
 
 ShaderModule::ShaderModule(Device* device,
@@ -120,104 +118,44 @@ ShaderModule::ShaderModule(Device* device,
 
 ShaderModule::~ShaderModule() = default;
 
-MaybeError ShaderModule::Initialize(ShaderModuleParseResult* parseResult) {
-    return InitializeBase(parseResult);
-}
-
 namespace {
 
-tint::msl::writer::Bindings GenerateBindingInfo(
-    SingleShaderStage stage,
-    const PipelineLayout* layout,
-    const BindingInfoArray& moduleBindingInfo,
-    tint::msl::writer::ArrayLengthOptions& arrayLengthFromConstants,
-    bool useArgumentBuffers) {
-    tint::msl::writer::Bindings bindings;
+tint::msl::writer::ArrayLengthOptions GenerateArrayLengthOptions(const PipelineLayout* layout,
+                                                                 SingleShaderStage stage) {
+    tint::msl::writer::ArrayLengthOptions arrayLength;
 
+    // Use the ShaderIndex as the indices for the buffer size lookups in the array length uniform
+    // transform. This is used to compute the size of variable length arrays in storage buffers.
     for (BindGroupIndex group : layout->GetBindGroupLayoutsMask()) {
         const BindGroupLayout* bgl = ToBackend(layout->GetBindGroupLayout(group));
 
-        for (const auto& currentModuleBindingInfo : moduleBindingInfo[group]) {
-            // We cannot use structured binding here because lambda expressions can only capture
-            // variables, while structured binding doesn't introduce variables.
-            const auto& binding = currentModuleBindingInfo.first;
-            const auto& shaderBindingInfo = currentModuleBindingInfo.second;
+        for (BindingIndex index : bgl->GetBufferIndices()) {
+            const auto& bindingInfo = bgl->GetBindingInfo(index);
+            if (!(bindingInfo.visibility & StageBit(stage))) {
+                continue;
+            }
 
-            tint::BindingPoint srcBindingPoint{
-                .group = uint32_t(group),
-                .binding = uint32_t(binding),
-            };
+            const auto& bufferInfo = std::get<BufferBindingInfo>(bindingInfo.bindingLayout);
+            switch (bufferInfo.type) {
+                case kInternalStorageBufferBinding:
+                case wgpu::BufferBindingType::Storage:
+                case wgpu::BufferBindingType::ReadOnlyStorage:
+                case kInternalReadOnlyStorageBufferBinding:
+                    arrayLength.bindpoint_to_size_index.emplace(
+                        tint::BindingPoint{uint32_t{group}, uint32_t{bindingInfo.binding}},
+                        layout->GetBindingIndexInfo(stage)[group][index]);
+                    break;
 
-            BindingIndex bindingIndex = bgl->GetBindingIndex(binding);
-            auto& bindingIndexInfo = layout->GetBindingIndexInfo(stage)[group];
-            uint32_t shaderIndex = bindingIndexInfo[bindingIndex];
-
-            tint::BindingPoint dstBindingPoint{
-                .group = useArgumentBuffers ? uint32_t(group) : 0,
-                .binding = shaderIndex,
-            };
-
-            MatchVariant(
-                shaderBindingInfo.bindingInfo,
-                [&](const BufferBindingInfo& bindingInfo) {
-                    switch (bindingInfo.type) {
-                        case wgpu::BufferBindingType::Uniform:
-                            bindings.uniform.emplace(srcBindingPoint, dstBindingPoint);
-                            break;
-                        case kInternalStorageBufferBinding:
-                        case wgpu::BufferBindingType::Storage:
-                        case wgpu::BufferBindingType::ReadOnlyStorage:
-                        case kInternalReadOnlyStorageBufferBinding:
-                            bindings.storage.emplace(srcBindingPoint, dstBindingPoint);
-
-                            // Use the ShaderIndex as the indices for the buffer size lookups in
-                            // the array length uniform transform. This is used to compute the
-                            // size of variable length arrays in storage buffers.
-                            arrayLengthFromConstants.bindpoint_to_size_index.emplace(
-                                srcBindingPoint, dstBindingPoint.binding);
-                            break;
-                        case wgpu::BufferBindingType::BindingNotUsed:
-                        case wgpu::BufferBindingType::Undefined:
-                            DAWN_UNREACHABLE();
-                            break;
-                    }
-                },
-                [&](const SamplerBindingInfo& bindingInfo) {
-                    bindings.sampler.emplace(srcBindingPoint, dstBindingPoint);
-                },
-                [&](const TextureBindingInfo& bindingInfo) {
-                    bindings.texture.emplace(srcBindingPoint, dstBindingPoint);
-                },
-                [&](const StorageTextureBindingInfo& bindingInfo) {
-                    bindings.storage_texture.emplace(srcBindingPoint, dstBindingPoint);
-                },
-                [&](const ExternalTextureBindingInfo& bindingInfo) {
-                    const auto& etBindingMap = bgl->GetExternalTextureBindingExpansionMap();
-                    const auto& expansion = etBindingMap.find(binding);
-                    DAWN_ASSERT(expansion != etBindingMap.end());
-
-                    const auto& bindingExpansion = expansion->second;
-                    tint::BindingPoint plane0{
-                        .group = dstBindingPoint.group,
-                        .binding = bindingIndexInfo[bgl->GetBindingIndex(bindingExpansion.plane0)],
-                    };
-                    tint::BindingPoint plane1{
-                        .group = dstBindingPoint.group,
-                        .binding = bindingIndexInfo[bgl->GetBindingIndex(bindingExpansion.plane1)],
-                    };
-                    tint::BindingPoint metadata{
-                        .group = dstBindingPoint.group,
-                        .binding = bindingIndexInfo[bgl->GetBindingIndex(bindingExpansion.params)],
-                    };
-
-                    bindings.external_texture.emplace(
-                        srcBindingPoint,
-                        tint::msl::writer::ExternalTexture{metadata, plane0, plane1});
-                },
-                [](const InputAttachmentBindingInfo&) { DAWN_UNREACHABLE(); });
+                case wgpu::BufferBindingType::Uniform:
+                    break;
+                case wgpu::BufferBindingType::BindingNotUsed:
+                case wgpu::BufferBindingType::Undefined:
+                    DAWN_UNREACHABLE();
+                    break;
+            }
         }
     }
-    return bindings;
+    return arrayLength;
 }
 
 std::unordered_map<uint32_t, tint::msl::writer::ArgumentBufferInfo> GenerateArgumentBufferInfo(
@@ -229,18 +167,25 @@ std::unordered_map<uint32_t, tint::msl::writer::ArgumentBufferInfo> GenerateArgu
         return {};
     }
 
-    // TODO(363031535): The dynamic offsets should all move to be immediates and contained into a
-    // single buffer.
     std::unordered_map<uint32_t, tint::msl::writer::ArgumentBufferInfo> info = {};
 
     uint32_t curBufferIdx = kArgumentBufferSlotMax;
     for (BindGroupIndex group : layout->GetBindGroupLayoutsMask()) {
         const BindGroupLayout* bgl = ToBackend(layout->GetBindGroupLayout(group));
 
-        // Node, this buffer index value needs to match up to the value set in the
-        // CommandBufferMTL #argument-buffer-index
+        // Note, both of these buffer index values need to match up to the value set in the
+        // CommandBufferMTL #argument-buffer-and-dynamic-offsets-buffer-indices
+        uint32_t argumentBufferIdx = curBufferIdx--;
+        // TODO(crbug.com/363031535): The dynamic offsets should all be in a single grouping
+        // which is in the immediates buffer.
+        std::optional<uint32_t> dynamicOffsetsBufferIdx = std::nullopt;
+        if (uint32_t(bgl->GetDynamicBufferCount()) > 0u) {
+            dynamicOffsetsBufferIdx = curBufferIdx--;
+        }
+
         tint::msl::writer::ArgumentBufferInfo argBufferInfo = {
-            .id = curBufferIdx--,
+            .id = argumentBufferIdx,
+            .dynamic_buffer_id = dynamicOffsetsBufferIdx,
         };
 
         uint32_t curDynamicOffset = 0;
@@ -252,17 +197,16 @@ std::unordered_map<uint32_t, tint::msl::writer::ArgumentBufferInfo> GenerateArgu
                 bindingInfo.bindingLayout,  //
                 [&](const BufferBindingInfo& binding) {
                     if (binding.hasDynamicOffset) {
-                        argBufferInfo.dynamic_buffer_id = curBufferIdx--;
-
                         argBufferInfo.binding_info_to_offset_index.insert(
-                            {static_cast<uint32_t>(bindingInfo.binding), curDynamicOffset++});
+                            {uint32_t{bindingIndex}, curDynamicOffset++});
                     }
                 },
                 [&](const SamplerBindingInfo& bindingInfo) {},
                 [&](const StaticSamplerBindingInfo& bindingInfo) {},
-                [&](const TextureBindingInfo& bindingInfo) {},
+                [&](const TextureBindingInfo& bindingInfo) {}, [](const TexelBufferBindingInfo&) {},
                 [&](const StorageTextureBindingInfo& bindingInfo) {},
-                [](const InputAttachmentBindingInfo&) { DAWN_CHECK(false); });
+                [](const InputAttachmentBindingInfo&) { DAWN_UNREACHABLE(); },
+                [](const ExternalTextureBindingInfo&) { DAWN_UNREACHABLE(); });
         }
         info.insert({static_cast<uint32_t>(group), argBufferInfo});
     }
@@ -278,17 +222,30 @@ ResultOrError<CacheResult<MslCompilation>> TranslateToMSL(
     uint32_t sampleMask,
     const RenderPipeline* renderPipeline,
     const BindingInfoArray& moduleBindingInfo,
-    bool useStrictMath) {
+    bool useStrictMath,
+    const ImmediateMask& pipelineImmediateMask) {
     std::ostringstream errorStream;
     errorStream << "Tint MSL failure:\n";
 
-    tint::msl::writer::ArrayLengthOptions arrayLengthFromConstants;
-    arrayLengthFromConstants.ubo_binding = kBufferLengthBufferSlot;
-
     bool useArgumentBuffers = device->IsToggleEnabled(Toggle::MetalUseArgumentBuffers);
 
-    tint::msl::writer::Bindings bindings = GenerateBindingInfo(
-        stage, layout, moduleBindingInfo, arrayLengthFromConstants, useArgumentBuffers);
+    tint::Bindings bindings =
+        GenerateBindingRemapping(layout, stage, [&](BindGroupIndex group, BindingIndex index) {
+            if (useArgumentBuffers) {
+                return tint::BindingPoint{
+                    .group = uint32_t{group},
+                    .binding = ToMTLArgumentBufferIndex(index),
+                };
+            } else {
+                return tint::BindingPoint{
+                    .group = 0,
+                    .binding = layout->GetBindingIndexInfo(stage)[group][index],
+                };
+            }
+        });
+
+    tint::msl::writer::ArrayLengthOptions arrayLengthFromConstants =
+        GenerateArrayLengthOptions(layout, stage);
 
     std::unordered_map<uint32_t, tint::msl::writer::ArgumentBufferInfo> argumentBufferInfo =
         GenerateArgumentBufferInfo(stage, layout, moduleBindingInfo, useArgumentBuffers);
@@ -304,18 +261,15 @@ ResultOrError<CacheResult<MslCompilation>> TranslateToMSL(
 
             // Tell Tint to map (kPullingBufferBindingSet, slot) to this MSL buffer index.
             tint::BindingPoint srcBindingPoint{
-                .group = uint32_t(kPullingBufferBindingSet),
-                .binding = uint8_t(slot),
+                .group = uint32_t{kPullingBufferBindingSet},
+                .binding = uint8_t{slot},
             };
             tint::BindingPoint dstBindingPoint{
                 .group = 0,
                 .binding = metalIndex,
             };
             if (srcBindingPoint != dstBindingPoint) {
-                bindings.storage.emplace(srcBindingPoint, tint::BindingPoint{
-                                                              .group = 0,
-                                                              .binding = dstBindingPoint.binding,
-                                                          });
+                bindings.storage.emplace(srcBindingPoint, dstBindingPoint);
             }
 
             // Use the ShaderIndex as the indices for the buffer size lookups in the array
@@ -325,6 +279,12 @@ ResultOrError<CacheResult<MslCompilation>> TranslateToMSL(
         }
     }
 
+    if (!arrayLengthFromConstants.bindpoint_to_size_index.empty()) {
+        arrayLengthFromConstants.buffer_sizes_offset =
+            GetImmediateBufferSizesByteOffset(pipelineImmediateMask);
+    }
+
+    // Type should match src/tint/lang/msl/writer/common/options.h
     std::unordered_map<uint32_t, uint32_t> pixelLocalAttachments;
     if (stage == SingleShaderStage::Fragment && layout->HasPixelLocalStorage()) {
         const AttachmentState* attachmentState = renderPipeline->GetAttachmentState();
@@ -333,8 +293,8 @@ ResultOrError<CacheResult<MslCompilation>> TranslateToMSL(
         std::vector<ColorAttachmentIndex> storageAttachmentPacking =
             attachmentState->ComputeStorageAttachmentPackingInColorAttachments();
 
-        for (size_t i = 0; i < storageAttachmentSlots.size(); i++) {
-            pixelLocalAttachments[i] = uint8_t(storageAttachmentPacking[i]);
+        for (uint32_t i = 0; i < storageAttachmentSlots.size(); i++) {
+            pixelLocalAttachments[i] = uint8_t{storageAttachmentPacking[i]};
         }
     }
 
@@ -342,87 +302,110 @@ ResultOrError<CacheResult<MslCompilation>> TranslateToMSL(
     req.stage = stage;
     req.shaderModuleHash = programmableStage.module->GetHash();
     req.inputProgram = UnsafeUnserializedValue(programmableStage.module->UseTintProgram());
-    req.substituteOverrideConfig = BuildSubstituteOverridesTransformConfig(programmableStage);
-    req.entryPointName = programmableStage.entryPoint.c_str();
     req.disableSymbolRenaming = device->IsToggleEnabled(Toggle::DisableSymbolRenaming);
     req.usesSubgroupMatrix = programmableStage.metadata->usesSubgroupMatrix;
     req.platform = UnsafeUnserializedValue(device->GetPlatform());
     req.useStrictMath = useStrictMath;
 
+    req.tintOptions.substitute_overrides_config = {
+        .map = BuildSubstituteOverridesTransformConfig(programmableStage),
+    };
     req.tintOptions.strip_all_names = !req.disableSymbolRenaming;
+    req.tintOptions.entry_point_name = programmableStage.entryPoint;
     req.tintOptions.remapped_entry_point_name = device->GetIsolatedEntryPointName();
     req.tintOptions.disable_robustness = !device->IsRobustnessEnabled();
-    req.tintOptions.buffer_size_ubo_index = kBufferLengthBufferSlot;
+    req.tintOptions.disable_workgroup_init = device->IsToggleEnabled(Toggle::DisableWorkgroupInit);
+    req.tintOptions.disable_polyfill_integer_div_mod =
+        device->IsToggleEnabled(Toggle::DisablePolyfillsOnIntegerDivisonAndModulo);
+    req.tintOptions.disable_integer_range_analysis =
+        !device->IsToggleEnabled(Toggle::EnableIntegerRangeAnalysisInRobustness);
+
     req.tintOptions.fixed_sample_mask = sampleMask;
-    req.tintOptions.disable_workgroup_init = false;
-    req.tintOptions.disable_demote_to_helper =
-        device->IsToggleEnabled(Toggle::DisableDemoteToHelper);
     req.tintOptions.emit_vertex_point_size =
         stage == SingleShaderStage::Vertex &&
         renderPipeline->GetPrimitiveTopology() == wgpu::PrimitiveTopology::PointList;
+    req.tintOptions.immediate_binding_point = tint::BindingPoint{0, kImmediateBlockBufferSlot};
     req.tintOptions.array_length_from_constants = std::move(arrayLengthFromConstants);
     req.tintOptions.pixel_local_attachments = std::move(pixelLocalAttachments);
     req.tintOptions.bindings = std::move(bindings);
-    req.tintOptions.disable_polyfill_integer_div_mod =
-        device->IsToggleEnabled(Toggle::DisablePolyfillsOnIntegerDivisonAndModulo);
-    req.tintOptions.scalarize_max_min_clamp = device->IsToggleEnabled(Toggle::ScalarizeMaxMinClamp);
-    req.tintOptions.disable_module_constant_f16 =
-        device->IsToggleEnabled(Toggle::MetalDisableModuleConstantF16);
     req.tintOptions.vertex_pulling_config = std::move(vertexPullingTransformConfig);
-    req.tintOptions.enable_integer_range_analysis =
-        device->IsToggleEnabled(Toggle::EnableIntegerRangeAnalysisInRobustness);
+
+    // Set internal immediate offsets
+    if (stage == SingleShaderStage::Fragment &&
+        HasImmediates(&RenderImmediates::clampFragDepth, pipelineImmediateMask)) {
+        uint32_t offsetStartBytes = GetImmediateByteOffsetInPipeline(
+            &RenderImmediates::clampFragDepth, pipelineImmediateMask);
+        req.tintOptions.depth_range_offsets = {offsetStartBytes,
+                                               offsetStartBytes + kImmediateElementByteSize};
+    }
+    if (stage == SingleShaderStage::Compute) {
+        req.tintOptions.non_constant_zero_offset = GetImmediateByteOffsetInPipeline(
+            &ComputeImmediates::nonConstantZero, pipelineImmediateMask);
+    } else {
+        req.tintOptions.non_constant_zero_offset = GetImmediateByteOffsetInPipeline(
+            &RenderImmediates::nonConstantZero, pipelineImmediateMask);
+    }
+
     req.tintOptions.use_argument_buffers = useArgumentBuffers;
     req.tintOptions.group_to_argument_buffer_info = std::move(argumentBufferInfo);
+
+    req.tintOptions.workarounds.scalarize_max_min_clamp =
+        device->IsToggleEnabled(Toggle::ScalarizeMaxMinClamp);
+    req.tintOptions.workarounds.disable_module_constant_f16 =
+        device->IsToggleEnabled(Toggle::MetalDisableModuleConstantF16);
+    req.tintOptions.workarounds.polyfill_subgroup_broadcast_f16 =
+        device->IsToggleEnabled(Toggle::EnableSubgroupsIntelGen9);
+    req.tintOptions.workarounds.polyfill_clamp_float =
+        device->IsToggleEnabled(Toggle::MetalPolyfillClampFloat);
+    req.tintOptions.workarounds.polyfill_unpack_2x16_snorm =
+        device->IsToggleEnabled(Toggle::MetalPolyfillUnpack2x16snorm);
+    req.tintOptions.workarounds.polyfill_unpack_2x16_unorm =
+        device->IsToggleEnabled(Toggle::MetalPolyfillUnpack2x16unorm);
+    req.tintOptions.workarounds.polyfill_tanh_f16 =
+        device->IsToggleEnabled(Toggle::MetalPolyfillTanhF16);
+    req.tintOptions.workarounds.replace_workgroup_bool_with_u32 =
+        device->IsToggleEnabled(Toggle::MetalReplaceWorkgroupBoolWithU32);
+    req.tintOptions.workarounds.collapse_subgroup_min_max =
+        device->IsToggleEnabled(Toggle::CollapseSubgroupMinMax);
+    req.tintOptions.workarounds.fix_u32_div_mod =
+        device->IsToggleEnabled(Toggle::MetalFixU32DivMod);
+    req.tintOptions.workarounds.polyfill_bool_vec_dynamic_store =
+        device->IsToggleEnabled(Toggle::MetalPolyfillBoolVecDynamicStore);
+
+    req.tintOptions.extensions.disable_demote_to_helper =
+        device->IsToggleEnabled(Toggle::DisableDemoteToHelper);
 
     req.limits = LimitsForCompilationRequest::Create(device->GetLimits().v1);
     req.adapterSupportedLimits = UnsafeUnserializedValue(
         LimitsForCompilationRequest::Create(device->GetAdapter()->GetLimits().v1));
+    req.minSubgroupSize = device->GetAdapter()->GetPhysicalDevice()->GetSubgroupMinSize();
     req.maxSubgroupSize = device->GetAdapter()->GetPhysicalDevice()->GetSubgroupMaxSize();
 
     CacheResult<MslCompilation> mslCompilation;
     DAWN_TRY_LOAD_OR_RUN(
         mslCompilation, device, std::move(req), MslCompilation::FromValidatedBlob,
         [](MslCompilationRequest r) -> ResultOrError<MslCompilation> {
-            TRACE_EVENT0(r.platform.UnsafeGetValue(), General, "tint::msl::writer::Generate");
+            TRACE_EVENT(DAWN_TRACE_CATEGORY(), "tint::msl::writer::Generate");
             // Requires Tint Program here right before actual using.
             auto shaderModule = r.inputProgram.UnsafeGetValue();
             auto inputProgram = shaderModule->GetTintProgram();
+            auto device = shaderModule->GetDevice();
             const tint::Program* tintInputProgram = &(inputProgram->program);
             // Convert the AST program to an IR module.
             tint::Result<tint::core::ir::Module> ir;
             {
                 SCOPED_DAWN_HISTOGRAM_TIMER_MICROS(r.platform.UnsafeGetValue(),
                                                    "ShaderModuleProgramToIR");
-                ir = tint::wgsl::reader::ProgramToLoweredIR(
-                    *tintInputProgram,
-                    shaderModule->GetDevice()->GetTintInternalCompilerErrorCallback());
+                tint::wgsl::reader::IROptions irOptions{
+                    .ice_callback = device->GetTintInternalCompilerErrorCallback(),
+                    .dump_ir_when_validating = device->IsToggleEnabled(Toggle::DumpTintIR),
+                    .enable_validation_asserts =
+                        device->IsToggleEnabled(Toggle::EnableTintIRValidationAsserts),
+                };
+                ir = tint::wgsl::reader::ProgramToLoweredIR(*tintInputProgram, irOptions);
                 DAWN_INVALID_IF(ir != tint::Success,
                                 "An error occurred while generating Tint IR\n%s",
                                 ir.Failure().reason);
-            }
-
-            {
-                SCOPED_DAWN_HISTOGRAM_TIMER_MICROS(r.platform.UnsafeGetValue(),
-                                                   "ShaderModuleSingleEntryPoint");
-                auto singleEntryPointResult =
-                    tint::core::ir::transform::SingleEntryPoint(ir.Get(), r.entryPointName);
-                DAWN_INVALID_IF(singleEntryPointResult != tint::Success,
-                                "Pipeline single entry point (IR) failed:\n%s",
-                                singleEntryPointResult.Failure().reason);
-            }
-
-            // this needs to run after SingleEntryPoint transform which removes unused
-            // overrides for the current entry point.
-            {
-                SCOPED_DAWN_HISTOGRAM_TIMER_MICROS(r.platform.UnsafeGetValue(),
-                                                   "ShaderModuleSubstituteOverrides");
-                tint::core::ir::transform::SubstituteOverridesConfig cfg;
-                cfg.map = std::move(r.substituteOverrideConfig);
-                auto substituteOverridesResult =
-                    tint::core::ir::transform::SubstituteOverrides(ir.Get(), cfg);
-                DAWN_INVALID_IF(substituteOverridesResult != tint::Success,
-                                "Pipeline override substitution (IR) failed:\n%s",
-                                substituteOverridesResult.Failure().reason);
             }
 
             // Generate MSL.
@@ -443,10 +426,33 @@ ResultOrError<CacheResult<MslCompilation>> TranslateToMSL(
                 // Validate workgroup size and workgroup storage size.
                 DAWN_TRY_ASSIGN(localSize,
                                 ValidateComputeStageWorkgroupSize(
-                                    result->workgroup_info.x, result->workgroup_info.y,
-                                    result->workgroup_info.z, result->workgroup_info.storage_size,
-                                    r.usesSubgroupMatrix, r.maxSubgroupSize, r.limits,
-                                    r.adapterSupportedLimits.UnsafeGetValue()));
+                                    result->workgroup_info, r.usesSubgroupMatrix, r.maxSubgroupSize,
+                                    r.limits, r.adapterSupportedLimits.UnsafeGetValue()));
+
+                if (!result->workgroup_allocations.empty()) {
+                    DAWN_ASSERT(result->workgroup_allocations.size() == 1);
+
+                    uint32_t maxComputeWorkgroupStorageSize =
+                        r.limits.maxComputeWorkgroupStorageSize;
+                    uint64_t size = result->workgroup_allocations.front();
+                    DAWN_INTERNAL_ERROR_IF(
+                        size > maxComputeWorkgroupStorageSize,
+                        "The total combined workgroup storage (%u bytes) size with all workgroup "
+                        "variables combined into a single structure is larger than the maximum "
+                        "allowed (%u bytes).%s",
+                        size, maxComputeWorkgroupStorageSize,
+                        DAWN_INCREASE_LIMIT_MESSAGE(r.adapterSupportedLimits.UnsafeGetValue(),
+                                                    maxComputeWorkgroupStorageSize, size));
+                }
+
+                if (result->workgroup_info.subgroup_size.has_value()) {
+                    uint32_t explicitSubgroupSize = result->workgroup_info.subgroup_size.value();
+                    DAWN_INVALID_IF(
+                        explicitSubgroupSize < r.minSubgroupSize ||
+                            explicitSubgroupSize > r.maxSubgroupSize,
+                        "The subgroup_size attribute (%u) is not in the allowed range ([%u, %u]).",
+                        explicitSubgroupSize, r.minSubgroupSize, r.maxSubgroupSize);
+                }
             }
 
             auto msl = std::move(result->msl);
@@ -465,19 +471,18 @@ ResultOrError<CacheResult<MslCompilation>> TranslateToMSL(
             // category. -Wunused-variable in particular comes up a lot in generated code, and
             // some (old?) Metal drivers accidentally treat it as a MTLLibraryErrorCompileError
             // instead of a warning.
-            msl = R"(
-                    #ifdef __clang__
-                    #pragma clang diagnostic ignored "-Wall"
-                    #endif
-                )" +
-                  math_mode_heading + msl;
+            msl = R"(#ifdef __clang__
+#pragma clang diagnostic ignored "-Wall"
+#endif
+)" + math_mode_heading +
+                  msl;
 
             return MslCompilation{{
                 std::move(msl),
                 r.tintOptions.remapped_entry_point_name,
                 result->needs_storage_buffer_sizes,
                 result->has_invariant_attribute,
-                std::move(result->workgroup_info.allocations),
+                std::move(result->workgroup_allocations),
                 localSize,
             }};
         },
@@ -497,11 +502,12 @@ ResultOrError<CacheResult<MslCompilation>> TranslateToMSL(
 MaybeError ShaderModule::CreateFunction(SingleShaderStage stage,
                                         const ProgrammableStage& programmableStage,
                                         const PipelineLayout* layout,
+                                        const ImmediateMask& pipelineImmediateMask,
                                         ShaderModule::MetalFunctionData* out,
                                         uint32_t sampleMask,
                                         const RenderPipeline* renderPipeline) {
-    TRACE_EVENT1(GetDevice()->GetPlatform(), General, "metal::ShaderModule::CreateFunction",
-                 "label", utils::GetLabelForTrace(GetLabel()));
+    TRACE_EVENT(DAWN_TRACE_CATEGORY(), "metal::ShaderModule::CreateFunction", "label",
+                utils::GetLabelForTrace(GetLabel()));
 
     DAWN_ASSERT(!IsError());
     DAWN_ASSERT(out);
@@ -514,10 +520,10 @@ MaybeError ShaderModule::CreateFunction(SingleShaderStage stage,
     }
 
     CacheResult<MslCompilation> mslCompilation;
-    DAWN_TRY_ASSIGN(
-        mslCompilation,
-        TranslateToMSL(GetDevice(), programmableStage, stage, layout, sampleMask, renderPipeline,
-                       GetEntryPoint(entryPointName).bindings, GetStrictMath().value_or(false)));
+    DAWN_TRY_ASSIGN(mslCompilation,
+                    TranslateToMSL(GetDevice(), programmableStage, stage, layout, sampleMask,
+                                   renderPipeline, GetEntryPoint(entryPointName).bindings,
+                                   GetStrictMath().value_or(false), pipelineImmediateMask));
 
     out->needsStorageBufferLength = mslCompilation->needsStorageBufferLength;
     out->workgroupAllocations = std::move(mslCompilation->workgroupAllocations);
@@ -564,7 +570,7 @@ MaybeError ShaderModule::CreateFunction(SingleShaderStage stage,
     NSPRef<id<MTLLibrary>> library;
     platform::metrics::DawnHistogramTimer timer(GetDevice()->GetPlatform());
     {
-        TRACE_EVENT0(GetDevice()->GetPlatform(), General, "MTLDevice::newLibraryWithSource");
+        TRACE_EVENT(DAWN_TRACE_CATEGORY(), "MTLDevice::newLibraryWithSource");
         library = AcquireNSPRef([mtlDevice newLibraryWithSource:mslSource.Get()
                                                         options:compileOptions.Get()
                                                           error:&error]);
@@ -586,7 +592,7 @@ MaybeError ShaderModule::CreateFunction(SingleShaderStage stage,
         [[NSString alloc] initWithUTF8String:mslCompilation->remappedEntryPointName.c_str()]);
 
     {
-        TRACE_EVENT0(GetDevice()->GetPlatform(), General, "MTLLibrary::newFunctionWithName");
+        TRACE_EVENT(DAWN_TRACE_CATEGORY(), "MTLLibrary::newFunctionWithName");
         out->function = AcquireNSPRef([*library newFunctionWithName:name.Get()]);
         // TODO(372181030): Remove this unnecessary check when we understand why the MTLFunction
         // might be nil here.

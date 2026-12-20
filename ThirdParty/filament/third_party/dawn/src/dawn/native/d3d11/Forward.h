@@ -28,7 +28,7 @@
 #ifndef SRC_DAWN_NATIVE_D3D11_FORWARD_H_
 #define SRC_DAWN_NATIVE_D3D11_FORWARD_H_
 
-#include "dawn/native/ToBackend.h"
+#include "src/dawn/native/ToBackend.h"
 
 namespace dawn::native::d3d11 {
 
@@ -67,6 +67,7 @@ struct D3D11BackendTraits {
     using QueueType = Queue;
     using RenderPipelineType = RenderPipeline;
     using ResourceHeapType = Heap;
+    using ResourceTableType = void;  // D3D11 cannot support resource tables.
     using SamplerType = Sampler;
     using ShaderModuleType = ShaderModule;
     using SharedFenceType = SharedFence;

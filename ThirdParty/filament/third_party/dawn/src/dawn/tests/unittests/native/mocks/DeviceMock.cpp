@@ -25,23 +25,23 @@
 // OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-#include "dawn/tests/unittests/native/mocks/DeviceMock.h"
+#include "src/dawn/tests/unittests/native/mocks/DeviceMock.h"
 
 #include <utility>
 
-#include "dawn/tests/unittests/native/mocks/BindGroupLayoutMock.h"
-#include "dawn/tests/unittests/native/mocks/BindGroupMock.h"
-#include "dawn/tests/unittests/native/mocks/BufferMock.h"
-#include "dawn/tests/unittests/native/mocks/CommandBufferMock.h"
-#include "dawn/tests/unittests/native/mocks/ComputePipelineMock.h"
-#include "dawn/tests/unittests/native/mocks/ExternalTextureMock.h"
-#include "dawn/tests/unittests/native/mocks/PipelineLayoutMock.h"
-#include "dawn/tests/unittests/native/mocks/QuerySetMock.h"
-#include "dawn/tests/unittests/native/mocks/QueueMock.h"
-#include "dawn/tests/unittests/native/mocks/RenderPipelineMock.h"
-#include "dawn/tests/unittests/native/mocks/SamplerMock.h"
-#include "dawn/tests/unittests/native/mocks/ShaderModuleMock.h"
-#include "dawn/tests/unittests/native/mocks/TextureMock.h"
+#include "src/dawn/tests/unittests/native/mocks/BindGroupLayoutMock.h"
+#include "src/dawn/tests/unittests/native/mocks/BindGroupMock.h"
+#include "src/dawn/tests/unittests/native/mocks/BufferMock.h"
+#include "src/dawn/tests/unittests/native/mocks/CommandBufferMock.h"
+#include "src/dawn/tests/unittests/native/mocks/ComputePipelineMock.h"
+#include "src/dawn/tests/unittests/native/mocks/ExternalTextureMock.h"
+#include "src/dawn/tests/unittests/native/mocks/PipelineLayoutMock.h"
+#include "src/dawn/tests/unittests/native/mocks/QuerySetMock.h"
+#include "src/dawn/tests/unittests/native/mocks/QueueMock.h"
+#include "src/dawn/tests/unittests/native/mocks/RenderPipelineMock.h"
+#include "src/dawn/tests/unittests/native/mocks/SamplerMock.h"
+#include "src/dawn/tests/unittests/native/mocks/ShaderModuleMock.h"
+#include "src/dawn/tests/unittests/native/mocks/TextureMock.h"
 
 namespace dawn::native {
 
@@ -55,12 +55,12 @@ DeviceMock::DeviceMock(AdapterBase* adapter,
     : DeviceBase(adapter, descriptor, deviceToggles, std::move(lostEvent)) {
     // Set all default creation functions to return nice mock objects.
     ON_CALL(*this, CreateBindGroupImpl)
-        .WillByDefault(WithArgs<0>(
-            [this](const BindGroupDescriptor* descriptor) -> ResultOrError<Ref<BindGroupBase>> {
-                return AcquireRef(new NiceMock<BindGroupMock>(this, descriptor));
-            }));
+        .WillByDefault(WithArgs<0>([this](const UnpackedPtr<BindGroupDescriptor>& descriptor)
+                                       -> ResultOrError<Ref<BindGroupBase>> {
+            return AcquireRef(new NiceMock<BindGroupMock>(this, descriptor));
+        }));
     ON_CALL(*this, CreateBindGroupLayoutImpl)
-        .WillByDefault(WithArgs<0>([this](const BindGroupLayoutDescriptor* descriptor)
+        .WillByDefault(WithArgs<0>([this](const UnpackedPtr<BindGroupLayoutDescriptor>& descriptor)
                                        -> ResultOrError<Ref<BindGroupLayoutInternalBase>> {
             return AcquireRef(new NiceMock<BindGroupLayoutMock>(this, descriptor));
         }));
@@ -126,7 +126,6 @@ DeviceMock::DeviceMock(AdapterBase* adapter,
     ON_CALL(*this, TickImpl).WillByDefault([]() -> MaybeError { return {}; });
 
     // Initialize the device.
-    GetInstance()->GetEventManager()->TrackEvent(mLostEvent);
     QueueDescriptor desc = {};
     EXPECT_FALSE(
         Initialize(descriptor, AcquireRef(new NiceMock<QueueMock>(this, &desc))).IsError());

@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.19)
 project(filament-tests)
 
-if(IOS OR WEBGL)
+if(IOS OR WASM)
     return()
 endif()
 
@@ -54,53 +54,69 @@ list(APPEND RESGEN_SOURCE ${DUMMY_SRC})
 # Unit tests
 # ==================================================================================================
 
-# The following tests rely on private APIs that are stripped
-# away in Release builds
-if (TNT_DEV)
-    add_executable(test_${TARGET}
-            MockDriver.h
-            filament_AtlasAllocator_test.cpp
-            test_BufferAllocator.cpp
-            test_BufferAllocatorStress.cpp
-            test_CircularQueue.cpp
-            test_FenceManager.cpp
-            test_UboManager.cpp
-            filament_test_exposure.cpp
-            filament_rendering_test.cpp
-            filament_bimap_test.cpp
-            filament_framegraph_test.cpp
-            filament_test.cpp
-            ${RESGEN_SOURCE})
+if (FILAMENT_BUILD_TESTING)
+    # The following tests rely on private APIs that are stripped
+    # away in Release builds
+    if (TNT_DEV)
+        add_executable(test_${TARGET}
+                MockDriver.h
+                filament_AtlasAllocator_test.cpp
+                test_BufferAllocator.cpp
+                test_BufferAllocatorStress.cpp
+                test_BufferBounds.cpp
+                test_BufferStuffingDetector.cpp
+                test_CircularQueue.cpp
+                test_compact.cpp
+                test_DeformationAndViewMemory.cpp
+                test_EngineAndPostProcessMemory.cpp
+                test_EngineShutdown.cpp
+                test_FenceManager.cpp
+                test_FramePacer.cpp
+                test_HwDescriptorSetLayoutFactory.cpp
+                test_LocalProgramCache.cpp
+                test_RenderPassAutoInstancing.cpp
+                test_TextureCache.cpp
+                test_UboManager.cpp
+                test_VertexBuffer.cpp
+                filament_test_exposure.cpp
+                filament_rendering_test.cpp
+                filament_shadow_test.cpp
+                filament_bimap_test.cpp
+                filament_framegraph_test.cpp
+                filament_test.cpp
+                filament_test_material.cpp
+                ${RESGEN_SOURCE})
 
-    target_link_libraries(test_${TARGET} PRIVATE filament gtest)
-    target_compile_options(test_${TARGET} PRIVATE ${COMPILER_FLAGS})
-    target_include_directories(test_${TARGET} PRIVATE ${RESOURCE_DIR})
-    set_target_properties(test_${TARGET} PROPERTIES FOLDER Tests)
+        if (FILAMENT_SUPPORTS_MOTION_VECTORS)
+            target_sources(test_${TARGET} PRIVATE filament_motion_vectors_test.cpp)
+        endif()
 
-    add_executable(test_depth depth_test.cpp)
-    target_link_libraries(test_depth PRIVATE utils)
+        target_link_libraries(test_${TARGET} PRIVATE filamat filament gtest)
+        target_compile_options(test_${TARGET} PRIVATE ${COMPILER_FLAGS})
+        target_include_directories(test_${TARGET} PRIVATE
+                ${RESOURCE_DIR}
+                ${FILAMENT}/filament/backend/src
+        )
+        set_target_properties(test_${TARGET} PROPERTIES FOLDER Tests)
+
+        add_executable(test_depth depth_test.cpp)
+        target_link_libraries(test_depth PRIVATE utils)
+    endif()
+
+    add_executable(test_material_parser
+            filament_test_material_parser.cpp
+            ${RESGEN_SOURCE}
+    )
+    target_link_libraries(test_material_parser PRIVATE filamat filament gtest)
+    target_compile_options(test_material_parser PRIVATE ${COMPILER_FLAGS})
+    target_include_directories(test_material_parser PRIVATE ${RESOURCE_DIR})
+    set_target_properties(test_material_parser PROPERTIES FOLDER Tests)
+
+    if (ANDROID)
+        add_executable(test_compiler compiler_test.cpp)
+        target_link_libraries(test_compiler PRIVATE gtest utils EGL GLESv3)
+
+        add_executable(test_framerate test_framerate.cpp)
+        target_link_libraries(test_framerate PRIVATE filament gtest utils mediandk android)
+    endif()
 endif()
-
-if (ANDROID)
-    add_executable(test_compiler compiler_test.cpp)
-    target_link_libraries(test_compiler PRIVATE gtest)
-    target_link_libraries(test_compiler PRIVATE utils)
-    target_link_libraries(test_compiler PRIVATE EGL)
-    target_link_libraries(test_compiler PRIVATE GLESv3)
-endif()
-
-add_executable(test_material_parser
-        filament_test_material_parser.cpp
-        ${RESGEN_SOURCE})
-target_link_libraries(test_material_parser PRIVATE filament gtest)
-target_compile_options(test_material_parser PRIVATE ${COMPILER_FLAGS})
-target_include_directories(test_material_parser PRIVATE ${RESOURCE_DIR})
-set_target_properties(test_material_parser PROPERTIES FOLDER Tests)
-
-add_executable(test_material
-        filament_test_material.cpp
-        ${RESGEN_SOURCE})
-target_link_libraries(test_material PRIVATE filamat filament gtest)
-target_compile_options(test_material PRIVATE ${COMPILER_FLAGS})
-target_include_directories(test_material PRIVATE ${RESOURCE_DIR})
-set_target_properties(test_material PROPERTIES FOLDER Tests)

@@ -3,16 +3,16 @@
 // Redistribution and use in source and binary forms, with or without
 // modification, are permitted provided that the following conditions are met:
 //
-// 1. Redistributions of source code must retain the above copyright notice, this
-//    list of conditions and the following disclaimer.
+//  1. Redistributions of source code must retain the above copyright notice, this
+//     list of conditions and the following disclaimer.
 //
-// 2. Redistributions in binary form must reproduce the above copyright notice,
-//    this list of conditions and the following disclaimer in the documentation
-//    and/or other materials provided with the distribution.
+//  2. Redistributions in binary form must reproduce the above copyright notice,
+//     this list of conditions and the following disclaimer in the documentation
+//     and/or other materials provided with the distribution.
 //
-// 3. Neither the name of the copyright holder nor the names of its
-//    contributors may be used to endorse or promote products derived from
-//    this software without specific prior written permission.
+//  3. Neither the name of the copyright holder nor the names of its
+//     contributors may be used to endorse or promote products derived from
+//     this software without specific prior written permission.
 //
 // THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
 // AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
@@ -88,6 +88,9 @@ func Export(ctx context.Context,
 
 		// Fetch the table column names
 		columns, err := fetchRow[string](s, spreadsheet, dataSheet, 0)
+		if err != nil {
+			return err
+		}
 
 		counts := container.NewMap[string, int]()
 		for _, r := range results {
@@ -96,7 +99,7 @@ func Export(ctx context.Context,
 				// Check the unimplemented query tree to see if this should be classed as
 				// 'Unimplemented' instead.
 				if node := unimplemented.Get(r.Query); node != nil && node.Data != nil {
-					counts[string("Unimplemented")]++
+					counts[("Unimplemented")]++
 					continue
 				}
 			}
@@ -152,16 +155,6 @@ func Export(ctx context.Context,
 // given index.
 func rowRange(index int, sheet *sheets.Sheet) string {
 	return fmt.Sprintf("%v!A%v:%v", sheet.Properties.Title, index+1, index+1)
-}
-
-// columnRange returns a sheets range ("name!i1:i") for the entire column with
-// the given index.
-func columnRange(index int, sheet *sheets.Sheet) string {
-	col := 'A' + index
-	if index > 25 {
-		panic("UNIMPLEMENTED")
-	}
-	return fmt.Sprintf("%v!%c1:%c", sheet.Properties.Title, col, col)
 }
 
 // fetchRow returns all the values in the given sheet's row.

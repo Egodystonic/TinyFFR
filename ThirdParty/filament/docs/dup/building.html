@@ -87,7 +87,7 @@
 
         <nav id="sidebar" class="sidebar" aria-label="Table of contents">
             <div style="display:flex;align-items:center;justify-content:center">
-                <img class="flogo" src="../images/filament_logo_small.png"></img>
+                <img class="flogo" src="../images/filament_logo_small.png"/>
             </div>
             <!-- populated by js -->
             <mdbook-sidebar-scrollbox class="sidebar-scrollbox"></mdbook-sidebar-scrollbox>
@@ -158,31 +158,31 @@
 
                 <div id="content" class="content">
                     <main>
-                        <h2 id="building-filament"><a class="header" href="#building-filament">Building Filament</a></h2>
-<h3 id="prerequisites"><a class="header" href="#prerequisites">Prerequisites</a></h3>
+                        <h1 id="building-filament"><a class="header" href="#building-filament">Building Filament</a></h1>
+<h2 id="prerequisites"><a class="header" href="#prerequisites">Prerequisites</a></h2>
 <p>To build Filament, you must first install the following tools:</p>
 <ul>
 <li>CMake 3.22.1 (or more recent)</li>
-<li>clang 16.0 (or more recent)</li>
+<li>clang 17.0 (or more recent) (Required for Linux and macOS; see <a href="#windows">Windows</a> section for MSVC support)</li>
 <li><a href="https://github.com/ninja-build/ninja/wiki/Pre-built-Ninja-packages">ninja 1.10</a> (or more recent)</li>
 </ul>
 <p>Additional dependencies may be required for your operating system. Please refer to the appropriate
 section below.</p>
 <p>To build Filament for Android you must also install the following:</p>
 <ul>
-<li>Android Studio Flamingo or more recent</li>
+<li>Android Studio Quail or more recent</li>
 <li>Android SDK</li>
-<li>Android NDK 25.1 or higher</li>
-<li>Java 17</li>
+<li>Android NDK 29 or higher</li>
+<li>Java 21</li>
 </ul>
-<h3 id="environment-variables"><a class="header" href="#environment-variables">Environment variables</a></h3>
+<h2 id="environment-variables"><a class="header" href="#environment-variables">Environment variables</a></h2>
 <p>To build Filament for Android, make sure the environment variable <code>ANDROID_HOME</code> points to the
 location of your Android SDK.</p>
 <p>When building for WebGL, you'll also need to set <code>EMSDK</code>. See <a href="#webassembly">WebAssembly</a>.</p>
 <h3 id="ide"><a class="header" href="#ide">IDE</a></h3>
 <p>We recommend using CLion to develop for Filament. Simply open the root directory's CMakeLists.txt
 in CLion to obtain a usable project.</p>
-<h3 id="easy-build"><a class="header" href="#easy-build">Easy build</a></h3>
+<h2 id="easy-build"><a class="header" href="#easy-build">Easy build</a></h2>
 <p>Once the required OS specific dependencies listed below are installed, you can use the script
 located in <code>build.sh</code> to build Filament easily on macOS and Linux.</p>
 <p>This script can be invoked from anywhere and will produce build artifacts in the <code>out/</code> directory
@@ -206,7 +206,7 @@ The script offers more features described by executing <code>build.sh -h</code>.
 <li><code>-t</code>: <a href="https://google.github.io/filament/dup/fgviewer.html"><code>fgviewer</code></a></li>
 <li><code>-b</code> and <code>-y</code>: <a href="https://google.github.io/filament/notes/asan_ubsan.html">ASAN/UBSAN builds</a></li>
 </ul>
-<h3 id="filament-specific-cmake-options"><a class="header" href="#filament-specific-cmake-options">Filament-specific CMake Options</a></h3>
+<h2 id="filament-specific-cmake-options"><a class="header" href="#filament-specific-cmake-options">Filament-specific CMake Options</a></h2>
 <p>The following CMake options are boolean options specific to Filament:</p>
 <ul>
 <li><code>FILAMENT_ENABLE_LTO</code>:           Enable link-time optimizations if supported by the compiler</li>
@@ -217,25 +217,29 @@ The script offers more features described by executing <code>build.sh -h</code>.
 <li><code>FILAMENT_INSTALL_BACKEND_TEST</code>: Install the backend test library so it can be consumed on iOS</li>
 <li><code>FILAMENT_USE_EXTERNAL_GLES3</code>:   Experimental: Compile Filament against OpenGL ES 3</li>
 <li><code>FILAMENT_SKIP_SAMPLES</code>:         Don't build sample apps</li>
+<li><code>FILAMENT_ENABLE_EXCEPTIONS</code>:    Enable C++ exceptions (default: ON, OFF for iOS). Required for JNI bindings.</li>
+<li><code>FILAMENT_ENABLE_RTTI</code>:          Enable C++ RTTI (default: OFF).</li>
 </ul>
+<p>Note: If you intend to use the JNI library (Android/Java build), you need to have <code>FILAMENT_ENABLE_EXCEPTIONS</code> enabled. If you are using Filament on Android as a pure native library and want to save space, you can disable it (e.g., using <code>./build.sh -E</code>).</p>
+<p><code>build.sh -E</code> will disable exceptions when building the target libraries, but host tools will still be built with exceptions unless <code>-y none</code> is also specified. This is because tools such as <code>cmgen</code> and their <code>imageio</code> dependency still require exceptions. If both <code>-E</code> and <code>-y none</code> are specified, builds that include <code>cmgen</code>, <code>imageio</code>, or other exception-dependent tools will fail to compile.</p>
 <p>To turn an option on or off:</p>
 <pre><code class="language-shell">cd &lt;cmake-build-directory&gt;
 cmake . -DOPTION=ON       # Replace OPTION with the option name, set to ON / OFF
 </code></pre>
 <p>Options can also be set with the CMake GUI.</p>
-<h3 id="linux"><a class="header" href="#linux">Linux</a></h3>
+<h2 id="linux"><a class="header" href="#linux">Linux</a></h2>
 <p>Make sure you've installed the following dependencies:</p>
 <ul>
-<li><code>clang-16</code> or higher</li>
+<li><code>clang-17</code> or higher</li>
 <li><code>libglu1-mesa-dev</code></li>
-<li><code>libc++-16-dev</code> (<code>libcxx-devel</code> and <code>libcxx-static</code> on Fedora) or higher</li>
-<li><code>libc++abi-16-dev</code> (<code>libcxxabi-static</code> on Fedora) or higher</li>
+<li><code>libc++-17-dev</code> (<code>libcxx-devel</code> and <code>libcxx-static</code> on Fedora) or higher</li>
+<li><code>libc++abi-17-dev</code> (<code>libcxxabi-static</code> on Fedora) or higher</li>
 <li><code>ninja-build</code></li>
 <li><code>libxi-dev</code></li>
 <li><code>libxcomposite-dev</code> (<code>libXcomposite-devel</code> on Fedora)</li>
 <li><code>libxxf86vm-dev</code> (<code>libXxf86vm-devel</code> on Fedora)</li>
 </ul>
-<pre><code class="language-shell">sudo apt install clang-16 libglu1-mesa-dev libc++-16-dev libc++abi-16-dev ninja-build libxi-dev libxcomposite-dev libxxf86vm-dev -y
+<pre><code class="language-shell">sudo apt install clang-17 libglu1-mesa-dev libc++-17-dev libc++abi-17-dev ninja-build libxi-dev libxcomposite-dev libxxf86vm-dev -y
 </code></pre>
 <p>After dependencies have been installed, we highly recommend using the <a href="#easy-build">easy build</a>
 script.</p>
@@ -249,15 +253,15 @@ cmake -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=../release/fila
 <code>cmake</code> with the following command:</p>
 <pre><code class="language-shell">mkdir out/cmake-release
 cd out/cmake-release
-# Or use a specific version of clang, for instance /usr/bin/clang-16
+# Or use a specific version of clang, for instance /usr/bin/clang-17
 CC=/usr/bin/clang CXX=/usr/bin/clang++ CXXFLAGS=-stdlib=libc++ \
   cmake -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=../release/filament ../..
 </code></pre>
 <p>You can also export the <code>CC</code> and <code>CXX</code> environment variables to always point to <code>clang</code>. Another
 solution is to use <code>update-alternatives</code> to both change the default compiler, and point to a
 specific version of clang:</p>
-<pre><code class="language-shell">update-alternatives --install /usr/bin/clang clang /usr/bin/clang-16 100
-update-alternatives --install /usr/bin/clang++ clang++ /usr/bin/clang++-16 100
+<pre><code class="language-shell">update-alternatives --install /usr/bin/clang clang /usr/bin/clang-17 100
+update-alternatives --install /usr/bin/clang++ clang++ /usr/bin/clang++-17 100
 update-alternatives --install /usr/bin/cc cc /usr/bin/clang 100
 update-alternatives --install /usr/bin/c++ c++ /usr/bin/clang++ 100
 </code></pre>
@@ -265,7 +269,7 @@ update-alternatives --install /usr/bin/c++ c++ /usr/bin/clang++ 100
 <pre><code class="language-shell">ninja
 </code></pre>
 <p>This will build Filament, its tests and samples, and various host tools.</p>
-<h3 id="macos"><a class="header" href="#macos">macOS</a></h3>
+<h2 id="macos"><a class="header" href="#macos">macOS</a></h2>
 <p>To compile Filament you must have the most recent version of Xcode installed and you need to
 make sure the command line tools are setup by running:</p>
 <pre><code class="language-shell">xcode-select --install
@@ -278,14 +282,31 @@ cd out/cmake-release
 cmake -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=../release/filament ../..
 ninja
 </code></pre>
-<h3 id="ios"><a class="header" href="#ios">iOS</a></h3>
+<h2 id="ios"><a class="header" href="#ios">iOS</a></h2>
 <p>The easiest way to build Filament for iOS is to use <code>build.sh</code> and the
 <code>-p ios</code> flag. For instance to build the debug target:</p>
 <pre><code class="language-shell">./build.sh -p ios debug
 </code></pre>
 <p>See <a href="./ios/samples/README.html">ios/samples/README.md</a> for more information.</p>
-<h3 id="windows"><a class="header" href="#windows">Windows</a></h3>
-<h4 id="building-on-windows-with-visual-studio-2019-or-later"><a class="header" href="#building-on-windows-with-visual-studio-2019-or-later">Building on Windows with Visual Studio 2019 or later</a></h4>
+<h2 id="tvos"><a class="header" href="#tvos">tvOS</a></h2>
+<p>tvOS builds use the same toolchain path as iOS and are Metal-only (the OpenGL
+backend is automatically disabled). To build for Apple TV devices and the
+tvOS simulator, and bundle the results as XCFrameworks:</p>
+<pre><code class="language-shell">./build.sh -i -s -p tvos release
+</code></pre>
+<p>Omit <code>-s</code> to skip the simulator slice. Add <code>-a</code> to generate a
+<code>filament-&lt;type&gt;-tvos.tgz</code> archive. Output is installed under
+<code>out/tvos-&lt;type&gt;/filament</code> with one XCFramework per library
+(<code>tvos-arm64</code> and <code>tvos-arm64-simulator</code> slices).</p>
+<p>The deployment floor is tvOS 17.0. Note that the tvOS simulator advertises
+<code>MTLGPUFamilyApple2</code> (the Apple TV HD GPU), so features requiring comparison
+samplers (e.g. PCF shadows) are unavailable in the simulator while remaining
+available on all Apple TV 4K devices (<code>MTLGPUFamilyApple3</code>+).</p>
+<h2 id="windows"><a class="header" href="#windows">Windows</a></h2>
+<h3 id="building-on-windows-with-visual-studio-2019-or-later"><a class="header" href="#building-on-windows-with-visual-studio-2019-or-later">Building on Windows with Visual Studio 2019 or later</a></h3>
+<blockquote>
+<p>⚠️<strong>NOTE:</strong> Filament doesn't support MSYS2-based environment.</p>
+</blockquote>
 <p>Install the following components:</p>
 <ul>
 <li><a href="https://www.visualstudio.com/downloads">Visual Studio 2019 or later</a></li>
@@ -314,7 +335,7 @@ target in the <em>Solution Explorer</em> and choose <em>Build</em> to build a sp
 <code>out</code> folder run the following command.</p>
 <pre><code class="language-bat">cmake --build . --target gltf_viewer --config Release
 </code></pre>
-<h3 id="android"><a class="header" href="#android">Android</a></h3>
+<h2 id="android"><a class="header" href="#android">Android</a></h2>
 <p>Before building Filament for Android, make sure to build Filament for your host. Some of the
 host tools are required to successfully build for Android.</p>
 <p>Filament can be built for the following architectures:</p>
@@ -327,13 +348,42 @@ host tools are required to successfully build for Android.</p>
 <p>Note that the main target is the ARM 64-bit target. Our implementation is optimized first and
 foremost for <code>arm64-v8a</code>.</p>
 <p>To build Android on Windows machines, see <a href="android/Windows.html">android/Windows.md</a>.</p>
-<h4 id="easy-android-build"><a class="header" href="#easy-android-build">Easy Android build</a></h4>
+<h3 id="important-sdk-location"><a class="header" href="#important-sdk-location">Important: SDK location</a></h3>
+<p>Either ensure your <code>ANDROID_HOME</code> environment variable is set or make sure the root project
+contains a <code>local.properties</code> file with the <code>sdk.dir</code> property pointing to your installation of
+the Android SDK.</p>
+<h3 id="easy-android-build"><a class="header" href="#easy-android-build">Easy Android build</a></h3>
 <p>The easiest way to build Filament for Android is to use <code>build.sh</code> and the
 <code>-p android</code> flag. For instance to build the release target:</p>
 <pre><code class="language-shell">./build.sh -p android release
 </code></pre>
+<p>To build a sample (such as <code>android/samples/sample-hello-triangle</code>) for an ARM 64-bit phone, you would run</p>
+<pre><code class="language-shell">./build.sh -p android -q arm64-v8a -k sample-hello-triangle release
+</code></pre>
+<p>The output APK can be found in <code>android/samples/sample-hello-triangle/build/outputs/apk/release/sample-hello-triangle-release-unsigned.apk</code></p>
 <p>Run <code>build.sh -h</code> for more information.</p>
-<h4 id="manual-builds"><a class="header" href="#manual-builds">Manual builds</a></h4>
+<h3 id="android-studio"><a class="header" href="#android-studio">Android Studio</a></h3>
+<p>You must use the latest stable release of Android Studio.</p>
+<p>The Android build of filament is separated into java/kotlin client APIs, a layer of jni bindings
+that bridges java/kotlin with native code, and Filament and other component code that have been compiled
+into architecture-specific libraries. Our default Android Studio gradle setup can compile java/kotlin and
+the jni bindings for you, but it will treat the filament libraries as already compiled and present on
+the system.</p>
+<p>Therefore, before compiling the sample app or any other targets, you must
+make sure that the native filament libraries have been compiled and are located at a prescribed location
+so that the jni bindings can link against them. You can do so by using the easy build script</p>
+<pre><code class="language-shell">./build.sh -p android release -q arm64-v8a
+</code></pre>
+<p>Note that the above step will also install host machine tools into prescribed locations.  These tools are
+required for compiling Filament assets such as materials and environment maps.</p>
+<p>Now we are ready to compile the apps.  To open the project, point Studio to the <code>android</code> folder.
+After opening the project and syncing with Gradle, select the sample of your choice
+using the drop-down widget in the toolbar. Additionally, you will need to select a deployment target.
+By doing so, Android Studio will automatically try to compile the app only for that specific
+device's architecture. So if you are targeting a new Pixel phone, make sure that the step above
+(compiling the library) is targeting ARM 64-bit (<code>-q arm64-v8a</code> ), and if you are running the app on
+an emulator on a Linux machine with an x86 64-bit chipset, you would indicate (<code>-q x86_64</code>) in the above step.</p>
+<h3 id="manual-builds"><a class="header" href="#manual-builds">Manual builds</a></h3>
 <p>Invoke CMake in a build directory of your choice, inside of filament's directory. The commands
 below show how to build Filament for ARM 64-bit (<code>aarch64</code>).</p>
 <pre><code class="language-shell">mkdir out/android-build-release-aarch64
@@ -350,7 +400,7 @@ cmake -G Ninja -DCMAKE_TOOLCHAIN_FILE=../../build/toolchain-aarch64-linux-androi
 <p>This will generate Filament's Android binaries in <code>out/android-release</code>. This location is important
 to build the Android Studio projects located in <code>filament/android</code>. After install, the library
 binaries should be found in <code>out/android-release/filament/lib/arm64-v8a</code>.</p>
-<h4 id="aar"><a class="header" href="#aar">AAR</a></h4>
+<h3 id="aar"><a class="header" href="#aar">AAR</a></h3>
 <p>Before you attempt to build the AAR, make sure you've compiled and installed the native libraries
 as explained in the sections above. You must have the following ABIs built in
 <code>out/android-release/filament/lib/</code>:</p>
@@ -376,7 +426,7 @@ AAR.</p>
 </code></pre>
 <p>The <code>-Pcom.google.android.filament.dist-dir</code> can be used to specify a different installation
 directory (it must match the CMake install prefix used in the previous steps).</p>
-<h4 id="using-filaments-aar"><a class="header" href="#using-filaments-aar">Using Filament's AAR</a></h4>
+<h3 id="using-filaments-aar"><a class="header" href="#using-filaments-aar">Using Filament's AAR</a></h3>
 <p>Create a new module in your project and select <em>Import .JAR or .AAR Package</em> when prompted. Make
 sure to add the newly created module as a dependency to your application.</p>
 <p>If you do not wish to include all supported ABIs, make sure to create the appropriate flavors in
@@ -412,14 +462,14 @@ productFlavors {
     }
 }
 </code></pre>
-<h3 id="webassembly"><a class="header" href="#webassembly">WebAssembly</a></h3>
+<h2 id="webassembly"><a class="header" href="#webassembly">WebAssembly</a></h2>
 <p>The core Filament library can be cross-compiled to WebAssembly from either macOS or Linux. To get
 started, follow the instructions for building Filament on your platform (<a href="#macos">macOS</a> or
 <a href="#linux">linux</a>), which will ensure you have the proper dependencies installed.</p>
 <p>Next, you need to install the Emscripten SDK. The following instructions show how to install the
 same version that our continuous builds use.</p>
 <pre><code class="language-shell">cd &lt;your chosen parent folder for the emscripten SDK&gt;
-curl -L https://github.com/emscripten-core/emsdk/archive/refs/tags/3.1.60.zip &gt; emsdk.zip
+curl -L https://github.com/emscripten-core/emsdk/archive/refs/tags/5.0.4.zip &gt; emsdk.zip
 unzip emsdk.zip ; mv emsdk-* emsdk ; cd emsdk
 python ./emsdk.py install latest
 python ./emsdk.py activate latest

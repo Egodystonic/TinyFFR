@@ -17,13 +17,13 @@
 #ifndef TNT_FILAMAT_MATERIALINFO_H
 #define TNT_FILAMAT_MATERIALINFO_H
 
-#include <backend/DriverEnums.h>
-
-#include <filament/MaterialEnums.h>
-
 #include <private/filament/BufferInterfaceBlock.h>
 #include <private/filament/SamplerInterfaceBlock.h>
 #include <private/filament/SubpassInfo.h>
+
+#include <filament/MaterialEnums.h>
+
+#include <backend/DriverEnums.h>
 
 #include <utils/compiler.h>
 #include <utils/FixedCapacityVector.h>
@@ -46,6 +46,7 @@ struct UTILS_PUBLIC MaterialInfo {
     bool flipUV;
     bool linearFog;
     bool shadowFarAttenuation;
+    bool hasColoredPenumbra;
     bool multiBounceAO;
     bool multiBounceAOSet;
     bool specularAOSet;
@@ -54,6 +55,7 @@ struct UTILS_PUBLIC MaterialInfo {
     bool instanced;
     bool vertexDomainDeviceJittered;
     bool userMaterialHasCustomDepth;
+    bool userMaterialVertexHasCustomDepth;
     int stereoscopicEyeCount;
     filament::SpecularAmbientOcclusion specularAO;
     filament::RefractionMode refractionMode;

@@ -15,20 +15,20 @@
  */
 
 #include "details/Material.h"
-#include "details/Engine.h"
 
+#include "DynamicSpecConstKey.h"
+#include "FilamentAPI-impl.h"
 #include "Froxelizer.h"
 #include "MaterialParser.h"
 
+#include "details/Engine.h"
+
 #include "ds/ColorPassDescriptorSet.h"
 
-#include "FilamentAPI-impl.h"
-
-#include <private/filament/EngineEnums.h>
-#include <private/filament/DescriptorSets.h>
-#include <private/filament/SamplerInterfaceBlock.h>
 #include <private/filament/BufferInterfaceBlock.h>
-#include <private/filament/PushConstantInfo.h>
+#include <private/filament/DescriptorSets.h>
+#include <private/filament/EngineEnums.h>
+#include <private/filament/SamplerInterfaceBlock.h>
 #include <private/filament/Variant.h>
 
 #include <filament/Material.h>
@@ -40,26 +40,27 @@
 
 #include <filaflat/ChunkContainer.h>
 
-#include <backend/DriverEnums.h>
 #include <backend/CallbackHandler.h>
+#include <backend/DriverApiForward.h>
+#include <backend/DriverEnums.h>
 #include <backend/Program.h>
 
+#include <private/utils/Tracing.h>
+
 #include <utils/BitmaskEnum.h>
+#include <utils/compiler.h>
 #include <utils/CString.h>
+#include <utils/debug.h>
 #include <utils/FixedCapacityVector.h>
 #include <utils/Hash.h>
 #include <utils/Invocable.h>
 #include <utils/Logger.h>
-#include <utils/Panic.h>
-#include <utils/bitset.h>
-#include <utils/compiler.h>
-#include <utils/debug.h>
 #include <utils/ostream.h>
+#include <utils/Panic.h>
 
 #include <algorithm>
 #include <array>
 #include <new>
-#include <optional>
 #include <string_view>
 #include <unordered_map>
 #include <utility>
@@ -88,14 +89,18 @@ struct Material::BuilderDetails {
     const void* mPayload = nullptr;
     size_t mSize = 0;
     bool mDefaultMaterial = false;
+    bool mCopyPayload = true;
     int32_t mShBandsCount = 3;
     Builder::ShadowSamplingQuality mShadowSamplingQuality = Builder::ShadowSamplingQuality::LOW;
     UboBatchingMode mUboBatchingMode = UboBatchingMode::DEFAULT;
     std::unordered_map<
         CString,
-        std::variant<int32_t, float, bool>,
-        CString::Hasher> mConstantSpecializations;
+        std::variant<int32_t, float, bool>> mConstantSpecializations;
 };
+
+FMaterial::StaticMaterialBuilder::StaticMaterialBuilder() {
+    mImpl->mCopyPayload = false;
+}
 
 FMaterial::DefaultMaterialBuilder::DefaultMaterialBuilder() {
     mImpl->mDefaultMaterial = true;
@@ -109,9 +114,9 @@ BuilderType::Builder::Builder(Builder&& rhs) noexcept = default;
 BuilderType::Builder& BuilderType::Builder::operator=(Builder const& rhs) noexcept = default;
 BuilderType::Builder& BuilderType::Builder::operator=(Builder&& rhs) noexcept = default;
 
-Material::Builder& Material::Builder::package(const void* payload, size_t const size) {
-    mImpl->mPayload = payload;
-    mImpl->mSize = size;
+Material::Builder& Material::Builder::package(utils::Slice<const uint8_t> payload) {
+    mImpl->mPayload = payload.data();
+    mImpl->mSize = payload.size();
     return *this;
 }
 
@@ -152,8 +157,8 @@ const char* toString(ShaderModel model) {
 }
 
 Material* Material::Builder::build(Engine& engine) const {
-    MaterialDefinition* r = downcast(engine).getMaterialCache().acquire(downcast(engine),
-            mImpl->mPayload, mImpl->mSize);
+    MaterialDefinition* r = downcast(engine).getMaterialCache().acquireMaterial(downcast(engine),
+            mImpl->mPayload, mImpl->mSize, mImpl->mCopyPayload);
     if (r) {
         return downcast(engine).createMaterial(*this, *r);
     }
@@ -167,43 +172,30 @@ FMaterial::FMaterial(FEngine& engine, const Builder& builder, MaterialDefinition
                   definition.materialDomain)),
           mEngine(engine),
           mMaterialId(engine.getMaterialId()) {
+
     FILAMENT_CHECK_PRECONDITION(!mUseUboBatching || engine.isUboBatchingEnabled())
             << "UBO batching is not enabled.";
-    mSpecializationConstants = processSpecializationConstants(builder);
-    precacheDepthVariants(engine);
+
+    DriverApi& driver = engine.getDriverApi();
+
+    mDepthPrecacheDisabled =
+            driver.isWorkaroundNeeded(Workaround::DISABLE_DEPTH_PRECACHE_FOR_DEFAULT_MATERIAL);
+
+    mHasMotionVectorsVariant = computeHasMotionVectorsVariant();
+
+    mPrograms.initializeForMaterial(engine, *this, processSpecializationConstants(builder));
 
 #if FILAMENT_ENABLE_MATDBG
     // Register the material with matdbg.
     matdbg::DebugServer* server = downcast(engine).debug.server;
     if (UTILS_UNLIKELY(server)) {
-        auto const details = builder.mImpl;
+        auto const& details = builder.mImpl;
         mDebuggerId = server->addMaterial(mDefinition.name, details->mPayload, details->mSize, this);
     }
 #endif
 }
 
 FMaterial::~FMaterial() noexcept = default;
-
-void FMaterial::invalidate(Variant::type_t variantMask, Variant::type_t variantValue) noexcept {
-    // Note: This API is not public at the moment, so it's okay to have some debugging logs
-    // and extra checks.
-    if (mDefinition.materialDomain == MaterialDomain::SURFACE &&
-            !mIsDefaultMaterial &&
-            !mDefinition.hasCustomDepthShader) {
-        // it would be unsafe to invalidate any of the cached depth variant
-        if (UTILS_UNLIKELY(!((variantMask & Variant::DEP) && !(variantValue & Variant::DEP)))) {
-            char variantMaskString[16];
-            snprintf(variantMaskString, sizeof(variantMaskString), "%#x", +variantMask);
-            char variantValueString[16];
-            snprintf(variantValueString, sizeof(variantValueString), "%#x", +variantValue);
-            LOG(WARNING) << "FMaterial::invalidate(" << variantMaskString << ", "
-                         << variantValueString << ") would corrupt the depth variant cache";
-        }
-        variantMask |= Variant::DEP;
-        variantValue &= ~Variant::DEP;
-    }
-    destroyPrograms(mEngine, variantMask, variantValue);
-}
 
 void FMaterial::terminate(FEngine& engine) {
     if (mDefaultMaterialInstance) {
@@ -231,52 +223,129 @@ void FMaterial::terminate(FEngine& engine) {
     }
 #endif
 
-    destroyPrograms(engine);
-    engine.getMaterialCache().release(engine, mDefinition);
+    mPrograms.terminate(engine);
+
+    engine.getMaterialCache().releaseMaterial(engine, mDefinition);
 }
 
 filament::DescriptorSetLayout const& FMaterial::getPerViewDescriptorSetLayout(
         Variant const variant, bool const useVsmDescriptorSetLayout) const noexcept {
-    if (mDefinition.materialDomain == MaterialDomain::SURFACE) {
-        // `variant` is only sensical for MaterialDomain::SURFACE
-        if (Variant::isValidDepthVariant(variant)) {
-            return mEngine.getPerViewDescriptorSetLayoutDepthVariant();
-        }
-        if (Variant::isSSRVariant(variant)) {
-            return mEngine.getPerViewDescriptorSetLayoutSsrVariant();
-        }
+    if (mDefinition.isValidDepthVariant(variant)) {
+        return mEngine.getPerViewDescriptorSetLayoutDepthVariant();
+    }
+    if (mDefinition.isSSRVariant(variant)) {
+        return mEngine.getPerViewDescriptorSetLayoutSsrVariant();
     }
     // mDefinition.perViewDescriptorSetLayout{Vsm} is already resolved for MaterialDomain
     if (useVsmDescriptorSetLayout) {
-        return mDefinition.perViewDescriptorSetLayoutVsm;
+        return mDefinition.perViewDescriptorSetLayoutS2d;
     }
-    return mDefinition.perViewDescriptorSetLayout;
+    return mDefinition.perViewDescriptorSetLayoutPcf;
+}
+
+bool FMaterial::isValidProgram(Variant const variant, DynamicSpecConstKey const specKey,
+        ShaderModel const shaderModel, bool const isStereoSupported) const noexcept {
+    if (isSharedVariant(variant)) {
+        FMaterial const* const pDefaultMaterial = mEngine.getDefaultMaterial();
+        return pDefaultMaterial && pDefaultMaterial->getDefinition().isValidProgram(variant,
+                specKey, shaderModel, isStereoSupported);
+    }
+    return mDefinition.isValidProgram(variant, specKey, shaderModel, isStereoSupported);
+}
+
+bool FMaterial::computeHasMotionVectorsVariant() const noexcept {
+    // The SKN permutation isn't checked separately: it can only be missing with the `skinning`
+    // variant filter, and such materials already can't render skinned geometry in any pass.
+    return mDefinition.hasSurfaceVariants() &&
+           isValidProgram(Variant{ Variant::SPECIAL_MOT_VARIANT }, DynamicSpecConstKey{},
+                   mEngine.getShaderModel(), mEngine.isStereoSupported());
 }
 
 void FMaterial::compile(CompilerPriorityQueue const priority,
         UserVariantFilterMask variantSpec,
         CallbackHandler* handler,
         Invocable<void(Material*)>&& callback) noexcept {
-
-    // Turn off the STE variant if stereo is not supported.
-    if (!mEngine.getDriverApi().isStereoSupported()) {
-        variantSpec &= ~UserVariantFilterMask(UserVariantFilterBit::STE);
+    FILAMENT_TRACING_CALL(FILAMENT_TRACING_CATEGORY_FILAMENT,
+            "name", getName().c_str(),
+            "variantKey", static_cast<uint32_t>(variantSpec),
+            "priority", static_cast<uint32_t>(priority));
+    FMaterialInstance* mi = getDefaultInstance();
+    if (callback) {
+        mi->compile(priority, variantSpec, handler,
+                [this, callback = std::move(callback)](MaterialInstance*) {
+                    callback(this);
+                });
+    } else {
+        mi->compile(priority, variantSpec, handler, {});
     }
+}
 
-    UserVariantFilterMask const variantFilter =
-            ~variantSpec & UserVariantFilterMask(UserVariantFilterBit::ALL);
+void FMaterial::compile(CompilerPriorityQueue const priority,
+        FixedCapacityVector<Variant> const& variants,
+        FixedCapacityVector<DynamicSpecConstKey> const& specKeys,
+        CallbackHandler* handler,
+        Invocable<void(Material*)>&& callback) noexcept {
+    FILAMENT_TRACING_CALL(FILAMENT_TRACING_CATEGORY_FILAMENT,
+            "name", getName().c_str(), "variant count", variants.size(),
+            "parallel comp supported",
+            mEngine.getDriverApi().isParallelShaderCompileSupported());
+    DriverApi& driver = mEngine.getDriverApi();
+    FMaterialInstance* mi = getDefaultInstance();
 
-    if (UTILS_LIKELY(mEngine.getDriverApi().isParallelShaderCompileSupported())) {
-        auto const& variants = isVariantLit() ?
-                VariantUtils::getLitVariants() : VariantUtils::getUnlitVariants();
-        for (auto const variant: variants) {
-            if (!variantFilter || variant == Variant::filterUserVariant(variant, variantFilter)) {
-                if (hasVariant(variant)) {
-                    prepareProgram(variant, priority);
+    ShaderModel const shaderModel = mEngine.getShaderModel();
+    bool const isStereoSupported = driver.isStereoSupported();
+    bool const isParallelShaderCompileSupported = driver.isParallelShaderCompileSupported();
+
+    if (UTILS_LIKELY(isParallelShaderCompileSupported)) {
+        for (auto const variant : variants) {
+            for (auto const specKey : specKeys) {
+                auto const resolved = mDefinition.resolveProgram(variant, specKey);
+                if (isValidProgram(resolved.variant, resolved.specKey, shaderModel,
+                            isStereoSupported)) {
+#ifndef NDEBUG
+                    FILAMENT_TRACING_EVENT(FILAMENT_TRACING_CATEGORY_FILAMENT,
+                            "prepareProgram(variant found)",
+                            "name", getName().c_str(),
+                            "variantKey", static_cast<uint32_t>(resolved.variant.key),
+                            "specKey", static_cast<uint32_t>(resolved.specKey.key),
+                            "priority", static_cast<uint32_t>(priority));
+#endif
+                    mi->prepareProgram(driver, resolved.variant, resolved.specKey, priority);
+                } else {
+#ifndef NDEBUG
+                    FILAMENT_TRACING_EVENT(FILAMENT_TRACING_CATEGORY_FILAMENT,
+                            "requested variant missing",
+                            "name", getName().c_str(),
+                            "variantKey", static_cast<uint32_t>(resolved.variant.key),
+                            "specKey", static_cast<uint32_t>(resolved.specKey.key),
+                            "priority", static_cast<uint32_t>(priority));
+#endif
                 }
             }
         }
+#ifndef NDEBUG
+    } else {
+        for (UTILS_UNUSED_WITHOUT_TRACING auto const variant : variants) {
+            for (UTILS_UNUSED_WITHOUT_TRACING auto const specKey: specKeys) {
+                UTILS_UNUSED_WITHOUT_TRACING auto const resolved =
+                        mDefinition.resolveProgram(variant, specKey);
+                FILAMENT_TRACING_EVENT(FILAMENT_TRACING_CATEGORY_FILAMENT,
+                        "parallel compilation disabled", "name", getName().c_str(), "variantKey",
+                        static_cast<uint32_t>(resolved.variant.key), "specKey",
+                        static_cast<uint32_t>(resolved.specKey.key), "priority",
+                        static_cast<uint32_t>(priority));
+            }
+        }
+#endif
     }
+
+    compileAllPrograms(priority, handler, std::move(callback));
+}
+
+void FMaterial::compileAllPrograms(CompilerPriorityQueue const priority,
+        CallbackHandler* handler,
+        Invocable<void(Material*)>&& callback) noexcept {
+    DriverApi& driver = mEngine.getDriverApi();
 
     if (callback) {
         struct Callback {
@@ -288,10 +357,10 @@ void FMaterial::compile(CompilerPriorityQueue const priority,
                 delete c;
             }
         };
-        auto* const user = new(std::nothrow) Callback{ std::move(callback), this };
-        mEngine.getDriverApi().compilePrograms(priority, handler, &Callback::func, user);
+        auto* const user = new(std::nothrow) Callback{ std::move(callback), const_cast<FMaterial*>(this) };
+        driver.compilePrograms(priority, handler, &Callback::func, user);
     } else {
-        mEngine.getDriverApi().compilePrograms(priority, nullptr, nullptr, nullptr);
+        driver.compilePrograms(priority, nullptr, nullptr, nullptr);
     }
 }
 
@@ -307,17 +376,14 @@ FMaterialInstance* FMaterial::createInstance(const char* name) const noexcept {
 
 FMaterialInstance* FMaterial::getDefaultInstance() noexcept {
     if (UTILS_UNLIKELY(!mDefaultMaterialInstance)) {
-        mDefaultMaterialInstance =
-                mEngine.createMaterialInstance(this, mDefinition.name.c_str());
+        mDefaultMaterialInstance = mEngine.createMaterialInstance(this, nullptr);
         mDefaultMaterialInstance->setDefaultInstance(true);
     }
     return mDefaultMaterialInstance;
 }
 
-bool FMaterial::hasParameter(const char* name) const noexcept {
-    return mDefinition.uniformInterfaceBlock.hasField(name) ||
-           mDefinition.samplerInterfaceBlock.hasSampler(name) ||
-            mDefinition.subpassInfo.name == CString(name);
+bool FMaterial::hasParameter(std::string_view name) const noexcept {
+    return mDefinition.parameterNames.find(name) != mDefinition.parameterNames.end();
 }
 
 bool FMaterial::isSampler(const char* name) const noexcept {
@@ -327,193 +393,6 @@ bool FMaterial::isSampler(const char* name) const noexcept {
 BufferInterfaceBlock::FieldInfo const* FMaterial::reflect(
         std::string_view const name) const noexcept {
     return mDefinition.uniformInterfaceBlock.getFieldInfo(name);
-}
-
-MaterialParser const& FMaterial::getMaterialParser() const noexcept {
-#if FILAMENT_ENABLE_MATDBG
-    if (mEditedMaterialParser) {
-        return *mEditedMaterialParser;
-    }
-#endif
-    return mDefinition.getMaterialParser();
-}
-
-bool FMaterial::hasVariant(Variant const variant) const noexcept {
-    Variant vertexVariant, fragmentVariant;
-    switch (getMaterialDomain()) {
-        case MaterialDomain::SURFACE:
-            vertexVariant = Variant::filterVariantVertex(variant);
-            fragmentVariant = Variant::filterVariantFragment(variant);
-            break;
-        case MaterialDomain::POST_PROCESS:
-            vertexVariant = fragmentVariant = variant;
-            break;
-        case MaterialDomain::COMPUTE:
-            // TODO: implement MaterialDomain::COMPUTE
-            return false;
-    }
-    const ShaderModel sm = mEngine.getShaderModel();
-    if (!mDefinition.getMaterialParser().hasShader(sm, vertexVariant, ShaderStage::VERTEX)) {
-        return false;
-    }
-    if (!mDefinition.getMaterialParser().hasShader(sm, fragmentVariant, ShaderStage::FRAGMENT)) {
-        return false;
-    }
-    return true;
-}
-
-void FMaterial::prepareProgramSlow(Variant const variant,
-        backend::CompilerPriorityQueue const priorityQueue) const noexcept {
-    assert_invariant(mEngine.hasFeatureLevel(mDefinition.featureLevel));
-    switch (getMaterialDomain()) {
-        case MaterialDomain::SURFACE:
-            getSurfaceProgramSlow(variant, priorityQueue);
-            break;
-        case MaterialDomain::POST_PROCESS:
-            getPostProcessProgramSlow(variant, priorityQueue);
-            break;
-        case MaterialDomain::COMPUTE:
-            // TODO: implement MaterialDomain::COMPUTE
-            break;
-    }
-}
-
-void FMaterial::getSurfaceProgramSlow(Variant const variant,
-        CompilerPriorityQueue const priorityQueue) const noexcept {
-    // filterVariant() has already been applied in generateCommands(), shouldn't be needed here
-    // if we're unlit, we don't have any bits that correspond to lit materials
-    assert_invariant(variant == Variant::filterVariant(variant, isVariantLit()) );
-
-    assert_invariant(!Variant::isReserved(variant));
-
-    Variant const vertexVariant   = Variant::filterVariantVertex(variant);
-    Variant const fragmentVariant = Variant::filterVariantFragment(variant);
-
-    Program pb{ getProgramWithVariants(variant, vertexVariant, fragmentVariant) };
-    pb.priorityQueue(priorityQueue);
-    pb.multiview(
-            mEngine.getConfig().stereoscopicType == StereoscopicType::MULTIVIEW &&
-            Variant::isStereoVariant(variant));
-    createAndCacheProgram(std::move(pb), variant);
-}
-
-void FMaterial::getPostProcessProgramSlow(Variant const variant,
-        CompilerPriorityQueue const priorityQueue) const noexcept {
-    Program pb{ getProgramWithVariants(variant, variant, variant) };
-    pb.priorityQueue(priorityQueue);
-    createAndCacheProgram(std::move(pb), variant);
-}
-
-Program FMaterial::getProgramWithVariants(
-        Variant variant,
-        Variant vertexVariant,
-        Variant fragmentVariant) const {
-    FEngine const& engine = mEngine;
-    const ShaderModel sm = engine.getShaderModel();
-    const bool isNoop = engine.getBackend() == Backend::NOOP;
-    /*
-     * Vertex shader
-     */
-
-    MaterialParser const& parser = getMaterialParser();
-
-    ShaderContent& vsBuilder = engine.getVertexShaderContent();
-
-    UTILS_UNUSED_IN_RELEASE bool const vsOK = parser.getShader(vsBuilder, sm,
-            vertexVariant, ShaderStage::VERTEX);
-
-    FILAMENT_CHECK_POSTCONDITION(isNoop || (vsOK && !vsBuilder.empty()))
-            << "The material '" << mDefinition.name.c_str()
-            << "' has not been compiled to include the required GLSL or SPIR-V chunks for the "
-               "vertex shader (variant="
-            << +variant.key << ", filtered=" << +vertexVariant.key << ").";
-
-    /*
-     * Fragment shader
-     */
-
-    ShaderContent& fsBuilder = engine.getFragmentShaderContent();
-
-    UTILS_UNUSED_IN_RELEASE bool const fsOK = parser.getShader(fsBuilder, sm,
-            fragmentVariant, ShaderStage::FRAGMENT);
-
-    FILAMENT_CHECK_POSTCONDITION(isNoop || (fsOK && !fsBuilder.empty()))
-            << "The material '" << mDefinition.name.c_str()
-            << "' has not been compiled to include the required GLSL or SPIR-V chunks for the "
-               "fragment shader (variant="
-            << +variant.key << ", filtered=" << +fragmentVariant.key << ").";
-
-    Program program;
-    program.shader(ShaderStage::VERTEX, vsBuilder.data(), vsBuilder.size())
-            .shader(ShaderStage::FRAGMENT, fsBuilder.data(), fsBuilder.size())
-            .shaderLanguage(parser.getShaderLanguage())
-            .diagnostics(mDefinition.name,
-                    [variant, vertexVariant, fragmentVariant](utils::CString const& name,
-                            io::ostream& out) -> io::ostream& {
-                        return out << name.c_str_safe() << ", variant=(" << io::hex << +variant.key
-                                   << io::dec << "), vertexVariant=(" << io::hex
-                                   << +vertexVariant.key << io::dec << "), fragmentVariant=("
-                                   << io::hex << +fragmentVariant.key << io::dec << ")";
-                    });
-
-    if (UTILS_UNLIKELY(parser.getShaderLanguage() == ShaderLanguage::ESSL1)) {
-        assert_invariant(!mDefinition.bindingUniformInfo.empty());
-        for (auto const& [index, name, uniforms] : mDefinition.bindingUniformInfo) {
-            program.uniforms(uint32_t(index), name, uniforms);
-        }
-        program.attributes(mDefinition.attributeInfo);
-    }
-
-    program.descriptorBindings(+DescriptorSetBindingPoints::PER_VIEW,
-            mDefinition.programDescriptorBindings[+DescriptorSetBindingPoints::PER_VIEW]);
-    program.descriptorBindings(+DescriptorSetBindingPoints::PER_RENDERABLE,
-            mDefinition.programDescriptorBindings[+DescriptorSetBindingPoints::PER_RENDERABLE]);
-    program.descriptorBindings(+DescriptorSetBindingPoints::PER_MATERIAL,
-            mDefinition.programDescriptorBindings[+DescriptorSetBindingPoints::PER_MATERIAL]);
-    program.specializationConstants(mSpecializationConstants);
-
-    program.pushConstants(ShaderStage::VERTEX,
-            mDefinition.pushConstants[uint8_t(ShaderStage::VERTEX)]);
-    program.pushConstants(ShaderStage::FRAGMENT,
-            mDefinition.pushConstants[uint8_t(ShaderStage::FRAGMENT)]);
-
-    program.cacheId(hash::combine(size_t(mDefinition.cacheId), variant.key));
-
-    return program;
-}
-
-void FMaterial::createAndCacheProgram(Program&& p, Variant const variant) const noexcept {
-    FEngine const& engine = mEngine;
-    DriverApi& driverApi = mEngine.getDriverApi();
-
-    bool const isShared = isSharedVariant(variant);
-
-    // Check if the default material has this program cached
-    if (isShared) {
-        FMaterial const* const pDefaultMaterial = engine.getDefaultMaterial();
-        if (pDefaultMaterial) {
-            auto const program = pDefaultMaterial->mCachedPrograms[variant.key];
-            if (program) {
-                mCachedPrograms[variant.key] = program;
-                return;
-            }
-        }
-    }
-
-    auto const program = driverApi.createProgram(std::move(p),
-            ImmutableCString{ mDefinition.name.c_str_safe() });
-    assert_invariant(program);
-    mCachedPrograms[variant.key] = program;
-
-    // If the default material doesn't already have this program cached, and all caching conditions
-    // are met (Surface Domain and no custom depth shader), cache it now.
-    // New Materials will inherit these program automatically.
-    if (isShared) {
-        FMaterial const* const pDefaultMaterial = engine.getDefaultMaterial();
-        if (pDefaultMaterial && !pDefaultMaterial->mCachedPrograms[variant.key]) {
-            pDefaultMaterial->mCachedPrograms[variant.key] = program;
-        }
-    }
 }
 
 size_t FMaterial::getParameters(ParameterInfo* parameters, size_t count) const noexcept {
@@ -561,6 +440,20 @@ size_t FMaterial::getParameters(ParameterInfo* parameters, size_t count) const n
 
 #if FILAMENT_ENABLE_MATDBG
 
+void FMaterial::updateActiveProgramsForMatdbg(Variant const variant) const noexcept {
+    assert_invariant((size_t)variant.key < VARIANT_COUNT);
+    std::unique_lock lock(mActiveProgramsLock);
+    if (getMaterialDomain() == MaterialDomain::SURFACE) {
+        auto vert = Variant::filterVariantVertex(variant);
+        auto frag = Variant::filterVariantFragment(variant);
+        mActivePrograms.set(vert.key);
+        mActivePrograms.set(frag.key);
+    } else {
+        mActivePrograms.set(variant.key);
+    }
+    lock.unlock();
+}
+
 // Swaps in an edited version of the original package that was used to create the material. The
 // edited package was stashed in response to a debugger event. This is invoked only when the
 // Material Debugger is attached. The only editable features of a material package are the shader
@@ -568,7 +461,7 @@ size_t FMaterial::getParameters(ParameterInfo* parameters, size_t count) const n
 void FMaterial::applyPendingEdits() noexcept {
     const char* name = mDefinition.name.c_str();
     DLOG(INFO) << "Applying edits to " << (name ? name : "(untitled)");
-    destroyPrograms(mEngine); // FIXME: this will not destroy the shared variants
+    mPrograms.clear(mEngine);
     latchPendingEdits();
 }
 
@@ -617,144 +510,8 @@ void FMaterial::onQueryCallback(void* userdata, VariantList* pActiveVariants) {
 
 #endif // FILAMENT_ENABLE_MATDBG
 
-[[nodiscard]] Handle<HwProgram> FMaterial::getProgramWithMATDBG(Variant const variant) const noexcept {
-#if FILAMENT_ENABLE_MATDBG
-    assert_invariant((size_t)variant.key < VARIANT_COUNT);
-    std::unique_lock lock(mActiveProgramsLock);
-    if (getMaterialDomain() == MaterialDomain::SURFACE) {
-        auto vert = Variant::filterVariantVertex(variant);
-        auto frag = Variant::filterVariantFragment(variant);
-        mActivePrograms.set(vert.key);
-        mActivePrograms.set(frag.key);
-    } else {
-        mActivePrograms.set(variant.key);
-    }
-    lock.unlock();
-    if (isSharedVariant(variant)) {
-        FMaterial const* const pDefaultMaterial = mEngine.getDefaultMaterial();
-        if (pDefaultMaterial && pDefaultMaterial->mCachedPrograms[variant.key]) {
-            return pDefaultMaterial->getProgram(variant);
-        }
-    }
-#endif
-    assert_invariant(mCachedPrograms[variant.key]);
-    return mCachedPrograms[variant.key];
-}
-
-void FMaterial::destroyPrograms(FEngine& engine,
-        Variant::type_t const variantMask, Variant::type_t const variantValue) {
-
-    DriverApi& driverApi = engine.getDriverApi();
-    auto& cachedPrograms = mCachedPrograms;
-
-    switch (mDefinition.materialDomain) {
-        case MaterialDomain::SURFACE: {
-            if (mIsDefaultMaterial || mDefinition.hasCustomDepthShader) {
-                // default material, or we have custom depth shaders, we destroy all variants
-                for (size_t k = 0, n = VARIANT_COUNT; k < n; ++k) {
-                    if ((k & variantMask) == variantValue) {
-                        // Only destroy if the handle is valid. Not strictly needed, but we have a lot
-                        // of variants, and this generates traffic in the command queue.
-                        if (cachedPrograms[k]) {
-                            driverApi.destroyProgram(std::move(cachedPrograms[k]));
-                        }
-                    }
-                }
-            } else {
-                // The depth variants may be shared with the default material, in which case
-                // we should not free them now.
-
-                // During Engine::shutdown(), auto-cleanup destroys the default material first,
-                // so this can be null, but this is only used for debugging.
-                UTILS_UNUSED_IN_RELEASE
-                auto const UTILS_NULLABLE pDefaultMaterial = engine.getDefaultMaterial();
-
-                for (size_t k = 0, n = VARIANT_COUNT; k < n; ++k) {
-                    if ((k & variantMask) == variantValue) {
-                        // Only destroy if the handle is valid. Not strictly needed, but we have a lot
-                        // of variant, and this generates traffic in the command queue.
-                        if (cachedPrograms[k]) {
-                            if (Variant::isValidDepthVariant(Variant(k))) {
-                                // By construction this should always be true, because this
-                                // field is populated only when a material creates the program
-                                // for this variant.
-                                // During Engine::shutdown, auto-cleanup destroys the
-                                // default material first
-                                assert_invariant(!pDefaultMaterial ||
-                                        pDefaultMaterial->mCachedPrograms[k]);
-                                // we don't own this variant, skip, but clear the entry.
-                                cachedPrograms[k].clear();
-                                continue;
-                            }
-
-                            driverApi.destroyProgram(std::move(cachedPrograms[k]));
-                        }
-                    }
-                }
-            }
-            break;
-        }
-        case MaterialDomain::POST_PROCESS: {
-            for (size_t k = 0, n = POST_PROCESS_VARIANT_COUNT; k < n; ++k) {
-                if ((k & variantMask) == variantValue) {
-                    // Only destroy if the handle is valid. Not strictly needed, but we have a lot
-                    // of variant, and this generates traffic in the command queue.
-                    if (cachedPrograms[k]) {
-                        driverApi.destroyProgram(std::move(cachedPrograms[k]));
-                    }
-                }
-            }
-            break;
-        }
-        case MaterialDomain::COMPUTE: {
-            // Compute programs don't have variants
-            driverApi.destroyProgram(std::move(cachedPrograms[0]));
-            break;
-        }
-    }
-}
-
-std::optional<uint32_t> FMaterial::getSpecializationConstantId(std::string_view const name) const noexcept {
-    auto const pos = mDefinition.specializationConstantsNameToIndex.find(name);
-    if (pos != mDefinition.specializationConstantsNameToIndex.end()) {
-        return pos->second + CONFIG_MAX_RESERVED_SPEC_CONSTANTS;
-    }
-    return std::nullopt;
-}
-
-template<typename T, typename>
-bool FMaterial::setConstant(uint32_t id, T value) noexcept {
-    if (UTILS_UNLIKELY(id >= mSpecializationConstants.size())) {
-        return false;
-    }
-
-    if (id >= CONFIG_MAX_RESERVED_SPEC_CONSTANTS) {
-        // Constant from the material itself (as opposed to the reserved ones)
-        auto const& constant =
-                mDefinition.materialConstants[id - CONFIG_MAX_RESERVED_SPEC_CONSTANTS];
-        using ConstantType = ConstantType;
-        switch (constant.type) {
-            case ConstantType::INT:
-                if (!std::is_same_v<T, int32_t>) return false;
-                break;
-            case ConstantType::FLOAT:
-                if (!std::is_same_v<T, float>) return false;
-                break;
-            case ConstantType::BOOL:
-                if (!std::is_same_v<T, bool>) return false;
-                break;
-        }
-    }
-
-    if (std::get<T>(mSpecializationConstants[id]) != value) {
-        mSpecializationConstants[id] = value;
-        return true;
-    }
-    return false;
-}
-
-FixedCapacityVector<Program::SpecializationConstant>
-FMaterial::processSpecializationConstants(Builder const& builder) {
+FixedCapacityVector<Program::SpecializationConstant> FMaterial::processSpecializationConstants(
+        Builder const& builder) {
     FixedCapacityVector<Program::SpecializationConstant> specializationConstants =
             mDefinition.specializationConstants;
 
@@ -793,49 +550,10 @@ FMaterial::processSpecializationConstants(Builder const& builder) {
                         << types[value.index()] << " was provided.";
                 break;
         }
-        uint32_t const index = pos->second + CONFIG_MAX_RESERVED_SPEC_CONSTANTS;
+        uint32_t const index = pos->second + CONFIG_MAX_INTERNAL_SPEC_CONSTANTS;
         specializationConstants[index] = value;
     }
     return specializationConstants;
-}
-
-void FMaterial::precacheDepthVariants(FEngine& engine) {
-
-    bool const disableDepthPrecacheForDefaultMaterial = engine.getDriverApi().isWorkaroundNeeded(
-                               Workaround::DISABLE_DEPTH_PRECACHE_FOR_DEFAULT_MATERIAL);
-
-    // pre-cache all depth variants inside the default material. Note that this should be
-    // entirely optional; if we remove this pre-caching, these variants will be populated
-    // later, when/if needed by createAndCacheProgram(). Doing it now potentially uses more
-    // memory and increases init time, but reduces hiccups during the first frame.
-    if (UTILS_UNLIKELY(mIsDefaultMaterial && !disableDepthPrecacheForDefaultMaterial)) {
-        const bool stereoSupported = mEngine.getDriverApi().isStereoSupported();
-        auto const allDepthVariants = VariantUtils::getDepthVariants();
-        for (auto const variant: allDepthVariants) {
-            // Don't precache any stereo variants if stereo is not supported.
-            if (!stereoSupported && Variant::isStereoVariant(variant)) {
-                continue;
-            }
-            assert_invariant(Variant::isValidDepthVariant(variant));
-            if (hasVariant(variant)) {
-                prepareProgram(variant, CompilerPriorityQueue::HIGH);
-            }
-        }
-        return;
-    }
-
-    // if possible pre-cache all depth variants from the default material
-    if (mDefinition.materialDomain == MaterialDomain::SURFACE &&
-            !mIsDefaultMaterial &&
-            !mDefinition.hasCustomDepthShader) {
-        FMaterial const* const pDefaultMaterial = engine.getDefaultMaterial();
-        assert_invariant(pDefaultMaterial);
-        auto const allDepthVariants = VariantUtils::getDepthVariants();
-        for (auto const variant: allDepthVariants) {
-            assert_invariant(Variant::isValidDepthVariant(variant));
-            mCachedPrograms[variant.key] = pDefaultMaterial->mCachedPrograms[variant.key];
-        }
-    }
 }
 
 descriptor_binding_t FMaterial::getSamplerBinding(
@@ -851,9 +569,5 @@ const char* FMaterial::getParameterTransformName(std::string_view samplerName) c
     }
     return info->transformName.c_str();
 }
-
-template bool FMaterial::setConstant<int32_t>(uint32_t id, int32_t value) noexcept;
-template bool FMaterial::setConstant<float>(uint32_t id, float value) noexcept;
-template bool FMaterial::setConstant<bool>(uint32_t id, bool value) noexcept;
 
 } // namespace filament

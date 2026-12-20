@@ -27,8 +27,8 @@
 
 #include <vector>
 
-#include "dawn/tests/unittests/validation/ValidationTest.h"
-#include "dawn/utils/WGPUHelpers.h"
+#include "src/dawn/tests/unittests/validation/ValidationTest.h"
+#include "src/dawn/utils/WGPUHelpers.h"
 
 namespace dawn {
 namespace {
@@ -108,6 +108,29 @@ TEST_F(TextureInternalUsageValidationTest, Basic) {
     device.CreateTexture(&textureDesc);
 }
 
+// Test that TransientAttachment cannot be passed as internal usage.
+TEST_F(TextureInternalUsageValidationTest, TransientAttachment) {
+    wgpu::TextureDescriptor textureDesc = {};
+    textureDesc.size = {1, 1};
+    textureDesc.format = wgpu::TextureFormat::RGBA8Unorm;
+
+    wgpu::DawnTextureInternalUsageDescriptor internalDesc = {};
+    textureDesc.nextInChain = &internalDesc;
+
+    // Success case: Texture is Render+Transient and Render as internal usage.
+    textureDesc.usage =
+        wgpu::TextureUsage::RenderAttachment | wgpu::TextureUsage::TransientAttachment;
+    internalDesc.internalUsage = wgpu::TextureUsage::RenderAttachment;
+    device.CreateTexture(&textureDesc);
+
+    // Failure case: Texture is Render+Transient for both normal and internal usages.
+    textureDesc.usage =
+        wgpu::TextureUsage::RenderAttachment | wgpu::TextureUsage::TransientAttachment;
+    internalDesc.internalUsage =
+        wgpu::TextureUsage::RenderAttachment | wgpu::TextureUsage::TransientAttachment;
+    ASSERT_DEVICE_ERROR(device.CreateTexture(&textureDesc));
+}
+
 // Test that internal usages takes part in other validation that
 // depends on the usage.
 TEST_F(TextureInternalUsageValidationTest, UsageValidation) {
@@ -148,6 +171,22 @@ TEST_F(TextureInternalUsageValidationTest, UsageValidation) {
     }
 }
 
+// Check that it's invalid to create a texture with internal usages but no external usages.
+TEST_F(TextureInternalUsageValidationTest, CreateViewWithNoExternalUsages) {
+    wgpu::DawnTextureInternalUsageDescriptor internalDesc = {};
+    internalDesc.internalUsage = wgpu::TextureUsage::RenderAttachment;
+
+    wgpu::TextureDescriptor textureDesc = {};
+    textureDesc.nextInChain = &internalDesc;
+    textureDesc.size = {1, 1};
+    textureDesc.format = wgpu::TextureFormat::RGBA8Unorm;
+    textureDesc.usage = wgpu::TextureUsage::None;
+
+    wgpu::Texture tex;
+    ASSERT_DEVICE_ERROR(tex = device.CreateTexture(&textureDesc));
+    ASSERT_DEVICE_ERROR(tex.CreateView());
+}
+
 // Test that internal usage does not add to the validated usage
 // for command encoding
 TEST_F(TextureInternalUsageValidationTest, DeprecatedCommandValidation) {
@@ -161,7 +200,7 @@ TEST_F(TextureInternalUsageValidationTest, DeprecatedCommandValidation) {
     textureDesc.usage = wgpu::TextureUsage::CopySrc;
     wgpu::Texture src = device.CreateTexture(&textureDesc);
 
-    textureDesc.usage = wgpu::TextureUsage::None;
+    textureDesc.usage = wgpu::TextureUsage::RenderAttachment;
 
     wgpu::DawnTextureInternalUsageDescriptor internalDesc = {};
     textureDesc.nextInChain = &internalDesc;
@@ -224,7 +263,7 @@ TEST_F(TextureInternalUsageValidationTest, CommandValidation) {
     textureDesc.usage = wgpu::TextureUsage::CopySrc;
     wgpu::Texture src = device.CreateTexture(&textureDesc);
 
-    textureDesc.usage = wgpu::TextureUsage::None;
+    textureDesc.usage = wgpu::TextureUsage::RenderAttachment;
 
     wgpu::DawnTextureInternalUsageDescriptor internalDesc = {};
     textureDesc.nextInChain = &internalDesc;

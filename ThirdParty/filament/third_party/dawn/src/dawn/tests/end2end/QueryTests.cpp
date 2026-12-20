@@ -27,15 +27,16 @@
 
 #include <vector>
 
-#include "dawn/tests/DawnTest.h"
-#include "dawn/utils/ComboRenderPipelineDescriptor.h"
-#include "dawn/utils/WGPUHelpers.h"
+#include "src/dawn/tests/DawnTest.h"
+#include "src/dawn/utils/ComboRenderPipelineDescriptor.h"
+#include "src/dawn/utils/WGPUHelpers.h"
+#include "src/utils/compiler.h"
 
 namespace dawn {
 namespace {
 
 // Clear the content of the result buffer into 0xFFFFFFFF.
-constexpr static uint64_t kSentinelValue = ~uint64_t(0u);
+constexpr static uint64_t kSentinelValue = ~uint64_t{0};
 constexpr static uint64_t kZero = 0u;
 constexpr static unsigned int kRTSize = 4;
 constexpr uint64_t kMinDestinationOffset = kQueryResolveAlignment;
@@ -74,16 +75,17 @@ class OcclusionExpectation : public detail::Expectation {
         DAWN_ASSERT(size % sizeof(uint64_t) == 0);
         const uint64_t* actual = static_cast<const uint64_t*>(data);
         for (size_t i = 0; i < size / sizeof(uint64_t); i++) {
-            if (actual[i] == kSentinelValue) {
+            if (DAWN_UNSAFE_TODO(actual[i]) == kSentinelValue) {
                 return testing::AssertionFailure()
                        << "Data[" << i << "] was not written (it kept the sentinel value of "
                        << kSentinelValue << ").\n";
             }
-            if (mExpected == Result::Zero && actual[i] != 0) {
+            if (mExpected == Result::Zero && DAWN_UNSAFE_TODO(actual[i]) != 0) {
                 return testing::AssertionFailure()
-                       << "Expected data[" << i << "] to be zero, actual: " << actual[i] << ".\n";
+                       << "Expected data[" << i
+                       << "] to be zero, actual: " << DAWN_UNSAFE_TODO(actual[i]) << ".\n";
             }
-            if (mExpected == Result::NonZero && actual[i] == 0) {
+            if (mExpected == Result::NonZero && DAWN_UNSAFE_TODO(actual[i]) == 0) {
                 return testing::AssertionFailure()
                        << "Expected data[" << i << "] to be non-zero.\n";
             }
@@ -99,7 +101,7 @@ class OcclusionExpectation : public detail::Expectation {
 class OcclusionQueryTests : public QueryTests {
   protected:
     void SetUp() override {
-        DawnTest::SetUp();
+        QueryTests::SetUp();
 
         // Create basic render pipeline
         vsModule = utils::CreateShaderModule(device, R"(
@@ -243,8 +245,13 @@ TEST_P(OcclusionQueryTests, QuerySetDestroy) {
 // zero indicates that no sample passed depth/stencil testing,
 // non-zero indicates that at least one sample passed depth/stencil testing.
 TEST_P(OcclusionQueryTests, QueryWithDepthStencilTest) {
+    // TODO(crbug.com/40238674): Fails on Pixel 10.
+    DAWN_SUPPRESS_TEST_IF(IsImgTec());
     // TODO(dawn:1870): D3D11_QUERY_OCCLUSION_PREDICATE doesn't work on Intel Gen12.
     DAWN_SUPPRESS_TEST_IF(IsD3D11() && IsIntelGen12());
+
+    // TODO(crbug.com/500774797): Fails on Windows 11/AMD RX 5500 XT w/ D3D11.
+    DAWN_SUPPRESS_TEST_IF(IsWindows11() && IsAMD() && IsD3D11());
 
     // Disable depth/stencil testing, the samples always pass the testing, the expected occlusion
     // result is non-zero.
@@ -264,8 +271,13 @@ TEST_P(OcclusionQueryTests, QueryWithDepthStencilTest) {
 // zero indicates that no sample passed scissor testing,
 // non-zero indicates that at least one sample passed scissor testing.
 TEST_P(OcclusionQueryTests, QueryWithScissorTest) {
+    // TODO(crbug.com/40238674): Fails on Pixel 10.
+    DAWN_SUPPRESS_TEST_IF(IsImgTec());
     // TODO(dawn:1870): D3D11_QUERY_OCCLUSION_PREDICATE doesn't work on Intel Gen12.
     DAWN_SUPPRESS_TEST_IF(IsD3D11() && IsIntelGen12());
+
+    // TODO(crbug.com/500774797): Fails on Windows 11/AMD RX 5500 XT w/ D3D11.
+    DAWN_SUPPRESS_TEST_IF(IsWindows11() && IsAMD() && IsD3D11());
 
     // Test there are samples passed scissor testing, the expected occlusion result is non-zero.
     TestOcclusionQueryWithScissorTest({2, 1, 2, 1}, OcclusionExpectation::Result::NonZero);
@@ -276,6 +288,8 @@ TEST_P(OcclusionQueryTests, QueryWithScissorTest) {
 
 // Test begin occlusion query with same query index on different render pass
 TEST_P(OcclusionQueryTests, Rewrite) {
+    // TODO(crbug.com/40238674): Fails on Pixel 10.
+    DAWN_SUPPRESS_TEST_IF(IsImgTec());
     constexpr uint32_t kQueryCount = 1;
 
     wgpu::QuerySet querySet = CreateOcclusionQuerySet(kQueryCount);
@@ -314,6 +328,8 @@ TEST_P(OcclusionQueryTests, Rewrite) {
 // Test resolving occlusion query correctly if the queries are written sparsely, which also tests
 // the query resetting at the start of render passes on Vulkan backend.
 TEST_P(OcclusionQueryTests, ResolveSparseQueries) {
+    // TODO(crbug.com/40238674): Fails on Pixel 10.
+    DAWN_SUPPRESS_TEST_IF(IsImgTec());
     constexpr uint32_t kQueryCount = 7;
 
     wgpu::QuerySet querySet = CreateOcclusionQuerySet(kQueryCount);
@@ -385,16 +401,56 @@ TEST_P(OcclusionQueryTests, ResolveWithoutWritten) {
     EXPECT_BUFFER_U64_RANGE_EQ(&kZero, destination, 0, 1);
 }
 
+// Test that if an encoder records a query but is discarded (not submitted), the query remains
+// unavailable and is zero-initialized during resolution.
+TEST_P(OcclusionQueryTests, UnsubmittedEncoderMarksQueryAvailable) {
+    constexpr uint32_t kQueryCount = 16;
+
+    wgpu::QuerySet querySet = CreateOcclusionQuerySet(kQueryCount);
+    wgpu::Buffer destination = CreateResolveBuffer(kQueryCount * sizeof(uint64_t));
+    // Initialize destination buffer with a sentinel value.
+    std::vector<uint64_t> sentinelValues(kQueryCount, kSentinelValue);
+    queue.WriteBuffer(destination, 0, sentinelValues.data(), kQueryCount * sizeof(uint64_t));
+
+    // 1. Create a "Phantom" encoder, record occlusion queries, but discard it.
+    {
+        wgpu::CommandEncoder encoder = device.CreateCommandEncoder();
+        wgpu::Texture renderTarget = CreateRenderTexture(kColorFormat);
+        utils::ComboRenderPassDescriptor renderPass({renderTarget.CreateView()});
+        renderPass.occlusionQuerySet = querySet;
+        wgpu::RenderPassEncoder pass = encoder.BeginRenderPass(&renderPass);
+        for (uint32_t i = 0; i < kQueryCount; ++i) {
+            pass.BeginOcclusionQuery(i);
+            pass.EndOcclusionQuery();
+        }
+        pass.End();
+        encoder.Finish();
+        // Encoder is discarded here without being submitted.
+    }
+
+    // 2. Create a "Resolving" encoder and resolve the query set.
+    // Even though queries were "recorded" in the phantom encoder, it was never submitted.
+    // Dawn should see them as unavailable and zero-initialize them during resolution.
+    wgpu::CommandEncoder encoder = device.CreateCommandEncoder();
+    encoder.ResolveQuerySet(querySet, 0, kQueryCount, destination, 0);
+    wgpu::CommandBuffer commands = encoder.Finish();
+    queue.Submit(1, &commands);
+
+    // 3. Verify that the destination buffer contains 0.
+    std::vector<uint64_t> expectedZeros(kQueryCount, 0);
+    EXPECT_BUFFER_U64_RANGE_EQ(expectedZeros.data(), destination, 0, kQueryCount);
+}
+
 // Test setting an occlusion query to non-zero, then rewriting it without drawing, resolves to 0.
 TEST_P(OcclusionQueryTests, RewriteNoDrawToZero) {
     // TODO(dawn:1870): D3D11_QUERY_OCCLUSION_PREDICATE doesn't work on Intel Gen12.
     DAWN_SUPPRESS_TEST_IF(IsD3D11() && IsIntelGen12());
 
-    // TODO(dawn:2247): Failing on ANGLE/D3D11
-    DAWN_SUPPRESS_TEST_IF(IsANGLED3D11());
-
     // TODO(42242119): hang/crash on Qualcomm Adreno X1.
     DAWN_SUPPRESS_TEST_IF(IsD3D11() && IsQualcomm());
+
+    // TODO(crbug.com/500774797): Fails on Windows 11/AMD RX 5500 XT w/ D3D11.
+    DAWN_SUPPRESS_TEST_IF(IsWindows11() && IsAMD() && IsD3D11());
 
     constexpr uint32_t kQueryCount = 1;
 
@@ -440,6 +496,9 @@ TEST_P(OcclusionQueryTests, RewriteNoDrawToZeroSeparateSubmit) {
     // TODO(42242119): hang/crash on Qualcomm Adreno X1.
     DAWN_SUPPRESS_TEST_IF(IsD3D11() && IsQualcomm());
 
+    // TODO(crbug.com/500774797): Fails on Windows 11/AMD RX 5500 XT w/ D3D11.
+    DAWN_SUPPRESS_TEST_IF(IsWindows11() && IsAMD() && IsD3D11());
+
     constexpr uint32_t kQueryCount = 1;
 
     wgpu::QuerySet querySet = CreateOcclusionQuerySet(kQueryCount);
@@ -483,8 +542,8 @@ TEST_P(OcclusionQueryTests, RewriteToZeroWithDraw) {
     // TODO(dawn:1870): D3D11_QUERY_OCCLUSION_PREDICATE doesn't work on Intel Gen12.
     DAWN_SUPPRESS_TEST_IF(IsD3D11() && IsIntelGen12());
 
-    // TODO(dawn:2247): Failing on ANGLE/D3D11
-    DAWN_SUPPRESS_TEST_IF(IsANGLED3D11());
+    // TODO(crbug.com/500774797): Fails on Windows 11/AMD RX 5500 XT w/ D3D11.
+    DAWN_SUPPRESS_TEST_IF(IsWindows11() && IsAMD() && IsD3D11());
 
     constexpr uint32_t kQueryCount = 1;
 
@@ -545,6 +604,8 @@ TEST_P(OcclusionQueryTests, RewriteToZeroWithDraw) {
 
 // Test resolving occlusion query to the destination buffer with offset
 TEST_P(OcclusionQueryTests, ResolveToBufferWithOffset) {
+    // TODO(crbug.com/40238674): Fails on Pixel 10.
+    DAWN_SUPPRESS_TEST_IF(IsImgTec());
     // TODO(crbug.com/dawn/2295): diagnose this failure on Pixel 6 OpenGLES
     DAWN_SUPPRESS_TEST_IF(IsOpenGLES() && IsAndroid() && IsARM());
 
@@ -608,6 +669,66 @@ TEST_P(OcclusionQueryTests, ResolveToBufferWithOffset) {
     }
 }
 
+// Test that resolving with firstQuery != 0 works as expected.
+TEST_P(OcclusionQueryTests, ResolveWithFirstQuery) {
+    // TODO(crbug.com/523134900): Produces incorrect result on Pixel 10.
+    DAWN_SUPPRESS_TEST_IF(IsAndroid() && IsImgTec() && (IsVulkan() || IsOpenGLES()));
+
+    // Create a query set for 2 queries, the second of which will be resolved in the buffer.
+    constexpr uint32_t kQueryCount = 2;
+    wgpu::QuerySet querySet = CreateOcclusionQuerySet(kQueryCount);
+    wgpu::Buffer destination = CreateResolveBuffer(sizeof(uint64_t));
+
+    // Fill occlusion query 1 with some data.
+    wgpu::CommandEncoder encoder = device.CreateCommandEncoder();
+    utils::BasicRenderPass renderPass = utils::CreateBasicRenderPass(device, kRTSize, kRTSize);
+    renderPass.renderPassInfo.occlusionQuerySet = querySet;
+    wgpu::RenderPassEncoder pass = encoder.BeginRenderPass(&renderPass.renderPassInfo);
+    pass.SetPipeline(pipeline);
+    pass.BeginOcclusionQuery(1);
+    pass.Draw(3);
+    pass.EndOcclusionQuery();
+    pass.End();
+
+    // Resolve with firstQuery = 1
+    encoder.ResolveQuerySet(querySet, 1, 1, destination, 0);
+
+    wgpu::CommandBuffer commands = encoder.Finish();
+    queue.Submit(1, &commands);
+
+    EXPECT_BUFFER(destination, 0, sizeof(uint64_t),
+                  new OcclusionExpectation(OcclusionExpectation::Result::NonZero));
+}
+
+// Regression test for https://crbug.com/536641544 where the Vulkan backend does a vkCmdFillBuffer
+// of size 0 (which is not allowed) when 0 queries are resolved.
+TEST_P(OcclusionQueryTests, ResolveZeroQueries) {
+    wgpu::QuerySet querySet = CreateOcclusionQuerySet(1);
+    wgpu::Buffer destination = CreateResolveBuffer(sizeof(uint64_t));
+
+    wgpu::CommandEncoder encoder = device.CreateCommandEncoder();
+    encoder.ResolveQuerySet(querySet, 0, 0, destination, 0);
+
+    wgpu::CommandBuffer commands = encoder.Finish();
+    queue.Submit(1, &commands);
+}
+
+// Regression test for https://crbug.com/541130706 where the skipping of empty resolves would
+// take a pointer to the WebGPU objects but fail to take a ref to them.
+TEST_P(OcclusionQueryTests, ResolveZeroQueriesEarlyObjectDestroy) {
+    wgpu::CommandBuffer commands;
+    {
+        wgpu::QuerySet querySet = CreateOcclusionQuerySet(1);
+        wgpu::Buffer destination = CreateResolveBuffer(sizeof(uint64_t));
+
+        wgpu::CommandEncoder encoder = device.CreateCommandEncoder();
+        encoder.ResolveQuerySet(querySet, 0, 0, destination, 0);
+
+        commands = encoder.Finish();
+    }
+    queue.Submit(1, &commands);
+}
+
 class TimestampExpectation : public detail::Expectation {
   public:
     ~TimestampExpectation() override = default;
@@ -617,7 +738,7 @@ class TimestampExpectation : public detail::Expectation {
         DAWN_ASSERT(size % sizeof(uint64_t) == 0);
         const uint64_t* timestamps = static_cast<const uint64_t*>(data);
         for (size_t i = 0; i < size / sizeof(uint64_t); i++) {
-            if (timestamps[i] == 0) {
+            if (DAWN_UNSAFE_TODO(timestamps[i]) == 0) {
                 return testing::AssertionFailure()
                        << "Expected data[" << i << "] to be greater than 0.\n";
             }
@@ -627,10 +748,33 @@ class TimestampExpectation : public detail::Expectation {
     }
 };
 
-class TimestampQueryTests : public QueryTests {
+class TimestampQueryTestsBase : public QueryTests {
   protected:
     void SetUp() override {
-        DawnTest::SetUp();
+        QueryTests::SetUp();
+
+        // TODO(crbug.com/458607667): Timestamp tests are flaky on WARP.
+        DAWN_SUPPRESS_TEST_IF(IsWARP());
+
+        // TODO(crbug.com/451389800): [Capture] implement query set.
+        DAWN_SUPPRESS_TEST_IF(IsCaptureReplayCheckingEnabled());
+
+        // TODO(crbug.com/502083482): Flakes on Windows 11/AMD RX 5500 XT.
+        DAWN_SUPPRESS_TEST_IF(IsWindows11() && IsAMD() && IsVulkan());
+    }
+
+    wgpu::QuerySet CreateQuerySetForTimestamp(uint32_t queryCount) {
+        wgpu::QuerySetDescriptor descriptor;
+        descriptor.count = queryCount;
+        descriptor.type = wgpu::QueryType::Timestamp;
+        return device.CreateQuerySet(&descriptor);
+    }
+};
+
+class TimestampQueryTests : public TimestampQueryTestsBase {
+  protected:
+    void SetUp() override {
+        TimestampQueryTestsBase::SetUp();
 
         // Skip all tests if timestamp feature is not supported
         DAWN_TEST_UNSUPPORTED_IF(!SupportsFeatures({wgpu::FeatureName::TimestampQuery}));
@@ -652,13 +796,6 @@ class TimestampQueryTests : public QueryTests {
             requiredFeatures.push_back(wgpu::FeatureName::TimestampQuery);
         }
         return requiredFeatures;
-    }
-
-    wgpu::QuerySet CreateQuerySetForTimestamp(uint32_t queryCount) {
-        wgpu::QuerySetDescriptor descriptor;
-        descriptor.count = queryCount;
-        descriptor.type = wgpu::QueryType::Timestamp;
-        return device.CreateQuerySet(&descriptor);
     }
 
     wgpu::RenderPipeline CreateRenderPipeline(bool hasFragmentStage = true) {
@@ -860,6 +997,9 @@ TEST_P(TimestampQueryTests, QuerySetCreation) {
 
 // Test calling timestamp query from command encoder
 TEST_P(TimestampQueryTests, TimestampOnCommandEncoder) {
+    // TODO (530541262): Investigate failure on macOS 26 M2.
+    DAWN_SUPPRESS_TEST_IF(IsMetal() && IsApple());
+
     constexpr uint32_t kQueryCount = 2;
 
     // Write timestamp with different query indexes
@@ -1033,6 +1173,9 @@ TEST_P(TimestampQueryTests, ResolveFromAnotherEncoder) {
 
 // Test resolving timestamp query correctly if the queries are written sparsely
 TEST_P(TimestampQueryTests, ResolveSparseQueries) {
+    // TODO (530541262): Investigate failure on macOS 26 M2.
+    DAWN_SUPPRESS_TEST_IF(IsMetal() && IsApple());
+
     constexpr uint32_t kQueryCount = 4;
 
     wgpu::QuerySet querySet = CreateQuerySetForTimestamp(kQueryCount);
@@ -1077,9 +1220,44 @@ TEST_P(TimestampQueryTests, ResolveWithoutWritten) {
     EXPECT_BUFFER_U64_RANGE_EQ(expectedZeros.data(), destination, 0, kQueryCount);
 }
 
+// Test that if an encoder records a timestamp query but is discarded (not submitted), the query
+// remains unavailable and is zero-initialized during resolution.
+TEST_P(TimestampQueryTests, UnsubmittedEncoderMarksQueryAvailable) {
+    constexpr uint32_t kQueryCount = 16;
+
+    wgpu::QuerySet querySet = CreateQuerySetForTimestamp(kQueryCount);
+    wgpu::Buffer destination = CreateResolveBuffer(kQueryCount * sizeof(uint64_t));
+    // Initialize destination buffer with a sentinel value.
+    std::vector<uint64_t> sentinelValues(kQueryCount, kSentinelValue);
+    queue.WriteBuffer(destination, 0, sentinelValues.data(), kQueryCount * sizeof(uint64_t));
+
+    // 1. Create a "Phantom" encoder, record timestamp queries, but discard it.
+    {
+        wgpu::CommandEncoder encoder = device.CreateCommandEncoder();
+        for (uint32_t i = 0; i < kQueryCount; ++i) {
+            encoder.WriteTimestamp(querySet, i);
+        }
+        encoder.Finish();
+        // Encoder is discarded here and never submitted.
+    }
+
+    // 2. Create a "Resolving" encoder and resolve the query set.
+    // Even though queries were "recorded" in the phantom encoder, it was never submitted.
+    // Dawn should see them as unavailable and zero-initialize them during resolution.
+    wgpu::CommandEncoder encoder = device.CreateCommandEncoder();
+    encoder.ResolveQuerySet(querySet, 0, kQueryCount, destination, 0);
+    wgpu::CommandBuffer commands = encoder.Finish();
+    queue.Submit(1, &commands);
+
+    // 3. Verify that the destination buffer contains 0.
+    std::vector<uint64_t> expectedZeros(kQueryCount, 0);
+    EXPECT_BUFFER_U64_RANGE_EQ(expectedZeros.data(), destination, 0, kQueryCount);
+}
+
 // Test resolving timestamp query to one slot in the buffer
 TEST_P(TimestampQueryTests, ResolveToBufferWithOffset) {
-    DAWN_SUPPRESS_TEST_IF(IsWARP());  // Flaky on WARP
+    // TODO (530541262): Investigate failure on macOS 26 M2.
+    DAWN_SUPPRESS_TEST_IF(IsMetal() && IsApple());
 
     constexpr uint32_t kQueryCount = 2;
     constexpr uint64_t kBufferSize = kQueryCount * sizeof(uint64_t) + kMinDestinationOffset;
@@ -1123,9 +1301,34 @@ TEST_P(TimestampQueryTests, ResolveToBufferWithOffset) {
     }
 }
 
+// Test that resolving with firstQuery != 0 works as expected.
+TEST_P(TimestampQueryTests, ResolveWithFirstQuery) {
+    // TODO (530541262): Investigate failure on macOS 26 M2.
+    DAWN_SUPPRESS_TEST_IF(IsMetal() && IsApple());
+
+    // Create a query set for 2 queries, the second of which will be resolved in the buffer.
+    constexpr uint32_t kQueryCount = 2;
+    wgpu::QuerySet querySet = CreateQuerySetForTimestamp(kQueryCount);
+    wgpu::Buffer destination = CreateResolveBuffer(sizeof(uint64_t));
+
+    // Fill occlusion query 1 with some data.
+    wgpu::CommandEncoder encoder = device.CreateCommandEncoder();
+    encoder.WriteTimestamp(querySet, 1);
+
+    // Resolve with firstQuery = 1
+    encoder.ResolveQuerySet(querySet, 1, 1, destination, 0);
+
+    wgpu::CommandBuffer commands = encoder.Finish();
+    queue.Submit(1, &commands);
+
+    EXPECT_BUFFER(destination, 0, sizeof(uint64_t), new TimestampExpectation);
+}
+
 // Test resolving a query set twice into the same destination buffer with potentially overlapping
 // ranges
 TEST_P(TimestampQueryTests, ResolveTwiceToSameBuffer) {
+    // TODO (530541262): Investigate failure on macOS 26 M2.
+    DAWN_SUPPRESS_TEST_IF(IsMetal() && IsApple());
     constexpr uint32_t kQueryCount = kMinCount + 2;
 
     wgpu::QuerySet querySet = CreateQuerySetForTimestamp(kQueryCount);
@@ -1166,10 +1369,10 @@ TEST_P(TimestampQueryTests, ManyWriteTimestampDistinctQuerySets) {
     }
 }
 
-class TimestampQueryInsidePassesTests : public TimestampQueryTests {
+class TimestampQueryInsidePassesTests : public TimestampQueryTestsBase {
   protected:
     void SetUp() override {
-        DawnTest::SetUp();
+        TimestampQueryTestsBase::SetUp();
 
         // Skip all tests if timestamp feature is not supported
         DAWN_TEST_UNSUPPORTED_IF(
@@ -1192,8 +1395,6 @@ class TimestampQueryInsidePassesTests : public TimestampQueryTests {
 
 // Test calling timestamp query from render pass encoder
 TEST_P(TimestampQueryInsidePassesTests, FromOnRenderPass) {
-    DAWN_SUPPRESS_TEST_IF(IsWARP());  // Flaky on WARP
-
     constexpr uint32_t kQueryCount = 2;
 
     // Write timestamp with different query indexes
@@ -1241,7 +1442,6 @@ TEST_P(TimestampQueryInsidePassesTests, FromOnRenderPass) {
 TEST_P(TimestampQueryInsidePassesTests, FromComputePass) {
     // TODO(crbug.com/dawn/1852): Flaky negative timestamps on Mac AMD and Windows WARP.
     DAWN_SUPPRESS_TEST_IF(IsMacOS() && IsMetal() && IsAMD());
-    DAWN_SUPPRESS_TEST_IF(IsWARP());
 
     constexpr uint32_t kQueryCount = 2;
 
@@ -1311,21 +1511,25 @@ DAWN_INSTANTIATE_TEST(OcclusionQueryTests,
                       MetalBackend({"metal_fill_empty_occlusion_queries_with_zero"}),
                       OpenGLBackend(),
                       OpenGLESBackend(),
-                      VulkanBackend());
+                      VulkanBackend(),
+                      VulkanBackend({"clear_buffer_before_resolve_queries"}),
+                      WebGPUBackend());
 DAWN_INSTANTIATE_TEST(TimestampQueryTests,
                       D3D11Backend(),
                       D3D12Backend(),
                       MetalBackend(),
                       OpenGLBackend(),
                       OpenGLESBackend(),
-                      VulkanBackend());
+                      VulkanBackend(),
+                      WebGPUBackend());
 DAWN_INSTANTIATE_TEST(TimestampQueryInsidePassesTests,
                       D3D11Backend(),
                       D3D12Backend(),
                       MetalBackend(),
                       OpenGLBackend(),
                       OpenGLESBackend(),
-                      VulkanBackend());
+                      VulkanBackend(),
+                      WebGPUBackend());
 
 }  // anonymous namespace
 }  // namespace dawn

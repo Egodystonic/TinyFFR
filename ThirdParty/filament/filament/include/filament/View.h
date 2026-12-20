@@ -26,8 +26,8 @@
 #include <utils/Entity.h>
 #include <utils/FixedCapacityVector.h>
 
-#include <math/mathfwd.h>
 #include <math/mat4.h>
+#include <math/mathfwd.h>
 
 #include <utility>
 
@@ -90,6 +90,7 @@ public:
     using SoftShadowOptions = filament::SoftShadowOptions;
     using ScreenSpaceReflectionsOptions = filament::ScreenSpaceReflectionsOptions;
     using GuardBandOptions = filament::GuardBandOptions;
+    using MotionVectorsOptions = filament::MotionVectorsOptions;
     using StereoscopicOptions = filament::StereoscopicOptions;
 
     /**
@@ -119,7 +120,8 @@ public:
      *
      * @note
      *  There is no reference-counting.
-     *  Make sure to dissociate a Scene from all Views before destroying it.
+     *  If a Scene is destroyed before it is dissociated from a View, it will be automatically
+     *  dissociated from that View (setting the View's Scene to nullptr).
      */
     void setScene(Scene* UTILS_NULLABLE scene);
 
@@ -264,7 +266,7 @@ public:
      *
      * @see RenderableManager::setLayerMask().
      *
-     * @note By default only layer 0 (bitmask 0x01) is visible.
+     * @note By default, only layer 0 (bitmask 0x01) is visible.
      * @note This is a convenient way to quickly show or hide sets of Renderable objects.
      */
     void setVisibleLayers(uint8_t select, uint8_t values) noexcept;
@@ -273,9 +275,9 @@ public:
      * Helper function to enable or disable a visibility layer.
      * @param layer     layer between 0 and 7 to enable or disable
      * @param enabled   true to enable the layer, false to disable it
-     * @see RenderableManager::setVisibleLayers()
+     * @see RenderableManager::setLayerMask()
      */
-    inline void setLayerEnabled(size_t layer, bool enabled) noexcept {
+    inline void setLayerEnabled(size_t const layer, bool const enabled) noexcept {
         const uint8_t mask = 1u << layer;
         setVisibleLayers(mask, enabled ? mask : 0);
     }
@@ -304,6 +306,28 @@ public:
     bool isShadowingEnabled() const noexcept;
 
     /**
+     * Enables or disables tighter shadow caster culling for directional shadow maps.
+     *
+     * <p>Disabled by default. This can improve performance by culling shadow casters more
+     * aggressively against the view frustum silhouette.</p>
+     *
+     * <p><b>Warning:</b> We discourage enabling this option when using advanced shadow filtering
+     * techniques such as Variance Shadow Maps (VSM), DPCF, PCSS, or shadow mipmapping. Because
+     * these filtering techniques sample across wide spatial regions or large blur kernels, shadow
+     * casters physically outside the unblurred view silhouette volume may contribute soft shadow
+     * penumbras inside the visible screen boundary. Culling them can introduce shadow
+     * boundary/edge clipping artifacts.</p>
+     *
+     * @param enabled true enables tighter shadow caster culling, false disables it.
+     */
+    void setTighterShadowCasterCullingEnabled(bool enabled) noexcept;
+
+    /**
+     * @return whether tighter shadow caster culling is enabled
+     */
+    bool isTighterShadowCasterCullingEnabled() const noexcept;
+
+    /**
      * Enables or disables screen space refraction. Enabled by default.
      *
      * @param enabled true enables screen space refraction, false disables it.
@@ -318,17 +342,19 @@ public:
     /**
      * Sets how many samples are to be used for MSAA in the post-process stage.
      * Default is 1 and disables MSAA.
+     * Note that post-processing is disabled at FL0. If the feature level is 
+     * set to 0, values passed to this function are ignored.
      *
-     * @param count number of samples to use for multi-sampled anti-aliasing.\n
+     * @param count number of samples to use for multi-sampled antialiasing.\n
      *              0: treated as 1
-     *              1: no anti-aliasing
+     *              1: no antialiasing
      *              n: sample count. Effective sample could be different depending on the
      *                 GPU capabilities.
      *
-     * @note Anti-aliasing can also be performed in the post-processing stage, generally at lower
-     *       cost. See setAntialiasing.
+     * @note Antialiasing can also be performed in the post-processing stage, generally at lower
+     *       cost. See setAntiAliasing.
      *
-     * @see setAntialiasing
+     * @see setAntiAliasing
      * @deprecated use setMultiSampleAntiAliasingOptions instead
      */
     UTILS_DEPRECATED
@@ -345,36 +371,36 @@ public:
     uint8_t getSampleCount() const noexcept;
 
     /**
-     * Enables or disables anti-aliasing in the post-processing stage. Enabled by default.
+     * Enables or disables antialiasing in the post-processing stage. Enabled by default.
      * MSAA can be enabled in addition, see setSampleCount().
      *
-     * @param type FXAA for enabling, NONE for disabling anti-aliasing.
+     * @param type FXAA for enabling, NONE for disabling antialiasing.
      *
-     * @note For MSAA anti-aliasing, see setSamplerCount().
+     * @note For MSAA antialiasing, see setSamplerCount().
      *
      * @see setSampleCount
      */
     void setAntiAliasing(AntiAliasing type) noexcept;
 
     /**
-     * Queries whether anti-aliasing is enabled during the post-processing stage. To query
+     * Queries whether antialiasing is enabled during the post-processing stage. To query
      * whether MSAA is enabled, see getSampleCount().
      *
-     * @return The post-processing anti-aliasing method.
+     * @return The post-processing antialiasing method.
      */
     AntiAliasing getAntiAliasing() const noexcept;
 
     /**
-     * Enables or disable temporal anti-aliasing (TAA). Disabled by default.
+     * Enables or disable temporal antialiasing (TAA). Disabled by default.
      *
-     * @param options temporal anti-aliasing options
+     * @param options temporal antialiasing options
      */
     void setTemporalAntiAliasingOptions(TemporalAntiAliasingOptions options) noexcept;
 
     /**
-     * Returns temporal anti-aliasing options.
+     * Returns temporal antialiasing options.
      *
-     * @return temporal anti-aliasing options
+     * @return temporal antialiasing options
      */
     TemporalAntiAliasingOptions const& getTemporalAntiAliasingOptions() const noexcept;
 
@@ -407,16 +433,37 @@ public:
     GuardBandOptions const& getGuardBandOptions() const noexcept;
 
     /**
-     * Enables or disable multi-sample anti-aliasing (MSAA). Disabled by default.
+     * Enables or disables the motion vectors pass. Disabled by default.
      *
-     * @param options multi-sample anti-aliasing options
+     * Motion vectors are only generated when post-processing is enabled, stereo is disabled,
+     * the engine runs at feature level 1 or higher and the device supports RG16F render
+     * targets; otherwise this setting has no effect.
+     *
+     * @param options motion vectors options
+     * @see MotionVectorsOptions
+     */
+    void setMotionVectorsOptions(MotionVectorsOptions options) noexcept;
+
+    /**
+     * Returns the motion vectors options.
+     *
+     * @return motion vectors options
+     */
+    MotionVectorsOptions const& getMotionVectorsOptions() const noexcept;
+
+    /**
+     * Enables or disable multi-sample antialiasing (MSAA). Disabled by default.
+     * Note that MSAA is a post-processing effect, and post-processing is disabled at FL0. 
+     * If the feature level is set to 0, values passed to this function are ignored.
+     * 
+     * @param options multi-sample antialiasing options
      */
     void setMultiSampleAntiAliasingOptions(MultiSampleAntiAliasingOptions options) noexcept;
 
     /**
-     * Returns multi-sample anti-aliasing options.
+     * Returns multi-sample antialiasing options.
      *
-     * @return multi-sample anti-aliasing options
+     * @return multi-sample antialiasing options
      */
     MultiSampleAntiAliasingOptions const& getMultiSampleAntiAliasingOptions() const noexcept;
 
@@ -460,7 +507,7 @@ public:
     /**
      * Enables or disables bloom in the post-processing stage. Disabled by default.
      *
-     * @param options options
+     * @param options options. Values may be silently clamped to valid ranges.
      */
     void setBloomOptions(BloomOptions options) noexcept;
 
@@ -586,6 +633,32 @@ public:
      */
     void setDynamicLightingOptions(float zLightNear, float zLightFar) noexcept;
 
+    /**
+     * Sets the grid size for grid-based world origin snapping.
+     *
+     * The world origin used for rendering will snap to a grid of this size. 
+     * This avoids recomputing all transforms every frame when the camera moves within a grid cell.
+     *
+     * Hysteresis is applied automatically to avoid rapid snapping near edges.
+     *
+     * @param size The size of the grid cell in world units. If set to 0 or negative,
+     *             the grid size is automatically calculated based on the camera frustum.
+     */
+    void setGridSize(double size) noexcept;
+
+    /**
+     * Returns the grid size used for grid-based world origin snapping.
+     * @return The grid size in world units. A value of 0 or negative means automatic calculation is enabled.
+     */
+    double getGridSize() const noexcept;
+
+    /**
+     * Returns the effective grid size used for grid-based world origin snapping.
+     * If grid size was set to 0 or negative, this returns the automatically calculated size.
+     * @return The effective grid size in world units.
+     */
+    double getEffectiveGridSize() const noexcept;
+
     /*
      * Set the shadow mapping technique this View uses.
      *
@@ -635,7 +708,7 @@ public:
      *
      * Additional light-specific soft shadow parameters can be set with LightManager::setShadowOptions.
      *
-     * Only applicable when shadow type is set to ShadowType::DPCF or ShadowType::PCSS.
+     * Only applicable when shadow type is set to ShadowType::PCSS.
      *
      * @param options Options for shadowing.
      *
@@ -653,7 +726,7 @@ public:
     SoftShadowOptions getSoftShadowOptions() const noexcept;
 
     /**
-     * Enables or disables post processing. Enabled by default.
+     * Enables or disables post-processing. Enabled by default.
      *
      * Post-processing includes:
      *  - Depth-of-field
@@ -665,11 +738,11 @@ public:
      *  - FXAA
      *  - Dynamic scaling
      *
-     * Disabling post-processing forgoes color correctness as well as some anti-aliasing techniques
+     * Disabling post-processing forgoes color correctness as well as some antialiasing techniques
      * and should only be used for debugging, UI overlays or when using custom render targets
      * (see RenderTarget).
      *
-     * @param enabled true enables post processing, false disables it.
+     * @param enabled true enables post-processing, false disables it.
      *
      * @see setBloomOptions, setColorGrading, setAntiAliasing, setDithering, setSampleCount
      */
@@ -679,7 +752,7 @@ public:
     bool isPostProcessingEnabled() const noexcept;
 
     /**
-     * Inverts the winding order of front faces. By default front faces use a counter-clockwise
+     * Inverts the winding order of front faces. By default, front faces use a counter-clockwise
      * winding order. When the winding order is inverted, front faces are faces with a clockwise
      * winding order.
      *
@@ -786,13 +859,15 @@ public:
     void setDebugCamera(Camera* UTILS_NULLABLE camera) noexcept;
 
     //! debugging: returns a Camera from the point of view of *the* dominant directional light used for shadowing.
+    UTILS_NOAPIGEN
     utils::FixedCapacityVector<Camera const*> getDirectionalShadowCameras() const noexcept;
 
     //! debugging: enable or disable froxel visualisation for this view.
+    UTILS_NOAPIGEN
     void setFroxelVizEnabled(bool enabled) noexcept;
 
     //! debugging: returns information about the froxel configuration
-    struct FroxelConfigurationInfo {
+    struct UTILS_NOAPIGEN FroxelConfigurationInfo {
         uint16_t width;
         uint16_t height;
         uint16_t depth;
@@ -805,11 +880,12 @@ public:
         math::float4 clipTransform;
     };
 
-    struct FroxelConfigurationInfoWithAge {
+    struct UTILS_NOAPIGEN FroxelConfigurationInfoWithAge {
         FroxelConfigurationInfo info;
         uint32_t age;
     };
 
+    UTILS_NOAPIGEN
     FroxelConfigurationInfoWithAge getFroxelConfigurationInfo() const noexcept;
 
     /** Result of a picking query */
@@ -857,6 +933,7 @@ public:
      * @param handler   Handler to dispatch the callback or nullptr for the default handler.
      */
     template<typename T, void(T::*method)(PickingQueryResult const&)>
+    UTILS_NOAPIGEN
     void pick(uint32_t x, uint32_t y, T* UTILS_NONNULL instance,
             backend::CallbackHandler* UTILS_NULLABLE handler = nullptr) noexcept {
         PickingQuery& query = pick(x, y, [](PickingQueryResult const& result, PickingQuery* pq) {
@@ -877,6 +954,7 @@ public:
      * @param handler   Handler to dispatch the callback or nullptr for the default handler.
      */
     template<typename T, void(T::*method)(PickingQueryResult const&)>
+    UTILS_NOAPIGEN
     void pick(uint32_t x, uint32_t y, T instance,
             backend::CallbackHandler* UTILS_NULLABLE handler = nullptr) noexcept {
         static_assert(sizeof(instance) <= sizeof(PickingQuery::storage), "user data too large");
@@ -898,7 +976,8 @@ public:
      * @param handler   Handler to dispatch the callback or nullptr for the default handler.
      */
     template<typename T>
-    void pick(uint32_t x, uint32_t y, T functor,
+    UTILS_NOAPIGEN
+    void pick(uint32_t const x, uint32_t const y, T functor,
             backend::CallbackHandler* UTILS_NULLABLE handler = nullptr) noexcept {
         static_assert(sizeof(functor) <= sizeof(PickingQuery::storage), "functor too large");
         PickingQuery& query = pick(x, y, handler,
@@ -911,11 +990,11 @@ public:
     }
 
     /**
-     * Creates a picking query. Multiple queries can be created (e.g.: multi-touch).
+     * Creates a picking query. Multiple queries can be created (e.g.: multitouch).
      * Picking queries are all executed when Renderer::render() is called on this View.
      * The provided callback is guaranteed to be called at some point in the future.
      *
-     * Typically it takes a couple frames to receive the result of a picking query.
+     * Typically, it takes a couple frames to receive the result of a picking query.
      *
      * @param x         Horizontal coordinate to query in the viewport with origin on the left.
      * @param y         Vertical coordinate to query on the viewport with origin at the bottom.
@@ -925,6 +1004,7 @@ public:
      *                  8*sizeof(void*) bytes of user data. This user data is later accessible
      *                  in the PickingQueryResultCallback callback 3rd parameter.
      */
+    UTILS_NOAPIGEN
     PickingQuery& pick(uint32_t x, uint32_t y,
             backend::CallbackHandler* UTILS_NULLABLE handler,
             PickingQueryResultCallback UTILS_NONNULL callback) noexcept;
@@ -960,6 +1040,17 @@ public:
      * @return an Entity representing the large scale fog object.
      */
     utils::Entity getFogEntity() const noexcept;
+
+    /**
+     * Returns the most recent number of visible renderables for the current Scene as calculated
+     * the last time Renderer::render() was called with this View and Scene.
+     *
+     * Returns -1 if the cache is invalid (e.g. before the first render call, or if the scene
+     * was detached).
+     *
+     * @return the number of visible renderables, or -1 if no value is available.
+     */
+    int32_t getVisibleRenderableCount() const noexcept;
 
 
     /**

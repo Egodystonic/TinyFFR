@@ -62,7 +62,7 @@ public:
         // Clear flags
         backend::TargetBufferFlags clearFlags;
         // Clear color
-        math::float4 clearColor = {};
+        backend::ClearColorValue clearColor;
         // Clear stencil
         uint8_t clearStencil = 0u;
         // Contact shadow enabled?
@@ -71,6 +71,12 @@ public:
         bool hasScreenSpaceReflectionsOrRefractions;
         // Use a depth format with a stencil component.
         bool enabledStencilBuffer;
+        // Backend feature level
+        backend::FeatureLevel featureLevel;
+        // Auto depth resolve supported
+        bool isAutoDepthResolveSupported;
+        // Use post-process fog
+        bool fogAsPostProcess;
     };
 
     struct ColorPassInput {

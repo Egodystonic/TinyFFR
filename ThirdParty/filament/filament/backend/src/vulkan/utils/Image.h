@@ -20,9 +20,9 @@
 #include <backend/DriverEnums.h>
 #include <backend/platforms/VulkanPlatform.h>
 
-#include <utils/Log.h>
-
 #include <bluevk/BlueVK.h>
+
+#include <utils/Log.h>
 
 namespace filament::backend {
 
@@ -42,8 +42,8 @@ enum class VulkanLayout : uint8_t {
     TRANSFER_SRC,
     // For the destination of a copy operation.
     TRANSFER_DST,
-    // For using a depth texture as an attachment.
-    DEPTH_ATTACHMENT,
+    // For using a depth/stencil texture as an attachment.
+    DEPTH_STENCIL_ATTACHMENT,
     // For using a depth texture both as an attachment and as a sampler.
     DEPTH_SAMPLER,
     // For swapchain images that will be presented.
@@ -56,10 +56,10 @@ enum class VulkanLayout : uint8_t {
 };
 
 struct VulkanLayoutTransition {
-    VkImage image;
-    VulkanLayout oldLayout;
-    VulkanLayout newLayout;
-    VkImageSubresourceRange subresources;
+    VkImage image {};
+    VulkanLayout oldLayout {};
+    VulkanLayout newLayout {};
+    VkImageSubresourceRange subresources {};
 };
 
 namespace fvkutils {
@@ -77,17 +77,13 @@ constexpr inline VkImageLayout getVkLayout(VulkanLayout layout) {
             return VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
         case VulkanLayout::TRANSFER_DST:
             return VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-        case VulkanLayout::DEPTH_ATTACHMENT:
+        case VulkanLayout::DEPTH_STENCIL_ATTACHMENT:
             return VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
         case VulkanLayout::DEPTH_SAMPLER:
             return VK_IMAGE_LAYOUT_GENERAL;
         case VulkanLayout::PRESENT:
             return VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
-        // Filament sometimes samples from one miplevel while writing to another level in the
-        // same texture (e.g. bloom does this). So, keep it simple and use GENERAL for all
-        // color-attachable textures.
         case VulkanLayout::COLOR_ATTACHMENT:
-            return VK_IMAGE_LAYOUT_GENERAL;
         case VulkanLayout::COLOR_ATTACHMENT_RESOLVE:
             return VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
     }

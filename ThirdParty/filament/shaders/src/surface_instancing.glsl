@@ -8,6 +8,9 @@ highp int object_uniforms_morphTargetCount;
 highp int object_uniforms_flagsChannels;                   // see packFlags() below (0x00000fll)
 highp int object_uniforms_objectId;                        // used for picking
 highp float object_uniforms_userData;   // TODO: We need a better solution, this currently holds the average local scale for the renderable
+#if defined(VARIANT_HAS_MOT)
+highp mat4 object_uniforms_prevWorldFromWorldMatrix;       // motion vectors
+#endif
 
 //------------------------------------------------------------------------------
 // Instance access
@@ -45,6 +48,9 @@ void initObjectUniforms() {
     object_uniforms_flagsChannels               = objectUniforms.data[i].flagsChannels;
     object_uniforms_objectId                    = objectUniforms.data[i].objectId;
     object_uniforms_userData                    = objectUniforms.data[i].userData;
+#if defined(VARIANT_HAS_MOT)
+    object_uniforms_prevWorldFromWorldMatrix    = objectUniforms.data[i].prevWorldFromWorldMatrix;
+#endif
 }
 
 #if defined(FILAMENT_HAS_FEATURE_INSTANCING) && defined(MATERIAL_HAS_INSTANCES)
@@ -52,4 +58,25 @@ void initObjectUniforms() {
 highp int getInstanceIndex() {
     return logical_instance_index;
 }
+#endif
+
+#if CLIENT_MATERIAL_API_LEVEL >= UNSTABLE_MATERIAL_API_LEVEL
+/** @public-api */
+// NOTE: Under API level 2, these functions are available with highp precision in both
+// vertex and fragment shaders.
+highp mat4 getWorldFromModelMatrix() {
+    return object_uniforms_worldFromModelMatrix;
+}
+
+/** @public-api */
+highp mat3 getWorldFromModelNormalMatrix() {
+    return object_uniforms_worldFromModelNormalMatrix;
+}
+#elif defined(GL_FRAGMENT_SHADER)
+// NOTE: getWorldFromModelMatrix requires API level 2 in the fragment shader.
+// (It's available at API level 1 for vertex shader, see surface_getters.vs)
+// We define redirect macros here (only during fragment shader compilation) to trigger
+// a custom compiler error if a material compiled with API level 1 attempts to call them.
+#define getWorldFromModelMatrix ERROR_getWorldFromModelMatrix_api_level_2_END
+#define getWorldFromModelNormalMatrix ERROR_getWorldFromModelNormalMatrix_api_level_2_END
 #endif

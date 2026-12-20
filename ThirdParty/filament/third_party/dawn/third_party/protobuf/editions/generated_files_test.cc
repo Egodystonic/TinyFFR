@@ -11,7 +11,8 @@
 #include "google/protobuf/descriptor.h"
 #include "editions/golden/test_messages_proto2_editions.pb.h"
 #include "editions/golden/test_messages_proto3_editions.pb.h"
-#include "editions/proto/test_editions_default_features.pb.h"
+#include "editions/input/test_editions_default_features.pb.h"
+#include "google/protobuf/internal_feature_helper.h"
 #include "google/protobuf/test_textproto.h"
 
 // These tests provide some basic minimal coverage that protos work as expected.
@@ -56,7 +57,6 @@ TEST(Generated, RequiredPresence) {
   ASSERT_THAT(field, NotNull());
   EXPECT_TRUE(field->has_presence());
   EXPECT_TRUE(field->is_required());
-  EXPECT_EQ(field->label(), FieldDescriptor::LABEL_REQUIRED);
 }
 
 TEST(Generated, ImplicitPresence) {
@@ -147,10 +147,12 @@ TEST(Generated, EditionDefaults2023InternalFeatures) {
                 message_encoding: LENGTH_PREFIXED
                 json_format: ALLOW
                 enforce_naming_style: STYLE_LEGACY
+                default_symbol_visibility: EXPORT_ALL
                 [pb.cpp] {
                   legacy_closed_enum: false
                   string_type: STRING
                   enum_name_uses_string_view: false
+                  repeated_type: LEGACY
                 }
               )pb"));
 }

@@ -34,13 +34,13 @@
 #include <utility>
 
 #include "absl/container/flat_hash_map.h"
-#include "dawn/common/Constants.h"
-#include "dawn/common/LRUCache.h"
-#include "dawn/common/WeakRef.h"
-#include "dawn/common/vulkan_platform.h"
-#include "dawn/native/Error.h"
-#include "dawn/native/dawn_platform.h"
 #include "partition_alloc/pointers/raw_ptr.h"
+#include "src/dawn/common/Constants.h"
+#include "src/dawn/common/LRUCache.h"
+#include "src/dawn/common/WeakRef.h"
+#include "src/dawn/common/vulkan_platform.h"
+#include "src/dawn/native/Error.h"
+#include "src/dawn/native/dawn_platform.h"
 
 namespace dawn::native::vulkan {
 
@@ -56,11 +56,12 @@ struct FramebufferCacheTextureView {
 };
 
 // A key to query the FramebufferCache
+static const uint32_t kMaxFramebufferAttachments = kMaxColorAttachments * 2 + 1;
 struct FramebufferCacheQuery {
     // Use these helpers to build the query, they make sure all relevant data is initialized and
     // masks set.
     void SetRenderPass(uint64_t passId, uint32_t passWidth, uint32_t passHeight);
-    MaybeError AddAttachment(TextureView* attachment,
+    MaybeError AddAttachment(TextureView* view,
                              VkClearValue clearValue = {},
                              uint32_t depthSlice = 0);
 
@@ -70,12 +71,12 @@ struct FramebufferCacheQuery {
     uint32_t width;
     uint32_t height;
 
-    std::array<FramebufferCacheTextureView, kMaxColorAttachments * 2 + 1> textureViews;
+    std::array<FramebufferCacheTextureView, kMaxFramebufferAttachments> textureViews;
 
     // Attachments and clearValues are not used as part of the query hash, but are stored here
     // anyway because it's natural to build them up at the same time as the query criteria.
-    std::array<VkImageView, kMaxColorAttachments * 2 + 1> attachments;
-    std::array<VkClearValue, kMaxColorAttachments + 1> clearValues;
+    std::array<VkImageView, kMaxFramebufferAttachments> attachments;
+    std::array<VkClearValue, kMaxFramebufferAttachments> clearValues;
 
     uint32_t attachmentCount = 0;
 };
@@ -100,7 +101,7 @@ class FramebufferCache final
     explicit FramebufferCache(Device* device, size_t capacity = kDefaultCapacity);
     ~FramebufferCache() override;
 
-    void EvictedFromCache(const VkFramebuffer& value) override;
+    void EvictedFromCache(const VkFramebuffer& framebuffer) override;
 
   private:
     // We use a raw pointer to the device here because the cache is always owned by the device

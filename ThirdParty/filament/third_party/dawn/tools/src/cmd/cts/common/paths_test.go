@@ -3,16 +3,16 @@
 // Redistribution and use in source and binary forms, with or without
 // modification, are permitted provided that the following conditions are met:
 //
-// 1. Redistributions of source code must retain the above copyright notice, this
-//    list of conditions and the following disclaimer.
+//  1. Redistributions of source code must retain the above copyright notice, this
+//     list of conditions and the following disclaimer.
 //
-// 2. Redistributions in binary form must reproduce the above copyright notice,
-//    this list of conditions and the following disclaimer in the documentation
-//    and/or other materials provided with the distribution.
+//  2. Redistributions in binary form must reproduce the above copyright notice,
+//     this list of conditions and the following disclaimer in the documentation
+//     and/or other materials provided with the distribution.
 //
-// 3. Neither the name of the copyright holder nor the names of its
-//    contributors may be used to endorse or promote products derived from
-//    this software without specific prior written permission.
+//  3. Neither the name of the copyright holder nor the names of its
+//     contributors may be used to endorse or promote products derived from
+//     this software without specific prior written permission.
 //
 // THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
 // AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
@@ -65,9 +65,9 @@ func TestDefaultPaths_PathDoesNotExist(t *testing.T) {
 
 	for _, testCase := range tests {
 		t.Run(testCase.name, func(t *testing.T) {
-			wrapper, err := fileutils.CreateMemMapOSWrapperWithFakeDawnRoot()
+			wrapper, err := fileutils.CreateFSTestOSWrapperWithFakeDawnRoot()
 			require.NoErrorf(t, err, "Error creating fake Dawn root: %v", err)
-			require.Equal(t, testCase.f(wrapper), "")
+			require.Equal(t, "", testCase.f(wrapper))
 		})
 	}
 }
@@ -107,10 +107,10 @@ func TestDefaultPaths_PathExists(t *testing.T) {
 
 	for _, testCase := range tests {
 		t.Run(testCase.name, func(t *testing.T) {
-			wrapper, err := CreateMemMapOSWrapperWithFakeDefaultPaths()
+			wrapper, err := CreateFSTestOSWrapperWithFakeDefaultPaths()
 			require.NoErrorf(t, err, "Error creating fake Dawn directories: %v", err)
 			expectationsPath := testCase.f(wrapper)
-			require.NotEqual(t, expectationsPath, "")
+			require.NotEqual(t, "", expectationsPath)
 			require.True(t, strings.HasPrefix(expectationsPath, fileutils.DawnRoot(wrapper)))
 			require.True(t, strings.HasSuffix(expectationsPath, testCase.expectedSuffix))
 		})
@@ -118,17 +118,17 @@ func TestDefaultPaths_PathExists(t *testing.T) {
 }
 
 func TestDefaultExpectationsPaths_PathDoesNotExist(t *testing.T) {
-	wrapper, err := fileutils.CreateMemMapOSWrapperWithFakeDawnRoot()
+	wrapper, err := fileutils.CreateFSTestOSWrapperWithFakeDawnRoot()
 	require.NoErrorf(t, err, "Error creating fake Dawn root: %v", err)
-	require.Equal(t, DefaultExpectationsPaths(wrapper), []string{"", ""})
+	require.Equal(t, []string{"", ""}, DefaultExpectationsPaths(wrapper))
 }
 
 func TestDefaultExpectationsPaths_PathExists(t *testing.T) {
-	wrapper, err := CreateMemMapOSWrapperWithFakeDefaultPaths()
+	wrapper, err := CreateFSTestOSWrapperWithFakeDefaultPaths()
 	require.NoErrorf(t, err, "Error creating fake Dawn directories: %v", err)
 	expectationsPaths := DefaultExpectationsPaths(wrapper)
-	require.NotEqual(t, expectationsPaths, []string{"", ""})
-	require.Equal(t, len(expectationsPaths), 2)
+	require.NotEqual(t, []string{"", ""}, expectationsPaths)
+	require.Len(t, expectationsPaths, 2)
 	require.True(t, strings.HasPrefix(expectationsPaths[0], fileutils.DawnRoot(wrapper)))
 	require.True(t, strings.HasPrefix(expectationsPaths[1], fileutils.DawnRoot(wrapper)))
 	require.True(t, strings.HasSuffix(expectationsPaths[0], RelativeExpectationsPath))

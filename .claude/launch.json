@@ -1,0 +1,17 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "webgpu-probe",
+      "runtimeExecutable": "python3",
+      "runtimeArgs": ["-m", "http.server", "8765", "--bind", "127.0.0.1", "--directory", "/tmp/claude-1000/-home-ben-Documents-Egodystonic-TinyFFR-Repository/63cf5410-94f8-4b0b-9ead-7612f6826c24/scratchpad/webgpu_probe"],
+      "port": 8765
+    },
+    {
+      "name": "hello-cube-web",
+      "runtimeExecutable": "python3",
+      "runtimeArgs": ["-m", "http.server", "8766", "--bind", "127.0.0.1", "--directory", "Testing/Web/TinyFFR.Web.HelloCube/bin/Debug/net11.0/publish/wwwroot"],
+      "port": 8766
+    }
+  ]
+}

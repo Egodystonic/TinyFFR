@@ -28,20 +28,20 @@
 #ifndef SRC_DAWN_NATIVE_BLITDEPTHTODEPTH_H_
 #define SRC_DAWN_NATIVE_BLITDEPTHTODEPTH_H_
 
-#include "dawn/native/Error.h"
+#include "src/dawn/native/Error.h"
 
 namespace dawn::native {
 
 class DeviceBase;
 class CommandEncoder;
 struct TextureCopy;
-struct Extent3D;
+struct TexelExtent3D;
 
 MaybeError BlitDepthToDepth(DeviceBase* device,
                             CommandEncoder* commandEncoder,
                             const TextureCopy& src,
                             const TextureCopy& dst,
-                            const Extent3D& copyExtent);
+                            const TexelExtent3D& copyExtent);
 
 }  // namespace dawn::native
 

@@ -41,6 +41,8 @@ std::string GenerateModule(const std::string& body) {
                      OpDecorate %tensor_var Binding 0
                      OpDecorate %tensor_var_float_unranked DescriptorSet 0
                      OpDecorate %tensor_var_float_unranked Binding 1
+                     OpDecorate %tensor_var_spec_rank DescriptorSet 0
+                     OpDecorate %tensor_var_spec_rank Binding 2
              %void = OpTypeVoid
              %uint = OpTypeInt 32 0
             %float = OpTypeFloat 32
@@ -390,21 +392,6 @@ TEST_F(ValidateTensor, InvalidTensorConstantRank1TooManyConstituents) {
       ContainsRegex("OpConstantComposite Constituent count does not match the "
                     "shape of Result Type <id> '.*' "
                     "along its outermost dimension, expected 4 but got 5.*"));
-}
-
-TEST_F(ValidateTensor,
-       InvalidTensorConstantRank1ConstituentNotConstantOrUndef) {
-  const std::string src = R"(
-   %uint_arr1_4 = OpConstantComposite %uint_arr1 %uint_4
-    %ts_uint_r1 = OpTypeTensorARM %uint %uint_1 %uint_arr1_4
-           %cst = OpConstantComposite %ts_uint_r1 %tensor_var %tensor_var %tensor_var %tensor_var
-)";
-  std::string spvasm = GenerateModule(src);
-  CompileSuccessfully(spvasm, SPVENV);
-  EXPECT_EQ(SPV_ERROR_INVALID_ID, ValidateInstructions(SPVENV));
-  EXPECT_THAT(getDiagnosticString(),
-              ContainsRegex("OpConstantComposite Constituent <id> "
-                            "'.*' is not a constant or undef.*"));
 }
 
 TEST_F(ValidateTensor, InvalidTensorConstantRank1WrongConstituentType) {

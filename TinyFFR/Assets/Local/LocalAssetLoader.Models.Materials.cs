@@ -31,7 +31,7 @@ unsafe partial class LocalAssetLoader {
 		public TexelRgba32 ToTexel() => TexelRgba32.FromNormalizedFloats(NumericalValueR, NumericalValueG, NumericalValueB, NumericalValueA);
 		public ColorVect ToColorVect() => new(NumericalValueR, NumericalValueG, NumericalValueB, NumericalValueA);
 	}
-	[StructLayout(LayoutKind.Sequential, Pack = 1, Size = 8 * 16)] 
+	[StructLayout(LayoutKind.Sequential, Pack = 1)] 
 	readonly struct AssetMaterialParamGroup {
 		public readonly AssetMaterialParam* ColorParamsPtr;
 		public readonly AssetMaterialParam* NormalParamsPtr;

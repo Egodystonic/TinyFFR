@@ -28,10 +28,9 @@
 #include <iostream>
 #include <vector>
 
-#include "dawn/tests/DawnTest.h"
-
-#include "dawn/utils/ComboRenderPipelineDescriptor.h"
-#include "dawn/utils/WGPUHelpers.h"
+#include "src/dawn/tests/DawnTest.h"
+#include "src/dawn/utils/ComboRenderPipelineDescriptor.h"
+#include "src/dawn/utils/WGPUHelpers.h"
 
 namespace dawn {
 namespace {
@@ -167,6 +166,7 @@ TEST_P(MultiDrawIndirectTest, IndirectOffset) {
     Test({3, 1, 0, 0, 3, 1, 3, 0}, kDrawIndirectSize, 1, notFilled, filled);
 }
 
+// TODO(crbug.com/462151798): Implement MultiDraw*Indirect for WebGPU backend.
 DAWN_INSTANTIATE_TEST(MultiDrawIndirectTest, VulkanBackend(), D3D12Backend(), MetalBackend());
 
 class MultiDrawIndirectUsingFirstVertexTest : public DawnTest {
@@ -280,6 +280,7 @@ TEST_P(MultiDrawIndirectUsingFirstVertexTest, IndirectOffset) {
     Test({3, 1, 0, 0, 3, 1, 3, 0}, 2, notFilled, filled);
 }
 
+// TODO(crbug.com/462151798): Implement MultiDraw*Indirect for WebGPU backend.
 DAWN_INSTANTIATE_TEST(MultiDrawIndirectUsingFirstVertexTest,
                       VulkanBackend(),
                       D3D12Backend(),
@@ -313,12 +314,6 @@ class MultiDrawIndirectUsingInstanceIndexTest : public MultiDrawIndirectUsingFir
                 return vec4f(0.0, 1.0, 0.0, 1.0);
             })");
     }
-
-    void SetUp() override {
-        DawnTest::SetUp();
-        DAWN_TEST_UNSUPPORTED_IF(!device.HasFeature(wgpu::FeatureName::MultiDrawIndirect));
-        GeneralSetup();
-    }
 };
 
 TEST_P(MultiDrawIndirectUsingInstanceIndexTest, IndirectOffset) {
@@ -333,6 +328,7 @@ TEST_P(MultiDrawIndirectUsingInstanceIndexTest, IndirectOffset) {
     Test({3, 1, 0, 0, 3, 1, 3, 1}, 2, notFilled, filled);
 }
 
+// TODO(crbug.com/462151798): Implement MultiDraw*Indirect for WebGPU backend.
 DAWN_INSTANTIATE_TEST(MultiDrawIndirectUsingInstanceIndexTest,
                       VulkanBackend(),
                       D3D12Backend(),

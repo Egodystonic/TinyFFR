@@ -5,13 +5,11 @@ using System;
 
 namespace Egodystonic.TinyFFR.Environment.Input.Local;
 
-[StructLayout(LayoutKind.Explicit, Pack = 1, Size = 16)]
+[StructLayout(LayoutKind.Sequential, Pack = 1)]
 readonly struct RawLocalGameControllerButtonEvent {
-	[FieldOffset(0)]
 	public readonly UIntPtr Handle;
-	[FieldOffset(8)]
 	public readonly RawLocalGameControllerEventType Type;
-	[FieldOffset(14)]
+	public readonly short Padding;
 	public readonly short NewValue;
 
 	public override string ToString() {

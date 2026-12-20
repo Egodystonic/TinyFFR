@@ -220,11 +220,9 @@ Getters RepeatedFieldGetters(const FieldDescriptor* field,
 
 Getters StringFieldGetters(const FieldDescriptor* field, const Options& opts) {
   std::string member = FieldMemberName(field, ShouldSplit(field, opts));
-  bool is_std_string =
-      field->cpp_string_type() == FieldDescriptor::CppStringType::kString;
 
   Getters getters;
-  if (is_std_string && !field->default_value_string().empty()) {
+  if (IsArenaStringPtr(field, opts) && !field->default_value_string().empty()) {
     getters.base =
         absl::Substitute("$0.IsDefault() ? &$1.get() : $0.UnsafeGetPointer()",
                          member, MakeDefaultFieldName(field));
@@ -241,12 +239,12 @@ Getters StringOneofGetters(const FieldDescriptor* field,
   ABSL_CHECK(oneof != nullptr);
 
   std::string member = FieldMemberName(field, ShouldSplit(field, opts));
-  bool is_std_string =
-      field->cpp_string_type() == FieldDescriptor::CppStringType::kString;
 
   std::string field_ptr = member;
-  if (is_std_string) {
+  if (IsArenaStringPtr(field, opts)) {
     field_ptr = absl::Substitute("$0.UnsafeGetPointer()", member);
+  } else if (IsMicroString(field, opts)) {
+    field_ptr = absl::Substitute("&$0", member);
   }
 
   std::string has =
@@ -254,12 +252,12 @@ Getters StringOneofGetters(const FieldDescriptor* field,
                        UnderscoresToCamelCase(field->name(), true));
 
   std::string default_field = MakeDefaultFieldName(field);
-  if (is_std_string) {
+  if (IsArenaStringPtr(field, opts)) {
     absl::StrAppend(&default_field, ".get()");
   }
 
   Getters getters;
-  if (field->default_value_string().empty()
+  if (field->default_value_string().empty() || IsMicroString(field, opts)
   ) {
     getters.base = absl::Substitute("$0 ? $1 : nullptr", has, field_ptr);
   } else {

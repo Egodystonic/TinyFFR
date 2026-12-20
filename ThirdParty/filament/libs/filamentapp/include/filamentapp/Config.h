@@ -17,28 +17,34 @@
 #ifndef TNT_FILAMENT_SAMPLE_CONFIG_H
 #define TNT_FILAMENT_SAMPLE_CONFIG_H
 
-#include <string>
-
 #include <filament/Engine.h>
 
 #include <camutils/Manipulator.h>
 
-struct Config {
-    std::string title;
-    std::string iblDirectory;
-    std::string dirt;
+#include <string>
+
+struct [[deprecated("Use FilamentApp2::Builder methods instead. Deadline: 2027/07/20")]] Config {
+    utils::CString title;
+    uint32_t width = 1024;
+    uint32_t height = 640;
+    utils::CString iblDirectory;
+    utils::CString dirt;
     float scale = 1.0f;
     bool splitView = false;
     mutable filament::Engine::Backend backend = filament::Engine::Backend::DEFAULT;
-    mutable filament::backend::FeatureLevel featureLevel = filament::backend::FeatureLevel::FEATURE_LEVEL_3;
+    mutable filament::backend::FeatureLevel featureLevel =
+            filament::backend::FeatureLevel::FEATURE_LEVEL_3;
     filament::camutils::Mode cameraMode = filament::camutils::Mode::ORBIT;
     bool resizeable = true;
+    // Deprecated: headless is a property of the DisplayManager. Prefer the FilamentApp2 API and
+    // pass a filament::app::HeadlessDisplayManager to Builder::displayManager(). FilamentApp::run()
+    // honors this flag by constructing one on the caller's behalf.
     bool headless = false;
     int stereoscopicEyeCount = 2;
     uint8_t samples = 1;
 
     // Indicate GPU preference for vulkan
-    std::string vulkanGPUHint;
+    utils::CString vulkanGPUHint;
 
 
     // Note that WebGPU has its own enums for backends, but to avoid leaking webgpu headers to
@@ -46,6 +52,13 @@ struct Config {
     using WebGPUBackend = filament::Engine::Backend;
     // Force a backend for webgpu.
     WebGPUBackend forcedWebGPUBackend = WebGPUBackend::DEFAULT;
+
+    enum class DisplayManager { SDL, WEB };
+    DisplayManager displayManager = DisplayManager::SDL;
+
+    // Asynchronous mode for Engine
+    filament::backend::AsynchronousMode asynchronousMode =
+            filament::backend::AsynchronousMode::NONE;
 };
 
 #endif // TNT_FILAMENT_SAMPLE_CONFIG_H

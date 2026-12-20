@@ -33,12 +33,12 @@
 #include <utility>
 #include <vector>
 
-#include "dawn/common/Assert.h"
-#include "dawn/native/vulkan/DeviceVk.h"
-#include "dawn/native/vulkan/UtilsVulkan.h"
-#include "dawn/native/vulkan/VulkanError.h"
-#include "dawn/tests/white_box/SharedTextureMemoryTests.h"
-#include "dawn/utils/WGPUHelpers.h"
+#include "src/dawn/native/vulkan/DeviceVk.h"
+#include "src/dawn/native/vulkan/UtilsVulkan.h"
+#include "src/dawn/native/vulkan/VulkanError.h"
+#include "src/dawn/tests/white_box/SharedTextureMemoryTests.h"
+#include "src/dawn/utils/WGPUHelpers.h"
+#include "src/utils/assert.h"
 
 namespace dawn {
 namespace {
@@ -278,15 +278,21 @@ TEST_P(SharedTextureMemoryTests, GPUWriteThenCPURead) {
     exportInfo.nextInChain = &syncFdExportInfo;
     endState.fences[0].ExportInfo(&exportInfo);
 
+    // AHardwareBuffer_lock consumes the fd, so duplicate it before passing.
+    // The original fd will be closed when endState is destroyed.
+    const int dupFd = dup(syncFdExportInfo.handle);
+    EXPECT_GE(dupFd, 0);
+
     void* ptr;
-    EXPECT_EQ(AHardwareBuffer_lock(aHardwareBuffer, AHARDWAREBUFFER_USAGE_CPU_READ_OFTEN,
-                                   syncFdExportInfo.handle, nullptr, &ptr),
+    EXPECT_EQ(AHardwareBuffer_lock(aHardwareBuffer, AHARDWAREBUFFER_USAGE_CPU_READ_OFTEN, dupFd,
+                                   nullptr, &ptr),
               0);
 
     auto* pixels = static_cast<utils::RGBA8*>(ptr);
     for (uint32_t r = 0; r < aHardwareBufferDesc.height; ++r) {
         for (uint32_t c = 0; c < aHardwareBufferDesc.width; ++c) {
-            EXPECT_EQ(pixels[r * aHardwareBufferDesc.stride + c], utils::RGBA8(128, 255, 64, 255))
+            EXPECT_EQ(DAWN_UNSAFE_TODO(pixels[r * aHardwareBufferDesc.stride + c]),
+                      utils::RGBA8(128, 255, 64, 255))
                 << r << ", " << c;
         }
     }
@@ -297,6 +303,9 @@ TEST_P(SharedTextureMemoryTests, GPUWriteThenCPURead) {
 
 // Test writing the memory on the CPU, then sampling on the device.
 TEST_P(SharedTextureMemoryTests, CPUWriteThenGPURead) {
+    // TODO(crbug.com/444741058): Fails on Intel-based brya devices running Android Desktop.
+    DAWN_SUPPRESS_TEST_IF(IsVulkan() && IsIntel() && IsAndroid());
+
     AHardwareBuffer_Desc aHardwareBufferDesc = {
         .width = 4,
         .height = 4,
@@ -347,7 +356,7 @@ TEST_P(SharedTextureMemoryTests, CPUWriteThenGPURead) {
     auto* pixels = static_cast<utils::RGBA8*>(ptr);
     for (uint32_t r = 0; r < aHardwareBufferDesc.height; ++r) {
         for (uint32_t c = 0; c < aHardwareBufferDesc.width; ++c) {
-            pixels[r * aHardwareBufferDesc.stride + c] =
+            DAWN_UNSAFE_TODO(pixels[r * aHardwareBufferDesc.stride + c]) =
                 expected[r * aHardwareBufferDesc.width + c];
         }
     }
@@ -368,19 +377,23 @@ TEST_P(SharedTextureMemoryTests, CPUWriteThenGPURead) {
                       {aHardwareBufferDesc.width, aHardwareBufferDesc.height});
 }
 
-// Test validation of an incorrectly-configured SharedTextureMemoryAHardwareBufferProperties
-// instance.
-TEST_P(SharedTextureMemoryTests, InvalidSharedTextureMemoryAHardwareBufferProperties) {
-    DAWN_TEST_UNSUPPORTED_IF(!SupportsFeatures({wgpu::FeatureName::YCbCrVulkanSamplers}));
+// Test clearing the texture memory on the device using MSRTSS, then reading it on the CPU.
+TEST_P(SharedTextureMemoryTests, MSRTSSWriteThenCPURead) {
+    DAWN_TEST_UNSUPPORTED_IF(!SupportsFeatures(
+        {wgpu::FeatureName::SharedFenceSyncFD, wgpu::FeatureName::MSAARenderToSingleSampled}));
 
     AHardwareBuffer_Desc aHardwareBufferDesc = {
         .width = 4,
         .height = 4,
         .layers = 1,
         .format = AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM,
+        .usage = AHARDWAREBUFFER_USAGE_GPU_FRAMEBUFFER | AHARDWAREBUFFER_USAGE_CPU_READ_OFTEN,
     };
     AHardwareBuffer* aHardwareBuffer;
     EXPECT_EQ(AHardwareBuffer_allocate(&aHardwareBufferDesc, &aHardwareBuffer), 0);
+
+    // Get actual desc for allocated buffer so we know the stride for cpu data.
+    AHardwareBuffer_describe(aHardwareBuffer, &aHardwareBufferDesc);
 
     wgpu::SharedTextureMemoryAHardwareBufferDescriptor stmAHardwareBufferDesc;
     stmAHardwareBufferDesc.handle = aHardwareBuffer;
@@ -389,276 +402,97 @@ TEST_P(SharedTextureMemoryTests, InvalidSharedTextureMemoryAHardwareBufferProper
     desc.nextInChain = &stmAHardwareBufferDesc;
 
     wgpu::SharedTextureMemory memory = device.ImportSharedTextureMemory(&desc);
+    wgpu::Texture texture = memory.CreateTexture();
 
-    wgpu::SharedTextureMemoryProperties properties;
-    wgpu::SharedTextureMemoryAHardwareBufferProperties ahbProperties = {};
-    wgpu::YCbCrVkDescriptor yCbCrDesc;
+    wgpu::CommandEncoder encoder = device.CreateCommandEncoder();
+    utils::ComboRenderPassDescriptor passDescriptor({texture.CreateView()});
+    passDescriptor.cColorAttachments[0].storeOp = wgpu::StoreOp::Store;
+    passDescriptor.cColorAttachments[0].loadOp = wgpu::LoadOp::Clear;
+    passDescriptor.cColorAttachments[0].clearValue = {0.5001, 1.0, 0.2501, 1.0};
 
-    // Chaining anything onto the passed-in YCbCrVkDescriptor is invalid.
-    yCbCrDesc.nextInChain = &stmAHardwareBufferDesc;
-    ahbProperties.yCbCrInfo = yCbCrDesc;
-    properties.nextInChain = &ahbProperties;
+    // Enable MSRTSS for this pass
+    wgpu::DawnRenderPassSampleCount renderPassSampleCount;
+    renderPassSampleCount.sampleCount = 4;
+    passDescriptor.nextInChain = &renderPassSampleCount;
 
-    ASSERT_DEVICE_ERROR(memory.GetProperties(&properties));
-}
-
-// Test querying YCbCr info from the Device.
-TEST_P(SharedTextureMemoryTests, QueryYCbCrInfoFromDevice) {
-    DAWN_TEST_UNSUPPORTED_IF(!SupportsFeatures({wgpu::FeatureName::YCbCrVulkanSamplers}));
-
-    AHardwareBuffer_Desc aHardwareBufferDesc = {
-        .width = 4,
-        .height = 4,
-        .layers = 1,
-        .format = AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM,
-    };
-    AHardwareBuffer* aHardwareBuffer;
-    EXPECT_EQ(AHardwareBuffer_allocate(&aHardwareBufferDesc, &aHardwareBuffer), 0);
-
-    // Query the YCbCr properties of the AHardwareBuffer.
-    auto deviceVk = native::vulkan::ToBackend(native::FromAPI(device.Get()));
-
-    VkAndroidHardwareBufferPropertiesANDROID bufferProperties = {
-        .sType = VK_STRUCTURE_TYPE_ANDROID_HARDWARE_BUFFER_PROPERTIES_ANDROID,
-    };
-
-    VkAndroidHardwareBufferFormatPropertiesANDROID bufferFormatProperties;
-    native::vulkan::PNextChainBuilder bufferPropertiesChain(&bufferProperties);
-    bufferPropertiesChain.Add(&bufferFormatProperties,
-                              VK_STRUCTURE_TYPE_ANDROID_HARDWARE_BUFFER_FORMAT_PROPERTIES_ANDROID);
-
-    VkDevice vkDevice = deviceVk->GetVkDevice();
-    EXPECT_EQ(deviceVk->fn.GetAndroidHardwareBufferPropertiesANDROID(vkDevice, aHardwareBuffer,
-                                                                     &bufferProperties),
-              VK_SUCCESS);
-
-    // Query the YCbCr properties of this AHB via the Device.
-    wgpu::AHardwareBufferProperties ahbProperties;
-    device.GetAHardwareBufferProperties(aHardwareBuffer, &ahbProperties);
-    auto yCbCrInfo = ahbProperties.yCbCrInfo;
-    uint32_t formatFeatures = bufferFormatProperties.formatFeatures;
-
-    // Verify that the YCbCr properties match.
-    EXPECT_EQ(bufferFormatProperties.format, yCbCrInfo.vkFormat);
-    EXPECT_EQ(bufferFormatProperties.suggestedYcbcrModel, yCbCrInfo.vkYCbCrModel);
-    EXPECT_EQ(bufferFormatProperties.suggestedYcbcrRange, yCbCrInfo.vkYCbCrRange);
-    EXPECT_EQ(bufferFormatProperties.samplerYcbcrConversionComponents.r,
-              yCbCrInfo.vkComponentSwizzleRed);
-    EXPECT_EQ(bufferFormatProperties.samplerYcbcrConversionComponents.g,
-              yCbCrInfo.vkComponentSwizzleGreen);
-    EXPECT_EQ(bufferFormatProperties.samplerYcbcrConversionComponents.b,
-              yCbCrInfo.vkComponentSwizzleBlue);
-    EXPECT_EQ(bufferFormatProperties.samplerYcbcrConversionComponents.a,
-              yCbCrInfo.vkComponentSwizzleAlpha);
-    EXPECT_EQ(bufferFormatProperties.suggestedXChromaOffset, yCbCrInfo.vkXChromaOffset);
-    EXPECT_EQ(bufferFormatProperties.suggestedYChromaOffset, yCbCrInfo.vkYChromaOffset);
-
-    wgpu::FilterMode expectedFilter =
-        (formatFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_YCBCR_CONVERSION_LINEAR_FILTER_BIT)
-            ? wgpu::FilterMode::Linear
-            : wgpu::FilterMode::Nearest;
-    EXPECT_EQ(expectedFilter, yCbCrInfo.vkChromaFilter);
-    EXPECT_EQ(
-        formatFeatures &
-            VK_FORMAT_FEATURE_SAMPLED_IMAGE_YCBCR_CONVERSION_CHROMA_RECONSTRUCTION_EXPLICIT_BIT,
-        yCbCrInfo.forceExplicitReconstruction);
-    EXPECT_EQ(bufferFormatProperties.externalFormat, yCbCrInfo.externalFormat);
-}
-
-// Test querying YCbCr info from the SharedTextureMemory without external format.
-TEST_P(SharedTextureMemoryTests, QueryYCbCrInfoWithoutExternalFormat) {
-    DAWN_TEST_UNSUPPORTED_IF(!SupportsFeatures({wgpu::FeatureName::YCbCrVulkanSamplers}));
-
-    AHardwareBuffer_Desc aHardwareBufferDesc = {
-        .width = 4,
-        .height = 4,
-        .layers = 1,
-        .format = AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM,
-    };
-    AHardwareBuffer* aHardwareBuffer;
-    EXPECT_EQ(AHardwareBuffer_allocate(&aHardwareBufferDesc, &aHardwareBuffer), 0);
-
-    // Query the YCbCr properties of the AHardwareBuffer.
-    auto deviceVk = native::vulkan::ToBackend(native::FromAPI(device.Get()));
-
-    VkAndroidHardwareBufferPropertiesANDROID bufferProperties = {
-        .sType = VK_STRUCTURE_TYPE_ANDROID_HARDWARE_BUFFER_PROPERTIES_ANDROID,
-    };
-
-    VkAndroidHardwareBufferFormatPropertiesANDROID bufferFormatProperties;
-    native::vulkan::PNextChainBuilder bufferPropertiesChain(&bufferProperties);
-    bufferPropertiesChain.Add(&bufferFormatProperties,
-                              VK_STRUCTURE_TYPE_ANDROID_HARDWARE_BUFFER_FORMAT_PROPERTIES_ANDROID);
-
-    VkDevice vkDevice = deviceVk->GetVkDevice();
-    EXPECT_EQ(deviceVk->fn.GetAndroidHardwareBufferPropertiesANDROID(vkDevice, aHardwareBuffer,
-                                                                     &bufferProperties),
-              VK_SUCCESS);
-
-    // Query the YCbCr properties of a SharedTextureMemory created from this
-    // AHB.
-    wgpu::SharedTextureMemoryAHardwareBufferDescriptor stmAHardwareBufferDesc;
-    stmAHardwareBufferDesc.handle = aHardwareBuffer;
-    stmAHardwareBufferDesc.useExternalFormat = false;
-
-    wgpu::SharedTextureMemoryDescriptor desc;
-    desc.nextInChain = &stmAHardwareBufferDesc;
-
-    wgpu::SharedTextureMemory memory = device.ImportSharedTextureMemory(&desc);
-
-    wgpu::SharedTextureMemoryProperties properties;
-    wgpu::SharedTextureMemoryAHardwareBufferProperties ahbProperties = {};
-    properties.nextInChain = &ahbProperties;
-    memory.GetProperties(&properties);
-    auto yCbCrInfo = ahbProperties.yCbCrInfo;
-    uint32_t formatFeatures = bufferFormatProperties.formatFeatures;
-
-    // Verify that the YCbCr properties match.
-    EXPECT_EQ(bufferFormatProperties.format, yCbCrInfo.vkFormat);
-    EXPECT_EQ(bufferFormatProperties.suggestedYcbcrModel, yCbCrInfo.vkYCbCrModel);
-    EXPECT_EQ(bufferFormatProperties.suggestedYcbcrRange, yCbCrInfo.vkYCbCrRange);
-    EXPECT_EQ(bufferFormatProperties.samplerYcbcrConversionComponents.r,
-              yCbCrInfo.vkComponentSwizzleRed);
-    EXPECT_EQ(bufferFormatProperties.samplerYcbcrConversionComponents.g,
-              yCbCrInfo.vkComponentSwizzleGreen);
-    EXPECT_EQ(bufferFormatProperties.samplerYcbcrConversionComponents.b,
-              yCbCrInfo.vkComponentSwizzleBlue);
-    EXPECT_EQ(bufferFormatProperties.samplerYcbcrConversionComponents.a,
-              yCbCrInfo.vkComponentSwizzleAlpha);
-    EXPECT_EQ(bufferFormatProperties.suggestedXChromaOffset, yCbCrInfo.vkXChromaOffset);
-    EXPECT_EQ(bufferFormatProperties.suggestedYChromaOffset, yCbCrInfo.vkYChromaOffset);
-
-    wgpu::FilterMode expectedFilter =
-        (formatFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_YCBCR_CONVERSION_LINEAR_FILTER_BIT)
-            ? wgpu::FilterMode::Linear
-            : wgpu::FilterMode::Nearest;
-    EXPECT_EQ(expectedFilter, yCbCrInfo.vkChromaFilter);
-    EXPECT_EQ(
-        formatFeatures &
-            VK_FORMAT_FEATURE_SAMPLED_IMAGE_YCBCR_CONVERSION_CHROMA_RECONSTRUCTION_EXPLICIT_BIT,
-        yCbCrInfo.forceExplicitReconstruction);
-    uint64_t expectedExternalFormat = 0u;
-    EXPECT_EQ(expectedExternalFormat, yCbCrInfo.externalFormat);
-}
-
-// Test querying YCbCr info from the SharedTextureMemory with external format.
-TEST_P(SharedTextureMemoryTests, QueryYCbCrInfoWithExternalFormat) {
-    DAWN_TEST_UNSUPPORTED_IF(!SupportsFeatures({wgpu::FeatureName::YCbCrVulkanSamplers}));
-
-    AHardwareBuffer_Desc aHardwareBufferDesc = {
-        .width = 4,
-        .height = 4,
-        .layers = 1,
-        .format = AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM,
-        .usage = AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE,
-    };
-    AHardwareBuffer* aHardwareBuffer;
-    EXPECT_EQ(AHardwareBuffer_allocate(&aHardwareBufferDesc, &aHardwareBuffer), 0);
-
-    // Query the YCbCr properties of the AHardwareBuffer.
-    auto deviceVk = native::vulkan::ToBackend(native::FromAPI(device.Get()));
-
-    VkAndroidHardwareBufferPropertiesANDROID bufferProperties = {
-        .sType = VK_STRUCTURE_TYPE_ANDROID_HARDWARE_BUFFER_PROPERTIES_ANDROID,
-    };
-
-    VkAndroidHardwareBufferFormatPropertiesANDROID bufferFormatProperties;
-    native::vulkan::PNextChainBuilder bufferPropertiesChain(&bufferProperties);
-    bufferPropertiesChain.Add(&bufferFormatProperties,
-                              VK_STRUCTURE_TYPE_ANDROID_HARDWARE_BUFFER_FORMAT_PROPERTIES_ANDROID);
-
-    VkDevice vkDevice = deviceVk->GetVkDevice();
-    EXPECT_EQ(deviceVk->fn.GetAndroidHardwareBufferPropertiesANDROID(vkDevice, aHardwareBuffer,
-                                                                     &bufferProperties),
-              VK_SUCCESS);
-
-    // Query the YCbCr properties of a SharedTextureMemory created from this
-    // AHB.
-    wgpu::SharedTextureMemoryAHardwareBufferDescriptor stmAHardwareBufferDesc;
-    stmAHardwareBufferDesc.handle = aHardwareBuffer;
-    stmAHardwareBufferDesc.useExternalFormat = true;
-
-    wgpu::SharedTextureMemoryDescriptor desc;
-    desc.nextInChain = &stmAHardwareBufferDesc;
-
-    wgpu::SharedTextureMemory memory = device.ImportSharedTextureMemory(&desc);
-
-    wgpu::SharedTextureMemoryProperties properties;
-    wgpu::SharedTextureMemoryAHardwareBufferProperties ahbProperties = {};
-    properties.nextInChain = &ahbProperties;
-    memory.GetProperties(&properties);
-    auto yCbCrInfo = ahbProperties.yCbCrInfo;
-    uint32_t formatFeatures = bufferFormatProperties.formatFeatures;
-
-    // Verify that the YCbCr properties match.
-    VkFormat expectedVkFormat = VK_FORMAT_UNDEFINED;
-    EXPECT_EQ(expectedVkFormat, yCbCrInfo.vkFormat);
-    EXPECT_EQ(bufferFormatProperties.suggestedYcbcrModel, yCbCrInfo.vkYCbCrModel);
-    EXPECT_EQ(bufferFormatProperties.suggestedYcbcrRange, yCbCrInfo.vkYCbCrRange);
-    EXPECT_EQ(bufferFormatProperties.samplerYcbcrConversionComponents.r,
-              yCbCrInfo.vkComponentSwizzleRed);
-    EXPECT_EQ(bufferFormatProperties.samplerYcbcrConversionComponents.g,
-              yCbCrInfo.vkComponentSwizzleGreen);
-    EXPECT_EQ(bufferFormatProperties.samplerYcbcrConversionComponents.b,
-              yCbCrInfo.vkComponentSwizzleBlue);
-    EXPECT_EQ(bufferFormatProperties.samplerYcbcrConversionComponents.a,
-              yCbCrInfo.vkComponentSwizzleAlpha);
-    EXPECT_EQ(bufferFormatProperties.suggestedXChromaOffset, yCbCrInfo.vkXChromaOffset);
-    EXPECT_EQ(bufferFormatProperties.suggestedYChromaOffset, yCbCrInfo.vkYChromaOffset);
-
-    wgpu::FilterMode expectedFilter =
-        (formatFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_YCBCR_CONVERSION_LINEAR_FILTER_BIT)
-            ? wgpu::FilterMode::Linear
-            : wgpu::FilterMode::Nearest;
-    EXPECT_EQ(expectedFilter, yCbCrInfo.vkChromaFilter);
-    EXPECT_EQ(
-        formatFeatures &
-            VK_FORMAT_FEATURE_SAMPLED_IMAGE_YCBCR_CONVERSION_CHROMA_RECONSTRUCTION_EXPLICIT_BIT,
-        yCbCrInfo.forceExplicitReconstruction);
-    EXPECT_EQ(bufferFormatProperties.externalFormat, yCbCrInfo.externalFormat);
-}
-
-// Test BeginAccess on an uninitialized texture with external format fails.
-TEST_P(SharedTextureMemoryTests, GPUReadForUninitializedTextureWithExternalFormatFails) {
-    DAWN_TEST_UNSUPPORTED_IF(!SupportsFeatures({wgpu::FeatureName::YCbCrVulkanSamplers}));
-
-    const AHardwareBuffer_Desc aHardwareBufferDesc = {
-        .width = 4,
-        .height = 4,
-        .layers = 1,
-        .format = AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM,
-        .usage = AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE,
-    };
-    AHardwareBuffer* aHardwareBuffer;
-    EXPECT_EQ(AHardwareBuffer_allocate(&aHardwareBufferDesc, &aHardwareBuffer), 0);
-
-    wgpu::SharedTextureMemoryAHardwareBufferDescriptor stmAHardwareBufferDesc;
-    stmAHardwareBufferDesc.handle = aHardwareBuffer;
-    stmAHardwareBufferDesc.useExternalFormat = true;
-
-    wgpu::SharedTextureMemoryDescriptor desc;
-    desc.nextInChain = &stmAHardwareBufferDesc;
-
-    const wgpu::SharedTextureMemory memory = device.ImportSharedTextureMemory(&desc);
-
-    wgpu::TextureDescriptor descriptor;
-    descriptor.dimension = wgpu::TextureDimension::e2D;
-    descriptor.size.width = 4;
-    descriptor.size.height = 4;
-    descriptor.size.depthOrArrayLayers = 1u;
-    descriptor.sampleCount = 1u;
-    descriptor.format = wgpu::TextureFormat::External;
-    descriptor.mipLevelCount = 1u;
-    descriptor.usage = wgpu::TextureUsage::TextureBinding;
-    auto texture = memory.CreateTexture(&descriptor);
-    AHardwareBuffer_release(aHardwareBuffer);
+    encoder.BeginRenderPass(&passDescriptor).End();
+    wgpu::CommandBuffer commandBuffer = encoder.Finish();
 
     wgpu::SharedTextureMemoryBeginAccessDescriptor beginDesc = {};
-    beginDesc.initialized = false;
     wgpu::SharedTextureMemoryVkImageLayoutBeginState beginLayout{};
-    beginDesc.nextInChain = &beginLayout;
+    if (IsVulkan()) {
+        beginLayout.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+        beginLayout.newLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+        beginDesc.nextInChain = &beginLayout;
+    }
+    memory.BeginAccess(texture, &beginDesc);
 
-    ASSERT_DEVICE_ERROR(memory.BeginAccess(texture, &beginDesc));
+    device.GetQueue().Submit(1, &commandBuffer);
+
+    wgpu::SharedTextureMemoryEndAccessState endState = {};
+    wgpu::SharedTextureMemoryVkImageLayoutEndState endLayout{};
+    if (IsVulkan()) {
+        endState.nextInChain = &endLayout;
+    }
+    memory.EndAccess(texture, &endState);
+
+    wgpu::SharedFenceExportInfo exportInfo;
+    endState.fences[0].ExportInfo(&exportInfo);
+
+    // AHardwareBuffer_lock requires a fd to wait on. Otherwise we would need wait until the
+    // submitted work is finished here.
+    DAWN_TEST_UNSUPPORTED_IF(exportInfo.type != wgpu::SharedFenceType::SyncFD);
+
+    wgpu::SharedFenceSyncFDExportInfo syncFdExportInfo;
+    exportInfo.nextInChain = &syncFdExportInfo;
+    endState.fences[0].ExportInfo(&exportInfo);
+
+    // AHardwareBuffer_lock consumes the fd, so duplicate it before passing.
+    // The original fd will be closed when endState is destroyed.
+    const int dupFd = dup(syncFdExportInfo.handle);
+    EXPECT_GE(dupFd, 0);
+
+    void* ptr;
+    EXPECT_EQ(AHardwareBuffer_lock(aHardwareBuffer, AHARDWAREBUFFER_USAGE_CPU_READ_OFTEN, dupFd,
+                                   nullptr, &ptr),
+              0);
+
+    auto* pixels = static_cast<utils::RGBA8*>(ptr);
+    for (uint32_t r = 0; r < aHardwareBufferDesc.height; ++r) {
+        for (uint32_t c = 0; c < aHardwareBufferDesc.width; ++c) {
+            EXPECT_EQ(DAWN_UNSAFE_TODO(pixels[r * aHardwareBufferDesc.stride + c]),
+                      utils::RGBA8(128, 255, 64, 255))
+                << r << ", " << c;
+        }
+    }
+
+    EXPECT_EQ(AHardwareBuffer_unlock(aHardwareBuffer, nullptr), 0);
+    AHardwareBuffer_release(aHardwareBuffer);
+}
+
+// Ensure that importing protected AHBs is unsupported.
+TEST_P(SharedTextureMemoryTests, ProtectedUnsupported) {
+    AHardwareBuffer_Desc aHardwareBufferDesc = {
+        .width = 4,
+        .height = 4,
+        .layers = 1,
+        .format = AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM,
+        .usage = AHARDWAREBUFFER_USAGE_GPU_FRAMEBUFFER | AHARDWAREBUFFER_USAGE_PROTECTED_CONTENT,
+    };
+    AHardwareBuffer* aHardwareBuffer;
+    EXPECT_EQ(AHardwareBuffer_allocate(&aHardwareBufferDesc, &aHardwareBuffer), 0);
+
+    // Get actual desc for allocated buffer so we know the stride for cpu data.
+    AHardwareBuffer_describe(aHardwareBuffer, &aHardwareBufferDesc);
+
+    wgpu::SharedTextureMemoryAHardwareBufferDescriptor stmAHardwareBufferDesc;
+    stmAHardwareBufferDesc.handle = aHardwareBuffer;
+
+    wgpu::SharedTextureMemoryDescriptor desc;
+    desc.nextInChain = &stmAHardwareBufferDesc;
+
+    ASSERT_DEVICE_ERROR_MSG(device.ImportSharedTextureMemory(&desc),
+                            testing::HasSubstr("Unsupported AHardwareBuffer usage"));
 }
 
 DAWN_INSTANTIATE_PREFIXED_TEST_P(Vulkan,
@@ -700,5 +534,6 @@ DAWN_INSTANTIATE_PREFIXED_TEST_P(
     {OpenGLESBackend()},
     {SharedTextureMemoryTestAndroidEGLSyncOpenGLESBackend::GetInstance()},
     {1});
+
 }  // anonymous namespace
 }  // namespace dawn

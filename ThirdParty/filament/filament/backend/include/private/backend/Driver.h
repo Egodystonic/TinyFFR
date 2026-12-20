@@ -23,6 +23,7 @@
 #include <backend/DriverEnums.h>
 #include <backend/Handle.h>
 #include <backend/PipelineState.h>
+#include <backend/Platform.h>
 #include <backend/TargetBufferInfo.h>
 #include <backend/AcquiredImage.h>
 
@@ -69,6 +70,22 @@ public:
     // called from the main thread (NOT the render-thread) at various intervals, this
     // is where the driver can execute user callbacks.
     virtual void purge() noexcept = 0;
+
+    // Same as purge(), but keeps going until the queue stays empty, so callbacks scheduled by the
+    // callbacks being dispatched are executed too. Meant for teardown, where there is no later
+    // purge() to pick up the stragglers.
+    virtual void purgeAll() noexcept = 0;
+
+    // Called from the engine thread (render-thread) to execute the `callback` via the `handler` if
+    // it is available. Otherwise, if `handler` is null, the `callback` is executed on the main
+    // thread via `purge()`.
+    virtual void scheduleCallback(CallbackHandler* handler, void* user, CallbackHandler::Callback callback) = 0;
+
+    /**
+     * Flags the driver as having encountered an unrecoverable error.
+     * This will interrupt all pending fence waits and prevent further waits.
+     */
+    virtual void setUnrecoverableError() noexcept {}
 
     virtual ShaderModel getShaderModel() const noexcept = 0;
 

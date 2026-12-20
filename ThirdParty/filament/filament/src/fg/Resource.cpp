@@ -19,8 +19,8 @@
 #include "fg/details/PassNode.h"
 #include "fg/details/ResourceNode.h"
 
-#include <utils/Panic.h>
 #include <utils/CString.h>
+#include <utils/Panic.h>
 
 using namespace filament::backend;
 
@@ -95,7 +95,7 @@ ImportedRenderTarget::ImportedRenderTarget(utils::StaticString resourceName,
 }
 
 UTILS_NOINLINE
-void ImportedRenderTarget::assertConnect(FrameGraphTexture::Usage const u) {
+void ImportedRenderTarget::assertConnect(FrameGraphTexture::Usage const u) const {
     constexpr auto ANY_ATTACHMENT = FrameGraphTexture::Usage::COLOR_ATTACHMENT |
                                     FrameGraphTexture::Usage::DEPTH_ATTACHMENT |
                                     FrameGraphTexture::Usage::STENCIL_ATTACHMENT;

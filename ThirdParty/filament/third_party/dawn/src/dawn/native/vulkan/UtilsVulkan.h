@@ -32,10 +32,11 @@
 #include <string_view>
 #include <vector>
 
-#include "dawn/common/StackAllocated.h"
-#include "dawn/common/vulkan_platform.h"
-#include "dawn/native/Commands.h"
-#include "dawn/native/dawn_platform.h"
+#include "src/dawn/common/StackAllocated.h"
+#include "src/dawn/common/vulkan_platform.h"
+#include "src/dawn/native/Commands.h"
+#include "src/dawn/native/IntegerTypes.h"
+#include "src/dawn/native/dawn_platform.h"
 
 namespace dawn::native {
 struct ProgrammableStage;
@@ -43,6 +44,11 @@ union OverrideScalar;
 }  // namespace dawn::native
 
 namespace dawn::native::vulkan {
+
+// Per Vulkan spec (vkImportSemaphoreFdKHR / vkImportFenceFdKHR), fd = -1
+// for VK_EXTERNAL_*_HANDLE_TYPE_SYNC_FD_BIT is a valid sync file descriptor
+// meaning "already signaled".
+inline constexpr int kSemaphoreFdAlreadySignaledFd = -1;
 
 class Device;
 struct VulkanFunctions;
@@ -113,20 +119,33 @@ struct PNextChainBuilder : public StackAllocated {
     raw_ptr<VkBaseOutStructure> mCurrent;
 };
 
+uint32_t ToPushConstantBytes(const ImmediateMask& immediates);
+uint32_t AttachmentCount(const ColorAttachmentMask& mask);
+
 VkCompareOp ToVulkanCompareOp(wgpu::CompareFunction op);
 
 VkFilter ToVulkanSamplerFilter(wgpu::FilterMode filter);
 
 VkImageAspectFlags VulkanAspectMask(const Aspect& aspects);
 
-Extent3D ComputeTextureCopyExtent(const TextureCopy& textureCopy, const Extent3D& copySize);
+VkShaderStageFlags VulkanShaderStages(wgpu::ShaderStage stages);
+VkShaderStageFlagBits VulkanShaderStage(SingleShaderStage stage);
 
-VkBufferImageCopy ComputeBufferImageCopyRegion(const BufferCopy& bufferCopy,
-                                               const TextureCopy& textureCopy,
-                                               const Extent3D& copySize);
+VkAttachmentLoadOp VulkanAttachmentLoadOp(wgpu::LoadOp op);
+VkAttachmentStoreOp VulkanAttachmentStoreOp(wgpu::StoreOp op);
+
+TexelExtent3D ComputeTextureCopyExtent(const TextureCopy& textureCopy,
+                                       const TexelExtent3D& copySize);
+
+// TODO(crbug.com/424536624): Remove this overload and use BufferCopy instead of
+// TexelCopyBufferLayout.
 VkBufferImageCopy ComputeBufferImageCopyRegion(const TexelCopyBufferLayout& dataLayout,
                                                const TextureCopy& textureCopy,
-                                               const Extent3D& copySize);
+                                               const BlockExtent3D& copySize);
+// Note: bufferCopy.buffer is ignored
+VkBufferImageCopy ComputeBufferImageCopyRegion(const BufferCopy& bufferCopy,
+                                               const TextureCopy& textureCopy,
+                                               const BlockExtent3D& copySize);
 
 // Gets the associated VkObjectType for any non-dispatchable handle
 template <class HandleType>
@@ -172,6 +191,8 @@ void SetDebugName(Device* device,
 std::string GetNextDeviceDebugPrefix();
 std::string GetDeviceDebugPrefixFromDebugName(const char* debugName);
 
+std::string FormatAPIVersion(uint32_t version);
+
 // Get the properties for the given format.
 // https://registry.khronos.org/vulkan/specs/1.3-extensions/man/html/VkDrmFormatModifierPropertiesEXT.html
 std::vector<VkDrmFormatModifierPropertiesEXT> GetFormatModifierProps(
@@ -187,9 +208,9 @@ ResultOrError<VkDrmFormatModifierPropertiesEXT> GetFormatModifierProps(
     VkFormat format,
     uint64_t modifier);
 
-ResultOrError<VkSamplerYcbcrConversion> CreateSamplerYCbCrConversionCreateInfo(
-    YCbCrVkDescriptor yCbCrDescriptor,
-    Device* device);
+ResultOrError<VkSamplerYcbcrConversion> CreateSamplerYCbCrConversion(
+    const Device* device,
+    const YCbCrVkDescriptor& yCbCrDescriptor);
 
 // TODO(42240963): properly surface the limit.
 // Linux nearly always exposes 4096.

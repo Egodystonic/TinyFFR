@@ -14,11 +14,12 @@
  * limitations under the License.
  */
 
-#include <jni.h>
+#include "common/NioUtils.h"
 
 #include <geometry/SurfaceOrientation.h>
 
-#include "common/NioUtils.h"
+#include <common/JniUtils.h>
+#include <jni.h>
 
 #include <algorithm>
 
@@ -125,7 +126,9 @@ extern "C" JNIEXPORT jlong JNICALL
 Java_com_google_android_filament_SurfaceOrientation_nBuilderBuild(JNIEnv* env, jclass,
         jlong nativeBuilder) {
     auto wrapper = (JniWrapper *) nativeBuilder;
-    return (jlong) wrapper->builder->build();
+    return filament::android::wrapJni<jlong>(env, [=]() {
+        return (jlong) wrapper->builder->build();
+    });
 }
 
 extern "C" JNIEXPORT jint JNICALL

@@ -20,10 +20,17 @@
 #include <utils/compiler.h>
 #include <utils/Entity.h>
 #include <utils/EntityInstance.h>
+#include <utils/EntityInstanceMap.h>
 #include <utils/EntityManager.h>
+#include <utils/Invocable.h>
+#include <utils/Mutex.h>
+#include <utils/PagedArenaBitset.h>
+#include <utils/Slice.h>
 #include <utils/StructureOfArrays.h>
 
-#include <tsl/robin_map.h>
+#include <atomic>
+#include <utility>
+#include <vector>
 
 #include <assert.h>
 #include <stddef.h>
@@ -32,6 +39,252 @@
 namespace utils {
 
 class EntityManager;
+
+/**
+ * Base class for SingleInstanceComponentManager to handle callbacks without template bloat.
+ */
+class UTILS_PUBLIC SingleInstanceComponentManagerBase {
+public:
+    using ChangeCallback = Invocable<void(Slice<const Entity>)>;
+    /**
+     * An Instance representing a component.
+     *
+     * @note Instances are not stable when a component is added, removed or gc() is called on a
+     * component manager.
+     */
+    using Instance = EntityInstanceBase::Type;
+
+    struct AddResult {
+        Instance ci;    // Component instance (0 if the entity is null).
+        bool added;     // True if newly added; false if the entity already had a component.
+    };
+
+    struct RemoveResult {
+        Instance removed; // Slot index of the removed component, or 0 if not found.
+        Instance moved;   // Prior slot index of the last element moved into `removed`
+                          // (equal to `removed` if no swap occurred, or 0 if not found).
+    };
+
+    static constexpr bool USE_SORTED_DIRTY_ARRAY = false;
+
+    /**
+     * Registers a callback to be triggered when components are added, removed, or modified.
+     * @param token A unique identifier for the listener (e.g., 'this' pointer).
+     * @param callback The callback to invoke.
+     * @note Only changes occurring after the callback is registered are buffered and reported
+     *       (matching registerBitset). Registering the same token multiple times will result in
+     *       multiple registrations and the callback being invoked multiple times.
+     */
+    void registerChangeCallback(void const* token, ChangeCallback callback) noexcept;
+
+    /**
+     * Unregisters a callback.
+     * @param token The token used during registration.
+     * @note If the token is not registered, this operation is a safe no-op.
+     *       If the token was registered multiple times, all instances will be removed.
+     */
+    void unregisterChangeCallback(void const* token) noexcept;
+
+    /**
+     * Flushes any pending notifications to listeners.
+     * This is called automatically when the internal buffer is full,
+     * but can also be called manually (e.g., at the end of a frame).
+     */
+    void flushNotifications() noexcept;
+
+    /**
+     * Registers a bitset to be updated when entities change.
+     * @param bitset A pointer to the PagedArenaBitset to register.
+     * @param filter An optional filter bitset; if non-null, only entities present in *filter
+     *               are added to *bitset.
+     */
+    void registerBitset(PagedArenaBitset* bitset, PagedArenaBitset const* filter = nullptr);
+
+    /**
+     * Unregisters a bitset.
+     * @param bitset A pointer to the PagedArenaBitset to unregister.
+     */
+    void unregisterBitset(PagedArenaBitset const* bitset);
+
+    /**
+     * Records a change for the given entity or slice of entities.
+     * Registered bitsets are updated immediately; if any change callbacks are registered,
+     * the entities are buffered and flushed when the internal buffer becomes full.
+     */
+    void notifyChange(Entity e) noexcept;
+    void notifyChange(Slice<const Entity> entities) noexcept;
+
+    // Non-templated Presence & Instance queries
+    bool hasComponent(Entity const e) const noexcept {
+        return getInstance(e) != 0;
+    }
+
+    /**
+     * Gets an Instance representing the component associated with the given Entity.
+     * @param e An Entity.
+     * @return An Instance object, or 0 if the entity has no component.
+     * @note Instances are not stable when a component is added, removed or gc() is called
+     *       on a component manager.
+     */
+    Instance getInstance(Entity const e) const noexcept {
+        return mInstanceMap.getInstance(e);
+    }
+
+    PagedArenaBitset const& getEntityBitset() const noexcept UTILS_NO_THREAD_SAFETY_ANALYSIS {
+        return mEntities;
+    }
+
+    /**
+     * @brief Returns true if this component manager supports deferred/amortized physical array compactions.
+     */
+    bool isAmortizationSupported() const noexcept { return mAmortizationSupported; }
+
+    /**
+     * @brief Temporarily suspends (sleeps) this component manager, unregistering its watermark.
+     *
+     * @details When a manager is suspended, it no longer participates in the EBR system, allowing
+     * the central EntityManager to safely reclaim/recycle epochs without being blocked by this manager.
+     *
+     * @warning **Strict Rules in Suspended State:**
+     * 1. **NO Component Operations**: While suspended, you MUST NOT call any component operations
+     *    (e.g. @p addComponent, @p removeComponent, @p getInstance, @p gc, etc.) or access elements in the component arrays.
+     * 2. **Entity Destruction Risk**: Because the manager's watermark is unregistered, any entities managed
+     *    by this component manager that are destroyed while the manager is suspended can have their
+     *    underlying indices recycled and completely reused for newly created entities *before* the manager
+     *    has a chance to garbage collect them. This will lead to severe data corruption if accessed!
+     * 3. **Precondition for Suspend**: A manager should ideally be completely empty (having 0 components)
+     *    or guarantee that no entities it currently holds components for can be destroyed during its suspension.
+     *    Typically, @p suspend() is called when the associated scene, world, or render context is inactive or shutdown.
+     */
+    void suspend() noexcept {
+        if (!mSuspended) {
+            mEntityManager.unregisterWatermark(&mWatermark);
+            mSuspended = true;
+        }
+    }
+
+    /**
+     * @brief Resumes this component manager from a suspended state, re-registering its watermark.
+     *
+     * @details Re-registers the manager's watermark with the EBR system.
+     * Upon resuming, the manager will automatically participate in the next GC cycle and catch up
+     * on all missed garbage epochs that are still present on the timeline.
+     */
+    void resume() noexcept {
+        if (mSuspended) {
+            mEntityManager.registerWatermark(&mWatermark, mName, &mEntities, &mEbrEntitiesLock);
+            mSuspended = false;
+        }
+    }
+
+    ImmutableCString const& getName() const noexcept { return mName; }
+
+    uint64_t getWatermark() const noexcept { return mWatermark.load(std::memory_order_relaxed); }
+
+protected:
+    using InstanceMap = EntityInstanceMap<>;
+    using SoaAllocator = Instance (*)(void* context, Entity e);
+    using EvictionDispatcher = void (*)(void* ctx, void* extra, Entity const* entities, size_t count);
+
+    /**
+     * @brief Constructs a new SingleInstanceComponentManagerBase.
+     *
+     * @param[in] em Reference to the global EntityManager timeline coordinator.
+     * @param[in] name Descriptive diagnostic name for this component manager.
+     * @param[in] amortizationSupported Set to true to opt-in to multi-frame physical destruction amortization.
+     *
+     * @note When @p amortizationSupported is true, the manager's EBR watermark is held behind any
+     *       epoch that still has un-evicted components in @p mPendingDestruction (preventing the
+     *       EntityManager from recycling those entity indices until physical eviction completes).
+     *       Sustained entity destruction rates exceeding the per-frame @p maxDestructions budget
+     *       will therefore delay index reclamation until the backlog drains.
+     */
+    explicit SingleInstanceComponentManagerBase(EntityManager& em, ImmutableCString name,
+            bool amortizationSupported = false) noexcept;
+    ~SingleInstanceComponentManagerBase() noexcept;
+
+    SingleInstanceComponentManagerBase(const SingleInstanceComponentManagerBase&) = delete;
+    SingleInstanceComponentManagerBase& operator=(const SingleInstanceComponentManagerBase&) = delete;
+
+    SingleInstanceComponentManagerBase(SingleInstanceComponentManagerBase&& rhs) noexcept UTILS_NO_THREAD_SAFETY_ANALYSIS;
+    SingleInstanceComponentManagerBase& operator=(SingleInstanceComponentManagerBase&& rhs) noexcept UTILS_NO_THREAD_SAFETY_ANALYSIS;
+
+    AddResult addComponentImpl(Entity e, void* context, SoaAllocator allocator) noexcept;
+
+    void eraseComponentFromMap(uint32_t* slot, Entity e,
+            Entity swappedEntity, Instance index) noexcept UTILS_NO_THREAD_SAFETY_ANALYSIS;
+
+    // Note: dispatcher may safely remove additional components (cascading destruction),
+    // but must not add components or call begin() / catchupGarbage().
+    void gcImpl(uint32_t maxDestructions,
+            void* context, void* extraArg, EvictionDispatcher dispatcher) noexcept;
+
+    /*
+     * EBR GC: Periodically queries missed garbage from the global EntityManager
+     * and marks dead entities logically dead in mPendingDestruction without moving memory.
+     */
+    void catchupGarbage() noexcept;
+
+    /*
+     * Harvests any entities in mEntities that were destroyed in the current (unsealed) epoch
+     * into mPendingDestruction, without advancing mWatermark (since the current epoch is still
+     * open). Must only be called from the main thread outside gcImpl().
+     */
+    void catchupCurrentGarbage() noexcept;
+
+    InstanceMap mInstanceMap;
+    PagedArenaBitset mPendingDestruction;
+
+    /*
+     * mEbrEntitiesLock protects mEntities during global EBR timeline GCs.
+     *
+     * CONCURRENCY RATIONALE:
+     * Component Managers are strictly single-threaded and are only mutated/accessed on the main
+     * engine thread. However, the global EntityManager timeline (advanceEpoch() -> getExpiredEpochsLocked())
+     * may be executed concurrently from background helper threads (e.g. background asset loaders).
+     *
+     * To prevent static/inactive assets from stalling global EBR timeline GCs, the EntityManager
+     * automatically leap-forwards watermarks by scanning the intersection of each manager's mEntities
+     * and the timeline's garbage. To perform this intersection test safely without data races or
+     * requiring expensive locks on the hot rendering paths, the EntityManager acquires this lock
+     * dynamically while scanning, while mutations (addComponent, removeComponent) lock it briefly.
+     *
+     * Read-only accesses from the main engine thread (e.g. mEntities.empty() or getEntityBitset())
+     * do not require acquiring this lock, as no concurrent writes can occur (mutations are strictly
+     * confined to the main thread).
+     */
+    mutable utils::Mutex mEbrEntitiesLock;
+    PagedArenaBitset mEntities UTILS_GUARDED_BY(mEbrEntitiesLock);
+
+private:
+    void recordDirtyEntity(Entity e) noexcept;
+
+    EntityManager& mEntityManager;
+    ImmutableCString mName;
+    bool mAmortizationSupported = false;
+    bool mSuspended = true;
+    bool mInGc = false;
+    PagedArenaBitset mCollapsedGarbage;
+    std::atomic<uint64_t> mWatermark{0};
+    uint64_t mHarvestedEpoch = 0;
+    std::vector<const PagedArenaBitset*> mMissedGarbage;
+
+    struct CallbackInfo {
+        void const* token;
+        ChangeCallback callback;
+    };
+
+    struct BitsetRegistration {
+        PagedArenaBitset* bitset;
+        PagedArenaBitset const* filter;
+    };
+
+    static constexpr size_t MAX_DIRTY_COUNT = 16;
+    Entity mDirtyEntities[MAX_DIRTY_COUNT];
+    size_t mDirtyCount = 0;
+    std::vector<CallbackInfo> mChangeCallbacks;
+    std::vector<BitsetRegistration> mBitsets;
+};
 
 /*
  * Helper class to create single instance component managers.
@@ -45,14 +298,12 @@ class EntityManager;
  *
  */
 template <typename ... Elements>
-class UTILS_PUBLIC SingleInstanceComponentManager {
-private:
-
+class UTILS_PUBLIC SingleInstanceComponentManager : public SingleInstanceComponentManagerBase {
     // this is just to avoid using std::default_random_engine, since we're in a public header.
     class default_random_engine {
         uint32_t mState = 1u; // must be 0 < seed < 0x7fffffff
     public:
-        inline uint32_t operator()() noexcept {
+        uint32_t operator()() noexcept {
             return mState = uint32_t((uint64_t(mState) * 48271u) % 0x7fffffffu);
         }
     };
@@ -60,42 +311,39 @@ private:
 protected:
     static constexpr size_t ENTITY_INDEX = sizeof ... (Elements);
 
-
 public:
     using SoA = StructureOfArrays<Elements ..., Entity>;
-
     using Structure = typename SoA::Structure;
-
+    /**
+     * An Instance representing a component.
+     *
+     * @note Instances are not stable when a component is added, removed or gc() is called on a
+     * component manager.
+     */
     using Instance = EntityInstanceBase::Type;
 
-    SingleInstanceComponentManager() noexcept {
-        // We always start with a dummy entry because index=0 is reserved. The component
-        // at index = 0, is guaranteed to be default-initialized.
-        // Sub-classes can use this to their advantage.
+    explicit SingleInstanceComponentManager(EntityManager& em, ImmutableCString name,
+            bool const amortizationSupported = false) noexcept
+            : SingleInstanceComponentManagerBase(em, std::move(name), amortizationSupported) {
         mData.push_back(Structure{});
     }
 
-    SingleInstanceComponentManager(SingleInstanceComponentManager&&) noexcept {/* = default */}
-    SingleInstanceComponentManager& operator=(SingleInstanceComponentManager&&) noexcept {/* = default */}
     ~SingleInstanceComponentManager() noexcept = default;
 
-    // not copyable
     SingleInstanceComponentManager(SingleInstanceComponentManager const& rhs) = delete;
     SingleInstanceComponentManager& operator=(SingleInstanceComponentManager const& rhs) = delete;
 
-
-    // returns true if the given Entity has a component of this Manager
-    bool hasComponent(Entity e) const noexcept {
-        return getInstance(e) != 0;
+    SingleInstanceComponentManager(SingleInstanceComponentManager&& rhs) noexcept
+            : SingleInstanceComponentManagerBase(std::move(rhs)),
+              mData(std::move(rhs.mData)) {
     }
 
-    // Get instance of this Entity to be used to retrieve components
-    UTILS_NOINLINE
-    Instance getInstance(Entity e) const noexcept {
-        auto const& map = mInstanceMap;
-        // find() generates quite a bit of code
-        auto pos = map.find(e);
-        return pos != map.end() ? pos->second : 0;
+    SingleInstanceComponentManager& operator=(SingleInstanceComponentManager&& rhs) noexcept {
+        if (UTILS_LIKELY(this != &rhs)) {
+            SingleInstanceComponentManagerBase::operator=(std::move(rhs));
+            mData = std::move(rhs.mData);
+        }
+        return *this;
     }
 
     // Returns the number of components (i.e. size of each array)
@@ -112,18 +360,46 @@ public:
         return data<ENTITY_INDEX>() + 1;
     }
 
-    Entity getEntity(Instance i) const noexcept {
+    Entity getEntity(Instance const i) const noexcept {
         return elementAt<ENTITY_INDEX>(i);
     }
 
     // Add a component to the given Entity. If the entity already has a component from this
     // manager, this function is a no-op.
-    // This invalidates all pointers components.
-    inline Instance addComponent(Entity e);
+    // Instances are not stable when a component is added, removed or gc() is called.
+    // This also invalidates all pointers to components.
+    Instance addComponent(Entity e);
+
+    // Adds a component to the given Entity using a single hash-table probe, returning both the
+    // Instance and whether the component was newly added (false if the entity already had one).
+    AddResult tryAddComponent(Entity e);
 
     // Removes a component from the given entity.
-    // This invalidates all pointers components.
-    inline Instance removeComponent(Entity e);
+    // Instances are not stable when a component is added, removed or gc() is called.
+    // This also invalidates all pointers to components.
+    Instance removeComponent(Entity e);
+    void removeComponents(Entity const* entities, size_t count) noexcept;
+
+    // Removes a component (or batch of components) using a single map lookup per entity,
+    // invoking preRemove(Instance) before the SoA swap-and-pop overwrites the removed slot.
+    //
+    // Contract: preRemove is invoked while holding a pointer to the entity's slot in mInstanceMap
+    // and before the SoA swap-and-pop completes; it may access SoA fields of any existing instance,
+    // but MUST NOT add or remove components on this manager (removing the last component would
+    // clear() mInstanceMap and free the page backing the held slot pointer, and mutating the SoA
+    // during swap-and-pop would corrupt indices).
+    template<typename PreRemove>
+    RemoveResult removeComponentWithCallback(Entity e, PreRemove&& preRemove) noexcept;
+
+    template<typename PreRemove>
+    void removeComponentsWithCallback(Entity const* entities, size_t count,
+            PreRemove&& preRemove) noexcept;
+
+    // return the first instance
+    Instance begin() noexcept {
+        catchupGarbage();
+        return 1u;
+    }
 
     // return the first instance
     Instance begin() const noexcept { return 1u; }
@@ -193,6 +469,10 @@ public:
         using SoA::template Field<E>::operator =;
     };
 
+    const PagedArenaBitset& getEntityBitset() const noexcept UTILS_NO_THREAD_SAFETY_ANALYSIS {
+        return mEntities;
+    }
+
 protected:
     template<size_t ElementIndex>
     typename SoA::template TypeAt<ElementIndex>* data() noexcept {
@@ -205,7 +485,7 @@ protected:
     }
 
     // swap only internals
-    void swap(Instance i, Instance j) noexcept {
+    void swap(Instance const i, Instance const j) noexcept {
         assert(i);
         assert(j);
         if (i && j) {
@@ -215,102 +495,187 @@ protected:
             Entity& ej = elementAt<ENTITY_INDEX>(j);
             std::swap(ei, ej);
             if (ei) {
-                map[ei] = i;
+                map.update(ei, i);
             }
             if (ej) {
-                map[ej] = j;
+                map.update(ej, j);
             }
         }
     }
 
-    template<typename REMOVE>
-    void gc(const EntityManager& em,
-            REMOVE&& removeComponent) noexcept {
-        gc(em, 4, std::forward<REMOVE>(removeComponent));
+    template<typename MFClass, typename ReturnType>
+    using BatchDestroyFunc = ReturnType (MFClass::*)(Entity const*, size_t);
+
+    template<typename MFClass, typename ReturnType, typename Arg>
+    using BatchDestroyArgFunc = ReturnType (MFClass::*)(Entity const*, size_t, Arg);
+
+    template<typename MFClass, typename ReturnType>
+    using SingleDestroyFunc = ReturnType (MFClass::*)(Entity);
+
+    template<typename MFClass, typename ReturnType, typename Arg>
+    using SingleDestroyArgFunc = ReturnType (MFClass::*)(Entity, Arg);
+
+    template<typename Class, typename MFClass, typename ReturnType>
+    void gc(Class* outerInstance, uint32_t const maxDestructions,
+            BatchDestroyFunc<MFClass, ReturnType> const destroyFunc) noexcept {
+        auto pmf = destroyFunc;
+
+        auto dispatcher = [](void* ctx, void* ext, Entity const* entities, size_t const count) noexcept {
+            auto outer = static_cast<Class*>(ctx);
+            auto funcPtr = static_cast<BatchDestroyFunc<MFClass, ReturnType>*>(ext);
+            (outer->**funcPtr)(entities, count);
+        };
+
+        gcImpl(maxDestructions, outerInstance, &pmf, dispatcher);
     }
 
-    template<typename REMOVE>
-    void gc(const EntityManager& em, size_t ratio,
-            REMOVE&& removeComponent) noexcept {
-        Entity const* const pEntities = begin<ENTITY_INDEX>();
-        size_t count = getComponentCount();
-        size_t aliveInARow = 0;
-        default_random_engine& rng = mRng;
-        UTILS_NOUNROLL
-        while (count && aliveInARow < ratio) {
-            assert(count == getComponentCount());
-            // note: using the modulo favorizes lower number
-            size_t const i = rng() % count;
-            Entity const entity = pEntities[i];
-            assert(entity);
-            if (UTILS_LIKELY(em.isAlive(entity))) {
-                ++aliveInARow;
-                continue;
+    template<typename Class, typename MFClass, typename ReturnType, typename Arg>
+    void gc(Class* outerInstance, uint32_t const maxDestructions,
+            BatchDestroyArgFunc<MFClass, ReturnType, Arg> const destroyFunc,
+            std::remove_reference_t<Arg>& extra) noexcept {
+        struct Context {
+            BatchDestroyArgFunc<MFClass, ReturnType, Arg> pmf;
+            std::remove_reference_t<Arg>* arg;
+        } ctxStruct { destroyFunc, &extra };
+
+        auto dispatcher = [](void* ctx, void* ext, Entity const* entities, size_t const count) noexcept {
+            auto outer = static_cast<Class*>(ctx);
+            auto context = static_cast<Context*>(ext);
+            (outer->*(context->pmf))(entities, count, *(context->arg));
+        };
+
+        gcImpl(maxDestructions, outerInstance, &ctxStruct, dispatcher);
+    }
+
+    static constexpr uint32_t DEFAULT_AMORTIZED_DESTRUCTIONS = 50;
+
+    template<typename Class, typename MFClass, typename ReturnType>
+    void gc(Class* outerInstance, BatchDestroyFunc<MFClass, ReturnType> destroyFunc) noexcept {
+        gc(outerInstance, DEFAULT_AMORTIZED_DESTRUCTIONS, destroyFunc);
+    }
+
+    template<typename Class, typename MFClass, typename ReturnType, typename Arg>
+    void gc(Class* outerInstance, BatchDestroyArgFunc<MFClass, ReturnType, Arg> destroyFunc,
+            std::remove_reference_t<Arg>& extra) noexcept {
+        gc(outerInstance, DEFAULT_AMORTIZED_DESTRUCTIONS, destroyFunc, extra);
+    }
+
+    template<typename Class, typename MFClass, typename ReturnType>
+    void gc(Class* outerInstance, uint32_t const maxDestructions,
+            SingleDestroyFunc<MFClass, ReturnType> const destroyFunc) noexcept {
+        auto pmf = destroyFunc;
+
+        auto dispatcher = [](void* ctx, void* ext, Entity const* entities, size_t const count) noexcept {
+            auto outer = static_cast<Class*>(ctx);
+            auto funcPtr = static_cast<SingleDestroyFunc<MFClass, ReturnType>*>(ext);
+            for (size_t i = 0; i < count; ++i) {
+                (outer->**funcPtr)(entities[i]);
             }
-            removeComponent(entity);
-            aliveInARow = 0;
-            count--;
-        }
+        };
+
+        gcImpl(maxDestructions, outerInstance, &pmf, dispatcher);
     }
 
-protected:
+    template<typename Class, typename MFClass, typename ReturnType, typename Arg>
+    void gc(Class* outerInstance, uint32_t const maxDestructions,
+            SingleDestroyArgFunc<MFClass, ReturnType, Arg> const destroyFunc,
+            std::remove_reference_t<Arg>& extra) noexcept {
+        struct Context {
+            SingleDestroyArgFunc<MFClass, ReturnType, Arg> pmf;
+            std::remove_reference_t<Arg>* arg;
+        } ctxStruct { destroyFunc, &extra };
+
+        auto dispatcher = [](void* ctx, void* ext, Entity const* entities, size_t const count) noexcept {
+            auto outer = static_cast<Class*>(ctx);
+            auto context = static_cast<Context*>(ext);
+            for (size_t i = 0; i < count; ++i) {
+                (outer->*(context->pmf))(entities[i], *(context->arg));
+            }
+        };
+
+        gcImpl(maxDestructions, outerInstance, &ctxStruct, dispatcher);
+    }
+
+    template<typename Class, typename MFClass, typename ReturnType>
+    void gc(Class* outerInstance, SingleDestroyFunc<MFClass, ReturnType> destroyFunc) noexcept {
+        gc(outerInstance, DEFAULT_AMORTIZED_DESTRUCTIONS, destroyFunc);
+    }
+
+    template<typename Class, typename MFClass, typename ReturnType, typename Arg>
+    void gc(Class* outerInstance, SingleDestroyArgFunc<MFClass, ReturnType, Arg> destroyFunc,
+            std::remove_reference_t<Arg>& extra) noexcept {
+        gc(outerInstance, DEFAULT_AMORTIZED_DESTRUCTIONS, destroyFunc, extra);
+    }
+
     SoA mData;
-
-private:
-    // maps an entity to an instance index
-    tsl::robin_map<Entity, Instance, Entity::Hasher> mInstanceMap;
-    default_random_engine mRng;
 };
 
 // Keep these outside of the class because CLion has trouble parsing them
 template<typename ... Elements>
-typename SingleInstanceComponentManager<Elements ...>::Instance
-SingleInstanceComponentManager<Elements ...>::addComponent(Entity e) {
-    Instance ci = 0;
-    if (!e.isNull()) {
-        if (!hasComponent(e)) {
-            // this is like a push_back(e);
-            mData.push_back(Structure{}).template back<ENTITY_INDEX>() = e;
-            // index 0 is used when the component doesn't exist
-            ci = Instance(mData.size() - 1);
-            mInstanceMap[e] = ci;
-        } else {
-            // if the entity already has this component, just return its instance
-            ci = mInstanceMap[e];
-        }
-    }
-    assert(ci != 0);
-    return ci;
+SingleInstanceComponentManagerBase::AddResult
+SingleInstanceComponentManager<Elements ...>::tryAddComponent(Entity e) {
+    auto allocator = [](void* ctx, Entity ent) noexcept -> Instance {
+        auto self = static_cast<SingleInstanceComponentManager*>(ctx);
+        self->mData.push_back(Structure{}).template back<ENTITY_INDEX>() = ent;
+        return Instance(self->mData.size() - 1);
+    };
+    return addComponentImpl(e, this, allocator);
 }
 
-// Keep these outside of the class because CLion has trouble parsing them
-template <typename ... Elements>
+template<typename ... Elements>
 typename SingleInstanceComponentManager<Elements ...>::Instance
-SingleInstanceComponentManager<Elements ... >::removeComponent(Entity e) {
-    auto& map = mInstanceMap;
-    auto pos = map.find(e);
-    if (UTILS_LIKELY(pos != map.end())) {
-        size_t index = pos->second;
+SingleInstanceComponentManager<Elements ...>::addComponent(Entity e) {
+    return tryAddComponent(e).ci;
+}
+
+template <typename ... Elements>
+template <typename PreRemove>
+SingleInstanceComponentManagerBase::RemoveResult
+SingleInstanceComponentManager<Elements ... >::removeComponentWithCallback(
+        Entity const e, PreRemove&& preRemove) noexcept {
+    uint32_t* const slot = mInstanceMap.findSlot(e);
+    if (UTILS_LIKELY(slot != nullptr)) {
+        Instance const index = InstanceMap::getSlotInstance(slot);
         assert(index != 0);
-        size_t last = mData.size() - 1;
+
+        preRemove(index);
+
+        size_t const last = mData.size() - 1;
+        Entity swappedEntity;
         if (last != index) {
-            // move the last item to where we removed this component, as to keep
-            // the array tightly packed.
             mData.forEach([index, last](auto* p) {
                 p[index] = std::move(p[last]);
             });
-
-            Entity lastEntity = mData.template elementAt<ENTITY_INDEX>(index);
-            map[lastEntity] = index;
+            swappedEntity = mData.template elementAt<ENTITY_INDEX>(index);
         }
         mData.pop_back();
-        map.erase(pos);
-        return last;
+
+        eraseComponentFromMap(slot, e, swappedEntity, index);
+        return { index, Instance(last) };
     }
-    return 0;
+    return { 0, 0 };
 }
 
+template <typename ... Elements>
+template <typename PreRemove>
+void SingleInstanceComponentManager<Elements ... >::removeComponentsWithCallback(
+        Entity const* entities, size_t const count, PreRemove&& preRemove) noexcept {
+    for (size_t k = 0; k < count; ++k) {
+        removeComponentWithCallback(entities[k], preRemove);
+    }
+}
 
-} // namespace filament
+template <typename ... Elements>
+typename SingleInstanceComponentManager<Elements ...>::Instance
+SingleInstanceComponentManager<Elements ... >::removeComponent(Entity const e) {
+    return removeComponentWithCallback(e, [](Instance) noexcept {}).moved;
+}
+
+template <typename ... Elements>
+void SingleInstanceComponentManager<Elements ... >::removeComponents(Entity const* entities, size_t const count) noexcept {
+    removeComponentsWithCallback(entities, count, [](Instance) noexcept {});
+}
+
+} // namespace utils
 
 #endif // TNT_UTILS_SINGLEINSTANCECOMPONENTMANAGER_H

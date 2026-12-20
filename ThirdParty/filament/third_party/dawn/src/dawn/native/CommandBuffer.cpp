@@ -25,17 +25,17 @@
 // OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-#include <utility>
+#include "src/dawn/native/CommandBuffer.h"
 
-#include "dawn/native/CommandBuffer.h"
-
-#include "dawn/native/Buffer.h"
-#include "dawn/native/CommandEncoder.h"
-#include "dawn/native/CommandValidation.h"
-#include "dawn/native/Commands.h"
-#include "dawn/native/Format.h"
 #include "dawn/native/ObjectType_autogen.h"
-#include "dawn/native/Texture.h"
+#include "src/dawn/native/Buffer.h"
+#include "src/dawn/native/CommandEncoder.h"
+#include "src/dawn/native/CommandValidation.h"
+#include "src/dawn/native/Commands.h"
+#include "src/dawn/native/Device.h"
+#include "src/dawn/native/Format.h"
+#include "src/dawn/native/QuerySet.h"
+#include "src/dawn/native/Texture.h"
 
 namespace dawn::native {
 
@@ -84,24 +84,25 @@ void CommandBufferBase::SetEncoderLabel(std::string encoderLabel) {
 }
 
 MaybeError CommandBufferBase::ValidateCanUseInSubmitNow() const {
-    DAWN_ASSERT(!IsError());
+    DAWN_CHECK(!IsError());
 
     DAWN_INVALID_IF(!IsAlive(), "%s cannot be submitted more than once.", this);
     return {};
 }
 
-void CommandBufferBase::DestroyImpl() {
+void CommandBufferBase::DestroyImpl(DestroyReason reason) {
     // These metadatas hold raw_ptr to the commands, so they need to be cleared first.
     mIndirectDrawMetadata.clear();
-    FreeCommands(&mCommands);
     mResourceUsages = {};
+
+    FreeCommands(&mCommands);
 }
 
 const CommandBufferResourceUsage& CommandBufferBase::GetResourceUsages() const {
     return mResourceUsages;
 }
 
-const std::vector<IndirectDrawMetadata>& CommandBufferBase::GetIndirectDrawMetadata() {
+const ityp::vector<PassIndex, IndirectDrawMetadata>& CommandBufferBase::GetIndirectDrawMetadata() {
     return mIndirectDrawMetadata;
 }
 
@@ -110,12 +111,12 @@ CommandIterator* CommandBufferBase::GetCommandIteratorForTesting() {
 }
 
 bool IsCompleteSubresourceCopiedTo(const TextureBase* texture,
-                                   const Extent3D& copySize,
+                                   const TexelExtent3D& copySize,
                                    const uint32_t mipLevel,
                                    Aspect aspect) {
-    DAWN_ASSERT(HasOneBit(aspect) || aspect == (Aspect::Depth | Aspect::Stencil));
+    DAWN_CHECK(HasOneBit(aspect) || aspect == (Aspect::Depth | Aspect::Stencil));
 
-    Extent3D extent = texture->GetMipLevelSingleSubresourcePhysicalSize(mipLevel, aspect);
+    TexelExtent3D extent = texture->GetMipLevelSingleSubresourcePhysicalSize(mipLevel, aspect);
 
     switch (texture->GetDimension()) {
         case wgpu::TextureDimension::e1D:
@@ -132,21 +133,26 @@ bool IsCompleteSubresourceCopiedTo(const TextureBase* texture,
 }
 
 bool IsCompleteSubresourceCopiedTo(const TextureBase* texture,
-                                   const Extent3D& copySize,
+                                   const TexelExtent3D& copySize,
                                    const uint32_t mipLevel,
                                    wgpu::TextureAspect textureAspect) {
     auto aspect = SelectFormatAspects(texture->GetFormat(), textureAspect);
     return IsCompleteSubresourceCopiedTo(texture, copySize, mipLevel, aspect);
 }
 
-SubresourceRange GetSubresourcesAffectedByCopy(const TextureCopy& copy, const Extent3D& copySize) {
+SubresourceRange GetSubresourcesAffectedByCopy(const TextureCopy& copy,
+                                               const TexelExtent3D& copySize) {
     switch (copy.texture->GetDimension()) {
         case wgpu::TextureDimension::e1D:
-            DAWN_ASSERT(copy.origin.z == 0 && copySize.depthOrArrayLayers == 1);
-            DAWN_ASSERT(copy.mipLevel == 0);
+            DAWN_CHECK(copy.origin.z == TexelCount{0u} &&
+                       copySize.depthOrArrayLayers == TexelCount{1u});
+            DAWN_CHECK(copy.mipLevel == 0);
             return {copy.aspect, {0, 1}, {0, 1}};
         case wgpu::TextureDimension::e2D:
-            return {copy.aspect, {copy.origin.z, copySize.depthOrArrayLayers}, {copy.mipLevel, 1}};
+            return {copy.aspect,
+                    {dchecked_cast<uint32_t>(copy.origin.z),
+                     dchecked_cast<uint32_t>(copySize.depthOrArrayLayers)},
+                    {copy.mipLevel, 1}};
         case wgpu::TextureDimension::e3D:
             return {copy.aspect, {0, 1}, {copy.mipLevel, 1}};
         case wgpu::TextureDimension::Undefined:
@@ -155,32 +161,67 @@ SubresourceRange GetSubresourcesAffectedByCopy(const TextureCopy& copy, const Ex
     DAWN_UNREACHABLE();
 }
 
-void LazyClearRenderPassAttachments(BeginRenderPassCmd* renderPass) {
+MaybeError LazyClearRenderPassAttachments(DeviceBase* device,
+                                          BeginRenderPassCmd* renderPass,
+                                          LazyClearTextureHelper clearTexture) {
+    if (!device->IsToggleEnabled(Toggle::LazyClearResourceOnFirstUse)) {
+        return {};
+    }
+
+    // Detect if a renderArea has been set that only covers part of the render pass attachments.
+    // If so we'll be expanding the renderArea to full dimensions to enforce native driver clears
+    // for any uninitialized attachments below, while preserving dynamic scissor clipping.
+    bool partialRenderArea = (renderPass->renderArea.x != 0 || renderPass->renderArea.y != 0 ||
+                              renderPass->renderArea.width != renderPass->width ||
+                              renderPass->renderArea.height != renderPass->height);
+
     for (auto i : renderPass->attachmentState->GetColorAttachmentsMask()) {
         auto& attachmentInfo = renderPass->colorAttachments[i];
         TextureViewBase* view = attachmentInfo.view.Get();
         bool hasResolveTarget = attachmentInfo.resolveTarget != nullptr;
 
-        DAWN_ASSERT(view->GetLayerCount() == 1);
-        DAWN_ASSERT(view->GetLevelCount() == 1);
+        DAWN_CHECK(view->GetLayerCount() == 1);
+        DAWN_CHECK(view->GetLevelCount() == 1);
         SubresourceRange range = view->GetSubresourceRange();
+        TextureBase* texture = view->GetTexture();
 
-        // If the loadOp is Load, but the subresource is not initialized, use Clear instead.
-        if (attachmentInfo.loadOp == wgpu::LoadOp::Load &&
-            !view->GetTexture()->IsSubresourceContentInitialized(range)) {
-            attachmentInfo.loadOp = wgpu::LoadOp::Clear;
-            attachmentInfo.clearColor = {0.f, 0.f, 0.f, 0.f};
+        if (!texture->IsSubresourceContentInitialized(range)) {
+            if (texture->GetDimension() == wgpu::TextureDimension::e3D) {
+                // For 3D textures, rendering to a single depthSlice marks the entire mip level as
+                // initialized. If it wasn't already initialized, we must clear the other slices
+                // before the render pass starts.
+                // TODO(500975625): Optimize this.
+                DAWN_TRY(clearTexture(texture, range));
+            } else {
+                if (partialRenderArea) {
+                    renderPass->forceFullRenderArea = true;
+                }
+                if (attachmentInfo.loadOp == wgpu::LoadOp::Load) {
+                    // If the loadOp is Load, but the subresource is not initialized, use Clear
+                    // instead.
+                    attachmentInfo.loadOp = wgpu::LoadOp::Clear;
+                    attachmentInfo.clearColor = {0.0, 0.0, 0.0, 0.0};
+                }
+            }
         }
 
         if (hasResolveTarget) {
-            // We need to set the resolve target to initialized so that it does not get
-            // cleared later in the pipeline. The texture will be resolved from the
-            // source color attachment, which will be correctly initialized.
             TextureViewBase* resolveView = attachmentInfo.resolveTarget.Get();
-            DAWN_ASSERT(resolveView->GetLayerCount() == 1);
-            DAWN_ASSERT(resolveView->GetLevelCount() == 1);
-            resolveView->GetTexture()->SetIsSubresourceContentInitialized(
-                true, resolveView->GetSubresourceRange());
+            DAWN_CHECK(resolveView->GetLayerCount() == 1);
+            DAWN_CHECK(resolveView->GetLevelCount() == 1);
+            if (!resolveView->GetTexture()->IsSubresourceContentInitialized(
+                    resolveView->GetSubresourceRange())) {
+                if (partialRenderArea) {
+                    // Using a renderArea that only partially covers the attachment means that the
+                    // resolve target won't have the full subresource copied over.
+                    renderPass->forceFullRenderArea = true;
+                }
+                // We need to set the resolve target to initialized so that it does not get
+                // cleared later in the pipeline. The texture will be resolved from the
+                // source color attachment, which will be correctly initialized.
+                resolveView->GetTexture()->SetIsSubresourceContentInitialized(
+                    true, resolveView->GetSubresourceRange());
+            }
         }
 
         switch (attachmentInfo.storeOp) {
@@ -201,8 +242,8 @@ void LazyClearRenderPassAttachments(BeginRenderPassCmd* renderPass) {
     if (renderPass->attachmentState->HasDepthStencilAttachment()) {
         auto& attachmentInfo = renderPass->depthStencilAttachment;
         TextureViewBase* view = attachmentInfo.view.Get();
-        DAWN_ASSERT(view->GetLayerCount() == 1);
-        DAWN_ASSERT(view->GetLevelCount() == 1);
+        DAWN_CHECK(view->GetLayerCount() == 1);
+        DAWN_CHECK(view->GetLevelCount() == 1);
         SubresourceRange range = view->GetSubresourceRange();
 
         SubresourceRange depthRange = range;
@@ -213,16 +254,24 @@ void LazyClearRenderPassAttachments(BeginRenderPassCmd* renderPass) {
 
         // If the depth stencil texture has not been initialized, we want to use loadop
         // clear to init the contents to 0's
-        if (!view->GetTexture()->IsSubresourceContentInitialized(depthRange) &&
-            attachmentInfo.depthLoadOp == wgpu::LoadOp::Load) {
-            attachmentInfo.clearDepth = 0.0f;
-            attachmentInfo.depthLoadOp = wgpu::LoadOp::Clear;
+        if (!view->GetTexture()->IsSubresourceContentInitialized(depthRange)) {
+            if (attachmentInfo.depthLoadOp == wgpu::LoadOp::Load) {
+                attachmentInfo.clearDepth = 0.0f;
+                attachmentInfo.depthLoadOp = wgpu::LoadOp::Clear;
+            }
+            if (partialRenderArea) {
+                renderPass->forceFullRenderArea = true;
+            }
         }
 
-        if (!view->GetTexture()->IsSubresourceContentInitialized(stencilRange) &&
-            attachmentInfo.stencilLoadOp == wgpu::LoadOp::Load) {
-            attachmentInfo.clearStencil = 0u;
-            attachmentInfo.stencilLoadOp = wgpu::LoadOp::Clear;
+        if (!view->GetTexture()->IsSubresourceContentInitialized(stencilRange)) {
+            if (attachmentInfo.stencilLoadOp == wgpu::LoadOp::Load) {
+                attachmentInfo.clearStencil = 0u;
+                attachmentInfo.stencilLoadOp = wgpu::LoadOp::Clear;
+            }
+            if (partialRenderArea) {
+                renderPass->forceFullRenderArea = true;
+            }
         }
 
         view->GetTexture()->SetIsSubresourceContentInitialized(
@@ -240,15 +289,19 @@ void LazyClearRenderPassAttachments(BeginRenderPassCmd* renderPass) {
                 continue;
             }
 
-            DAWN_ASSERT(view->GetLayerCount() == 1);
-            DAWN_ASSERT(view->GetLevelCount() == 1);
+            DAWN_CHECK(view->GetLayerCount() == 1);
+            DAWN_CHECK(view->GetLevelCount() == 1);
             const SubresourceRange& range = view->GetSubresourceRange();
 
             // If the loadOp is Load, but the subresource is not initialized, use Clear instead.
-            if (attachmentInfo.loadOp == wgpu::LoadOp::Load &&
-                !view->GetTexture()->IsSubresourceContentInitialized(range)) {
-                attachmentInfo.loadOp = wgpu::LoadOp::Clear;
-                attachmentInfo.clearColor = {0.f, 0.f, 0.f, 0.f};
+            if (!view->GetTexture()->IsSubresourceContentInitialized(range)) {
+                if (attachmentInfo.loadOp == wgpu::LoadOp::Load) {
+                    attachmentInfo.loadOp = wgpu::LoadOp::Clear;
+                    attachmentInfo.clearColor = {0.0, 0.0, 0.0, 0.0};
+                }
+                if (partialRenderArea) {
+                    renderPass->forceFullRenderArea = true;
+                }
             }
 
             switch (attachmentInfo.storeOp) {
@@ -266,46 +319,42 @@ void LazyClearRenderPassAttachments(BeginRenderPassCmd* renderPass) {
             }
         }
     }
+    return {};
 }
 
 bool IsFullBufferOverwrittenInTextureToBufferCopy(const CopyTextureToBufferCmd* copy) {
-    DAWN_ASSERT(copy != nullptr);
+    DAWN_CHECK(copy != nullptr);
     return IsFullBufferOverwrittenInTextureToBufferCopy(copy->source, copy->destination,
                                                         copy->copySize);
 }
 
 bool IsFullBufferOverwrittenInTextureToBufferCopy(const TextureCopy& source,
                                                   const BufferCopy& destination,
-                                                  const Extent3D& copySize) {
+                                                  const TexelExtent3D& copySize_in) {
     if (destination.offset > 0) {
         // The copy doesn't touch the start of the buffer.
         return false;
     }
 
-    const TextureBase* texture = source.texture.Get();
-    const TexelBlockInfo& blockInfo = texture->GetFormat().GetAspectInfo(source.aspect).block;
-    const uint64_t widthInBlocks = copySize.width / blockInfo.width;
-    const uint64_t heightInBlocks = copySize.height / blockInfo.height;
-    const bool multiSlice = copySize.depthOrArrayLayers > 1;
-    const bool multiRow = multiSlice || heightInBlocks > 1;
+    const TypedTexelBlockInfo& blockInfo = GetBlockInfo(source);
+    BlockExtent3D copySize = blockInfo.ToBlock(copySize_in);
+    const bool multiSlice = copySize.depthOrArrayLayers > BlockCount{1u};
+    const bool multiRow = multiSlice || copySize.height > BlockCount{1u};
 
-    if (multiSlice && destination.rowsPerImage > heightInBlocks) {
+    if (multiSlice && destination.rowsPerImage > copySize.height) {
         // There are gaps between slices that aren't overwritten
         return false;
     }
 
-    const uint64_t copyTextureDataSizePerRow = widthInBlocks * blockInfo.byteSize;
-    if (multiRow && destination.bytesPerRow > copyTextureDataSizePerRow) {
+    if (multiRow && destination.blocksPerRow > copySize.width) {
         // There are gaps between rows that aren't overwritten
         return false;
     }
 
     // After the above checks, we're sure the copy has no gaps.
     // Now, compute the total number of bytes written.
-    const uint64_t writtenBytes =
-        ComputeRequiredBytesInCopy(blockInfo, copySize, destination.bytesPerRow,
-                                   destination.rowsPerImage)
-            .AcquireSuccess();
+    const uint64_t writtenBytes = ComputeRequiredBytesInCopy(
+        blockInfo, copySize, destination.blocksPerRow, destination.rowsPerImage);
     if (!destination.buffer->IsFullBufferRange(destination.offset, writtenBytes)) {
         // The written bytes don't cover the whole buffer.
         return false;
@@ -332,6 +381,23 @@ std::array<uint32_t, 4> ConvertToUnsignedIntegerColor(dawn::native::Color color)
         static_cast<uint32_t>(color.r), static_cast<uint32_t>(color.g),
         static_cast<uint32_t>(color.b), static_cast<uint32_t>(color.a)};
     return outputValue;
+}
+
+void UpdateQueryAvailability(const WriteTimestampCmd* cmd) {
+    cmd->querySet->MarkQueryAvailable(cmd->queryIndex);
+}
+
+void UpdateQueryAvailability(const EndOcclusionQueryCmd* cmd) {
+    cmd->querySet->MarkQueryAvailable(cmd->queryIndex);
+}
+
+void UpdateQueryAvailability(const TimestampWrites& writes) {
+    if (writes.beginningOfPassWriteIndex != kQuerySetIndexUndefinedTyped) {
+        writes.querySet->MarkQueryAvailable(writes.beginningOfPassWriteIndex);
+    }
+    if (writes.endOfPassWriteIndex != kQuerySetIndexUndefinedTyped) {
+        writes.querySet->MarkQueryAvailable(writes.endOfPassWriteIndex);
+    }
 }
 
 }  // namespace dawn::native

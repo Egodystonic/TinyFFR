@@ -24,6 +24,7 @@
 
 #include <utils/compiler.h>
 #include <utils/Invocable.h>
+#include <utils/tribool.h>
 
 #include <stdint.h>
 
@@ -38,9 +39,9 @@ class Engine;
  * native object, it is given to filament as a `void *`, which must be of the proper type
  * for each platform filament is running on.
  *
- * \code
+ * ```
  * SwapChain* swapChain = engine->createSwapChain(nativeWindow);
- * \endcode
+ * ```
  *
  * When Engine::create() is used without specifying a Platform, the `nativeWindow`
  * parameter above must be of type:
@@ -154,6 +155,9 @@ public:
     using FrameScheduledCallback = backend::FrameScheduledCallback;
     using FrameCompletedCallback = utils::Invocable<void(SwapChain* UTILS_NONNULL)>;
 
+    using FrameRateCompatibility = backend::Platform::FrameRateCompatibility;
+    using ChangeFrameRateStrategy = backend::Platform::ChangeFrameRateStrategy;
+
     /**
      * Requests a SwapChain with an alpha channel.
      */
@@ -244,7 +248,7 @@ public:
      * With Metal, this flag should only be used when rendering a single View into a SwapChain. This
      * flag is not supported when rendering multiple Filament Views into this SwapChain.
      *
-     * @see isMSAASwapChainSupported(4)
+     * @see isMSAASwapChainSupported
      */
     static constexpr uint64_t CONFIG_MSAA_4_SAMPLES = backend::SWAP_CHAIN_CONFIG_MSAA_4_SAMPLES;
 
@@ -255,7 +259,7 @@ public:
      * @param engine A pointer to the filament Engine
      * @return true if CONFIG_PROTECTED_CONTENT is supported, false otherwise.
      */
-    static bool isProtectedContentSupported(Engine& engine) noexcept;
+    static bool isProtectedContentSupported(Engine const& engine) noexcept;
 
     /**
      * Return whether createSwapChain supports the CONFIG_SRGB_COLORSPACE flag.
@@ -264,7 +268,7 @@ public:
      * @param engine A pointer to the filament Engine
      * @return true if CONFIG_SRGB_COLORSPACE is supported, false otherwise.
      */
-    static bool isSRGBSwapChainSupported(Engine& engine) noexcept;
+    static bool isSRGBSwapChainSupported(Engine const& engine) noexcept;
 
     /**
      * Return whether createSwapChain supports the CONFIG_MSAA_*_SAMPLES flag.
@@ -274,8 +278,32 @@ public:
      * @param samples The number of samples
      * @return true if CONFIG_MSAA_*_SAMPLES is supported, false otherwise.
      */
-    static bool isMSAASwapChainSupported(Engine& engine, uint32_t samples) noexcept;
+    static bool isMSAASwapChainSupported(Engine const& engine, uint32_t samples) noexcept;
 
+    /**
+     * Return whether this SwapChain supports the setFrameRate() API.
+     *
+     * When a SwapChain is newly created, the actual surface capability state may not be fully
+     * sealed by the underlying OS. In this case, this method returns Indeterminate. Once the
+     * platform completes surface connection, the value permanently seals to True or False.
+     *
+     * @return A utils::tribool indicating True, False, or Indeterminate.
+     */
+    utils::tribool isFrameRateChangeSupported() const noexcept;
+
+    /**
+     * Sets the intended frame rate for this SwapChain.
+     *
+     * @param frameRate     The intended frame rate in frames per second. 0.0f clears/resets the rate.
+     * @param compatibility Frame rate compatibility mode (default: DEFAULT).
+     * @param strategy      Change strategy for non-seamless transitions (default: ONLY_IF_SEAMLESS).
+     */
+    void setFrameRate(float frameRate,
+            FrameRateCompatibility compatibility = FrameRateCompatibility::DEFAULT,
+            ChangeFrameRateStrategy strategy =
+                    ChangeFrameRateStrategy::ONLY_IF_SEAMLESS) noexcept;
+
+    UTILS_APIGEN_RETAINED
     void* UTILS_NULLABLE getNativeWindow() const noexcept;
 
     /**

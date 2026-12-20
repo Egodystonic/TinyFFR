@@ -14,31 +14,31 @@
  * limitations under the License.
  */
 
-#include "FilamentAPI-impl.h"
-
 #include "components/LightManager.h"
 
+#include "FilamentAPI-impl.h"
+
 #include "details/Engine.h"
-#include "utils/ostream.h"
 
 #include <filament/LightManager.h>
 
-#include <utils/Logger.h>
 #include <utils/compiler.h>
 #include <utils/debug.h>
-#include <utils/ostream.h>
+#include <utils/Logger.h>
+#include <utils/PagedArenaBitsetPool.h>
 
 #include <math/fast.h>
 #include <math/scalar.h>
 #include <math/vec2.h>
 #include <math/vec3.h>
 
-#include <stddef.h>
-#include <stdint.h>
-
 #include <algorithm>
 #include <cmath>
+#include <iterator>
 #include <utility>
+
+#include <stddef.h>
+#include <stdint.h>
 
 using namespace filament::math;
 using namespace utils;
@@ -59,7 +59,7 @@ struct LightManager::BuilderDetails {
     FLightManager::IntensityUnit mIntensityUnit = FLightManager::IntensityUnit::LUMEN_LUX;
     float3 mDirection = { 0.0f, -1.0f, 0.0f };
     float2 mSpotInnerOuter = { f::PI_4 * 0.75f, f::PI_4 };
-    float mSunAngle = 0.00951f; // 0.545° in radians
+    float mSunAngularRadiusRad = 0.545f * f::DEG_TO_RAD;
     float mSunHaloSize = 10.0f;
     float mSunHaloFalloff = 80.0f;
     ShadowOptions mShadowOptions;
@@ -135,8 +135,8 @@ LightManager::Builder& LightManager::Builder::spotLightCone(float inner, float o
     return *this;
 }
 
-LightManager::Builder& LightManager::Builder::sunAngularRadius(float const sunAngle) noexcept {
-    mImpl->mSunAngle = sunAngle;
+LightManager::Builder& LightManager::Builder::sunAngularRadius(float const angularRadiusDeg) noexcept {
+    mImpl->mSunAngularRadiusRad = angularRadiusDeg * f::DEG_TO_RAD;
     return *this;
 }
 
@@ -159,14 +159,16 @@ LightManager::Builder& LightManager::Builder::lightChannel(unsigned int const ch
     return *this;
 }
 
-LightManager::Builder::Result LightManager::Builder::build(Engine& engine, Entity const entity) {
+LightManager::Builder::Result LightManager::Builder::build(
+        Engine& engine, Entity const entity) const {
     downcast(engine).createLight(*this, entity);
     return Success;
 }
 
 // ------------------------------------------------------------------------------------------------
 
-FLightManager::FLightManager(FEngine& engine) noexcept : mEngine(engine) {
+FLightManager::FLightManager(FEngine& engine) noexcept
+        : mManager(engine.getEntityManager()), mEngine(engine) {
     // DON'T use engine here in the ctor, because it's not fully constructed yet.
 }
 
@@ -182,10 +184,11 @@ void FLightManager::init(FEngine&) noexcept {
 void FLightManager::create(const Builder& builder, Entity const entity) {
     auto& manager = mManager;
 
-    if (UTILS_UNLIKELY(manager.hasComponent(entity))) {
+    auto [i, added] = manager.tryAddComponent(entity);
+    if (UTILS_UNLIKELY(!added && i)) {
         destroy(entity);
+        i = manager.addComponent(entity);
     }
-    Instance const i = manager.addComponent(entity);
     assert_invariant(i);
 
     if (i) {
@@ -209,7 +212,7 @@ void FLightManager::create(const Builder& builder, Entity const entity) {
         setIntensity(i, builder->mIntensity, builder->mIntensityUnit);
 
         setFalloff(i, builder->mCastLight ? builder->mFalloff : 0);
-        setSunAngularRadius(i, builder->mSunAngle);
+        setSunAngularRadiusRad(i, builder->mSunAngularRadiusRad);
         setSunHaloSize(i, builder->mSunHaloSize);
         setSunHaloFalloff(i, builder->mSunHaloFalloff);
     }
@@ -218,12 +221,8 @@ void FLightManager::create(const Builder& builder, Entity const entity) {
 void FLightManager::prepare(backend::DriverApi&) const noexcept {
 }
 
-void FLightManager::destroy(Entity const e) noexcept {
-    Instance const i = getInstance(e);
-    if (i) {
-        auto& manager = mManager;
-        manager.removeComponent(e);
-    }
+void FLightManager::destroyComponents(Entity const* entities, size_t const count) noexcept {
+    mManager.removeComponents(entities, count);
 }
 
 void FLightManager::terminate() noexcept {
@@ -238,14 +237,48 @@ void FLightManager::terminate() noexcept {
         }
     }
 }
-void FLightManager::gc(EntityManager& em) noexcept {
-    mManager.gc(em, [this](Entity const e) {
-        destroy(e);
-    });
+void FLightManager::gc() noexcept {
+    mManager.gc(this, &FLightManager::destroyComponents);
+}
+
+// setShadowOptions() only notifies the Views' scene caches when the effective options change, so
+// every field of ShadowOptions must be compared below. The size check forces this comparison to
+// be revisited when a field is added. Note that a new 1-byte field can land in padding without
+// changing the size, so also update the comparison whenever ShadowOptions changes.
+static_assert(sizeof(FLightManager::ShadowOptions) == 104,
+        "ShadowOptions changed: update operator==(ShadowOptions, ShadowOptions) below");
+
+static bool operator==(FLightManager::ShadowOptions const& lhs, FLightManager::ShadowOptions const& rhs) noexcept {
+    return lhs.mapSize == rhs.mapSize &&
+            lhs.shadowCascades == rhs.shadowCascades &&
+            std::equal(std::begin(lhs.cascadeSplitPositions),
+                    std::end(lhs.cascadeSplitPositions),
+                    std::begin(rhs.cascadeSplitPositions)) &&
+            lhs.constantBias == rhs.constantBias &&
+            lhs.normalBias == rhs.normalBias &&
+            lhs.shadowFar == rhs.shadowFar &&
+            lhs.shadowNearHint == rhs.shadowNearHint &&
+            lhs.shadowFarHint == rhs.shadowFarHint &&
+            lhs.stable == rhs.stable &&
+            lhs.lispsm == rhs.lispsm &&
+            lhs.polygonOffsetConstant == rhs.polygonOffsetConstant &&
+            lhs.polygonOffsetSlope == rhs.polygonOffsetSlope &&
+            lhs.screenSpaceContactShadows == rhs.screenSpaceContactShadows &&
+            lhs.stepCount == rhs.stepCount &&
+            lhs.maxShadowDistance == rhs.maxShadowDistance &&
+            lhs.vsm.elvsm == rhs.vsm.elvsm &&
+            lhs.vsm.blurWidth == rhs.vsm.blurWidth &&
+            lhs.shadowBulbRadius == rhs.shadowBulbRadius &&
+            lhs.penumbraScale == rhs.penumbraScale &&
+            lhs.penumbraRatioScale == rhs.penumbraRatioScale &&
+            lhs.maxPenumbraRatio == rhs.maxPenumbraRatio &&
+            lhs.maxSearchRadius == rhs.maxSearchRadius &&
+            lhs.transform == rhs.transform;
 }
 
 void FLightManager::setShadowOptions(Instance const i, ShadowOptions const& options) noexcept {
     ShadowParams& params = mManager[i].shadowParams;
+    auto current = params.options;
     params.options = options;
     params.options.mapSize = clamp(options.mapSize, 8u, 2048u);
     params.options.shadowCascades = clamp<uint8_t>(options.shadowCascades, 1, CONFIG_MAX_SHADOW_CASCADES);
@@ -254,7 +287,36 @@ void FLightManager::setShadowOptions(Instance const i, ShadowOptions const& opti
     params.options.shadowFar = std::max(options.shadowFar, 0.0f);
     params.options.shadowNearHint = std::max(options.shadowNearHint, 0.0f);
     params.options.shadowFarHint = std::max(options.shadowFarHint, 0.0f);
+    params.options.polygonOffsetConstant = std::max(options.polygonOffsetConstant, 0.0f);
+    params.options.polygonOffsetSlope = std::max(options.polygonOffsetSlope, 0.0f);
     params.options.vsm.blurWidth = std::max(0.0f, options.vsm.blurWidth);
+    params.options.penumbraScale = std::max(0.0f, options.penumbraScale);
+    params.options.penumbraRatioScale = std::max(0.0f, options.penumbraRatioScale);
+    params.options.maxPenumbraRatio = std::max(0.0f, options.maxPenumbraRatio);
+    params.options.maxSearchRadius = std::max(0.0f, options.maxSearchRadius);
+    if (params.options != current) {
+        mManager.notifyChange(getEntity(i));
+    }
+}
+
+float FLightManager::getEffectiveBulbRadius(Instance const li) const noexcept {
+    auto const& options = getShadowOptions(li);
+    if (options.shadowBulbRadius < 0.0f) {
+        switch (getType(li)) {
+            case Type::SUN: {
+                float const sunAngularRadius = getSunAngularRadiusRad(li);
+                float const sunHaloRatio = getSunHaloSize(li);
+                return clamp(sunAngularRadius * sunHaloRatio, 0.0f, f::PI_2);
+            }
+            case Type::DIRECTIONAL:
+                return 1.0f;
+            case Type::POINT:
+            case Type::FOCUSED_SPOT:
+            case Type::SPOT:
+                return 0.06f;
+        }
+    }
+    return options.shadowBulbRadius;
 }
 
 void FLightManager::setLightChannel(Instance const i, unsigned int const channel, bool const enable) noexcept {
@@ -262,8 +324,12 @@ void FLightManager::setLightChannel(Instance const i, unsigned int const channel
         if (channel < 8) {
             auto& manager = mManager;
             const uint8_t mask = 1u << channel;
-            manager[i].channels &= ~mask;
-            manager[i].channels |= enable ? mask : 0u;
+            uint8_t const currentChannels = manager[i].channels;
+            uint8_t const newChannels = (currentChannels & ~mask) | (enable ? mask : 0u);
+            if (currentChannels != newChannels) {
+                manager[i].channels = newChannels;
+                manager.notifyChange(getEntity(i));
+            }
         }
     }
 }
@@ -282,21 +348,30 @@ bool FLightManager::getLightChannel(Instance const i, unsigned int const channel
 void FLightManager::setLocalPosition(Instance const i, const float3& position) noexcept {
     if (i) {
         auto& manager = mManager;
-        manager[i].position = position;
+        if (manager[i].position != position) {
+            manager[i].position = position;
+            manager.notifyChange(getEntity(i));
+        }
     }
 }
 
 void FLightManager::setLocalDirection(Instance const i, float3 const direction) noexcept {
     if (i) {
         auto& manager = mManager;
-        manager[i].direction = direction;
+        if (manager[i].direction != direction) {
+            manager[i].direction = direction;
+            manager.notifyChange(getEntity(i));
+        }
     }
 }
 
 void FLightManager::setColor(Instance const i, const LinearColor& color) noexcept {
     if (i) {
         auto& manager = mManager;
-        manager[i].color = color;
+        if (manager[i].color != color) {
+            manager[i].color = color;
+            manager.notifyChange(getEntity(i));
+        }
     }
 }
 
@@ -325,7 +400,7 @@ void FLightManager::setIntensity(Instance const i, float const intensity, Intens
                 break;
 
             case Type::FOCUSED_SPOT: {
-                SpotParams& spotParams = manager[i].spotParams;
+                SpotParams const& spotParams = manager[i].spotParams;
                 float const cosOuter = std::sqrt(spotParams.cosOuterSquared);
                 if (unit == IntensityUnit::LUMEN_LUX) {
                     // li = lp / (2 * pi * (1 - cos(cone_outer / 2)))
@@ -337,7 +412,6 @@ void FLightManager::setIntensity(Instance const i, float const intensity, Intens
                     // lp = li * (2 * pi * (1 - cos(cone_outer / 2)))
                     luminousPower = luminousIntensity * (f::TAU * (1.0f - cosOuter));
                 }
-                spotParams.luminousPower = luminousPower;
                 break;
             }
             case Type::SPOT:
@@ -351,7 +425,22 @@ void FLightManager::setIntensity(Instance const i, float const intensity, Intens
                 }
                 break;
         }
-        manager[i].intensity = luminousIntensity;
+
+        bool changed = false;
+        if (manager[i].intensity != luminousIntensity) {
+            manager[i].intensity = luminousIntensity;
+            changed = true;
+        }
+        if (type == Type::FOCUSED_SPOT) {
+            SpotParams& spotParams = manager[i].spotParams;
+            if (spotParams.luminousPower != luminousPower) {
+                spotParams.luminousPower = luminousPower;
+                changed = true;
+            }
+        }
+        if (changed) {
+            manager.notifyChange(getEntity(i));
+        }
     }
 }
 
@@ -359,9 +448,14 @@ void FLightManager::setFalloff(Instance const i, float const falloff) noexcept {
     auto& manager = mManager;
     if (i && !isDirectionalLight(i)) {
         float const sqFalloff = falloff * falloff;
+        float const squaredFallOffInv = sqFalloff > 0.0f ? (1 / sqFalloff) : 0;
         SpotParams& spotParams = manager[i].spotParams;
-        manager[i].squaredFallOffInv = sqFalloff > 0.0f ? (1 / sqFalloff) : 0;
-        spotParams.radius = falloff;
+
+        if (manager[i].squaredFallOffInv != squaredFallOffInv || spotParams.radius != falloff) {
+            manager[i].squaredFallOffInv = squaredFallOffInv;
+            spotParams.radius = falloff;
+            manager.notifyChange(getEntity(i));
+        }
     }
 }
 
@@ -380,47 +474,68 @@ void FLightManager::setSpotLightCone(Instance const i, float const inner, float 
         float const cosOuterSquared = cosOuter * cosOuter;
         float const scale = 1.0f / std::max(1.0f / 1024.0f, cosInner - cosOuter);
         float const offset = -cosOuter * scale;
+        float2 const scaleOffset = { scale, offset };
 
         SpotParams& spotParams = manager[i].spotParams;
-        spotParams.outerClamped = outerClamped;
-        spotParams.cosOuterSquared = cosOuterSquared;
-        spotParams.sinInverse = 1.0f / std::sin(outerClamped);
-        spotParams.scaleOffset = { scale, offset };
+        if (spotParams.outerClamped != outerClamped ||
+            spotParams.cosOuterSquared != cosOuterSquared ||
+            spotParams.scaleOffset != scaleOffset) {
 
-        // we need to recompute the luminous intensity
-        Type const type = getLightType(i).type;
-        if (type == Type::FOCUSED_SPOT) {
-            // li = lp / (2 * pi * (1 - cos(cone_outer / 2)))
-            float const luminousPower = spotParams.luminousPower;
-            float const luminousIntensity = luminousPower / (f::TAU * (1.0f - cosOuter));
-            manager[i].intensity = luminousIntensity;
+            spotParams.outerClamped = outerClamped;
+            spotParams.cosOuterSquared = cosOuterSquared;
+            spotParams.sinInverse = 1.0f / std::sin(outerClamped);
+            spotParams.scaleOffset = { scale, offset };
+
+            // we need to recompute the luminous intensity
+            Type const type = getLightType(i).type;
+            if (type == Type::FOCUSED_SPOT) {
+                // li = lp / (2 * pi * (1 - cos(cone_outer / 2)))
+                float const luminousPower = spotParams.luminousPower;
+                float const luminousIntensity = luminousPower / (f::TAU * (1.0f - cosOuter));
+                manager[i].intensity = luminousIntensity;
+            }
+            manager.notifyChange(getEntity(i));
         }
     }
 }
 
-void FLightManager::setSunAngularRadius(Instance const i, float angularRadius) noexcept {
+void FLightManager::setSunAngularRadiusRad(Instance const i, float angularRadiusRad) noexcept {
     if (i && isSunLight(i)) {
-        angularRadius = clamp(angularRadius, 0.25f, 20.0f);
-        mManager[i].sunAngularRadius = angularRadius * f::DEG_TO_RAD;
+        angularRadiusRad = clamp(angularRadiusRad, 0.25f * f::DEG_TO_RAD, 20.0f * f::DEG_TO_RAD);
+        if (mManager[i].sunAngularRadiusRad != angularRadiusRad) {
+            mManager[i].sunAngularRadiusRad = angularRadiusRad;
+            mManager.notifyChange(getEntity(i));
+        }
     }
 }
 
-void FLightManager::setSunHaloSize(Instance const i, float const haloSize) noexcept {
+void FLightManager::setSunHaloSize(Instance const i, float haloSize) noexcept {
     if (i && isSunLight(i)) {
-        mManager[i].sunHaloSize = haloSize;
+        haloSize = std::max(haloSize, 1.0f);
+        if (mManager[i].sunHaloSize != haloSize) {
+            mManager[i].sunHaloSize = haloSize;
+            mManager.notifyChange(getEntity(i));
+        }
     }
 }
 
-void FLightManager::setSunHaloFalloff(Instance const i, float const haloFalloff) noexcept {
+void FLightManager::setSunHaloFalloff(Instance const i, float haloFalloff) noexcept {
     if (i && isSunLight(i)) {
-        mManager[i].sunHaloFalloff = haloFalloff;
+        haloFalloff = std::max(haloFalloff, 1.0f);
+        if (mManager[i].sunHaloFalloff != haloFalloff) {
+            mManager[i].sunHaloFalloff = haloFalloff;
+            mManager.notifyChange(getEntity(i));
+        }
     }
 }
 
 void FLightManager::setShadowCaster(Instance const i, bool const shadowCaster) noexcept {
     if (i) {
         LightType& lightType = mManager[i].lightType;
-        lightType.shadowCaster = shadowCaster;
+        if (lightType.shadowCaster != shadowCaster) {
+            lightType.shadowCaster = shadowCaster;
+            mManager.notifyChange(getEntity(i));
+        }
     }
 }
 

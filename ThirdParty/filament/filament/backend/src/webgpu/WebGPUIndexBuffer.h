@@ -17,9 +17,8 @@
 #ifndef TNT_FILAMENT_BACKEND_WEBGPUINDEXBUFFER_H
 #define TNT_FILAMENT_BACKEND_WEBGPUINDEXBUFFER_H
 
-#include "WebGPUBufferBase.h"
-
 #include "DriverBase.h"
+#include "WebGPUBufferBase.h"
 
 #include <cstdint>
 
@@ -36,7 +35,8 @@ namespace filament::backend {
  */
 class WebGPUIndexBuffer final : public HwIndexBuffer, public WebGPUBufferBase {
 public:
-    WebGPUIndexBuffer(wgpu::Device const&, uint8_t elementSize, uint32_t indexCount);
+    WebGPUIndexBuffer(wgpu::Device const&, uint8_t elementSize, uint32_t indexCount,
+            bool asynchronous = false);
 
     [[nodiscard]] wgpu::IndexFormat getIndexFormat() const { return mIndexFormat; }
 

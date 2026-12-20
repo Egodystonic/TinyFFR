@@ -20,6 +20,8 @@
 
 #include "BackendTest.h"
 
+#include <private/utils/FeatureFlagManager.h>
+
 #include <utils/Hash.h>
 
 #include <fstream>
@@ -60,9 +62,12 @@ void BackendTest::init(Backend backend, OperatingSystem operatingSystem, bool is
     sArgv = argv;
 }
 
-BackendTest::BackendTest() : commandBufferQueue(CONFIG_MIN_COMMAND_BUFFERS_SIZE,
-        CONFIG_COMMAND_BUFFERS_SIZE, /*mPaused=*/false) {
-    initializeDriver();
+BackendTest::BackendTest() : BackendTest(getDriverConfig()) {}
+
+BackendTest::BackendTest(Platform::DriverConfig const& driverConfig)
+        : commandBufferQueue(CONFIG_MIN_COMMAND_BUFFERS_SIZE,
+                CONFIG_COMMAND_BUFFERS_SIZE, /*mPaused=*/false) {
+    initializeDriver(driverConfig);
     mImageExpectations.emplace(getDriverApi());
     mCleanup = std::make_unique<Cleanup>(getDriverApi());
     NativeView nativeView = getNativeView();
@@ -83,14 +88,32 @@ BackendTest::~BackendTest() {
     driver->terminate();
     delete driver;
     recordFailedImages();
+
+    delete mPlatform;
 }
 
-void BackendTest::initializeDriver() {
+Platform::DriverConfig BackendTest::getDriverConfig() {
+    // Features that are off by default but have tests of their own. Each one does nothing until a
+    // test sets it up (the pipeline cache persistence needs blob functions).
+    static utils::FeatureFlagManager featureFlags;
+    featureFlags.features.backend.vulkan.enable_pipeline_cache_persistence = true;
+
+    Platform::DriverConfig driverConfig;
+    driverConfig.featureFlagManager = &featureFlags;
+    // Enable asynchronous mode for backends that support it.
+    if (sBackend == Backend::METAL || sBackend == Backend::OPENGL ||
+            sBackend == Backend::WEBGPU) {
+        driverConfig.asynchronousMode = Platform::AsynchronousMode::THREAD_PREFERRED;
+    }
+    return driverConfig;
+}
+
+void BackendTest::initializeDriver(Platform::DriverConfig const& driverConfig) {
     auto backend = static_cast<filament::backend::Backend>(sBackend);
-    Platform* platform = PlatformFactory::create(&backend);
+    mPlatform = PlatformFactory::create(&backend);
     assert_invariant(static_cast<uint8_t>(backend) == static_cast<uint8_t>(sBackend));
-    Platform::DriverConfig const driverConfig;
-    driver = platform->createDriver(nullptr, driverConfig);
+    driver = mPlatform->createDriver(nullptr, driverConfig);
+    assert_invariant(driver);
     commandStream = std::make_unique<CommandStream>(*driver, commandBufferQueue.getCircularBuffer());
 }
 
@@ -109,6 +132,10 @@ void BackendTest::flushAndWait() {
     getDriverApi().finish();
     executeCommands();
     getDriver().purge();
+}
+
+bool BackendTest::isHeadless() {
+    return getNativeView().ptr == nullptr;
 }
 
 Handle<HwSwapChain> BackendTest::createSwapChain(uint64_t flags) {
@@ -137,12 +164,14 @@ filament::backend::Viewport BackendTest::getFullViewport() const {
    };
 }
 
-filament::backend::RenderPassParams BackendTest::getClearColorRenderPass(float4 color) {
+filament::backend::RenderPassParams BackendTest::getClearColorDepthRenderPass(double4 color,
+        double depth) {
     RenderPassParams params = {};
-    params.flags.clear = TargetBufferFlags::COLOR;
+    params.flags.clear = TargetBufferFlags::COLOR | TargetBufferFlags::DEPTH;
     params.flags.discardStart = TargetBufferFlags::ALL;
     params.flags.discardEnd = TargetBufferFlags::NONE;
     params.clearColor = color;
+    params.clearDepth = depth;
     return params;
 }
 

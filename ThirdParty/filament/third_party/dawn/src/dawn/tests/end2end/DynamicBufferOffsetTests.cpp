@@ -30,10 +30,11 @@
 #include <string>
 #include <vector>
 
-#include "dawn/common/Math.h"
-#include "dawn/tests/DawnTest.h"
-#include "dawn/utils/ComboRenderPipelineDescriptor.h"
-#include "dawn/utils/WGPUHelpers.h"
+#include "src/dawn/common/Math.h"
+#include "src/dawn/tests/DawnTest.h"
+#include "src/dawn/utils/ComboRenderPipelineDescriptor.h"
+#include "src/dawn/utils/WGPUHelpers.h"
+#include "src/utils/compiler.h"
 
 namespace dawn {
 namespace {
@@ -43,11 +44,44 @@ constexpr uint32_t kBindingSize = 8;
 
 class DynamicBufferOffsetTests : public DawnTest {
   protected:
+    uint32_t mMinUniformBufferOffsetAlignment;
+    uint32_t mMinStorageBufferOffsetAlignment;
+    wgpu::BindGroup mBindGroups[2];
+    wgpu::BindGroupLayout mBindGroupLayouts[2];
+
+    // All buffers are usually 256 bytes / 4 + 2 = 66 u32 elements
+    //
+    // mUniformBuffers[0]:
+    //   - not dynamic
+    //   - @group(0) @binding(0)
+    //   - [1, 2, 0 ... 0]
+    // mUniformBuffers[1]:
+    //   - dynamic
+    //   - @group(0) @binding(3)
+    //   - [1, 2, 0, ..., 0, 5, 6]
+    // mUniformBuffers[2]:
+    //   - not dynamic
+    //   - @group(1) @binding(0)
+    //   - [1, 2, 0 ... 0] (used for inheritance tests)
+    wgpu::Buffer mUniformBuffers[3];
+    // mStorageBuffers[0]:
+    //   - not dynamic
+    //   - @group(0) @binding(1)
+    //   - shader sets this.xy to mUniformBuffers[0].xy, so [1, 2]
+    // mStorageBuffers[1]:
+    //   - dynamic
+    //   - @group(0) @binding(4)
+    //   - shader sets this.xy to (mUniformBuffers[0].xy + mUniformBuffers[1]) * multipleNumber
+    wgpu::Buffer mStorageBuffers[2];
+
+    wgpu::Texture mColorAttachment;
+
     void GetRequiredLimits(const dawn::utils::ComboLimits& supported,
                            dawn::utils::ComboLimits& required) override {
         // TODO(crbug.com/383593270): Enable all the limits.
         required.maxStorageBuffersInFragmentStage = supported.maxStorageBuffersInFragmentStage;
         required.maxStorageBuffersPerShaderStage = supported.maxStorageBuffersPerShaderStage;
+        required.minStorageBufferOffsetAlignment = supported.minStorageBufferOffsetAlignment;
     }
 
     void SetUp() override {
@@ -56,10 +90,13 @@ class DynamicBufferOffsetTests : public DawnTest {
         DAWN_TEST_UNSUPPORTED_IF(GetSupportedLimits().maxStorageBuffersInFragmentStage < 1);
 
         mMinUniformBufferOffsetAlignment = GetSupportedLimits().minUniformBufferOffsetAlignment;
+        mMinStorageBufferOffsetAlignment = GetSupportedLimits().minStorageBufferOffsetAlignment;
 
         // Mix up dynamic and non dynamic resources in one bind group and using not continuous
         // binding number to cover more cases.
-        std::vector<uint32_t> uniformData(mMinUniformBufferOffsetAlignment / sizeof(uint32_t) + 2);
+        const uint32_t maxAlignment =
+            std::max(mMinUniformBufferOffsetAlignment, mMinStorageBufferOffsetAlignment);
+        std::vector<uint32_t> uniformData(maxAlignment / sizeof(uint32_t) + 2);
         uniformData[0] = 1;
         uniformData[1] = 2;
 
@@ -117,14 +154,6 @@ class DynamicBufferOffsetTests : public DawnTest {
         mBindGroups[1] = utils::MakeBindGroup(device, mBindGroupLayouts[1],
                                               {{0, mUniformBuffers[2], 0, kBindingSize}});
     }
-    // Create objects to use as resources inside test bind groups.
-
-    uint32_t mMinUniformBufferOffsetAlignment;
-    wgpu::BindGroup mBindGroups[2];
-    wgpu::BindGroupLayout mBindGroupLayouts[2];
-    wgpu::Buffer mUniformBuffers[3];
-    wgpu::Buffer mStorageBuffers[2];
-    wgpu::Texture mColorAttachment;
 
     wgpu::RenderPipeline CreateRenderPipeline(bool isInheritedPipeline = false) {
         wgpu::ShaderModule vsModule = utils::CreateShaderModule(device, R"(
@@ -235,6 +264,9 @@ class DynamicBufferOffsetTests : public DawnTest {
 
 // Dynamic offsets are all zero and no effect to result.
 TEST_P(DynamicBufferOffsetTests, BasicRenderPipeline) {
+    // TODO(crbug.com/522869941): Produces incorrect result on Pixel 10.
+    DAWN_SUPPRESS_TEST_IF(IsAndroid() && IsImgTec() && IsVulkan());
+
     wgpu::RenderPipeline pipeline = CreateRenderPipeline();
     utils::BasicRenderPass renderPass = utils::CreateBasicRenderPass(device, kRTSize, kRTSize);
 
@@ -259,12 +291,15 @@ TEST_P(DynamicBufferOffsetTests, SetDynamicOffsetsRenderPipeline) {
     // TODO(42242119): fail on Qualcomm Adreno X1.
     DAWN_SUPPRESS_TEST_IF(IsD3D11() && IsQualcomm());
 
+    // TODO(crbug.com/522869941): Produces incorrect result on Pixel 10.
+    DAWN_SUPPRESS_TEST_IF(IsAndroid() && IsImgTec() && IsVulkan());
+
     wgpu::RenderPipeline pipeline = CreateRenderPipeline();
     utils::BasicRenderPass renderPass = utils::CreateBasicRenderPass(device, kRTSize, kRTSize);
 
     wgpu::CommandEncoder commandEncoder = device.CreateCommandEncoder();
     std::array<uint32_t, 2> offsets = {mMinUniformBufferOffsetAlignment,
-                                       mMinUniformBufferOffsetAlignment};
+                                       mMinStorageBufferOffsetAlignment};
     wgpu::RenderPassEncoder renderPassEncoder =
         commandEncoder.BeginRenderPass(&renderPass.renderPassInfo);
     renderPassEncoder.SetPipeline(pipeline);
@@ -277,7 +312,7 @@ TEST_P(DynamicBufferOffsetTests, SetDynamicOffsetsRenderPipeline) {
     std::vector<uint32_t> expectedData = {6, 8};
     EXPECT_PIXEL_RGBA8_EQ(utils::RGBA8(5, 6, 255, 255), renderPass.color, 0, 0);
     EXPECT_BUFFER_U32_RANGE_EQ(expectedData.data(), mStorageBuffers[1],
-                               mMinUniformBufferOffsetAlignment, expectedData.size());
+                               mMinStorageBufferOffsetAlignment, expectedData.size());
 }
 
 // Dynamic offsets are all zero and no effect to result.
@@ -307,7 +342,7 @@ TEST_P(DynamicBufferOffsetTests, SetDynamicOffsetsComputePipeline) {
     wgpu::ComputePipeline pipeline = CreateComputePipeline();
 
     std::array<uint32_t, 2> offsets = {mMinUniformBufferOffsetAlignment,
-                                       mMinUniformBufferOffsetAlignment};
+                                       mMinStorageBufferOffsetAlignment};
 
     wgpu::CommandEncoder commandEncoder = device.CreateCommandEncoder();
     wgpu::ComputePassEncoder computePassEncoder = commandEncoder.BeginComputePass();
@@ -320,13 +355,16 @@ TEST_P(DynamicBufferOffsetTests, SetDynamicOffsetsComputePipeline) {
 
     std::vector<uint32_t> expectedData = {6, 8};
     EXPECT_BUFFER_U32_RANGE_EQ(expectedData.data(), mStorageBuffers[1],
-                               mMinUniformBufferOffsetAlignment, expectedData.size());
+                               mMinStorageBufferOffsetAlignment, expectedData.size());
 }
 
 // Test basic inherit on render pipeline
 TEST_P(DynamicBufferOffsetTests, BasicInheritRenderPipeline) {
     // TODO(42242119): fail on Qualcomm Adreno X1.
     DAWN_SUPPRESS_TEST_IF(IsD3D11() && IsQualcomm());
+
+    // TODO(crbug.com/40238674): Fails on Pixel 10.
+    DAWN_SUPPRESS_TEST_IF(IsImgTec());
 
     wgpu::ShaderModule vsModule = utils::CreateShaderModule(device, R"(
             @vertex
@@ -400,7 +438,7 @@ TEST_P(DynamicBufferOffsetTests, BasicInheritRenderPipeline) {
     wgpu::CommandEncoder commandEncoder = device.CreateCommandEncoder();
     std::array<uint32_t, 2> offsets0 = {0, 0};
     std::array<uint32_t, 2> offsets1 = {mMinUniformBufferOffsetAlignment,
-                                        mMinUniformBufferOffsetAlignment};
+                                        mMinStorageBufferOffsetAlignment};
     wgpu::RenderPassEncoder renderPassEncoder =
         commandEncoder.BeginRenderPass(&renderPass.renderPassInfo);
     renderPassEncoder.SetPipeline(pipeline0);
@@ -418,7 +456,7 @@ TEST_P(DynamicBufferOffsetTests, BasicInheritRenderPipeline) {
     std::vector<uint32_t> expectedData = {6, 8};
     EXPECT_PIXEL_RGBA8_EQ(utils::RGBA8(5, 6, 255, 255), renderPass.color, 0, 0);
     EXPECT_BUFFER_U32_RANGE_EQ(expectedData.data(), mStorageBuffers[1],
-                               mMinUniformBufferOffsetAlignment, expectedData.size());
+                               mMinStorageBufferOffsetAlignment, expectedData.size());
 }
 
 // Test inherit dynamic offsets on render pipeline
@@ -427,10 +465,13 @@ TEST_P(DynamicBufferOffsetTests, InheritDynamicOffsetsRenderPipeline) {
     // devices.
     DAWN_SUPPRESS_TEST_IF(IsApple());
     // TODO(crbug.com/40287156): Remove when test is no longer flaky on Pixel 6
-    DAWN_SUPPRESS_TEST_IF(IsVulkan() && IsAndroid() && IsARM());
+    DAWN_SUPPRESS_TEST_IF(IsAndroid() && IsARM());
 
     // TODO(42242119): fail on Qualcomm Adreno X1.
     DAWN_SUPPRESS_TEST_IF(IsD3D11() && IsQualcomm());
+
+    // TODO(crbug.com/522869941): Produces incorrect result on Pixel 10.
+    DAWN_SUPPRESS_TEST_IF(IsAndroid() && IsImgTec() && IsVulkan());
 
     // Using default pipeline and setting dynamic offsets
     wgpu::RenderPipeline pipeline = CreateRenderPipeline();
@@ -440,7 +481,7 @@ TEST_P(DynamicBufferOffsetTests, InheritDynamicOffsetsRenderPipeline) {
 
     wgpu::CommandEncoder commandEncoder = device.CreateCommandEncoder();
     std::array<uint32_t, 2> offsets = {mMinUniformBufferOffsetAlignment,
-                                       mMinUniformBufferOffsetAlignment};
+                                       mMinStorageBufferOffsetAlignment};
     wgpu::RenderPassEncoder renderPassEncoder =
         commandEncoder.BeginRenderPass(&renderPass.renderPassInfo);
     renderPassEncoder.SetPipeline(pipeline);
@@ -456,7 +497,7 @@ TEST_P(DynamicBufferOffsetTests, InheritDynamicOffsetsRenderPipeline) {
     std::vector<uint32_t> expectedData = {12, 16};
     EXPECT_PIXEL_RGBA8_EQ(utils::RGBA8(5, 6, 255, 255), renderPass.color, 0, 0);
     EXPECT_BUFFER_U32_RANGE_EQ(expectedData.data(), mStorageBuffers[1],
-                               mMinUniformBufferOffsetAlignment, expectedData.size());
+                               mMinStorageBufferOffsetAlignment, expectedData.size());
 }
 
 // Test inherit dynamic offsets on compute pipeline
@@ -468,7 +509,7 @@ TEST_P(DynamicBufferOffsetTests, InheritDynamicOffsetsComputePipeline) {
     wgpu::ComputePipeline testPipeline = CreateComputePipeline(true);
 
     std::array<uint32_t, 2> offsets = {mMinUniformBufferOffsetAlignment,
-                                       mMinUniformBufferOffsetAlignment};
+                                       mMinStorageBufferOffsetAlignment};
 
     wgpu::CommandEncoder commandEncoder = device.CreateCommandEncoder();
     wgpu::ComputePassEncoder computePassEncoder = commandEncoder.BeginComputePass();
@@ -484,11 +525,14 @@ TEST_P(DynamicBufferOffsetTests, InheritDynamicOffsetsComputePipeline) {
 
     std::vector<uint32_t> expectedData = {12, 16};
     EXPECT_BUFFER_U32_RANGE_EQ(expectedData.data(), mStorageBuffers[1],
-                               mMinUniformBufferOffsetAlignment, expectedData.size());
+                               mMinStorageBufferOffsetAlignment, expectedData.size());
 }
 
 // Setting multiple dynamic offsets for the same bindgroup in one render pass.
 TEST_P(DynamicBufferOffsetTests, UpdateDynamicOffsetsMultipleTimesRenderPipeline) {
+    // TODO(crbug.com/522869941): Produces incorrect result on Pixel 10.
+    DAWN_SUPPRESS_TEST_IF(IsAndroid() && IsImgTec() && IsVulkan());
+
     // Using default pipeline and setting dynamic offsets
     wgpu::RenderPipeline pipeline = CreateRenderPipeline();
 
@@ -496,7 +540,7 @@ TEST_P(DynamicBufferOffsetTests, UpdateDynamicOffsetsMultipleTimesRenderPipeline
 
     wgpu::CommandEncoder commandEncoder = device.CreateCommandEncoder();
     std::array<uint32_t, 2> offsets = {mMinUniformBufferOffsetAlignment,
-                                       mMinUniformBufferOffsetAlignment};
+                                       mMinStorageBufferOffsetAlignment};
     std::array<uint32_t, 2> testOffsets = {0, 0};
 
     wgpu::RenderPassEncoder renderPassEncoder =
@@ -520,7 +564,7 @@ TEST_P(DynamicBufferOffsetTests, UpdateDynamicOffsetsMultipleTimesComputePipelin
     wgpu::ComputePipeline pipeline = CreateComputePipeline();
 
     std::array<uint32_t, 2> offsets = {mMinUniformBufferOffsetAlignment,
-                                       mMinUniformBufferOffsetAlignment};
+                                       mMinStorageBufferOffsetAlignment};
     std::array<uint32_t, 2> testOffsets = {0, 0};
 
     wgpu::CommandEncoder commandEncoder = device.CreateCommandEncoder();
@@ -630,7 +674,8 @@ TEST_P(ClampedOOBDynamicBufferOffsetTests, CheckOOBAccess) {
     uint32_t minUniformBufferOffsetAlignment = GetSupportedLimits().minUniformBufferOffsetAlignment;
     uint32_t minStorageBufferOffsetAlignment = GetSupportedLimits().minStorageBufferOffsetAlignment;
 
-    uint32_t arrayByteLength = kArrayLength * 4 * sizeof(uint32_t);
+    uint32_t arrayByteLength =
+        static_cast<uint32_t>(static_cast<size_t>(kArrayLength) * 4 * sizeof(uint32_t));
 
     uint32_t uniformBufferOffset = Align(arrayByteLength, minUniformBufferOffsetAlignment);
     uint32_t storageBufferOffset = Align(arrayByteLength, minStorageBufferOffsetAlignment);
@@ -668,7 +713,7 @@ TEST_P(ClampedOOBDynamicBufferOffsetTests, CheckOOBAccess) {
                                                    GetParam().mReadBufferUsage);
 
     // Fill the dst buffer with 0xFF.
-    memset(expectedDst.data(), 0xFF, dstBufferSize);
+    DAWN_UNSAFE_TODO(memset(expectedDst.data(), 0xFF, dstBufferSize));
     wgpu::Buffer dst =
         utils::CreateBufferFromData(device, &expectedDst[0], dstBufferSize,
                                     wgpu::BufferUsage::Storage | wgpu::BufferUsage::CopySrc);
@@ -711,7 +756,8 @@ DAWN_INSTANTIATE_TEST(DynamicBufferOffsetTests,
                       MetalBackend(),
                       OpenGLBackend(),
                       OpenGLESBackend(),
-                      VulkanBackend());
+                      VulkanBackend(),
+                      WebGPUBackend());
 
 // Only instantiate on D3D12 / Metal where we are sure of the robustness implementation.
 // Tint injects clamping in the shader. OpenGL(ES) / Vulkan robustness is less constrained.
@@ -721,6 +767,120 @@ DAWN_INSTANTIATE_TEST_P(ClampedOOBDynamicBufferOffsetTests,
                         {wgpu::BufferUsage::Uniform, wgpu::BufferUsage::Storage},
                         {false, true},
                         {false, true});
+
+class OOBDynamicBufferOffsetTests : public DawnTest {};
+
+// Tests that a non-visible binding does not end up disabling robustness for a dynamic binding at
+// index 0. This was happening on D3D12 because we erroneously were adding non-visible buffers to
+// 'ignored_by_robustness' for which the default shader register was 0, thus disabling robustness
+// for the dynamic buffer correctly bound to shader register 0. See crbug.com/512988356
+TEST_P(OOBDynamicBufferOffsetTests, NonVisibleBindingDoesNotDisableRobustness) {
+    // Bind group layout 0:
+    //   binding 0: dynamic uniform, visibility Compute -> robustness should be enabled
+    //   binding 7: read-only-storage, visibility None -> formerly disabled robustness on binding 0
+    wgpu::BindGroupLayout bgl0 = utils::MakeBindGroupLayout(
+        device, {
+                    {0, wgpu::ShaderStage::Compute, wgpu::BufferBindingType::Uniform, true},
+                    {7, wgpu::ShaderStage::None, wgpu::BufferBindingType::ReadOnlyStorage},
+                });
+
+    // Bind group layout 1: index source + output
+    wgpu::BindGroupLayout bgl1 = utils::MakeBindGroupLayout(
+        device, {
+                    {0, wgpu::ShaderStage::Compute, wgpu::BufferBindingType::ReadOnlyStorage},
+                    {1, wgpu::ShaderStage::Compute, wgpu::BufferBindingType::Storage},
+                });
+
+    wgpu::PipelineLayout layout = utils::MakePipelineLayout(device, {bgl0, bgl1});
+
+    // WGSL: index a fixed-size uniform array with a runtime value loaded from a
+    // storage buffer. With robustness enabled, Tint emits `min(idx, 1u)`; with the bug,
+    // the clamp is erroneously dropped.
+    wgpu::ShaderModule module = utils::CreateShaderModule(device, R"(
+        struct U { a : array<u32, 1> };
+        @group(0) @binding(0) var<uniform> u : U;
+        @group(1) @binding(0) var<storage, read> indices : array<u32>;
+        @group(1) @binding(1) var<storage, read_write> outp: array<u32>;
+
+        @compute @workgroup_size(1)
+        fn main() {
+            for (var i = 0; i < 8; i++) {
+                let idx = indices[i];
+                let result = u.a[idx];
+                outp[i] = result;
+            }
+        }
+    )");
+
+    wgpu::ComputePipelineDescriptor cpDesc;
+    cpDesc.layout = layout;
+    cpDesc.compute.module = module;
+    wgpu::ComputePipeline pipeline = device.CreateComputePipeline(&cpDesc);
+
+    // Uniform with single uint32_t sentinel value
+    const uint32_t kSentinel = 0xCAFEF00D;
+    std::vector uniformData(1, kSentinel);
+    wgpu::Buffer uniformBuf =
+        utils::CreateBufferFromData(device, uniformData.data(), 1 * sizeof(uint32_t),
+                                    wgpu::BufferUsage::Uniform | wgpu::BufferUsage::CopyDst);
+
+    // Visibility None buffer (must still be bound).
+    wgpu::BufferDescriptor visNoneDesc;
+    visNoneDesc.size = sizeof(uint32_t);
+    visNoneDesc.usage = wgpu::BufferUsage::Storage;
+    wgpu::Buffer visNoneBuf = device.CreateBuffer(&visNoneDesc);
+
+    size_t kBufferElems = 8;
+    size_t kBufferSize = kBufferElems * sizeof(uint32_t);
+
+    // Indices buffer with values 0, 10, 100, 1000, etc.
+    std::vector<uint32_t> indices(kBufferElems);
+    for (uint32_t i = 0; i < kBufferElems; ++i) {
+        indices[i] = i * 10;
+    }
+    wgpu::Buffer indicesBuf =
+        utils::CreateBufferFromData(device, indices.data(), kBufferSize,
+                                    wgpu::BufferUsage::Storage | wgpu::BufferUsage::CopyDst);
+
+    // Output buffer.
+    wgpu::BufferDescriptor outDesc;
+    outDesc.size = kBufferSize;
+    outDesc.usage = wgpu::BufferUsage::Storage | wgpu::BufferUsage::CopySrc;
+    wgpu::Buffer outBuf = device.CreateBuffer(&outDesc);
+
+    wgpu::BindGroup bg0 = utils::MakeBindGroup(device, bgl0, {{0, uniformBuf}, {7, visNoneBuf}});
+    wgpu::BindGroup bg1 = utils::MakeBindGroup(device, bgl1, {{0, indicesBuf}, {1, outBuf}});
+
+    wgpu::CommandEncoder encoder = device.CreateCommandEncoder();
+    wgpu::ComputePassEncoder pass = encoder.BeginComputePass();
+    pass.SetPipeline(pipeline);
+    uint32_t dynamicOffset = 0;
+    pass.SetBindGroup(0, bg0, 1, &dynamicOffset);
+    pass.SetBindGroup(1, bg1);
+    pass.DispatchWorkgroups(1);
+    pass.End();
+
+    wgpu::CommandBuffer commands = encoder.Finish();
+    device.GetQueue().Submit(1, &commands);
+
+    // All values in output should be kSentinel.
+    // When robustness is erroneously disabled, the uniform buffer is indexed OOB which is UB, so
+    // the results can be anything, although typically we'll get kSentinel as the first value, and 0
+    // for the rest.
+    std::vector<uint32_t> expected(kBufferSize, kSentinel);
+    EXPECT_BUFFER_U32_RANGE_EQ(expected.data(), outBuf, 0, kBufferElems);
+}
+
+// DAWN_INSTANTIATE_TEST(OOBDynamicBufferOffsetTests, D3D12Backend());
+
+DAWN_INSTANTIATE_TEST(OOBDynamicBufferOffsetTests,
+                      D3D11Backend(),
+                      D3D12Backend(),
+                      MetalBackend(),
+                      OpenGLBackend(),
+                      OpenGLESBackend(),
+                      VulkanBackend(),
+                      WebGPUBackend());
 
 }  // anonymous namespace
 }  // namespace dawn

@@ -38,12 +38,15 @@ using namespace tint::core::number_suffixes;  // NOLINT
 namespace tint::glsl::writer::raise {
 namespace {
 
-using GlslWriter_BinaryPolyfillTest = core::ir::transform::TransformTest;
+struct GlslWriter_BinaryPolyfillTest : public core::ir::transform::TransformTest {
+  protected:
+    void SetUp() override { mod.properties.Add(core::ir::Property::kAllow16BitFloats); }
+};
 
 TEST_F(GlslWriter_BinaryPolyfillTest, BitwiseBoolAnd) {
     auto* func = b.Function("foo", ty.void_(), core::ir::Function::PipelineStage::kFragment);
     b.Append(func->Block(), [&] {
-        b.Let("x", b.And(ty.bool_(), true, false));
+        b.Let("x", b.And(true, false));
         b.Return(func);
     });
 
@@ -80,7 +83,7 @@ TEST_F(GlslWriter_BinaryPolyfillTest, BitwiseBoolAnd_Vec) {
     b.Append(func->Block(), [&] {
         auto* lhs = b.Splat(ty.vec2<bool>(), true);
         auto* rhs = b.Splat(ty.vec2<bool>(), false);
-        b.Let("x", b.And(ty.vec2<bool>(), lhs, rhs));
+        b.Let("x", b.And(lhs, rhs));
         b.Return(func);
     });
 
@@ -115,7 +118,7 @@ TEST_F(GlslWriter_BinaryPolyfillTest, BitwiseBoolAnd_Vec) {
 TEST_F(GlslWriter_BinaryPolyfillTest, BitwiseBoolOr) {
     auto* func = b.Function("foo", ty.void_(), core::ir::Function::PipelineStage::kFragment);
     b.Append(func->Block(), [&] {
-        b.Let("x", b.Or(ty.bool_(), true, false));
+        b.Let("x", b.Or(true, false));
         b.Return(func);
     });
 
@@ -152,7 +155,7 @@ TEST_F(GlslWriter_BinaryPolyfillTest, BitwiseBoolOr_Vec) {
     b.Append(func->Block(), [&] {
         auto* lhs = b.Splat(ty.vec2<bool>(), true);
         auto* rhs = b.Splat(ty.vec2<bool>(), false);
-        b.Let("x", b.Or(ty.vec2<bool>(), lhs, rhs));
+        b.Let("x", b.Or(lhs, rhs));
         b.Return(func);
     });
 
@@ -187,9 +190,9 @@ TEST_F(GlslWriter_BinaryPolyfillTest, BitwiseBoolOr_Vec) {
 TEST_F(GlslWriter_BinaryPolyfillTest, RelationalEqualF16) {
     auto* func = b.Function("foo", ty.void_(), core::ir::Function::PipelineStage::kFragment);
     b.Append(func->Block(), [&] {
-        auto* l = b.Let("left", b.Splat(ty.vec2<f16>(), 1_h));
-        auto* r = b.Let("right", b.Splat(ty.vec2<f16>(), 2_h));
-        auto* bin = b.Equal(ty.vec2<bool>(), l, r);
+        auto* l = b.Let("left", b.Splat(ty.vec2h(), 1_h));
+        auto* r = b.Let("right", b.Splat(ty.vec2h(), 2_h));
+        auto* bin = b.Equal(l, r);
         b.Let("val", bin);
         b.Return(func);
     });
@@ -228,7 +231,7 @@ TEST_F(GlslWriter_BinaryPolyfillTest, RelationalEqualBool) {
     b.Append(func->Block(), [&] {
         auto* l = b.Let("left", b.Splat(ty.vec2<bool>(), true));
         auto* r = b.Let("right", b.Splat(ty.vec2<bool>(), false));
-        auto* bin = b.Equal(ty.vec2<bool>(), l, r);
+        auto* bin = b.Equal(l, r);
         b.Let("val", bin);
         b.Return(func);
     });
@@ -265,9 +268,9 @@ TEST_F(GlslWriter_BinaryPolyfillTest, RelationalEqualBool) {
 TEST_F(GlslWriter_BinaryPolyfillTest, RelationalNotEqualI32) {
     auto* func = b.Function("foo", ty.void_(), core::ir::Function::PipelineStage::kFragment);
     b.Append(func->Block(), [&] {
-        auto* l = b.Let("left", b.Splat(ty.vec2<i32>(), 1_i));
-        auto* r = b.Let("right", b.Splat(ty.vec2<i32>(), 2_i));
-        auto* bin = b.NotEqual(ty.vec2<bool>(), l, r);
+        auto* l = b.Let("left", b.Splat(ty.vec2i(), 1_i));
+        auto* r = b.Let("right", b.Splat(ty.vec2i(), 2_i));
+        auto* bin = b.NotEqual(l, r);
         b.Let("val", bin);
         b.Return(func);
     });
@@ -304,9 +307,9 @@ TEST_F(GlslWriter_BinaryPolyfillTest, RelationalNotEqualI32) {
 TEST_F(GlslWriter_BinaryPolyfillTest, RelationalLessThanF32) {
     auto* func = b.Function("foo", ty.void_(), core::ir::Function::PipelineStage::kFragment);
     b.Append(func->Block(), [&] {
-        auto* l = b.Let("left", b.Splat(ty.vec2<f32>(), 1_f));
-        auto* r = b.Let("right", b.Splat(ty.vec2<f32>(), 2_f));
-        auto* bin = b.LessThan(ty.vec2<bool>(), l, r);
+        auto* l = b.Let("left", b.Splat(ty.vec2f(), 1_f));
+        auto* r = b.Let("right", b.Splat(ty.vec2f(), 2_f));
+        auto* bin = b.LessThan(l, r);
         b.Let("val", bin);
         b.Return(func);
     });
@@ -343,9 +346,9 @@ TEST_F(GlslWriter_BinaryPolyfillTest, RelationalLessThanF32) {
 TEST_F(GlslWriter_BinaryPolyfillTest, RelationalLessThanEqualU32) {
     auto* func = b.Function("foo", ty.void_(), core::ir::Function::PipelineStage::kFragment);
     b.Append(func->Block(), [&] {
-        auto* l = b.Let("left", b.Splat(ty.vec2<u32>(), 1_u));
-        auto* r = b.Let("right", b.Splat(ty.vec2<u32>(), 2_u));
-        auto* bin = b.LessThanEqual(ty.vec2<bool>(), l, r);
+        auto* l = b.Let("left", b.Splat(ty.vec2u(), 1_u));
+        auto* r = b.Let("right", b.Splat(ty.vec2u(), 2_u));
+        auto* bin = b.LessThanEqual(l, r);
         b.Let("val", bin);
         b.Return(func);
     });
@@ -382,9 +385,9 @@ TEST_F(GlslWriter_BinaryPolyfillTest, RelationalLessThanEqualU32) {
 TEST_F(GlslWriter_BinaryPolyfillTest, RelationalGreaterThanF32) {
     auto* func = b.Function("foo", ty.void_(), core::ir::Function::PipelineStage::kFragment);
     b.Append(func->Block(), [&] {
-        auto* l = b.Let("left", b.Splat(ty.vec2<f32>(), 1_f));
-        auto* r = b.Let("right", b.Splat(ty.vec2<f32>(), 2_f));
-        auto* bin = b.GreaterThan(ty.vec2<bool>(), l, r);
+        auto* l = b.Let("left", b.Splat(ty.vec2f(), 1_f));
+        auto* r = b.Let("right", b.Splat(ty.vec2f(), 2_f));
+        auto* bin = b.GreaterThan(l, r);
         b.Let("val", bin);
         b.Return(func);
     });
@@ -421,9 +424,9 @@ TEST_F(GlslWriter_BinaryPolyfillTest, RelationalGreaterThanF32) {
 TEST_F(GlslWriter_BinaryPolyfillTest, RelationalGreaterThanEqualF32) {
     auto* func = b.Function("foo", ty.void_(), core::ir::Function::PipelineStage::kFragment);
     b.Append(func->Block(), [&] {
-        auto* l = b.Let("left", b.Splat(ty.vec2<f32>(), 1_f));
-        auto* r = b.Let("right", b.Splat(ty.vec2<f32>(), 2_f));
-        auto* bin = b.GreaterThanEqual(ty.vec2<bool>(), l, r);
+        auto* l = b.Let("left", b.Splat(ty.vec2f(), 1_f));
+        auto* r = b.Let("right", b.Splat(ty.vec2f(), 2_f));
+        auto* bin = b.GreaterThanEqual(l, r);
         b.Let("val", bin);
         b.Return(func);
     });
@@ -460,9 +463,9 @@ TEST_F(GlslWriter_BinaryPolyfillTest, RelationalGreaterThanEqualF32) {
 TEST_F(GlslWriter_BinaryPolyfillTest, FloatModF32) {
     auto* func = b.Function("foo", ty.void_(), core::ir::Function::PipelineStage::kFragment);
     b.Append(func->Block(), [&] {
-        auto* l = b.Let("left", b.Splat(ty.vec2<f32>(), 1_f));
-        auto* r = b.Let("right", b.Splat(ty.vec2<f32>(), 2_f));
-        auto* bin = b.Modulo(ty.vec2<f32>(), l, r);
+        auto* l = b.Let("left", b.Splat(ty.vec2f(), 1_f));
+        auto* r = b.Let("right", b.Splat(ty.vec2f(), 2_f));
+        auto* bin = b.Modulo(l, r);
         b.Let("val", bin);
         b.Return(func);
     });
@@ -509,8 +512,8 @@ TEST_F(GlslWriter_BinaryPolyfillTest, FloatModMixedF32) {
     auto* func = b.Function("foo", ty.void_(), core::ir::Function::PipelineStage::kFragment);
     b.Append(func->Block(), [&] {
         auto* l = b.Let("left", 1_f);
-        auto* r = b.Let("right", b.Splat(ty.vec2<f32>(), 2_f));
-        auto* bin = b.Modulo(ty.vec2<f32>(), l, r);
+        auto* r = b.Let("right", b.Splat(ty.vec2f(), 2_f));
+        auto* bin = b.Modulo(l, r);
         b.Let("val", bin);
         b.Return(func);
     });
@@ -557,9 +560,9 @@ TEST_F(GlslWriter_BinaryPolyfillTest, FloatModMixedF32) {
 TEST_F(GlslWriter_BinaryPolyfillTest, FloatModF16) {
     auto* func = b.Function("foo", ty.void_(), core::ir::Function::PipelineStage::kFragment);
     b.Append(func->Block(), [&] {
-        auto* l = b.Let("left", b.Splat(ty.vec2<f16>(), 1_h));
-        auto* r = b.Let("right", b.Splat(ty.vec2<f16>(), 2_h));
-        auto* bin = b.Modulo(ty.vec2<f16>(), l, r);
+        auto* l = b.Let("left", b.Splat(ty.vec2h(), 1_h));
+        auto* r = b.Let("right", b.Splat(ty.vec2h(), 2_h));
+        auto* bin = b.Modulo(l, r);
         b.Let("val", bin);
         b.Return(func);
     });

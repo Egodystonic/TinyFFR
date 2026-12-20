@@ -14,28 +14,40 @@
  * limitations under the License.
  */
 
-#include <utils/Panic.h>
-
 #include "ostream_.h"
 
 #include <utils/CallStack.h>
 #include <utils/compiler.h>
+#include <utils/CString.h>
 #include <utils/Log.h>
 #include <utils/Logger.h>
+#include <utils/Mutex.h>
 #include <utils/ostream.h>
+#include <utils/Panic.h>
+#include <utils/sstream.h>
+
+#if defined(__ANDROID__)
+#include <android/log.h>
+#endif
+#if defined(__ANDROID__)
+#include <android/set_abort_message.h>
+#endif
+
+#include <cstdlib>
+#include <cstring>
+#include <mutex>
+#include <new>
+#include <string_view>
+#include <utility>
 
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-#include <cstdlib>
-#include <cstring>
-#include <mutex>
-#include <new>
-#include <string>
-#include <string_view>
-#include <utility>
+#if defined(__ANDROID__)
+extern "C" __attribute__((weak)) void android_set_abort_message(const char *);
+#endif
 
 namespace utils {
 
@@ -52,11 +64,11 @@ class UserPanicHandler {
         }
     };
 
-    mutable std::mutex mLock{};
+    mutable Mutex mLock{};
     CallBack mCallBack{};
 
     CallBack getCallback() const noexcept {
-        std::lock_guard const lock(mLock);
+        LockGuard const lock(mLock);
         return mCallBack;
     }
 
@@ -71,7 +83,7 @@ public:
     }
 
     void set(Panic::PanicHandlerCallback const handler, void* user) noexcept {
-        std::lock_guard const lock(mLock);
+        LockGuard const lock(mLock);
         mCallBack = { handler, user };
     }
 };
@@ -79,8 +91,8 @@ public:
 // ------------------------------------------------------------------------------------------------
 
 UTILS_NOINLINE
-static std::string sprintfToString(const char* format, va_list args) noexcept {
-    std::string s;
+static CString sprintfToString(const char* format, va_list args) noexcept {
+    CString s;
     va_list tmp;
     va_copy(tmp, args);
     int n = vsnprintf(nullptr, 0, format, tmp);
@@ -91,102 +103,31 @@ static std::string sprintfToString(const char* format, va_list args) noexcept {
         char* const buf = new(std::nothrow) char[n];
         if (buf) {
             vsnprintf(buf, size_t(n), format, args);
-            s.assign(buf);
+            s = CString(buf);
             delete [] buf;
         }
     }
     return s;
 }
 
-static std::string sprintfToString(const char* format, ...) noexcept {
+static CString sprintfToString(const char* format, ...) noexcept {
     va_list args;
     va_start(args, format);
-    std::string const s{ sprintfToString(format, args) };
+    CString const s{ sprintfToString(format, args) };
     va_end(args);
     return s;
 }
 
-static std::string buildPanicString(
-        std::string_view const& msg, const char* function, int line,
+static CString buildPanicString(
+        std::string_view const& msg, const char* function, int const line,
         const char* file, const char* reason) {
 #ifndef NDEBUG
     return sprintfToString("%.*s\nin %s:%d\nin file %s\nreason: %s",
-            msg.size(), msg.data(), function, line, file, reason);
+            int(msg.size()), msg.data(), function, line, file, reason);
 #else
     return sprintfToString("%.*s\nin %s:%d\nreason: %s",
-            msg.size(), msg.data(), function, line, reason);
+            int(msg.size()), msg.data(), function, line, reason);
 #endif
-}
-
-// ------------------------------------------------------------------------------------------------
-
-Panic::~Panic() noexcept = default;
-
-void Panic::setPanicHandler(PanicHandlerCallback const handler, void* user) noexcept {
-    UserPanicHandler::get().set(handler, user);
-}
-
-// ------------------------------------------------------------------------------------------------
-
-template<typename T>
-TPanic<T>::TPanic(const char* function, const char* file, int const line, char const* literal,
-        std::string reason)
-        : mFile(file),
-          mFunction(function),
-          mLine(line),
-          mLiteral(literal),
-          mReason(std::move(reason)) {
-    mCallstack.update(1);
-    mWhat = buildPanicString(T::type, mFunction, mLine, mFile, mReason.c_str());
-}
-
-template<typename T>
-TPanic<T>::~TPanic() = default;
-
-template<typename T>
-const char* TPanic<T>::what() const noexcept {
-    return mWhat.c_str();
-}
-
-template<typename T>
-const char* TPanic<T>::getType() const noexcept {
-    return T::type;
-}
-
-template<typename T>
-const char* TPanic<T>::getReason() const noexcept {
-    return mReason.c_str();
-}
-
-template<typename T>
-const char* TPanic<T>::getReasonLiteral() const noexcept {
-    return mLiteral.c_str();
-}
-
-template<typename T>
-const char* TPanic<T>::getFunction() const noexcept {
-    return mFunction;
-}
-
-template<typename T>
-const char* TPanic<T>::getFile() const noexcept {
-    return mFile;
-}
-
-template<typename T>
-int TPanic<T>::getLine() const noexcept {
-    return mLine;
-}
-
-template<typename T>
-const CallStack& TPanic<T>::getCallStack() const noexcept {
-    return mCallstack;
-}
-
-template<typename T>
-void TPanic<T>::log() const noexcept {
-    slog.e << what() << io::endl;
-    slog.e << mCallstack << io::endl;
 }
 
 UTILS_ALWAYS_INLINE
@@ -195,12 +136,107 @@ static const char* formatFile(char const* file) noexcept {
     return p ? p : file;
 }
 
+// ------------------------------------------------------------------------------------------------
+
+Panic::Panic(char const* type, char const* function, char const* file, int const line,
+        char const* literal, CString reason)
+        : mType(type),
+          mFile(formatFile(file)),
+          mFunction(function),
+          mLine(line),
+          mLiteral(literal),
+          mReason(reason.empty() ? CString(literal) : std::move(reason)) {
+    mCallstack.update(2);
+    mWhat = buildPanicString(mType, mFunction, mLine, mFile, mReason.c_str());
+}
+
+Panic::~Panic() noexcept = default;
+
+void Panic::setPanicHandler(PanicHandlerCallback const handler, void* user) noexcept {
+    UserPanicHandler::get().set(handler, user);
+}
+
+const char* Panic::what() const noexcept {
+    return mWhat.c_str();
+}
+
+const char* Panic::getType() const noexcept {
+    return mType;
+}
+
+const char* Panic::getReason() const noexcept {
+    return mReason.c_str();
+}
+
+const char* Panic::getReasonLiteral() const noexcept {
+    return mLiteral.c_str();
+}
+
+const char* Panic::getFunction() const noexcept {
+    return mFunction;
+}
+
+const char* Panic::getFile() const noexcept {
+    return mFile;
+}
+
+int Panic::getLine() const noexcept {
+    return mLine;
+}
+
+const CallStack& Panic::getCallStack() const noexcept {
+    return mCallstack;
+}
+
+void Panic::log() const noexcept {
+    LOG(ERROR) << what();
+    LOG(ERROR) << mCallstack;
+}
+
+void Panic::reportToHandler(Panic const& e) {
+#ifndef __EXCEPTIONS
+    // log the Panic at the point it is detected unless we have exceptions, the exception handler will be
+    // responsible for that.
+    e.log();
+#endif
+    UserPanicHandler::get().call(e);
+}
+
+void Panic::abortWithMessage(Panic const& e) {
+    // Register the full panic message as the tombstone "Abort message:" so that it
+    // appears in crash reports collected by Google Play Console and other tools that
+    // read tombstones from field devices (which never have access to logcat output).
+#if defined(__ANDROID__)
+    if (__builtin_available(android 30, *)) {
+        __android_log_default_aborter(e.what());
+    } else {
+        // For API < 30, we can try to use this private API if it's available.
+        if (&android_set_abort_message) {
+            android_set_abort_message(e.what());
+        }
+    }
+#endif
+    // and finally abort if we somehow get here
+    std::abort();
+}
+
+// ------------------------------------------------------------------------------------------------
+
+template<typename T>
+TPanic<T>::TPanic(const char* function, const char* file, int const line, char const* literal,
+        CString reason)
+        : Panic(T::type, function, file, line, literal, std::move(reason)) {
+}
+
+template<typename T>
+TPanic<T>::~TPanic() noexcept = default;
+
 template<typename T>
 void TPanic<T>::panic(char const* function, char const* file, int const line, char const* literal,
         const char* format, ...) {
     va_list args;
     va_start(args, format);
-    std::string reason{ sprintfToString(format, args) };
+    CString reason{ sprintfToString(format, args) };
     va_end(args);
 
     panic(function, file, line, literal, std::move(reason));
@@ -208,27 +244,13 @@ void TPanic<T>::panic(char const* function, char const* file, int const line, ch
 
 template<typename T>
 void TPanic<T>::panic(char const* function, char const* file, int line, char const* literal,
-        std::string reason) {
-
-    if (reason.empty()) {
-        reason = literal;
-    }
-
-    T e(function, formatFile(file), line, literal, std::move(reason));
-
-    // always log the Panic at the point it is detected
-    e.log();
-
-    // Call the user provided handler
-    UserPanicHandler::get().call(e);
-
-    // if exceptions are enabled, throw now.
+        CString reason) {
+    T e(function, file, line, literal, std::move(reason));
+    reportToHandler(e);
 #ifdef __EXCEPTIONS
-    throw e;
+    throw std::move(e);
 #endif
-
-    // and finally abort if we somehow get here
-    std::abort();
+    abortWithMessage(e);
 }
 
 // -----------------------------------------------------------------------------------------------
@@ -238,131 +260,175 @@ namespace details {
 void panicLog(char const* function, char const* file, int const line, const char* format, ...) noexcept {
     va_list args;
     va_start(args, format);
-    std::string const reason{ sprintfToString(format, args) };
+    CString const reason{ sprintfToString(format, args) };
     va_end(args);
 
-    std::string const msg = buildPanicString("PanicLog",
-            function, line, file, reason.c_str());
-
-    slog.e << msg << io::endl;
-    slog.e << CallStack::unwind(1) << io::endl;
+    CString const msg = buildPanicString("PanicLog", function, line, file, reason.c_str());
+    LOG(ERROR) << msg;
+    LOG(ERROR) << CallStack::unwind(1);
 }
+
+struct PanicStream::Impl {
+    io::sstream stream;
+    char const* function;
+    char const* file;
+    int line;
+    char const* literal;
+};
 
 PanicStream::PanicStream(
         char const* function,
         char const* file,
         int const line,
-        char const* condition) noexcept
-        : mFunction(function), mFile(file), mLine(line), mLiteral(condition) {
+        char const* message) noexcept
+    : mImpl(new(std::nothrow) Impl{ {}, function, file, line, message }) {
 }
 
-PanicStream::~PanicStream() = default;
+PanicStream::~PanicStream() noexcept {
+    delete mImpl;
+}
 
 PanicStream& PanicStream::operator<<(short const value) noexcept {
-    mStream << value;
+    if (UTILS_LIKELY(mImpl)) mImpl->stream << value;
     return *this;
 }
 
 PanicStream& PanicStream::operator<<(unsigned short const value) noexcept {
-    mStream << value;
+    if (UTILS_LIKELY(mImpl)) mImpl->stream << value;
     return *this;
 }
 
 PanicStream& PanicStream::operator<<(char const value) noexcept {
-    mStream << value;
+    if (UTILS_LIKELY(mImpl)) mImpl->stream << value;
     return *this;
 }
 
 PanicStream& PanicStream::operator<<(unsigned char const value) noexcept {
-    mStream << value;
+    if (UTILS_LIKELY(mImpl)) mImpl->stream << value;
     return *this;
 }
 
 PanicStream& PanicStream::operator<<(int const value) noexcept {
-    mStream << value;
+    if (UTILS_LIKELY(mImpl)) mImpl->stream << value;
     return *this;
 }
 
 PanicStream& PanicStream::operator<<(unsigned int const value) noexcept {
-    mStream << value;
+    if (UTILS_LIKELY(mImpl)) mImpl->stream << value;
     return *this;
 }
 
 PanicStream& PanicStream::operator<<(long const value) noexcept {
-    mStream << value;
+    if (UTILS_LIKELY(mImpl)) mImpl->stream << value;
     return *this;
 }
 
 PanicStream& PanicStream::operator<<(unsigned long const value) noexcept {
-    mStream << value;
+    if (UTILS_LIKELY(mImpl)) mImpl->stream << value;
     return *this;
 }
 
 PanicStream& PanicStream::operator<<(long long int const value) noexcept {
-    mStream << value;
+    if (UTILS_LIKELY(mImpl)) mImpl->stream << value;
     return *this;
 }
 
 PanicStream& PanicStream::operator<<(unsigned long long int const value) noexcept {
-    mStream << value;
+    if (UTILS_LIKELY(mImpl)) mImpl->stream << value;
     return *this;
 }
 
 PanicStream& PanicStream::operator<<(float const value) noexcept {
-    mStream << value;
+    if (UTILS_LIKELY(mImpl)) mImpl->stream << value;
     return *this;
 }
 
 PanicStream& PanicStream::operator<<(double const value) noexcept {
-    mStream << value;
+    if (UTILS_LIKELY(mImpl)) mImpl->stream << value;
     return *this;
 }
 
 PanicStream& PanicStream::operator<<(long double const value) noexcept {
-    mStream << value;
+    if (UTILS_LIKELY(mImpl)) mImpl->stream << value;
     return *this;
 }
 
 PanicStream& PanicStream::operator<<(bool const value) noexcept {
-    mStream << value;
+    if (UTILS_LIKELY(mImpl)) mImpl->stream << value;
     return *this;
 }
 
 PanicStream& PanicStream::operator<<(void const* value) noexcept {
-    mStream << value;
+    if (UTILS_LIKELY(mImpl)) mImpl->stream << value;
     return *this;
 }
 
 PanicStream& PanicStream::operator<<(char const* value) noexcept {
-    mStream << value;
+    if (UTILS_LIKELY(mImpl)) mImpl->stream << value;
     return *this;
 }
 
 PanicStream& PanicStream::operator<<(unsigned char const* value) noexcept {
-    mStream << value;
+    if (UTILS_LIKELY(mImpl)) mImpl->stream << value;
     return *this;
 }
 
-PanicStream& PanicStream::operator<<(std::string const& value) noexcept {
-    mStream << value;
+PanicStream& PanicStream::operator<<(CString const& value) noexcept {
+    if (UTILS_LIKELY(mImpl)) mImpl->stream << value;
     return *this;
 }
 
 PanicStream& PanicStream::operator<<(std::string_view const& value) noexcept {
-    mStream << value;
+    if (UTILS_LIKELY(mImpl)) mImpl->stream << value;
     return *this;
 }
 
-template<typename PanicType>
-void FlagGuardedStream<PanicType>::logWarning() noexcept {
-    LOG(WARNING) << "Failed [" << mLiteral << "]" << "\n  file=" << mFile
-                 << "\n  function=" << mFunction << "\n  line=" << mLine << "\n  info=\""
-                 << mStream.c_str() << "\"";
-
+void PanicStream::logWarning() noexcept {
+    if (UTILS_LIKELY(mImpl)) {
+        LOG(WARNING) << "Failed [" << mImpl->literal << "]" << "\n  file=" << mImpl->file
+                     << "\n  function=" << mImpl->function << "\n  line=" << mImpl->line << "\n  info=\""
+                     << mImpl->stream.c_str() << "\"";
+    }
 }
 
-template void FlagGuardedStream<PreconditionPanic>::logWarning() noexcept;
-template void FlagGuardedStream<PostconditionPanic>::logWarning() noexcept;
+template<typename T>
+TPanicStream<T>::~TPanicStream() noexcept(false) {
+    if (UTILS_LIKELY(mImpl)) {
+        T::panic(mImpl->function, mImpl->file, mImpl->line, mImpl->literal,
+                CString(mImpl->stream.c_str()));
+    } else {
+        T::panic("", "", 0, "", CString());
+    }
+}
+
+template<typename PanicType>
+FlagGuardedStream<PanicType>::FlagGuardedStream(bool const enable, char const* function,
+        char const* file, int const line, char const* condition) noexcept
+    : PanicStream(function, file, line, condition),
+      mEnablePanic(enable) {
+}
+
+template<typename PanicType>
+FlagGuardedStream<PanicType>::~FlagGuardedStream() noexcept(false) {
+    if (mEnablePanic) {
+        if (UTILS_LIKELY(mImpl)) {
+            PanicType::panic(mImpl->function, mImpl->file, mImpl->line, mImpl->literal,
+                    CString(mImpl->stream.c_str()));
+        } else {
+            PanicType::panic("", "", 0, "", CString());
+        }
+    } else {
+        logWarning();
+    }
+}
+
+template class UTILS_PUBLIC TPanicStream<PreconditionPanic>;
+template class UTILS_PUBLIC TPanicStream<PostconditionPanic>;
+template class UTILS_PUBLIC TPanicStream<ArithmeticPanic>;
+
+template class UTILS_PUBLIC FlagGuardedStream<PreconditionPanic>;
+template class UTILS_PUBLIC FlagGuardedStream<PostconditionPanic>;
+template class UTILS_PUBLIC FlagGuardedStream<ArithmeticPanic>;
 
 } // namespace details
 

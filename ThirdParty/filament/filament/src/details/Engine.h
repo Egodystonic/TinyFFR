@@ -17,13 +17,13 @@
 #ifndef TNT_FILAMENT_DETAILS_ENGINE_H
 #define TNT_FILAMENT_DETAILS_ENGINE_H
 
-#include "downcast.h"
-
 #include "Allocators.h"
 #include "DFG.h"
+#include "downcast.h"
 #include "HwDescriptorSetLayoutFactory.h"
 #include "HwVertexBufferInfoFactory.h"
 #include "MaterialCache.h"
+#include "MaterialDefinition.h"
 #include "PostProcessManager.h"
 #include "ResourceList.h"
 #include "UboManager.h"
@@ -33,14 +33,11 @@
 #include "components/RenderableManager.h"
 #include "components/TransformManager.h"
 
-#include "ds/DescriptorSetLayout.h"
-
 #include "details/BufferObject.h"
-#include "details/Camera.h"
 #include "details/ColorGrading.h"
 #include "details/DebugRegistry.h"
 #include "details/Fence.h"
-#include "details/IndexBuffer.h"
+#include "details/FramePacer.h"
 #include "details/InstanceBuffer.h"
 #include "details/MorphTargetBuffer.h"
 #include "details/RenderTarget.h"
@@ -48,15 +45,15 @@
 #include "details/Skybox.h"
 #include "details/Sync.h"
 
-#include "private/backend/CommandBufferQueue.h"
-#include "private/backend/CommandStream.h"
-#include "private/backend/DriverApi.h"
+#include "ds/DescriptorSetLayout.h"
 
 #include <private/filament/EngineEnums.h>
-#include <private/filament/BufferInterfaceBlock.h>
+#include <private/filament/Variant.h>
 
 #include <filament/ColorGrading.h>
 #include <filament/Engine.h>
+#include <filament/FramePacer.h>
+#include <filament/IndexBuffer.h>
 #include <filament/IndirectLight.h>
 #include <filament/Material.h>
 #include <filament/Skybox.h>
@@ -64,25 +61,44 @@
 #include <filament/Texture.h>
 #include <filament/VertexBuffer.h>
 
+#include <private/backend/CommandBufferQueue.h>
+#include <private/backend/CommandStream.h>
+
+#include <backend/CallbackHandler.h>
 #include <backend/DriverEnums.h>
+
+#include <private/utils/FeatureFlagManager.h>
 
 #include <utils/Allocator.h>
 #include <utils/compiler.h>
+#include <utils/Condition.h>
 #include <utils/CountDownLatch.h>
+#include <utils/debug.h>
 #include <utils/FixedCapacityVector.h>
+#include <utils/Invocable.h>
 #include <utils/JobSystem.h>
+#include <utils/memalign.h>
+#include <utils/Mutex.h>
+#include <utils/PagedArenaBitsetPool.h>
 #include <utils/Slice.h>
+#include <utils/tribool.h>
 
-#include <array>
+#include <atomic>
 #include <chrono>
+#include <cstddef>
+#include <functional>
 #include <memory>
 #include <new>
 #include <optional>
-#include <string_view>
 #include <random>
+#include <string_view>
 #include <thread>
 #include <type_traits>
 #include <unordered_map>
+#include <vector>
+
+#include <stddef.h>
+#include <stdint.h>
 
 #if FILAMENT_ENABLE_MATDBG
 #include <matdbg/DebugServer.h>
@@ -93,27 +109,11 @@ using MaterialKey = uint32_t;
 } // namespace filament::matdbg
 #endif
 
-#if FILAMENT_ENABLE_FGVIEWER
-#include <fgviewer/DebugServer.h>
-#else
-namespace filament::fgviewer {
-    class DebugServer;
-} // namespace filament::fgviewer
-#endif
-
-// We have added correctness assertions that breaks clients' projects. We add this define to allow
-// for the client's to address these assertions at a more gradual pace.
-#if defined(FILAMENT_RELAXED_CORRECTNESS_ASSERTIONS)
-#define CORRECTNESS_ASSERTION_DEFAULT false
-#else
-#define CORRECTNESS_ASSERTION_DEFAULT true
-#endif
-
 namespace filament {
-
+class FgviewerManager;
 class Renderer;
 class MaterialParser;
-class ResourceAllocatorDisposer;
+class TextureCacheDisposer;
 
 namespace backend {
 class Driver;
@@ -128,13 +128,13 @@ class FSwapChain;
 class FSync;
 class FView;
 
-class ResourceAllocator;
+class TextureCache;
 
 /*
  * Concrete implementation of the Engine interface. This keeps track of all hardware resources
  * for a given context.
  */
-class FEngine : public Engine {
+class FEngine : public Engine, public utils::FeatureFlagManager {
 public:
     void* operator new(std::size_t const size) noexcept {
         return utils::aligned_alloc(size, alignof(FEngine));
@@ -148,6 +148,22 @@ public:
     using clock = std::chrono::steady_clock;
     using Epoch = clock::time_point;
     using duration = clock::duration;
+
+#ifdef __EXCEPTIONS
+    void propagateBackendException() const {
+        mCommandBufferQueue.propagateBackendException();
+    }
+#else
+    void propagateBackendException() const noexcept {}
+#endif
+
+    bool hasExceptionBeenRethrown() const noexcept {
+        return mCommandBufferQueue.hasExceptionBeenRethrown();
+    }
+
+    bool hasUnrecoverableFailure() const noexcept {
+        return mCommandBufferQueue.hasUnrecoverableError();
+    }
 
 public:
     static Engine* create(Builder const& builder);
@@ -172,16 +188,32 @@ public:
     // the per-frame Area is used by all Renderer, so they must run in sequence and
     // have freed all allocated memory when done. If this needs to change in the future,
     // we'll simply have to use separate Areas (for instance).
-    LinearAllocatorArena& getPerRenderPassArena() noexcept { return mPerRenderPassArena; }
+    auto& getPerRenderPassArena() noexcept { return mPerRenderPassArena; }
 
     // Material IDs...
-    uint32_t getMaterialId() const noexcept { return mMaterialId++; }
+    uint32_t getMaterialId() const noexcept {
+        return mMaterialId.fetch_add(1, std::memory_order_relaxed);
+    }
+
+    // Returns a unique, non-zero InstanceBuffer identifier. Identifiers are never reused, which
+    // lets per-View motion vectors history key InstanceBuffers without ABA issues.
+    // Main thread only, like InstanceBuffer creation.
+    uint64_t allocateInstanceBufferUid() noexcept {
+        return ++mInstanceBufferUidCounter;
+    }
 
     const FMaterial* getDefaultMaterial() const noexcept { return mDefaultMaterial; }
-    const FMaterial* getSkyboxMaterial() const noexcept;
+    // The default material's default instance, created by init(). Renderables without a material
+    // instance use it, and shared variants of other materials bind its descriptor sets.
+    const FMaterialInstance* getDefaultMaterialInstance() const noexcept {
+        return mDefaultMaterialInstance;
+    }
+    // not const: creates the skybox material on first use
+    const FMaterial* getSkyboxMaterial() noexcept;
     const FIndirectLight* getDefaultIndirectLight() const noexcept { return mDefaultIbl; }
     const FTexture* getDummyCubemap() const noexcept { return mDefaultIblTexture; }
-    const FColorGrading* getDefaultColorGrading() const noexcept { return mDefaultColorGrading; }
+    // not const: creates the default color grading on first use
+    const FColorGrading* getDefaultColorGrading() noexcept;
     FMorphTargetBuffer* getDummyMorphTargetBuffer() const { return mDummyMorphTargetBuffer; }
 
     backend::Handle<backend::HwRenderPrimitive> getFullScreenRenderPrimitive() const noexcept {
@@ -208,6 +240,15 @@ public:
         return mActiveFeatureLevel;
     }
 
+    // Sets the fence unrecoverable error state and notifies all waiters.
+    void setFenceUnrecoverableError() noexcept;
+
+    // Signals a fence and notifies all waiters.
+    void signalFence(FenceSignal& signal, FenceSignal::State s) noexcept;
+
+    // Waits for a fence to be signaled or for a timeout.
+    Fence::FenceStatus waitFence(FenceSignal& signal, uint64_t timeout) noexcept UTILS_NO_THREAD_SAFETY_ANALYSIS;
+
     size_t getMaxAutomaticInstances() const noexcept {
         return CONFIG_MAX_INSTANCES;
     }
@@ -216,7 +257,13 @@ public:
         return getDriver().isStereoSupported();
     }
 
-    bool isAsynchronousOperationSupported() const noexcept;
+    // Whether RG16F is supported as a color render target format; required by the object
+    // motion vectors pass. Queried once in init().
+    bool isRG16FColorRenderTargetSupported() const noexcept {
+        return mIsRG16FColorRenderTargetSupported;
+    }
+
+    bool isAsynchronousModeEnabled() const noexcept;
 
     static size_t getMaxStereoscopicEyes() noexcept {
         return CONFIG_MAX_STEREOSCOPIC_EYES;
@@ -254,7 +301,11 @@ public:
         return mTransformManager;
     }
 
-    utils::EntityManager& getEntityManager() noexcept {
+    FTransformManager const& getTransformManager() const noexcept {
+        return mTransformManager;
+    }
+
+    utils::EntityManager& getEntityManager() const noexcept {
         return mEntityManager;
     }
 
@@ -282,7 +333,7 @@ public:
 
     // Return a vector of shader languages, in order of preference.
     utils::FixedCapacityVector<backend::ShaderLanguage> getShaderLanguage() const noexcept {
-        backend::ShaderLanguage preferredLanguage;
+        backend::ShaderLanguage preferredLanguage{};
 
         switch (mConfig.preferredShaderLanguage) {
             case Config::ShaderLanguage::DEFAULT:
@@ -300,12 +351,12 @@ public:
         return getDriver().getShaderLanguages(preferredLanguage);
     }
 
-    ResourceAllocatorDisposer& getResourceAllocatorDisposer() noexcept {
+    TextureCacheDisposer& getResourceAllocatorDisposer() noexcept {
         assert_invariant(mResourceAllocatorDisposer);
         return *mResourceAllocatorDisposer;
     }
 
-    std::shared_ptr<ResourceAllocatorDisposer> const& getSharedResourceAllocatorDisposer() noexcept {
+    std::shared_ptr<TextureCacheDisposer> const& getSharedResourceAllocatorDisposer() noexcept {
         return mResourceAllocatorDisposer;
     }
 
@@ -338,6 +389,7 @@ public:
             MaterialDefinition const& definition) noexcept;
     FTexture* createTexture(const Texture::Builder& builder) noexcept;
     FSkybox* createSkybox(const Skybox::Builder& builder) noexcept;
+    FFramePacer* createFramePacer(const FramePacer::Builder& builder) noexcept;
     FColorGrading* createColorGrading(const ColorGrading::Builder& builder) noexcept;
     FStream* createStream(const Stream::Builder& builder) noexcept;
     FRenderTarget* createRenderTarget(const RenderTarget::Builder& builder) noexcept;
@@ -361,6 +413,7 @@ public:
 
     FCamera* createCamera(utils::Entity entity) noexcept;
     FCamera* getCameraComponent(utils::Entity entity) noexcept;
+    FCamera const* getCameraComponent(utils::Entity entity) const noexcept;
     void destroyCameraComponent(utils::Entity entity) noexcept;
 
 
@@ -375,6 +428,7 @@ public:
     bool destroy(const FMaterial* p);
     bool destroy(const FMaterialInstance* p);
     bool destroy(const FRenderer* p);
+    bool destroy(const FFramePacer* p);
     bool destroy(const FScene* p);
     bool destroy(const FSkybox* p);
     bool destroy(const FColorGrading* p);
@@ -424,6 +478,10 @@ public:
     size_t getColorGradingCount() const noexcept;
     size_t getRenderTargetCount() const noexcept;
 
+    AsyncCallId runCommandAsync(utils::Invocable<void()>&& command,
+            backend::CallbackHandler* handler, AsyncCompletionCallback onComplete, void* user);
+    bool cancelAsyncCall(AsyncCallId id);
+
     void destroy(utils::Entity e);
 
     bool isPaused() const noexcept;
@@ -437,7 +495,7 @@ public:
 
     // flush the current buffer based on some heuristics
     void flushIfNeeded() {
-        auto counter = mFlushCounter + 1;
+        auto const counter = mFlushCounter + 1;
         if (UTILS_LIKELY(counter < 128)) {
             mFlushCounter = counter;
         } else {
@@ -454,21 +512,15 @@ public:
         return mPlatform->pumpEvents();
     }
 
-    void prepare();
+    void prepare(backend::DriverApi& driver);
     void gc();
     void submitFrame();
 
-    using ShaderContent = utils::FixedCapacityVector<uint8_t>;
-
-    ShaderContent& getVertexShaderContent() const noexcept {
-        return mVertexShaderContent;
-    }
-
-    ShaderContent& getFragmentShaderContent() const noexcept {
-        return mFragmentShaderContent;
-    }
-
     FDebugRegistry& getDebugRegistry() noexcept {
+        return mDebugRegistry;
+    }
+
+    FDebugRegistry const& getDebugRegistry() const noexcept {
         return mDebugRegistry;
     }
 
@@ -568,28 +620,52 @@ public:
 
     backend::Driver& getDriver() const noexcept { return *mDriver; }
 
+    utils::Slice<const Engine::FeatureFlag> getFeatureFlags() const noexcept;
+    bool setFeatureFlag(char const* name, bool value) noexcept;
+    std::optional<bool> getFeatureFlag(char const* name) const noexcept;
+    bool* getFeatureFlagPtr(std::string_view name, bool allowConstant = false) const noexcept;
+
+    void compile(
+        backend::CompilerPriorityQueue priority,
+        FMaterial const* material,
+        FView const* view,
+        utils::tribool shadowReceiver,
+        utils::tribool skinning,
+        backend::CallbackHandler* handler = nullptr,
+        utils::Invocable<void(Material*)>&& callback = {});
+
+    static utils::FixedCapacityVector<Variant> getMaterialCompileVariants(
+        FView const* view,
+        FMaterial const* material,
+        utils::tribool skinning) noexcept;
+
+    static utils::FixedCapacityVector<DynamicSpecConstKey> getMaterialCompileDynamicSpecConstKey(
+        FView const* view, FMaterial const* material, utils::tribool shadowReceiver) noexcept;
+
 private:
     explicit FEngine(Builder const& builder);
+    FEngine(Builder const& builder, Config const& validatedConfig);
     void init();
     void shutdown();
 
     int loop();
     void flushCommandBuffer(backend::CommandBufferQueue& commandBufferQueue) const;
 
+    void gcDeferredAsyncObjectDestruction();
+
     template<typename T>
     bool isValid(const T* ptr, ResourceList<T> const& list) const;
 
     template<typename T>
-    bool terminateAndDestroy(const T* p, ResourceList<T>& list);
+    bool terminateAndDestroy(const T* ptr, ResourceList<T>& list);
 
-    template<typename T, typename Lock>
-    bool terminateAndDestroyLocked(Lock& lock, const T* p, ResourceList<T>& list);
+    // Frees the frontend object, or defers the free until its asynchronous creation settles.
+    // Must be called after T::terminate().
+    template<typename T>
+    void destroyOrDeferFrontendObject(T* p);
 
     template<typename T>
     void cleanupResourceList(ResourceList<T>&& list);
-
-    template<typename T, typename Lock>
-    void cleanupResourceListLocked(Lock& lock, ResourceList<T>&& list);
 
     backend::Driver* mDriver = nullptr;
     backend::Handle<backend::HwRenderTarget> mDefaultRenderTarget;
@@ -599,6 +675,7 @@ private:
     Platform* mPlatform = nullptr;
     bool mOwnPlatform = false;
     bool mAutomaticInstancingEnabled = false;
+    bool mIsRG16FColorRenderTargetSupported = false;
     void* mSharedGLContext = nullptr;
     backend::Handle<backend::HwRenderPrimitive> mFullScreenTriangleRph;
     FVertexBuffer* mFullScreenTriangleVb = nullptr;
@@ -612,7 +689,7 @@ private:
     FTransformManager mTransformManager;
     FLightManager mLightManager;
     FCameraManager mCameraManager;
-    std::shared_ptr<ResourceAllocatorDisposer> mResourceAllocatorDisposer;
+    std::shared_ptr<TextureCacheDisposer> mResourceAllocatorDisposer;
     mutable MaterialCache mMaterialCache;
     HwVertexBufferInfoFactory mHwVertexBufferInfoFactory;
     HwDescriptorSetLayoutFactory mHwDescriptorSetLayoutFactory;
@@ -622,6 +699,7 @@ private:
 
     ResourceList<FBufferObject> mBufferObjects{ "BufferObject" };
     ResourceList<FRenderer> mRenderers{ "Renderer" };
+    ResourceList<FFramePacer> mFramePacers{ "FramePacer" };
     ResourceList<FView> mViews{ "View" };
     ResourceList<FScene> mScenes{ "Scene" };
     ResourceList<FSwapChain> mSwapChains{ "SwapChain" };
@@ -639,15 +717,22 @@ private:
     ResourceList<FRenderTarget> mRenderTargets{ "RenderTarget" };
 
     // the fence list is accessed from multiple threads
-    utils::Mutex mFenceListLock;
-    ResourceList<FFence> mFences{"Fence"};
+    mutable utils::Mutex mFenceListLock;
+    ResourceList<FFence> mFences UTILS_GUARDED_BY(mFenceListLock){"Fence"};
+
+    mutable utils::Mutex mFenceLock;
+    mutable utils::Condition mFenceCondition;
+    bool mFenceHasUnrecoverableError = false;
 
     // the sync list is accessed from multiple threads, because they are
     // synchronization objects.
-    utils::Mutex mSyncListLock;
-    ResourceList<FSync> mSyncs{ "Sync" };
+    mutable utils::Mutex mSyncListLock;
+    ResourceList<FSync> mSyncs UTILS_GUARDED_BY(mSyncListLock){ "Sync" };
 
-    mutable uint32_t mMaterialId = 0;
+    mutable std::atomic<uint32_t> mMaterialId = 0;
+
+    // source of allocateInstanceBufferUid(), main thread only
+    uint64_t mInstanceBufferUidCounter = 0;
 
     // FMaterialInstance are handled directly by FMaterial
     std::unordered_map<const FMaterial*, ResourceList<FMaterialInstance>> mMaterialInstances;
@@ -656,13 +741,13 @@ private:
 
     std::thread mDriverThread;
     backend::CommandBufferQueue mCommandBufferQueue;
-    std::aligned_storage<sizeof(DriverApi), alignof(DriverApi)>::type mDriverApiStorage;
+    std::aligned_storage_t<sizeof(DriverApi), alignof(DriverApi)> mDriverApiStorage;
     static_assert( sizeof(mDriverApiStorage) >= sizeof(DriverApi) );
 
     uint32_t mFlushCounter = 0;
 
     UboManager* mUboManager = nullptr;
-    RootArenaScope::Arena mPerRenderPassArena;
+    LinearAllocatorArena mPerRenderPassArena;
     HeapAllocatorArena mHeapAllocator;
 
     utils::JobSystem mJobSystem;
@@ -672,20 +757,19 @@ private:
 
     Epoch mEngineEpoch;
 
-    mutable FMaterial const* mDefaultMaterial = nullptr;
-    mutable FMaterial const* mSkyboxMaterial = nullptr;
-    mutable FSwapChain* mUnprotectedDummySwapchain = nullptr;
+    FMaterial const* mDefaultMaterial = nullptr;
+    FMaterialInstance const* mDefaultMaterialInstance = nullptr;
+    FMaterial const* mSkyboxMaterial = nullptr;
+    FSwapChain* mUnprotectedDummySwapchain = nullptr;
 
-    mutable FTexture* mDefaultIblTexture = nullptr;
-    mutable FIndirectLight* mDefaultIbl = nullptr;
+    FTexture* mDefaultIblTexture = nullptr;
+    FIndirectLight* mDefaultIbl = nullptr;
 
-    mutable FColorGrading* mDefaultColorGrading = nullptr;
+    FColorGrading* mDefaultColorGrading = nullptr;
     FMorphTargetBuffer* mDummyMorphTargetBuffer = nullptr;
 
     mutable utils::CountDownLatch mDriverBarrier;
 
-    mutable ShaderContent mVertexShaderContent;
-    mutable ShaderContent mFragmentShaderContent;
     FDebugRegistry mDebugRegistry;
 
     backend::Handle<backend::HwTexture> mDummyOneTexture;
@@ -701,6 +785,9 @@ private:
 
     // Creation parameters
     Config mConfig;
+    std::optional<ColorGrading::Builder> mColorGradingBuilder;
+
+    std::vector<std::function<bool()>> mDeferredAsyncObjectDestruction;
 
 public:
     // These are the debug properties used by FDebug.
@@ -738,6 +825,12 @@ public:
             bool doFrameCapture = false;
             bool disable_buffer_padding = false;
             bool disable_subpasses = false;
+            // See Renderer::setPresentationTime()
+            bool disable_set_presentation_time = false;
+            // The motion vectors debug view, see FRenderer::FRenderer()
+            bool display_motion_vectors = false;
+            bool display_motion_vectors_object_only = false;
+            float display_motion_vectors_scale = 20.0f;
         } renderer;
         struct {
             bool debug_froxel_visualization = false;
@@ -745,121 +838,26 @@ public:
         struct {
             bool combine_multiview_images = false;
         } stereo;
+        struct {
+            // Replaces the TAA output with the depthDisocclusion rejection mask (white where
+            // history is being rejected). Diagnostic only -- see taa.mat's
+            // debugVisualizeDisocclusion constant.
+            bool visualize_disocclusion = false;
+        } taa;
+        struct {
+            // When enabled (d.vulkan.debug_utils_names), the Vulkan backend explicitly requests the
+            // VK_EXT_debug_utils extension at startup and tracks group markers in the command
+            // buffer. It will also name the render passes with the top group marker so they show up
+            // in RenderDoc and other GPU debugging tools.
+            std::atomic<bool> enable_debug_utils_names{ false };
+            // When enabled (d.vulkan.renderdoc_capture), the Vulkan backend enables the RenderDoc
+            // capture layer and disables features incompatible with RenderDoc (such as lazily
+            // allocated memory and non-replayable external memory types) to support frame captures.
+            std::atomic<bool> enable_renderdoc_capture{ false };
+        } vulkan;
         matdbg::DebugServer* server = nullptr;
-        fgviewer::DebugServer* fgviewerServer = nullptr;
+        FgviewerManager* fgviewer = nullptr;
     } debug;
-
-    struct {
-        struct {
-            struct {
-                bool use_1d_lut = false;
-            } color_grading;
-            struct {
-                bool use_shadow_atlas = false;
-            } shadows;
-            struct {
-                // TODO: clean-up the following flags (equivalent to setting them to true) when
-                // clients have addressed their usages.
-                bool assert_material_instance_in_use = CORRECTNESS_ASSERTION_DEFAULT;
-                bool assert_destroy_material_before_material_instance =
-                        CORRECTNESS_ASSERTION_DEFAULT;
-                bool assert_vertex_buffer_count_exceeds_8 = CORRECTNESS_ASSERTION_DEFAULT;
-                bool assert_vertex_buffer_attribute_stride_mult_of_4 =
-                        CORRECTNESS_ASSERTION_DEFAULT;
-                bool assert_material_instance_texture_descriptor_set_compatible =
-                        CORRECTNESS_ASSERTION_DEFAULT;
-                bool assert_texture_can_generate_mipmap = CORRECTNESS_ASSERTION_DEFAULT;
-            } debug;
-            struct {
-                bool disable_gpu_frame_complete_metric = true;
-            } frame_info;
-        } engine;
-        struct {
-            struct {
-                bool assert_native_window_is_valid = false;
-            } opengl;
-            struct {
-                // On Unified Memory Architecture device, it is possible to bypass using the staging
-                // buffer. This is an experimental feature that still needs to be implemented fully
-                // before it can be fully enabled.
-                bool enable_staging_buffer_bypass = false;
-            } vulkan;
-            bool disable_parallel_shader_compile = false;
-            bool disable_amortized_shader_compile = true;
-            bool disable_handle_use_after_free_check = false;
-            bool disable_heap_handle_tags = true; // FIXME: this should be false
-            bool enable_asynchronous_operation = false;
-        } backend;
-        struct {
-            bool check_crc32_after_loading = false;
-            bool enable_material_instance_uniform_batching = false;
-        } material;
-    } features;
-
-    std::array<FeatureFlag, sizeof(features)> const mFeatures{{
-            { "backend.disable_parallel_shader_compile",
-              "Disable parallel shader compilation in GL and Metal backends.",
-              &features.backend.disable_parallel_shader_compile, true },
-            { "backend.disable_amortized_shader_compile",
-              "Disable amortized shader compilation in GL backend.",
-              &features.backend.disable_amortized_shader_compile, true },
-            { "backend.disable_handle_use_after_free_check",
-              "Disable Handle<> use-after-free checks.",
-              &features.backend.disable_handle_use_after_free_check, true },
-            { "backend.disable_heap_handle_tags",
-              "Disable Handle<> tags for heap-allocated handles.",
-              &features.backend.disable_heap_handle_tags, true },
-            { "backend.enable_asynchronous_operation",
-              "Enable asynchronous operation for resource management.",
-              &features.backend.enable_asynchronous_operation, true },
-            { "backend.opengl.assert_native_window_is_valid",
-              "Asserts that the ANativeWindow is valid when rendering starts.",
-              &features.backend.opengl.assert_native_window_is_valid, true },
-            { "engine.color_grading.use_1d_lut",
-              "Uses a 1D LUT for color grading.",
-              &features.engine.color_grading.use_1d_lut, false },
-            { "engine.shadows.use_shadow_atlas",
-              "Uses an array of atlases to store shadow maps.",
-              &features.engine.shadows.use_shadow_atlas, false },
-            { "engine.debug.assert_material_instance_in_use",
-              "Assert when a MaterialInstance is destroyed while it is in use by RenderableManager.",
-              &features.engine.debug.assert_material_instance_in_use, false },
-            { "engine.debug.assert_destroy_material_before_material_instance",
-              "Assert when a Material is destroyed but its instances are still alive.",
-              &features.engine.debug.assert_destroy_material_before_material_instance, false },
-            { "engine.debug.assert_vertex_buffer_count_exceeds_8",
-              "Assert when a client's number of buffers for a VertexBuffer exceeds 8.",
-              &features.engine.debug.assert_vertex_buffer_count_exceeds_8, false },
-            { "engine.debug.assert_vertex_buffer_attribute_stride_mult_of_4",
-              "Assert that the attribute stride of a vertex buffer is a multiple of 4.",
-              &features.engine.debug.assert_vertex_buffer_attribute_stride_mult_of_4, false },
-            { "backend.vulkan.enable_staging_buffer_bypass",
-              "vulkan: enable a staging bypass logic for unified memory architecture.",
-              &features.backend.vulkan.enable_staging_buffer_bypass, false },
-            { "engine.debug.assert_material_instance_texture_descriptor_set_compatible",
-              "Assert that the textures in a material instance are compatible with descriptor set.",
-              &features.engine.debug.assert_material_instance_texture_descriptor_set_compatible, false },
-            { "engine.debug.assert_texture_can_generate_mipmap",
-              "Assert if a texture has the correct usage set for generating mipmaps.",
-              &features.engine.debug.assert_texture_can_generate_mipmap, false },
-            { "material.check_crc32_after_loading",
-              "Verify the checksum of package data when a material is loaded.",
-              &features.material.check_crc32_after_loading, false },
-            { "material.enable_material_instance_uniform_batching",
-              "Make all MaterialInstances share a common large uniform buffer and use sub-allocations within it.",
-              &features.material.enable_material_instance_uniform_batching, false },
-            { "engine.frame_info.disable_gpu_complete_metric",
-              "Disable Renderer::FrameInfo::gpuFrameComplete reporting",
-              &features.engine.frame_info.disable_gpu_frame_complete_metric, false },
-    }};
-
-    utils::Slice<const FeatureFlag> getFeatureFlags() const noexcept {
-        return { mFeatures.data(), mFeatures.size() };
-    }
-
-    bool setFeatureFlag(char const* name, bool value) const noexcept;
-    std::optional<bool> getFeatureFlag(char const* name) const noexcept;
-    bool* getFeatureFlagPtr(std::string_view name, bool allowConstant = false) const noexcept;
 };
 
 FILAMENT_DOWNCAST(Engine)

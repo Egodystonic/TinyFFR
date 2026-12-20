@@ -22,8 +22,8 @@
 #include <utils/compiler.h>
 #include <utils/Slice.h>
 
-#include <math/vec4.h>
 #include <math/vec2.h>
+#include <math/vec4.h>
 
 namespace filament {
 
@@ -45,21 +45,35 @@ public:
     using result_type = uint8_t;
 
     /*
-     * returns whether each AABB in an array intersects with the frustum
+     * returns whether each AABB in a planar array intersects with the frustum
      */
     static void intersects(result_type* results,
             Frustum const& frustum,
-            math::float3 const* center,
-            math::float3 const* extent,
+            float const* cx, float const* cy, float const* cz,
+            float const* ex, float const* ey, float const* ez,
+            size_t count, size_t bit = 0) noexcept;
+
+    // number of planes accepted by the tighter shadow caster culling overload below
+    static constexpr size_t TIGHTER_CULLING_PLANE_COUNT = 12u;
+
+    /*
+     * returns whether each AABB in a planar array intersects with a set of
+     * TIGHTER_CULLING_PLANE_COUNT planes, used for tighter shadow caster culling.
+     */
+    static void intersects(result_type* results,
+            math::float4 const* planes,
+            float const* cx, float const* cy, float const* cz,
+            float const* ex, float const* ey, float const* ez,
             size_t count, size_t bit) noexcept;
 
     /*
-     * returns whether each sphere in an array intersects with the frustum
+     * returns whether each sphere in a planar array intersects with the frustum
      */
     static void intersects(
             result_type* results,
             Frustum const& frustum,
-            math::float4 const* b,
+            float const* cx, float const* cy, float const* cz,
+            float const* r,
             size_t count) noexcept;
 
     /*
@@ -80,13 +94,20 @@ public:
     struct UTILS_PUBLIC Test {
         static void intersects(result_type* results,
                 Frustum const& frustum,
-                math::float3 const* c,
-                math::float3 const* e,
+                float const* cx, float const* cy, float const* cz,
+                float const* ex, float const* ey, float const* ez,
+                size_t count) noexcept;
+
+        static void intersects(result_type* results,
+                math::float4 const* planes,
+                float const* cx, float const* cy, float const* cz,
+                float const* ex, float const* ey, float const* ez,
                 size_t count) noexcept;
 
         static void intersects(result_type* results,
                 Frustum const& frustum,
-                math::float4 const* b,
+                float const* cx, float const* cy, float const* cz,
+                float const* r,
                 size_t count) noexcept;
     };
 };

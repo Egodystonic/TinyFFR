@@ -38,8 +38,9 @@ class ImportableRenderSurfaceTest {
 			Renderer = Factory.RendererBuilder.CreateRenderer(Canvas, Buffer);
 		}
 
-		public ImportableRenderSurface CreateSurfaceOrIgnore(bool imagesStoreRowsTopToBottom = false) {
+		public ImportableRenderSurface CreateSurfaceOrIgnore(bool imagesStoreRowsTopToBottom = false, bool disposeRigIfUnsupported = false) {
 			if (Factory.RendererBuilder.TryCreateImportableRenderSurface(new ImportableRenderSurfaceCreationConfig { Dimensions = (Width, Height), ImagesStoreRowsTopToBottom = imagesStoreRowsTopToBottom }) is not { } surface) {
+				if (disposeRigIfUnsupported) Dispose();
 				Assert.Ignore("Importable render surfaces are not supported on this platform/device.");
 				throw new UnreachableException();
 			}
@@ -272,8 +273,8 @@ class ImportableRenderSurfaceTest {
 	public void RepeatedCreationAndDisposalShouldNotLeak() {
 		using var rig = new Rig();
 		_ = rig.CreateSurfaceOrIgnore();
-		var fdCountBefore = OperatingSystem.IsLinux() ? Directory.GetFiles("/proc/self/fd").Length : 0;
-		for (var i = 0; i < 100; ++i) {
+
+		void CreateUseAndDisposeSurface(int i) {
 			var surface = rig.CreateSurfaceOrIgnore();
 			var image = rig.ShowFullScreen(surface);
 			if (i % 10 == 0) {
@@ -287,6 +288,10 @@ class ImportableRenderSurfaceTest {
 			image.Dispose();
 			surface.Dispose();
 		}
+
+		for (var i = 0; i < 50; ++i) CreateUseAndDisposeSurface(i);
+		var fdCountBefore = OperatingSystem.IsLinux() ? Directory.GetFiles("/proc/self/fd").Length : 0;
+		for (var i = 0; i < 100; ++i) CreateUseAndDisposeSurface(i);
 		if (OperatingSystem.IsLinux()) Assert.LessOrEqual(Directory.GetFiles("/proc/self/fd").Length, fdCountBefore + 2);
 	}
 
@@ -332,7 +337,7 @@ class ImportableRenderSurfaceTest {
 	[Test]
 	public void FactoryDisposalWithLiveCanvasImageUsingSurfaceTextureShouldBeSafe() {
 		var rig = new Rig();
-		var surface = rig.CreateSurfaceOrIgnore();
+		var surface = rig.CreateSurfaceOrIgnore(disposeRigIfUnsupported: true);
 		_ = rig.ShowFullScreen(surface);
 		rig.Produce(surface, Green, Blue);
 		rig.Renderer.Render();
@@ -357,7 +362,7 @@ class ImportableRenderSurfaceTest {
 	[Test]
 	public void FactoryDisposalWithLiveSurfacesShouldBeSafe() {
 		var rig = new Rig();
-		var surface = rig.CreateSurfaceOrIgnore();
+		var surface = rig.CreateSurfaceOrIgnore(disposeRigIfUnsupported: true);
 		rig.Produce(surface, Green, Blue);
 		_ = rig.CreateSurfaceOrIgnore();
 		Assert.DoesNotThrow(rig.Factory.Dispose);

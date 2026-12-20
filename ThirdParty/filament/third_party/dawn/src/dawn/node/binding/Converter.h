@@ -32,6 +32,7 @@
 
 #include <concepts>
 #include <functional>
+#include <span>
 #include <string>
 #include <type_traits>
 #include <unordered_map>
@@ -43,6 +44,7 @@
 #include "src/dawn/node/binding/Errors.h"
 #include "src/dawn/node/interop/NodeAPI.h"
 #include "src/dawn/node/interop/WebGPU.h"
+#include "src/utils/compiler.h"
 
 namespace wgpu::binding {
 
@@ -68,6 +70,7 @@ DECLARE_IMPL(GPUPipelineLayout);
 DECLARE_IMPL(GPUQuerySet);
 DECLARE_IMPL(GPURenderBundle);
 DECLARE_IMPL(GPURenderPipeline);
+DECLARE_IMPL(GPUResourceTable);
 DECLARE_IMPL(GPUSampler);
 DECLARE_IMPL(GPUShaderModule);
 DECLARE_IMPL(GPUTexture);
@@ -146,10 +149,9 @@ class Converter {
 
     [[nodiscard]] bool Convert(wgpu::TextureUsage& out, const interop::GPUTextureUsageFlags& in);
 
-    [[nodiscard]] bool Convert(wgpu::TextureComponentSwizzle& out,
-                               const interop::GPUTextureComponentSwizzle& in);
+    [[nodiscard]] bool Convert(wgpu::TextureComponentSwizzle& out, const std::string& in);
 
-    [[nodiscard]] bool Convert(wgpu::ComponentSwizzle& out, const interop::GPUComponentSwizzle& in);
+    [[nodiscard]] bool Convert(wgpu::ComponentSwizzle& out, const char& in);
 
     [[nodiscard]] bool Convert(wgpu::ColorWriteMask& out, const interop::GPUColorWriteFlags& in);
 
@@ -238,6 +240,8 @@ class Converter {
 
     [[nodiscard]] bool Convert(wgpu::BindGroupEntry& out, const interop::GPUBindGroupEntry& in);
 
+    [[nodiscard]] bool Convert(wgpu::BindingResource& out, const interop::GPUBindingResource& in);
+
     [[nodiscard]] bool Convert(wgpu::BindGroupLayoutEntry& out,
                                const interop::GPUBindGroupLayoutEntry& in);
 
@@ -286,6 +290,9 @@ class Converter {
 
     // Below are the various overloads of Convert() used to convert the Dawn types -> interop.
     [[nodiscard]] bool Convert(interop::GPUTextureDimension& out, wgpu::TextureDimension in);
+
+    [[nodiscard]] bool Convert(interop::GPUTextureViewDimension& out,
+                               wgpu::TextureViewDimension in);
 
     [[nodiscard]] bool Convert(interop::GPUTextureFormat& out, wgpu::TextureFormat in);
 
@@ -412,7 +419,7 @@ class Converter {
         }
         auto* els = Allocate<std::remove_const_t<OUT>>(in.size());
         for (size_t i = 0; i < in.size(); i++) {
-            if (!Convert(els[i], in[i])) {
+            if (!Convert(DAWN_UNSAFE_TODO(els[i]), in[i])) {
                 return false;
             }
         }
@@ -433,7 +440,7 @@ class Converter {
         auto* els = Allocate<std::remove_const_t<OUT>>(in.size());
         size_t i = 0;
         for (auto& [key, value] : in) {
-            if (!Convert(els[i++], key, value)) {
+            if (!Convert(DAWN_UNSAFE_TODO(els[i++]), key, value)) {
                 return false;
             }
         }
@@ -486,6 +493,13 @@ class Converter {
 };
 
 std::string CopyLabel(StringView label);
+
+// Does the conversion from [AllowShared] BufferSource and offset, size? in elements to a span.
+bool ConvertDataElementsToSpan(Napi::Env env,
+                               std::span<const uint8_t>* out,
+                               interop::AllowSharedBufferSource data,
+                               interop::GPUSize64 data_offset_elements,
+                               std::optional<interop::GPUSize64> size_elements);
 
 }  // namespace wgpu::binding
 

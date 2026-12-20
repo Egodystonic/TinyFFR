@@ -25,17 +25,24 @@
 // OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-#include "dawn/native/webgpu/QueueWGPU.h"
+#include "src/dawn/native/webgpu/QueueWGPU.h"
 
 #include <limits>
 #include <vector>
 
-#include "dawn/native/Error.h"
-#include "dawn/native/Queue.h"
-#include "dawn/native/webgpu/BufferWGPU.h"
-#include "dawn/native/webgpu/CommandBufferWGPU.h"
-#include "dawn/native/webgpu/DeviceWGPU.h"
-#include "dawn/native/webgpu/WebGPUError.h"
+#include "src/dawn/common/Enumerator.h"
+#include "src/dawn/native/EventManager.h"
+#include "src/dawn/native/Instance.h"
+#include "src/dawn/native/Queue.h"
+#include "src/dawn/native/webgpu/BufferWGPU.h"
+#include "src/dawn/native/webgpu/CaptureContext.h"
+#include "src/dawn/native/webgpu/CommandBufferWGPU.h"
+#include "src/dawn/native/webgpu/DeviceWGPU.h"
+#include "src/dawn/native/webgpu/SharedFenceWGPU.h"
+#include "src/dawn/native/webgpu/TextureWGPU.h"
+#include "src/dawn/native/webgpu/ToWGPU.h"
+#include "src/dawn/native/webgpu/WebGPUError.h"
+#include "src/utils/compiler.h"
 
 namespace dawn::native::webgpu {
 
@@ -45,45 +52,112 @@ ResultOrError<Ref<Queue>> Queue::Create(Device* device, const QueueDescriptor* d
 }
 
 Queue::Queue(Device* device, const QueueDescriptor* descriptor)
-    : QueueBase(device, descriptor), ObjectWGPU(device->wgpu.queueRelease) {
-    mInnerHandle = device->wgpu.deviceGetQueue(device->GetInnerHandle());
+    : QueueBase(device, descriptor), ObjectWGPU(device->wgpu->queueRelease) {
+    mInnerHandle = device->wgpu->deviceGetQueue(device->GetInnerHandle());
 }
 
-MaybeError Queue::SubmitImpl(uint32_t commandCount, CommandBufferBase* const* commands) {
-    if (commandCount == 0 || commands == nullptr) {
+ResultOrError<Ref<SharedFence>> Queue::GetOrCreateSharedFence(WGPUSharedFence innerFence) {
+    if (mSharedFence) {
+        return mSharedFence;
+    }
+
+    mSharedFence = SharedFence::CreateFromHandle(ToBackend(GetDevice()),
+                                                 "WebGPU SharedFence Wrapper", innerFence);
+    return mSharedFence;
+}
+
+MaybeError Queue::SubmitImpl(Span<CommandBufferBase* const> commands) {
+    if (commands.empty()) {
         return {};
     }
 
-    auto& wgpu = ToBackend(GetDevice())->wgpu;
+    if (IsCapturing()) {
+        std::vector<schema::ObjectId> commandBufferIds;
+        commandBufferIds.reserve(commands.size());
 
-    std::vector<WGPUCommandBuffer> innerCommandBuffers(commandCount);
-    for (uint32_t i = 0; i < commandCount; ++i) {
-        innerCommandBuffers[i] = ToBackend(commands[i])->Encode();
+        for (CommandBufferBase* commandBuffer : commands) {
+            schema::ObjectId id;
+            DAWN_TRY_ASSIGN(id, mCaptureContext->AddResourceAndGetId(ToBackend(commandBuffer)));
+            commandBufferIds.emplace_back(id);
+        }
+
+        schema::RootCommandQueueSubmitCmd cmd{{
+            .data = {{
+                .commandBuffers = commandBufferIds,
+            }},
+        }};
+        Serialize(*mCaptureContext, cmd);
     }
 
-    wgpu.queueSubmit(mInnerHandle, commandCount, innerCommandBuffers.data());
+    std::vector<WGPUCommandBuffer> innerCommandBuffers(commands.size());
+    for (auto [i, commandBuffer] : Enumerate(commands)) {
+        DAWN_TRY_ASSIGN(innerCommandBuffers[i], ToBackend(commandBuffer)->Encode());
+    }
 
-    for (uint32_t i = 0; i < commandCount; ++i) {
-        wgpu.commandBufferRelease(innerCommandBuffers[i]);
+    auto& wgpu = ToBackend(GetDevice())->wgpu.get();
+    wgpu.queueSubmit(mInnerHandle, innerCommandBuffers.size(), innerCommandBuffers.data());
+
+    for (WGPUCommandBuffer commandBuffer : innerCommandBuffers) {
+        wgpu.commandBufferRelease(commandBuffer);
     }
 
     DAWN_TRY(SubmitFutureSync());
     return {};
 }
 
+CaptureContext* Queue::GetCaptureContext() const {
+    return mCaptureContext.get();
+}
+
 MaybeError Queue::WriteBufferImpl(BufferBase* buffer,
                                   uint64_t bufferOffset,
-                                  const void* data,
-                                  size_t size) {
+                                  Span<const std::byte> data) {
+    if (IsCapturing()) {
+        DAWN_TRY(mCaptureContext->CaptureQueueWriteBuffer(ToBackend(buffer), bufferOffset, data));
+    }
+
     auto innerBuffer = ToBackend(buffer)->GetInnerHandle();
     ToBackend(GetDevice())
-        ->wgpu.queueWriteBuffer(mInnerHandle, innerBuffer, bufferOffset, data, size);
+        ->wgpu->queueWriteBuffer(mInnerHandle, innerBuffer, bufferOffset, data.data(), data.size());
     buffer->MarkUsedInPendingCommands();
+
+    return {};
+}
+
+MaybeError Queue::WriteTextureImpl(const TexelCopyTextureInfo& destination,
+                                   Span<const std::byte> data,
+                                   const TexelCopyBufferLayout& dataLayout,
+                                   const Extent3D& writeSizePixel) {
+    if (IsCapturing()) {
+        DAWN_TRY(mCaptureContext->CaptureQueueWriteTexture(destination, data, dataLayout,
+                                                           writeSizePixel));
+    }
+
+    TextureCopy copy;
+    copy.texture = destination.texture;
+    copy.mipLevel = destination.mipLevel;
+    copy.origin = destination.origin;
+    copy.aspect = ConvertAspect(destination.texture->GetFormat(), destination.aspect);
+
+    WGPUTexelCopyTextureInfo dest = ToWGPU(copy);
+    WGPUTexelCopyBufferLayout layout = {
+        .offset = dataLayout.offset,
+        .bytesPerRow = dataLayout.bytesPerRow,
+        .rowsPerImage = dataLayout.rowsPerImage,
+    };
+    WGPUExtent3D writeSize = ToWGPU(writeSizePixel);
+    ToBackend(destination.texture)->SynchronizeTextureBeforeUse();
+    ToBackend(GetDevice())
+        ->wgpu->queueWriteTexture(mInnerHandle, &dest, data.data(), data.size(), &layout,
+                                  &writeSize);
+    destination.texture->SetIsSubresourceContentInitialized(
+        true, GetSubresourcesAffectedByCopy(copy, writeSizePixel));
+
     return {};
 }
 
 ResultOrError<ExecutionSerial> Queue::CheckAndUpdateCompletedSerials() {
-    auto& wgpu = ToBackend(GetDevice())->wgpu;
+    auto& wgpu = ToBackend(GetDevice())->wgpu.get();
     return mFuturesInFlight.Use([&](auto futuresInFlight) -> ResultOrError<ExecutionSerial> {
         ExecutionSerial fenceSerial(GetCompletedCommandSerial());
         while (!futuresInFlight->empty()) {
@@ -103,6 +177,7 @@ ResultOrError<ExecutionSerial> Queue::CheckAndUpdateCompletedSerials() {
 
             futuresInFlight->pop_front();
         }
+
         return fenceSerial;
     });
 }
@@ -128,7 +203,7 @@ MaybeError Queue::SubmitFutureSync() {
     // from CheckAndUpdateCompletedSerials to WGPUQueueWorkDoneCallbackInfo::callback
     WGPUFuture future =
         ToBackend(GetDevice())
-            ->wgpu.queueOnSubmittedWorkDone(
+            ->wgpu->queueOnSubmittedWorkDone(
                 mInnerHandle,
                 {nullptr, WGPUCallbackMode_AllowSpontaneous,
                  [](WGPUQueueWorkDoneStatus, WGPUStringView, void*, void*) {}, nullptr, nullptr});
@@ -162,8 +237,8 @@ ResultOrError<ExecutionSerial> Queue::WaitForQueueSerialImpl(ExecutionSerial wai
         WGPUFutureWaitInfo waitInfo = {future, false};
         WGPUWaitStatus status =
             ToBackend(GetDevice())
-                ->wgpu.instanceWaitAny(ToBackend(GetDevice())->GetInnerInstance(), 1, &waitInfo,
-                                       static_cast<uint64_t>(timeout));
+                ->wgpu->instanceWaitAny(ToBackend(GetDevice())->GetInnerInstance(), 1, &waitInfo,
+                                        static_cast<uint64_t>(timeout));
 
         switch (status) {
             case WGPUWaitStatus_TimedOut:
@@ -177,8 +252,8 @@ ResultOrError<ExecutionSerial> Queue::WaitForQueueSerialImpl(ExecutionSerial wai
     });
 }
 
-MaybeError Queue::WaitForIdleForDestruction() {
-    auto& wgpu = ToBackend(GetDevice())->wgpu;
+MaybeError Queue::WaitForIdleForDestructionImpl() {
+    auto& wgpu = ToBackend(GetDevice())->wgpu.get();
     mFuturesInFlight.Use([&](auto futuresInFlight) {
         while (!futuresInFlight->empty()) {
             WGPUFuture future = futuresInFlight->front().first;
@@ -190,6 +265,25 @@ MaybeError Queue::WaitForIdleForDestruction() {
         }
     });
     mHasPendingCommands = false;
+    return {};
+}
+
+void Queue::DestroyImpl(DestroyReason reason) {
+    mSharedFence = nullptr;
+}
+
+bool Queue::IsCapturing() const {
+    return mCaptureContext != nullptr;
+}
+
+MaybeError Queue::SetCaptureContext(std::unique_ptr<CaptureContext> captureContext) {
+    if (captureContext) {
+        DAWN_INVALID_IF(mCaptureContext != nullptr, "A capture is already in progress.");
+        mCaptureContext = std::move(captureContext);
+    } else {
+        DAWN_INVALID_IF(!mCaptureContext, "No capture is in progress.");
+        mCaptureContext.reset();
+    }
     return {};
 }
 

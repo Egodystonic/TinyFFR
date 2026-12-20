@@ -29,17 +29,20 @@
 #define SRC_DAWN_TESTS_WHITE_BOX_SHAREDBUFFERMEMORYTESTS_H_
 
 #include <gtest/gtest.h>
+
 #include <memory>
 #include <string>
 #include <utility>
 #include <vector>
 
-#include "dawn/tests/DawnTest.h"
+#include "src/dawn/tests/DawnTest.h"
 
 namespace dawn {
 
 class SharedBufferMemoryTestBackend {
   public:
+    virtual ~SharedBufferMemoryTestBackend() = default;
+
     virtual void SetUp() {}
     virtual void TearDown() {}
 
@@ -64,6 +67,7 @@ class SharedBufferMemoryTests : public DawnTestWithParams<SharedBufferMemoryTest
   public:
     void SetUp() override;
     std::vector<wgpu::FeatureName> GetRequiredFeatures() override;
+    bool SupportsBackend();
 };
 }  // namespace dawn
 

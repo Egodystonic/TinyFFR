@@ -23,6 +23,8 @@
 #include "absl/strings/str_cat.h"
 #include "absl/types/span.h"
 #include "google/protobuf/compiler/command_line_interface_tester.h"
+#include "google/protobuf/cpp_features.pb.h"
+#include "editions/edition_defaults_test_utils.h"
 #include "google/protobuf/unittest_features.pb.h"
 #include "google/protobuf/unittest_invalid_features.pb.h"
 
@@ -86,7 +88,6 @@ using google::protobuf::io::win32::write;
 // Disable the whole test when we use tcmalloc for "draconian" heap checks, in
 // which case tcmalloc will print warnings that fail the plugin tests.
 #if !defined(GOOGLE_PROTOBUF_HEAP_CHECK_DRACONIAN)
-
 
 namespace {
 
@@ -185,7 +186,6 @@ class CommandLineInterfaceTest : public CommandLineInterfaceTester {
 #if defined(_WIN32)
   void ExpectNullCodeGeneratorCalled(const std::string& parameter);
 #endif  // _WIN32
-
 
   std::string ReadFile(absl::string_view filename);
   void ReadDescriptorSet(absl::string_view filename,
@@ -335,7 +335,6 @@ void CommandLineInterfaceTest::ExpectNullCodeGeneratorCalled(
   EXPECT_EQ(parameter, null_generator_->parameter_);
 }
 #endif  // _WIN32
-
 
 std::string CommandLineInterfaceTest::ReadFile(absl::string_view filename) {
   std::string path = absl::StrCat(temp_directory(), "/", filename);
@@ -675,7 +674,8 @@ TEST_F(CommandLineInterfaceTest, MultipleInputs_UnusedImport_DescriptorSetIn) {
 
   file_descriptor_proto = file_descriptor_set.add_file();
   file_descriptor_proto->set_name("import_custom_unknown_options.proto");
-  file_descriptor_proto->add_dependency("custom_options.proto");
+  file_descriptor_proto->set_edition(google::protobuf::Edition::EDITION_2024);
+  file_descriptor_proto->add_option_dependency("custom_options.proto");
   // Add custom message option to unknown field. This custom option is
   // not known in generated pool, thus option will be in unknown fields.
   file_descriptor_proto->add_message_type()->set_name("Bar");
@@ -688,7 +688,8 @@ TEST_F(CommandLineInterfaceTest, MultipleInputs_UnusedImport_DescriptorSetIn) {
 
   Run("protocol_compiler --test_out=$tmpdir --plug_out=$tmpdir "
       "--descriptor_set_in=$tmpdir/foo.bin "
-      "import_custom_unknown_options.proto");
+      "import_custom_unknown_options.proto "
+      "--experimental_editions");
 
   // TODO: Fix this test. This test case only happens when
   // CommandLineInterface::Run() is used instead of invoke protoc combined
@@ -745,6 +746,142 @@ TEST_F(CommandLineInterfaceTest, MultipleInputsWithImport) {
                                     "foo.proto", "Foo");
   ExpectGeneratedWithMultipleInputs("test_plugin", "foo.proto,bar.proto",
                                     "bar.proto", "Bar");
+}
+
+TEST_F(CommandLineInterfaceTest, MultipleInputsWithOptionImport) {
+  // Test parsing multiple input files with an option import of a separate file.
+  CreateTempFile("google/protobuf/descriptor.proto",
+                 google::protobuf::DescriptorProto::descriptor()->file()->DebugString());
+  CreateTempFile("foo.proto",
+                 R"schema(
+                      edition = "2024";
+                      message Foo {}
+                 )schema");
+  CreateTempFile("bar.proto",
+                 R"schema(
+                      edition = "2024";
+                      import option "baz.proto";
+                      message Bar {
+                        Bar a = 1 [(field_options) = { baz: 1 }];
+                      }
+                 )schema");
+  CreateTempFile("baz.proto",
+                 R"schema(
+                      edition = "2024";
+                      import "google/protobuf/descriptor.proto";
+                      message Baz {
+                        int64 baz = 1;
+                      }
+                      extend google.protobuf.FieldOptions {
+                        Baz field_options = 5000;
+                      }
+                 )schema");
+
+  Run("protocol_compiler --test_out=$tmpdir --plug_out=$tmpdir "
+      "--proto_path=$tmpdir foo.proto bar.proto --experimental_editions");
+
+  ExpectNoErrors();
+  ExpectGeneratedWithMultipleInputs("test_generator", "foo.proto,bar.proto",
+                                    "foo.proto", "Foo");
+  ExpectGeneratedWithMultipleInputs("test_generator", "foo.proto,bar.proto",
+                                    "bar.proto", "Bar");
+  ExpectGeneratedWithMultipleInputs("test_plugin", "foo.proto,bar.proto",
+                                    "foo.proto", "Foo");
+  ExpectGeneratedWithMultipleInputs("test_plugin", "foo.proto,bar.proto",
+                                    "bar.proto", "Bar");
+}
+
+TEST_F(CommandLineInterfaceTest,
+       ExtensionsPublicImportsTransitiveImportNotAllowed) {
+  CreateTempFile("google/protobuf/descriptor.proto",
+                 google::protobuf::DescriptorProto::descriptor()->file()->DebugString());
+  CreateTempFile("custom_option.proto", R"schema(
+      edition = "2024";
+      package foo;
+      import "google/protobuf/descriptor.proto";
+      extend google.protobuf.FileOptions {
+        int32 transitive_import_file_opt = 9997;
+      }
+      )schema");
+  CreateTempFile("import_public2.proto", R"schema(
+      edition = "2024";
+      package foo;
+      import "google/protobuf/descriptor.proto";
+      import "custom_option.proto";
+      extend google.protobuf.FileOptions {
+        int32 public_import_file_opt = 9998;
+      }
+      )schema");
+  CreateTempFile("import_public1.proto", R"schema(
+      edition = "2024";
+      package foo;
+      import public "import_public1.proto";
+      message MyMessage {}
+      )schema");
+  CreateTempFile("foo.proto", R"schema(
+      edition = "2024";
+      package foo;
+      import "google/protobuf/descriptor.proto";
+      import public "import_public2.proto";
+
+      option (transitive_import_file_opt) = 123;
+      option (public_import_file_opt) = 123;
+      option (file_opt) = 123;
+
+      extend google.protobuf.FileOptions {
+        int32 file_opt = 9999;
+      }
+      )schema");
+  Run("protocol_compiler --java_out=$tmpdir --experimental_editions -I$tmpdir "
+      "foo.proto");
+  ExpectErrorSubstring("Option \"(transitive_import_file_opt)\" unknown.");
+}
+
+TEST_F(CommandLineInterfaceTest,
+       ExtensionsPublicImportsTransitiveOptionImportNotAllowed) {
+  CreateTempFile("google/protobuf/descriptor.proto",
+                 google::protobuf::DescriptorProto::descriptor()->file()->DebugString());
+  CreateTempFile("custom_option.proto", R"schema(
+      edition = "2024";
+      package foo;
+      import "google/protobuf/descriptor.proto";
+      extend google.protobuf.FileOptions {
+        int32 transitive_option_import_file_opt = 9997;
+      }
+      )schema");
+  CreateTempFile("import_public2.proto", R"schema(
+      edition = "2024";
+      package foo;
+      import "google/protobuf/descriptor.proto";
+      import option "custom_option.proto";
+      extend google.protobuf.FileOptions {
+        int32 public_import_file_opt = 9998;
+      }
+      )schema");
+  CreateTempFile("import_public1.proto", R"schema(
+      edition = "2024";
+      package foo;
+      import public "import_public1.proto";
+      message MyMessage {}
+      )schema");
+  CreateTempFile("foo.proto", R"schema(
+      edition = "2024";
+      package foo;
+      import "google/protobuf/descriptor.proto";
+      import public "import_public2.proto";
+
+      option (transitive_option_import_file_opt) = 123;
+      option (public_import_file_opt) = 123;
+      option (file_opt) = 123;
+
+      extend google.protobuf.FileOptions {
+        int32 file_opt = 9999;
+      }
+      )schema");
+  Run("protocol_compiler --java_out=$tmpdir --experimental_editions -I$tmpdir "
+      "foo.proto");
+  ExpectErrorSubstring(
+      "Option \"(transitive_option_import_file_opt)\" unknown.");
 }
 
 
@@ -1036,6 +1173,58 @@ TEST_F(CommandLineInterfaceTest, CreateDirectory) {
   ExpectNoErrors();
   ExpectGenerated("test_generator", "", "bar/baz/foo.proto", "Foo", "out");
   ExpectGenerated("test_plugin", "", "bar/baz/foo.proto", "Foo", "plugout");
+}
+
+TEST_F(CommandLineInterfaceTest, RejectDotDotInFilename) {
+  class DotDotGenerator : public CodeGenerator {
+   public:
+    bool Generate(const FileDescriptor* file, const std::string& parameter,
+                  GeneratorContext* context,
+                  std::string* error) const override {
+      std::unique_ptr<io::ZeroCopyOutputStream> output(
+          context->Open("abc/../../foo.proto.test"));
+      return true;
+    }
+  };
+
+  RegisterGenerator("--dotdot_out", std::make_unique<DotDotGenerator>(),
+                    "Test .. rejection.");
+
+  CreateTempFile("foo.proto",
+                 "syntax = \"proto2\";\n"
+                 "message Foo {}\n");
+
+  RunProtoc(
+      "protocol_compiler --dotdot_out=$tmpdir "
+      "--proto_path=$tmpdir foo.proto");
+
+  ExpectErrorSubstring("Output file names must never have a relative path.");
+}
+
+TEST_F(CommandLineInterfaceTest, AllowDotDotInFilenameWithFlag) {
+  class DotDotGenerator : public CodeGenerator {
+   public:
+    bool Generate(const FileDescriptor* file, const std::string& parameter,
+                  GeneratorContext* context,
+                  std::string* error) const override {
+      std::unique_ptr<io::ZeroCopyOutputStream> output(
+          context->Open("abc/../../foo.proto.test"));
+      return true;
+    }
+  };
+
+  RegisterGenerator("--dotdot_out", std::make_unique<DotDotGenerator>(),
+                    "Test .. allowance.");
+
+  CreateTempFile("foo.proto",
+                 "syntax = \"proto2\";\n"
+                 "message Foo {}\n");
+
+  RunProtoc(
+      "protocol_compiler --unsafe_allow_out_dir_escape --dotdot_out=$tmpdir "
+      "--proto_path=$tmpdir foo.proto");
+
+  ExpectNoErrors();
 }
 
 TEST_F(CommandLineInterfaceTest, GeneratorParameters) {
@@ -1406,7 +1595,7 @@ TEST_F(CommandLineInterfaceTest, FeaturesEditionZero) {
 TEST_F(CommandLineInterfaceTest, FeatureExtensions) {
   CreateTempFile("google/protobuf/descriptor.proto",
                  google::protobuf::DescriptorProto::descriptor()->file()->DebugString());
-  CreateTempFile("features.proto",
+  CreateTempFile("google/protobuf/unittest_features.proto",
                  R"schema(
     syntax = "proto2";
     package pb;
@@ -1424,7 +1613,7 @@ TEST_F(CommandLineInterfaceTest, FeatureExtensions) {
   CreateTempFile("foo.proto",
                  R"schema(
     edition = "2023";
-    import "features.proto";
+    import "google/protobuf/unittest_features.proto";
     message Foo {
       int32 bar = 1;
       int32 baz = 2 [features.(pb.test).int_feature = 5];
@@ -1432,6 +1621,117 @@ TEST_F(CommandLineInterfaceTest, FeatureExtensions) {
 
   Run("protocol_compiler --proto_path=$tmpdir --test_out=$tmpdir foo.proto");
   ExpectNoErrors();
+}
+
+TEST_F(CommandLineInterfaceTest, ImportOptions) {
+  CreateTempFile("google/protobuf/descriptor.proto",
+                 google::protobuf::DescriptorProto::descriptor()->file()->DebugString());
+  CreateTempFile("options.proto",
+                 R"schema(
+                    syntax = "proto2";
+                    package test;
+                    import "google/protobuf/descriptor.proto";
+                    extend google.protobuf.FileOptions {
+                      optional TestOptions opt = 99990;
+                    }
+                    message TestOptions {
+                      repeated int32 a = 1;
+                    }
+                 )schema");
+  CreateTempFile("foo.proto",
+                 R"schema(
+                    edition = "2024";
+                    import option "options.proto";
+
+                    option (test.opt).a = 1;
+                    option (.test.opt).a = 2;
+                 )schema");
+
+  Run("protocol_compiler --proto_path=$tmpdir --test_out=$tmpdir foo.proto "
+      "--experimental_editions");
+  ExpectNoErrors();
+}
+
+TEST_F(CommandLineInterfaceTest, ImportOptions_MissingImport) {
+  CreateTempFile("google/protobuf/descriptor.proto",
+                 google::protobuf::DescriptorProto::descriptor()->file()->DebugString());
+  CreateTempFile("foo.proto",
+                 R"schema(
+                    edition = "2024";
+                    import option "options.proto";
+
+                    option (test.opt).a = 1;
+                    option (.test.opt).a = 2;
+                 )schema");
+
+  Run("protocol_compiler --proto_path=$tmpdir --test_out=$tmpdir foo.proto "
+      "--experimental_editions");
+  ExpectErrorSubstring("options.proto: File not found");
+}
+
+TEST_F(CommandLineInterfaceTest, ValidateFeatureSupportError) {
+  CreateTempFile("foo.proto",
+                 R"schema(
+    edition = "2023";
+    option features.field_presence = IMPLICIT;
+    message Foo {
+      int32 bar = 1 [
+        feature_support = {
+          edition_removed: EDITION_2023
+        }
+      ];
+    })schema");
+  Run("protocol_compiler --proto_path=$tmpdir --test_out=$tmpdir foo.proto");
+  ExpectErrorSubstring(
+      "foo.proto: Foo.bar has been removed but does not specify a removal "
+      "error.");
+}
+
+TEST_F(CommandLineInterfaceTest, ValidateFeatureSupportValid) {
+  CreateTempFile("foo.proto",
+                 R"schema(
+    edition = "2023";
+    option features.field_presence = IMPLICIT;
+    message Foo {
+      int32 bar = 1 [
+        feature_support = {
+          edition_removed: EDITION_2023
+          removal_error: "Custom removal error"
+        }
+      ];
+    })schema");
+  Run("protocol_compiler --proto_path=$tmpdir --test_out=$tmpdir foo.proto");
+  ExpectNoErrors();
+}
+
+TEST_F(CommandLineInterfaceTest, ValidateFeatureSupportLifetimesOptionRemoved) {
+  CreateTempFile("google/protobuf/descriptor.proto",
+                 google::protobuf::DescriptorProto::descriptor()->file()->DebugString());
+  CreateTempFile("foo.proto",
+                 R"schema(
+    edition = "2024";
+    import "google/protobuf/descriptor.proto";
+
+    option features.field_presence = IMPLICIT;
+
+    extend google.protobuf.MessageOptions {
+      bool removed_option = 7733026 [feature_support = {
+        edition_removed: EDITION_2023
+        removal_error: "removed_option removal error"}];
+    }
+    message Foo {
+      option (removed_option) = true;
+      int32 bar = 1 [
+        feature_support = {
+          edition_removed: EDITION_2023
+          removal_error: "Custom removal error"
+        }
+      ];
+    })schema");
+  Run("protocol_compiler --proto_path=$tmpdir --test_out=$tmpdir foo.proto");
+  ExpectErrorSubstring(
+      "removed_option has been removed in edition 2023: removed_option removal "
+      "error");
 }
 
 TEST_F(CommandLineInterfaceTest, FeatureValidationError) {
@@ -1468,12 +1768,12 @@ TEST_F(CommandLineInterfaceTest, FeatureTargetError) {
 TEST_F(CommandLineInterfaceTest, FeatureExtensionError) {
   CreateTempFile("google/protobuf/descriptor.proto",
                  google::protobuf::DescriptorProto::descriptor()->file()->DebugString());
-  CreateTempFile("features.proto",
+  CreateTempFile("google/protobuf/unittest_features.proto",
                  pb::TestInvalidFeatures::descriptor()->file()->DebugString());
   CreateTempFile("foo.proto",
                  R"schema(
     edition = "2023";
-    import "features.proto";
+    import "google/protobuf/unittest_features.proto";
     message Foo {
       int32 bar = 1;
       int32 baz = 2 [features.(pb.test_invalid).repeated_feature = 5];
@@ -1507,7 +1807,7 @@ TEST_F(CommandLineInterfaceTest, InvalidMaximumEditionError) {
   Run("protocol_compiler --proto_path=$tmpdir --test_out=$tmpdir foo.proto");
   ExpectErrorSubstring(
       "generator --test_out specifies a maximum edition 99999_TEST_ONLY which "
-      "is not the protoc maximum 2023");
+      "is later than the protoc maximum");
 }
 
 TEST_F(CommandLineInterfaceTest, InvalidFeatureExtensionError) {
@@ -1518,6 +1818,48 @@ TEST_F(CommandLineInterfaceTest, InvalidFeatureExtensionError) {
   Run("protocol_compiler --proto_path=$tmpdir --test_out=$tmpdir foo.proto");
   ExpectErrorSubstring(
       "generator --test_out specifies an unknown feature extension");
+}
+
+TEST_F(CommandLineInterfaceTest, NamingStyleEnforced) {
+  CreateTempFile("foo.proto",
+                 R"schema(
+    edition = "2024";
+    package badPackage;
+    )schema");
+  Run("protocol_compiler --proto_path=$tmpdir --test_out=$tmpdir foo.proto");
+  ExpectErrorSubstring("Package name badPackage should be lower_snake_case");
+}
+
+TEST_F(CommandLineInterfaceTest, NamingStyleStartsWithHasCollisionExists) {
+  CreateTempFile("foo.proto",
+                 R"schema(
+    edition = "UNSTABLE";
+    message Foo {
+      string has_bar = 1;
+      string bar = 2;
+    }
+    )schema");
+  Run("protocol_compiler --proto_path=$tmpdir --test_out=$tmpdir foo.proto");
+  ExpectErrorSubstring(
+      "Field name has_bar should not begin with has_ if a field named bar "
+      "exists. "
+      "This can cause collisions in generated code. "
+      "(features.enforce_naming_style = STYLE2024 can be used to opt out of "
+      "this check)");
+}
+
+TEST_F(CommandLineInterfaceTest, NamingStyleStartsWithHasNoCollision) {
+  CreateTempFile("foo.proto",
+                 R"schema(
+    edition = "UNSTABLE";
+    message Foo {
+      string has_bar = 1;
+      string baz = 2;
+    }
+    )schema");
+  Run("protocol_compiler --proto_path=$tmpdir --experimental_editions "
+      "--test_out=$tmpdir foo.proto");
+  ExpectNoErrors();
 }
 
 TEST_F(CommandLineInterfaceTest, Plugin_InvalidFeatureExtensionError) {
@@ -1570,8 +1912,9 @@ TEST_F(CommandLineInterfaceTest, Plugin_DeprecatedFeature) {
   Run("protocol_compiler --test_out=$tmpdir "
       "--proto_path=$tmpdir foo.proto");
   ExpectWarningSubstring(
-      "foo.proto:4:5: warning: Feature pb.TestFeatures.removed_feature has "
-      "been deprecated in edition 2023: Custom feature deprecation warning\n");
+      "foo.proto:4:5: warning: pb.TestFeatures.removed_feature has "
+      "been deprecated in edition 2023: Custom feature "
+      "deprecation warning\n");
 }
 
 TEST_F(CommandLineInterfaceTest, Plugin_TransitiveDeprecatedFeature) {
@@ -1839,8 +2182,8 @@ TEST_F(CommandLineInterfaceTest, GeneratorFeatureLifetimeError) {
   Run("protocol_compiler --experimental_editions --proto_path=$tmpdir "
       "--test_out=$tmpdir foo.proto");
   ExpectErrorSubstring(
-      "foo.proto:6:13: Feature pb.TestFeatures.removed_feature has been "
-      "removed in edition 2024");
+      "foo.proto:6:13: pb.TestFeatures.removed_feature has been "
+      "removed in edition 2024:");
 }
 
 TEST_F(CommandLineInterfaceTest, PluginFeatureLifetimeError) {
@@ -1872,8 +2215,8 @@ TEST_F(CommandLineInterfaceTest, PluginFeatureLifetimeError) {
       "foo.proto --plugin=prefix-gen-fake_plugin=",
       plugin_path));
   ExpectErrorSubstring(
-      "foo.proto:6:13: Feature pb.TestFeatures.future_feature wasn't "
-      "introduced until edition 2024");
+      "foo.proto:6:13: pb.TestFeatures.future_feature wasn't introduced "
+      "until edition 2024 and can't be used in edition 2023");
 }
 
 TEST_F(CommandLineInterfaceTest, GeneratorNoEditionsSupport) {
@@ -1928,21 +2271,6 @@ TEST_F(CommandLineInterfaceTest, PluginErrorAndNoEditionsSupport) {
       "--plug_out: foo.proto: Saw message type MockCodeGenerator_Error.");
 }
 
-TEST_F(CommandLineInterfaceTest, AfterProtocMaximumEditionError) {
-  CreateTempFile("foo.proto",
-                 R"schema(
-    edition = "2024";
-    package foo;
-    message Foo {
-    }
-  )schema");
-
-  Run("protocol_compiler --proto_path=$tmpdir --test_out=$tmpdir foo.proto");
-  ExpectErrorSubstring(
-      "foo.proto: is a file using edition 2024, which is later than the protoc "
-      "maximum supported edition 2023.");
-}
-
 TEST_F(CommandLineInterfaceTest, AfterProtocMaximumEditionAllowlisted) {
   constexpr absl::string_view path = "google/protobuf";
   CreateTempFile(absl::StrCat(path, "/foo.proto"),
@@ -1988,8 +2316,39 @@ TEST_F(CommandLineInterfaceTest,
   Run("protocol_compiler --experimental_editions --proto_path=$tmpdir "
       "--test_out=$tmpdir foo.proto");
   ExpectErrorSubstring(
-      "foo.proto:2:5: Edition 99997_TEST_ONLY is later than the maximum "
-      "supported edition 2024\n");
+      absl::StrCat("Edition 99997_TEST_ONLY is later than the maximum "
+                   "supported edition ",
+                   ProtocMaximumEdition()));
+}
+
+TEST_F(CommandLineInterfaceTest, UnstableEditionWithFlag) {
+  CreateTempFile("foo.proto",
+                 R"schema(
+    edition = "UNSTABLE";
+    package foo;
+    message Foo {
+    }
+  )schema");
+
+  Run("protocol_compiler --proto_path=$tmpdir --experimental_editions "
+      "--test_out=$tmpdir foo.proto");
+  ExpectNoErrors();
+}
+
+TEST_F(CommandLineInterfaceTest, UnstableEditionWithoutFlag) {
+  CreateTempFile("foo.proto",
+                 R"schema(
+    edition = "UNSTABLE";
+    package foo;
+    message Foo {
+    }
+  )schema");
+
+  Run("protocol_compiler --proto_path=$tmpdir "
+      "--test_out=$tmpdir foo.proto");
+  ExpectErrorSubstring(
+      "foo.proto: is a file using edition UNSTABLE, which is later than "
+      "the protoc maximum supported edition 2024.");
 }
 
 TEST_F(CommandLineInterfaceTest, EditionDefaults) {
@@ -2001,48 +2360,67 @@ TEST_F(CommandLineInterfaceTest, EditionDefaults) {
   ExpectNoErrors();
 
   FeatureSetDefaults defaults = ReadEditionDefaults("defaults");
-  EXPECT_THAT(defaults, EqualsProto(R"pb(
-                defaults {
-                  edition: EDITION_LEGACY
-                  overridable_features {}
-                  fixed_features {
-                    field_presence: EXPLICIT
-                    enum_type: CLOSED
-                    repeated_field_encoding: EXPANDED
-                    utf8_validation: NONE
-                    message_encoding: LENGTH_PREFIXED
-                    json_format: LEGACY_BEST_EFFORT
-                    enforce_naming_style: STYLE_LEGACY
-                  }
-                }
-                defaults {
-                  edition: EDITION_PROTO3
-                  overridable_features {}
-                  fixed_features {
-                    field_presence: IMPLICIT
-                    enum_type: OPEN
-                    repeated_field_encoding: PACKED
-                    utf8_validation: VERIFY
-                    message_encoding: LENGTH_PREFIXED
-                    json_format: ALLOW
-                    enforce_naming_style: STYLE_LEGACY
-                  }
-                }
-                defaults {
-                  edition: EDITION_2023
-                  overridable_features {
-                    field_presence: EXPLICIT
-                    enum_type: OPEN
-                    repeated_field_encoding: PACKED
-                    utf8_validation: VERIFY
-                    message_encoding: LENGTH_PREFIXED
-                    json_format: ALLOW
-                  }
-                  fixed_features { enforce_naming_style: STYLE_LEGACY }
-                }
-                minimum_edition: EDITION_PROTO2
-                maximum_edition: EDITION_2023
-              )pb"));
+  EXPECT_THAT(defaults, PartiallyMatchesEditionDefaults(R"pb(
+    defaults {
+      edition: EDITION_LEGACY
+      overridable_features {}
+      fixed_features {
+        field_presence: EXPLICIT
+        enum_type: CLOSED
+        repeated_field_encoding: EXPANDED
+        utf8_validation: NONE
+        message_encoding: LENGTH_PREFIXED
+        json_format: LEGACY_BEST_EFFORT
+        enforce_naming_style: STYLE_LEGACY
+        default_symbol_visibility: EXPORT_ALL
+      }
+    }
+    defaults {
+      edition: EDITION_PROTO3
+      overridable_features {}
+      fixed_features {
+        field_presence: IMPLICIT
+        enum_type: OPEN
+        repeated_field_encoding: PACKED
+        utf8_validation: VERIFY
+        message_encoding: LENGTH_PREFIXED
+        json_format: ALLOW
+        enforce_naming_style: STYLE_LEGACY
+        default_symbol_visibility: EXPORT_ALL
+      }
+    }
+    defaults {
+      edition: EDITION_2023
+      overridable_features {
+        field_presence: EXPLICIT
+        enum_type: OPEN
+        repeated_field_encoding: PACKED
+        utf8_validation: VERIFY
+        message_encoding: LENGTH_PREFIXED
+        json_format: ALLOW
+      }
+      fixed_features {
+        enforce_naming_style: STYLE_LEGACY
+        default_symbol_visibility: EXPORT_ALL
+      }
+    }
+    defaults {
+      edition: EDITION_2024
+      overridable_features {
+        field_presence: EXPLICIT
+        enum_type: OPEN
+        repeated_field_encoding: PACKED
+        utf8_validation: VERIFY
+        message_encoding: LENGTH_PREFIXED
+        json_format: ALLOW
+        enforce_naming_style: STYLE2024
+        default_symbol_visibility: EXPORT_TOP_LEVEL
+      }
+      fixed_features {}
+    }
+    minimum_edition: EDITION_PROTO2
+    maximum_edition: EDITION_2024
+  )pb"));
 }
 
 TEST_F(CommandLineInterfaceTest, EditionDefaultsWithMaximum) {
@@ -2055,7 +2433,7 @@ TEST_F(CommandLineInterfaceTest, EditionDefaultsWithMaximum) {
   ExpectNoErrors();
 
   FeatureSetDefaults defaults = ReadEditionDefaults("defaults");
-  EXPECT_THAT(defaults, EqualsProto(R"pb(
+  EXPECT_THAT(defaults, PartiallyMatchesEditionDefaults(R"pb(
                 defaults {
                   edition: EDITION_LEGACY
                   overridable_features {}
@@ -2067,6 +2445,7 @@ TEST_F(CommandLineInterfaceTest, EditionDefaultsWithMaximum) {
                     message_encoding: LENGTH_PREFIXED
                     json_format: LEGACY_BEST_EFFORT
                     enforce_naming_style: STYLE_LEGACY
+                    default_symbol_visibility: EXPORT_ALL
                   }
                 }
                 defaults {
@@ -2080,6 +2459,7 @@ TEST_F(CommandLineInterfaceTest, EditionDefaultsWithMaximum) {
                     message_encoding: LENGTH_PREFIXED
                     json_format: ALLOW
                     enforce_naming_style: STYLE_LEGACY
+                    default_symbol_visibility: EXPORT_ALL
                   }
                 }
                 defaults {
@@ -2092,7 +2472,10 @@ TEST_F(CommandLineInterfaceTest, EditionDefaultsWithMaximum) {
                     message_encoding: LENGTH_PREFIXED
                     json_format: ALLOW
                   }
-                  fixed_features { enforce_naming_style: STYLE_LEGACY }
+                  fixed_features {
+                    enforce_naming_style: STYLE_LEGACY
+                    default_symbol_visibility: EXPORT_ALL
+                  }
                 }
                 defaults {
                   edition: EDITION_2024
@@ -2104,12 +2487,38 @@ TEST_F(CommandLineInterfaceTest, EditionDefaultsWithMaximum) {
                     message_encoding: LENGTH_PREFIXED
                     json_format: ALLOW
                     enforce_naming_style: STYLE2024
+                    default_symbol_visibility: EXPORT_TOP_LEVEL
                   }
                   fixed_features {}
                 }
                 minimum_edition: EDITION_PROTO2
                 maximum_edition: EDITION_99997_TEST_ONLY
               )pb"));
+}
+
+TEST_F(CommandLineInterfaceTest, EditionDefaultsWithUnstable) {
+  CreateTempFile("google/protobuf/descriptor.proto",
+                 google::protobuf::DescriptorProto::descriptor()->file()->DebugString());
+  CreateTempFile("google/protobuf/unittest_features.proto",
+                 pb::TestFeatures::descriptor()->file()->DebugString());
+  Run("protocol_compiler --proto_path=$tmpdir "
+      "--edition_defaults_out=$tmpdir/defaults "
+      "google/protobuf/unittest_features.proto "
+      "google/protobuf/descriptor.proto");
+  ExpectNoErrors();
+
+  FeatureSetDefaults defaults = ReadEditionDefaults("defaults");
+  const auto unstable_defaults = FindEditionDefault(defaults, EDITION_UNSTABLE);
+  ASSERT_TRUE(unstable_defaults.has_value());
+  EXPECT_EQ(unstable_defaults->edition(), EDITION_UNSTABLE);
+  EXPECT_EQ(unstable_defaults->overridable_features()
+                .GetExtension(pb::test)
+                .new_unstable_feature(),
+            pb::UnstableEnumFeature::UNSTABLE2);
+  EXPECT_EQ(unstable_defaults->overridable_features()
+                .GetExtension(pb::test)
+                .unstable_existing_feature(),
+            pb::UnstableEnumFeature::UNSTABLE3);
 }
 
 TEST_F(CommandLineInterfaceTest, EditionDefaultsWithMinimum) {
@@ -2123,7 +2532,7 @@ TEST_F(CommandLineInterfaceTest, EditionDefaultsWithMinimum) {
   ExpectNoErrors();
 
   FeatureSetDefaults defaults = ReadEditionDefaults("defaults");
-  EXPECT_THAT(defaults, EqualsProto(R"pb(
+  EXPECT_THAT(defaults, PartiallyMatchesEditionDefaults(R"pb(
                 defaults {
                   edition: EDITION_LEGACY
                   overridable_features {}
@@ -2135,6 +2544,7 @@ TEST_F(CommandLineInterfaceTest, EditionDefaultsWithMinimum) {
                     message_encoding: LENGTH_PREFIXED
                     json_format: LEGACY_BEST_EFFORT
                     enforce_naming_style: STYLE_LEGACY
+                    default_symbol_visibility: EXPORT_ALL
                   }
                 }
                 defaults {
@@ -2148,6 +2558,7 @@ TEST_F(CommandLineInterfaceTest, EditionDefaultsWithMinimum) {
                     message_encoding: LENGTH_PREFIXED
                     json_format: ALLOW
                     enforce_naming_style: STYLE_LEGACY
+                    default_symbol_visibility: EXPORT_ALL
                   }
                 }
                 defaults {
@@ -2160,7 +2571,10 @@ TEST_F(CommandLineInterfaceTest, EditionDefaultsWithMinimum) {
                     message_encoding: LENGTH_PREFIXED
                     json_format: ALLOW
                   }
-                  fixed_features { enforce_naming_style: STYLE_LEGACY }
+                  fixed_features {
+                    enforce_naming_style: STYLE_LEGACY
+                    default_symbol_visibility: EXPORT_ALL
+                  }
                 }
                 defaults {
                   edition: EDITION_2024
@@ -2172,6 +2586,7 @@ TEST_F(CommandLineInterfaceTest, EditionDefaultsWithMinimum) {
                     message_encoding: LENGTH_PREFIXED
                     json_format: ALLOW
                     enforce_naming_style: STYLE2024
+                    default_symbol_visibility: EXPORT_TOP_LEVEL
                   }
                   fixed_features {}
                 }
@@ -2183,45 +2598,57 @@ TEST_F(CommandLineInterfaceTest, EditionDefaultsWithMinimum) {
 TEST_F(CommandLineInterfaceTest, EditionDefaultsWithExtension) {
   CreateTempFile("google/protobuf/descriptor.proto",
                  google::protobuf::DescriptorProto::descriptor()->file()->DebugString());
-  CreateTempFile("features.proto",
+  CreateTempFile("google/protobuf/unittest_features.proto",
                  pb::TestFeatures::descriptor()->file()->DebugString());
   Run("protocol_compiler --proto_path=$tmpdir "
       "--edition_defaults_out=$tmpdir/defaults "
       "--edition_defaults_maximum=99999_TEST_ONLY "
-      "features.proto google/protobuf/descriptor.proto");
+      "google/protobuf/unittest_features.proto "
+      "google/protobuf/descriptor.proto");
   ExpectNoErrors();
 
   FeatureSetDefaults defaults = ReadEditionDefaults("defaults");
   EXPECT_EQ(defaults.minimum_edition(), EDITION_PROTO2);
   EXPECT_EQ(defaults.maximum_edition(), EDITION_99999_TEST_ONLY);
-  ASSERT_EQ(defaults.defaults_size(), 7);
-  EXPECT_EQ(defaults.defaults(0).edition(), EDITION_LEGACY);
-  EXPECT_EQ(defaults.defaults(2).edition(), EDITION_2023);
-  EXPECT_EQ(defaults.defaults(3).edition(), EDITION_2024);
-  EXPECT_EQ(defaults.defaults(4).edition(), EDITION_99997_TEST_ONLY);
-  EXPECT_EQ(defaults.defaults(5).edition(), EDITION_99998_TEST_ONLY);
-  EXPECT_EQ(defaults.defaults(0)
-                .fixed_features()
+  EXPECT_EQ(FindEditionDefault(defaults, EDITION_LEGACY)->edition(),
+            EDITION_LEGACY);
+  EXPECT_EQ(FindEditionDefault(defaults, EDITION_2023)->edition(),
+            EDITION_2023);
+  EXPECT_EQ(FindEditionDefault(defaults, EDITION_2024)->edition(),
+            EDITION_2024);
+  EXPECT_EQ(FindEditionDefault(defaults, EDITION_UNSTABLE)->edition(),
+            EDITION_UNSTABLE);
+  EXPECT_EQ(FindEditionDefault(defaults, EDITION_99997_TEST_ONLY)->edition(),
+            EDITION_99997_TEST_ONLY);
+  EXPECT_EQ(FindEditionDefault(defaults, EDITION_99998_TEST_ONLY)->edition(),
+            EDITION_99998_TEST_ONLY);
+  EXPECT_EQ(FindEditionDefault(defaults, EDITION_LEGACY)
+                ->fixed_features()
                 .GetExtension(pb::test)
                 .file_feature(),
             pb::EnumFeature::VALUE1);
-  EXPECT_EQ(defaults.defaults(2)
-                .overridable_features()
+  EXPECT_EQ(FindEditionDefault(defaults, EDITION_2023)
+                ->overridable_features()
                 .GetExtension(pb::test)
                 .file_feature(),
             pb::EnumFeature::VALUE3);
-  EXPECT_EQ(defaults.defaults(3)
-                .overridable_features()
+  EXPECT_EQ(FindEditionDefault(defaults, EDITION_2024)
+                ->overridable_features()
                 .GetExtension(pb::test)
                 .file_feature(),
             pb::EnumFeature::VALUE3);
-  EXPECT_EQ(defaults.defaults(4)
-                .overridable_features()
+  EXPECT_EQ(FindEditionDefault(defaults, EDITION_UNSTABLE)
+                ->overridable_features()
+                .GetExtension(pb::test)
+                .new_unstable_feature(),
+            pb::UnstableEnumFeature::UNSTABLE2);
+  EXPECT_EQ(FindEditionDefault(defaults, EDITION_99997_TEST_ONLY)
+                ->overridable_features()
                 .GetExtension(pb::test)
                 .file_feature(),
             pb::EnumFeature::VALUE4);
-  EXPECT_EQ(defaults.defaults(5)
-                .overridable_features()
+  EXPECT_EQ(FindEditionDefault(defaults, EDITION_99998_TEST_ONLY)
+                ->overridable_features()
                 .GetExtension(pb::test)
                 .file_feature(),
             pb::EnumFeature::VALUE5);
@@ -2231,30 +2658,30 @@ TEST_F(CommandLineInterfaceTest, EditionDefaultsWithExtension) {
 TEST_F(CommandLineInterfaceTest, EditionDefaultsDependencyManifest) {
   CreateTempFile("google/protobuf/descriptor.proto",
                  google::protobuf::DescriptorProto::descriptor()->file()->DebugString());
-  CreateTempFile("features.proto",
+  CreateTempFile("google/protobuf/unittest_features.proto",
                  pb::TestFeatures::descriptor()->file()->DebugString());
 
   Run("protocol_compiler --dependency_out=$tmpdir/manifest "
       "--edition_defaults_out=$tmpdir/defaults "
-      "--proto_path=$tmpdir features.proto");
+      "--proto_path=$tmpdir google/protobuf/unittest_features.proto");
 
   ExpectNoErrors();
 
-  ExpectFileContent(
-      "manifest",
-      "$tmpdir/defaults: "
-      "$tmpdir/google/protobuf/descriptor.proto\\\n $tmpdir/features.proto");
+  ExpectFileContent("manifest",
+                    "$tmpdir/defaults: "
+                    "$tmpdir/google/protobuf/descriptor.proto\\\n "
+                    "$tmpdir/google/protobuf/unittest_features.proto");
 }
 #endif  // _WIN32
 
 TEST_F(CommandLineInterfaceTest, EditionDefaultsInvalidMissingDescriptor) {
-  CreateTempFile("features.proto", R"schema(
+  CreateTempFile("google/protobuf/unittest_features.proto", R"schema(
     syntax = "proto2";
     message Foo {}
   )schema");
   Run("protocol_compiler --proto_path=$tmpdir "
       "--edition_defaults_out=$tmpdir/defaults "
-      "features.proto");
+      "google/protobuf/unittest_features.proto");
   ExpectErrorSubstring("Could not find FeatureSet in descriptor pool");
 }
 
@@ -2343,6 +2770,35 @@ TEST_F(CommandLineInterfaceTest, EditionDefaultsInvalidMaximumUnknown) {
   ExpectErrorSubstring("unknown edition \"2022\"");
 }
 
+TEST_F(CommandLineInterfaceTest, JavaMultipleFilesEdition2024Invalid) {
+  CreateTempFile("foo.proto",
+                 R"schema(
+                 edition = "2024";
+                 option java_multiple_files = true;
+                 message Bar {}
+                 )schema");
+  Run("protocol_compiler --proto_path=$tmpdir "
+      "foo.proto --test_out=$tmpdir --experimental_editions");
+  ExpectErrorSubstring(
+      "google.protobuf.FileOptions.java_multiple_files has been removed in edition "
+      "2024: This behavior is enabled by default");
+}
+
+
+TEST_F(CommandLineInterfaceTest, JavaNestInFileClassFor) {
+  CreateTempFile("foo.proto",
+                 R"schema(
+                 edition = "2024";
+                 option java_multiple_files = true;
+                 message Bar {}
+                 )schema");
+  Run("protocol_compiler --proto_path=$tmpdir "
+      "foo.proto --test_out=$tmpdir --experimental_editions");
+  ExpectErrorSubstring(
+      "google.protobuf.FileOptions.java_multiple_files has been removed in edition "
+      "2024: This behavior is enabled by default");
+}
+
 
 TEST_F(CommandLineInterfaceTest, DirectDependencies_Missing_EmptyList) {
   CreateTempFile("foo.proto",
@@ -2376,6 +2832,50 @@ TEST_F(CommandLineInterfaceTest, DirectDependencies_Missing) {
 
   Run("protocol_compiler --test_out=$tmpdir --proto_path=$tmpdir "
       "--direct_dependencies=bla.proto foo.proto");
+
+  ExpectErrorText(
+      "foo.proto: File is imported but not declared in --direct_dependencies: "
+      "bar.proto\n");
+}
+
+TEST_F(CommandLineInterfaceTest, DirectDependencies_Missing_Multiple) {
+  CreateTempFile("foo.proto",
+                 "syntax = \"proto2\";\n"
+                 "import \"bar.proto\";\n"
+                 "import \"bla.proto\";\n"
+                 "message Foo { optional Bar bar = 1; optional Bla bla = 2; }");
+  CreateTempFile("bar.proto",
+                 "syntax = \"proto2\";\n"
+                 "message Bar { optional string text = 1; }");
+  CreateTempFile("bla.proto",
+                 "syntax = \"proto2\";\n"
+                 "message Bla { optional int64 number = 1; }");
+
+  Run("protocol_compiler --test_out=$tmpdir --proto_path=$tmpdir "
+      "--direct_dependencies= foo.proto");
+
+  ExpectErrorText(
+      "foo.proto: File is imported but not declared in --direct_dependencies: "
+      "bar.proto\n"
+      "foo.proto: File is imported but not declared in --direct_dependencies: "
+      "bla.proto\n");
+}
+
+TEST_F(CommandLineInterfaceTest,
+       DirectDependencies_Missing_WithOptionDependencies) {
+  CreateTempFile("foo.proto", R"schema(
+    syntax = "proto2";
+    import "bar.proto";
+    message Foo { optional Bar bar = 1; }
+    )schema");
+  CreateTempFile("bar.proto", R"schema(
+    syntax = "proto2";
+    message Bar { optional string text = 1; }
+    )schema");
+
+  Run("protocol_compiler --test_out=$tmpdir --proto_path=$tmpdir "
+      "--direct_dependencies= "
+      "--option_dependencies=bar.proto foo.proto");
 
   ExpectErrorText(
       "foo.proto: File is imported but not declared in --direct_dependencies: "
@@ -2450,6 +2950,229 @@ TEST_F(CommandLineInterfaceTest, DirectDependencies_CustomErrorMessage) {
   ExpectErrorText("foo.proto: Bla \"bar.proto\" Bla\n");
 }
 
+TEST_F(CommandLineInterfaceTest, OptionDependencies_Missing_EmptyList) {
+  CreateTempFile("foo.proto", R"schema(
+    edition = "2024";
+    import option "bar.proto";
+
+    option (bar_opt) = 1;
+  )schema");
+  CreateTempFile("bar.proto", R"schema(
+    syntax = "proto2";
+    import "google/protobuf/descriptor.proto";
+    extend google.protobuf.FileOptions {
+      optional int32 bar_opt = 99990;
+    }
+  )schema");
+  CreateTempFile("google/protobuf/descriptor.proto",
+                 google::protobuf::DescriptorProto::descriptor()->file()->DebugString());
+
+  Run("protocol_compiler --test_out=$tmpdir --proto_path=$tmpdir "
+      "--option_dependencies= foo.proto "
+      "--experimental_editions");
+  ExpectErrorText(
+      "foo.proto: File is option imported but not declared in "
+      "--option_dependencies: "
+      "bar.proto\n");
+}
+
+TEST_F(CommandLineInterfaceTest, OptionDependencies_Missing) {
+  CreateTempFile("foo.proto", R"schema(
+    edition = "2024";
+    import option "bar.proto";
+    import option "bla.proto";
+
+    option (bar_opt) = 1;
+    option (bla_opt) = 2;
+  )schema");
+  CreateTempFile("bar.proto", R"schema(
+    syntax = "proto2";
+    import "google/protobuf/descriptor.proto";
+    extend google.protobuf.FileOptions {
+      optional int32 bar_opt = 99990;
+    }
+  )schema");
+  CreateTempFile("bla.proto", R"schema(
+    syntax = "proto2";
+    import "google/protobuf/descriptor.proto";
+    extend google.protobuf.FileOptions {
+      optional int32 bla_opt = 99991;
+    }
+  )schema");
+  CreateTempFile("google/protobuf/descriptor.proto",
+                 google::protobuf::DescriptorProto::descriptor()->file()->DebugString());
+
+  Run("protocol_compiler --test_out=$tmpdir --proto_path=$tmpdir "
+      "--option_dependencies=bla.proto foo.proto");
+  ExpectErrorText(
+      "foo.proto: File is option imported but not declared in "
+      "--option_dependencies: bar.proto\n");
+}
+
+TEST_F(CommandLineInterfaceTest, OptionDependencies_Missing_Multiple) {
+  CreateTempFile("foo.proto", R"schema(
+    edition = "2024";
+    import option "bar.proto";
+    import option "bla.proto";
+
+    option (bar_opt) = 1;
+    option (bla_opt) = 2;
+  )schema");
+  CreateTempFile("bar.proto", R"schema(
+    syntax = "proto2";
+    import "google/protobuf/descriptor.proto";
+    extend google.protobuf.FileOptions {
+      optional int32 bar_opt = 99990;
+    }
+  )schema");
+  CreateTempFile("bla.proto", R"schema(
+    syntax = "proto2";
+    import "google/protobuf/descriptor.proto";
+    extend google.protobuf.FileOptions {
+      optional int32 bla_opt = 99991;
+    }
+  )schema");
+  CreateTempFile("google/protobuf/descriptor.proto",
+                 google::protobuf::DescriptorProto::descriptor()->file()->DebugString());
+
+  Run("protocol_compiler --test_out=$tmpdir --proto_path=$tmpdir "
+      "--option_dependencies= foo.proto");
+  ExpectErrorText(
+      "foo.proto: File is option imported but not declared in "
+      "--option_dependencies: bar.proto\n"
+      "foo.proto: File is option imported but not declared in "
+      "--option_dependencies: bla.proto\n");
+}
+
+TEST_F(CommandLineInterfaceTest,
+       OptionDependencies_Missing_WithDirectDependencies) {
+  CreateTempFile("foo.proto", R"schema(
+    edition = "2024";
+    import option "bar.proto";
+
+    option (bar_opt) = 1;
+  )schema");
+  CreateTempFile("bar.proto", R"schema(
+    syntax = "proto2";
+    import "google/protobuf/descriptor.proto";
+    extend google.protobuf.FileOptions {
+      optional int32 bar_opt = 99990;
+    }
+  )schema");
+  CreateTempFile("google/protobuf/descriptor.proto",
+                 google::protobuf::DescriptorProto::descriptor()->file()->DebugString());
+
+  Run("protocol_compiler --test_out=$tmpdir --proto_path=$tmpdir "
+      "--direct_dependencies=bar.proto "
+      "--option_dependencies= foo.proto");
+
+  ExpectErrorText(
+      "foo.proto: File is option imported but not declared in "
+      "--option_dependencies: "
+      "bar.proto\n");
+}
+
+TEST_F(CommandLineInterfaceTest, OptionDependencies_NoViolation) {
+  CreateTempFile("foo.proto", R"schema(
+    edition = "2024";
+    import option "bar.proto";
+
+    option (bar_opt) = 1;
+  )schema");
+  CreateTempFile("bar.proto", R"schema(
+    syntax = "proto2";
+    import "google/protobuf/descriptor.proto";
+    extend google.protobuf.FileOptions {
+      optional int32 bar_opt = 99990;
+    }
+  )schema");
+  CreateTempFile("google/protobuf/descriptor.proto",
+                 google::protobuf::DescriptorProto::descriptor()->file()->DebugString());
+
+  Run("protocol_compiler --test_out=$tmpdir --proto_path=$tmpdir "
+      "--option_dependencies=bar.proto foo.proto "
+      "--experimental_editions");
+
+  ExpectNoErrors();
+}
+
+TEST_F(CommandLineInterfaceTest, OptionDependencies_NoViolation_MultiImports) {
+  CreateTempFile("foo.proto", R"schema(
+    edition = "2024";
+    import option "bar.proto";
+    import option "bla.proto";
+
+    option (bar_opt) = 1;
+    option (bla_opt) = 2;
+  )schema");
+  CreateTempFile("bar.proto", R"schema(
+    syntax = "proto2";
+    import "google/protobuf/descriptor.proto";
+    extend google.protobuf.FileOptions {
+      optional int32 bar_opt = 99990;
+    }
+  )schema");
+  CreateTempFile("bla.proto", R"schema(
+    syntax = "proto2";
+    import "google/protobuf/descriptor.proto";
+    extend google.protobuf.FileOptions {
+      optional int32 bla_opt = 99991;
+    }
+  )schema");
+  CreateTempFile("google/protobuf/descriptor.proto",
+                 google::protobuf::DescriptorProto::descriptor()->file()->DebugString());
+
+  Run("protocol_compiler --test_out=$tmpdir --proto_path=$tmpdir "
+      "--option_dependencies=bar.proto:bla.proto foo.proto "
+      "--experimental_editions");
+
+  ExpectNoErrors();
+}
+
+TEST_F(CommandLineInterfaceTest, OptionDependencies_ProvidedMultipleTimes) {
+  CreateTempFile("foo.proto", "edition = \"2024\";\n");
+
+  Run("protocol_compiler --test_out=$tmpdir --proto_path=$tmpdir "
+      "--option_dependencies=bar.proto --option_dependencies=bla.proto "
+      "foo.proto "
+      "--experimental_editions");
+
+  ExpectErrorText(
+      "--option_dependencies may only be passed once. To specify multiple "
+      "option dependencies, pass them all as a single parameter separated by "
+      "':'.\n");
+}
+
+TEST_F(CommandLineInterfaceTest, OptionDependencies_CustomErrorMessage) {
+  CreateTempFile("foo.proto", R"schema(
+      edition = "2024";
+      import option "bar.proto";
+
+      option (bar_opt) = 1;
+    )schema");
+  CreateTempFile("bar.proto", R"schema(
+    syntax = "proto2";
+    import "google/protobuf/descriptor.proto";
+    extend google.protobuf.FileOptions {
+      optional int32 bar_opt = 99990;
+    }
+  )schema");
+  CreateTempFile("google/protobuf/descriptor.proto",
+                 google::protobuf::DescriptorProto::descriptor()->file()->DebugString());
+
+  std::vector<std::string> commands;
+  commands.push_back("protocol_compiler");
+  commands.push_back("--test_out=$tmpdir");
+  commands.push_back("--proto_path=$tmpdir");
+  commands.push_back("--option_dependencies=");
+  commands.push_back("--option_dependencies_violation_msg=Bla \"%s\" Bla");
+  commands.push_back("foo.proto");
+  commands.push_back("--experimental_editions");
+  RunWithArgs(commands);
+
+  ExpectErrorText("foo.proto: Bla \"bar.proto\" Bla\n");
+}
+
 TEST_F(CommandLineInterfaceTest, CwdRelativeInputs) {
   // Test that we can accept working-directory-relative input files.
 
@@ -2491,6 +3214,226 @@ TEST_F(CommandLineInterfaceTest, WriteDescriptorSet) {
   EXPECT_EQ("Bar", descriptor_set.file(0).message_type(0).name());
   EXPECT_EQ("foo", descriptor_set.file(0).message_type(0).field(0).name());
   EXPECT_TRUE(descriptor_set.file(0).message_type(0).field(0).has_json_name());
+}
+
+TEST_F(CommandLineInterfaceTest, ImportOption_DescriptorSetOut) {
+  CreateTempFile("google/protobuf/descriptor.proto",
+                 google::protobuf::DescriptorProto::descriptor()->file()->DebugString());
+  CreateTempFile("custom_option.proto", R"schema(
+    edition = "2024";
+    import "google/protobuf/descriptor.proto";
+    extend google.protobuf.FileOptions {
+      int32 file_opt = 50000;
+    }
+  )schema");
+  CreateTempFile("foo.proto", R"schema(
+    edition = "2024";
+    import option "custom_option.proto";
+    option (file_opt) = 99;
+    message Foo {}
+  )schema");
+
+  Run("protocol_compiler --descriptor_set_out=$tmpdir/descriptor_set "
+      "--proto_path=$tmpdir foo.proto");
+
+  ExpectNoErrors();
+
+  FileDescriptorSet descriptor_set;
+  ReadDescriptorSet("descriptor_set", &descriptor_set);
+  ASSERT_FALSE(HasFatalFailure());
+  ASSERT_EQ(descriptor_set.file_size(), 1);
+  EXPECT_EQ(descriptor_set.file(0).name(), "foo.proto");
+  // Descriptor set should not have source code info.
+  EXPECT_FALSE(descriptor_set.file(0).has_source_code_info());
+  // Descriptor set should have custom options.
+  ASSERT_EQ(descriptor_set.file(0).options().unknown_fields().field_count(), 1);
+  EXPECT_EQ(descriptor_set.file(0).options().unknown_fields().field(0).number(),
+            50000);
+  EXPECT_EQ(descriptor_set.file(0).options().unknown_fields().field(0).varint(),
+            99);
+}
+
+TEST_F(CommandLineInterfaceTest, ImportOption_DescriptorSetOut_IncludeImports) {
+  CreateTempFile("google/protobuf/descriptor.proto",
+                 google::protobuf::DescriptorProto::descriptor()->file()->DebugString());
+  CreateTempFile("custom_option.proto", R"schema(
+    edition = "2024";
+    import "google/protobuf/descriptor.proto";
+    extend google.protobuf.FileOptions {
+      int32 file_opt = 50000;
+    }
+  )schema");
+  CreateTempFile("foo.proto", R"schema(
+    edition = "2024";
+    import option "custom_option.proto";
+    option (file_opt) = 99;
+    message Foo {}
+  )schema");
+
+  Run("protocol_compiler --descriptor_set_out=$tmpdir/descriptor_set "
+      "--proto_path=$tmpdir foo.proto --include_imports");
+
+  ExpectNoErrors();
+
+  FileDescriptorSet descriptor_set;
+  ReadDescriptorSet("descriptor_set", &descriptor_set);
+  ASSERT_FALSE(HasFatalFailure());
+  ASSERT_EQ(descriptor_set.file_size(), 3);
+  EXPECT_EQ(descriptor_set.file(0).name(), "google/protobuf/descriptor.proto");
+  EXPECT_EQ(descriptor_set.file(1).name(), "custom_option.proto");
+  EXPECT_EQ(descriptor_set.file(2).name(), "foo.proto");
+  // Descriptor set should have custom options.
+  ASSERT_EQ(descriptor_set.file(2).options().unknown_fields().field_count(), 1);
+  EXPECT_EQ(descriptor_set.file(2).options().unknown_fields().field(0).number(),
+            50000);
+  EXPECT_EQ(descriptor_set.file(2).options().unknown_fields().field(0).varint(),
+            99);
+}
+
+TEST_F(CommandLineInterfaceTest, ImportOption_DescriptorSetIn) {
+  FileDescriptorSet file_descriptor_set;
+
+  DescriptorProto::descriptor()->file()->CopyTo(file_descriptor_set.add_file());
+  pb::CppFeatures::descriptor()->file()->CopyTo(file_descriptor_set.add_file());
+
+  FileDescriptorProto* file = file_descriptor_set.add_file();
+  file->set_syntax("editions");
+  file->set_edition(Edition::EDITION_2024);
+  file->add_option_dependency(pb::CppFeatures::descriptor()->file()->name());
+  file->set_name("foo.proto");
+  DescriptorProto* message = file->add_message_type();
+  message->set_name("Foo");
+  FieldDescriptorProto* field = message->add_field();
+  field->set_type(FieldDescriptorProto::TYPE_STRING);
+  field->set_name("a");
+  field->set_number(1);
+  field->mutable_options()
+      ->mutable_features()
+      ->MutableExtension(pb::cpp)
+      ->set_string_type(pb::CppFeatures::VIEW);
+
+  WriteDescriptorSet("foo.bin", &file_descriptor_set);
+  Run("protocol_compiler --test_out=$tmpdir "
+      "--descriptor_set_out=$tmpdir/descriptor_set "
+      "--descriptor_set_in=$tmpdir/foo.bin foo.proto");
+
+  ExpectNoErrors();
+
+  FileDescriptorSet descriptor_set;
+  ReadDescriptorSet("descriptor_set", &descriptor_set);
+  ASSERT_FALSE(HasFatalFailure());
+  ASSERT_EQ(descriptor_set.file_size(), 1);
+  EXPECT_EQ(descriptor_set.file(0).name(), "foo.proto");
+  // Descriptor set should have custom options set.
+  EXPECT_EQ(descriptor_set.file(0)
+                .message_type(0)
+                .field(0)
+                .options()
+                .features()
+                .GetExtension(pb::cpp)
+                .string_type(),
+            pb::CppFeatures::VIEW);
+}
+
+TEST_F(CommandLineInterfaceTest,
+       ImportOption_DescriptorSetIn_MissingOptionDependency) {
+  FileDescriptorSet file_descriptor_set;
+
+  FileDescriptorProto* file = file_descriptor_set.add_file();
+  file->set_syntax("editions");
+  file->set_edition(Edition::EDITION_2024);
+  file->add_option_dependency(pb::CppFeatures::descriptor()->file()->name());
+  file->set_name("foo.proto");
+  DescriptorProto* message = file->add_message_type();
+  message->set_name("Foo");
+  FieldDescriptorProto* field = message->add_field();
+  field->set_type(FieldDescriptorProto::TYPE_STRING);
+  field->set_name("a");
+  field->set_number(1);
+  field->mutable_options()
+      ->mutable_features()
+      ->MutableExtension(pb::cpp)
+      ->set_string_type(pb::CppFeatures::VIEW);
+
+  WriteDescriptorSet("foo.bin", &file_descriptor_set);
+  Run("protocol_compiler --test_out=$tmpdir "
+      "--descriptor_set_out=$tmpdir/descriptor_set "
+      "--descriptor_set_in=$tmpdir/foo.bin foo.proto");
+
+  ExpectNoErrors();
+
+  FileDescriptorSet descriptor_set;
+  ReadDescriptorSet("descriptor_set", &descriptor_set);
+  ASSERT_FALSE(HasFatalFailure());
+  ASSERT_EQ(descriptor_set.file_size(), 1);
+  EXPECT_EQ(descriptor_set.file(0).name(), "foo.proto");
+  // Descriptor set should have custom options set.
+  EXPECT_EQ(descriptor_set.file(0)
+                .message_type(0)
+                .field(0)
+                .options()
+                .features()
+                .GetExtension(pb::cpp)
+                .string_type(),
+            pb::CppFeatures::VIEW);
+}
+
+TEST_F(
+    CommandLineInterfaceTest,
+    ImportOption_DescriptorSetIn_UninterpretedOptions_MissingOptionDependency) {
+  FileDescriptorSet file_descriptor_set;
+
+  FileDescriptorProto* file = file_descriptor_set.add_file();
+  file->set_syntax("editions");
+  file->set_edition(Edition::EDITION_2024);
+  file->add_option_dependency(pb::CppFeatures::descriptor()->file()->name());
+  file->set_name("foo.proto");
+  DescriptorProto* message = file->add_message_type();
+  message->set_name("Foo");
+  FieldDescriptorProto* field = message->add_field();
+  field->set_type(FieldDescriptorProto::TYPE_STRING);
+  field->set_name("a");
+  field->set_number(1);
+  UninterpretedOption* opt =
+      field->mutable_options()->add_uninterpreted_option();
+  opt->add_name()->set_name_part("features");
+  opt->mutable_name(0)->set_is_extension(false);
+  opt->set_aggregate_value(R"pb([pb.cpp] { string_type: VIEW })pb");
+
+  WriteDescriptorSet("foo.bin", &file_descriptor_set);
+  Run("protocol_compiler --test_out=$tmpdir "
+      "--descriptor_set_out=$tmpdir/descriptor_set "
+      "--descriptor_set_in=$tmpdir/foo.bin foo.proto");
+
+  ExpectErrorSubstring(
+      "foo.proto: Import \"google/protobuf/cpp_features.proto\" was not "
+      "found or had errors");
+}
+
+TEST_F(CommandLineInterfaceTest, ImportOption_DescriptorSetIn_MissingImport) {
+  FileDescriptorSet file_descriptor_set;
+
+  CreateTempFile("foo.proto",
+                 R"schema(
+      edition = "2024";
+      import option "bar.proto";
+      import option "google/protobuf/cpp_features.proto";
+      option features.(pb.cpp).string_type = VIEW;
+    )schema");
+
+  WriteDescriptorSet("foo.bin", &file_descriptor_set);
+  Run("protocol_compiler --test_out=$tmpdir --proto_path=$tmpdir "
+      "--descriptor_set_out=$tmpdir/descriptor_set "
+      "--descriptor_set_in=$tmpdir/foo.bin foo.proto");
+
+  ExpectErrorSubstring("bar.proto: File not found");
+  ExpectErrorSubstring(
+      "google/protobuf/cpp_features.proto: File not found");
+  ExpectErrorSubstring(
+      "foo.proto:3:7: Import \"bar.proto\" was not found or had errors");
+  ExpectErrorSubstring(
+      "foo.proto:4:7: Import \"google/protobuf/cpp_features.proto\" was "
+      "not found or had errors");
 }
 
 TEST_F(CommandLineInterfaceTest, WriteDescriptorSetWithDuplicates) {
@@ -2617,6 +3560,152 @@ TEST_F(CommandLineInterfaceTest, WriteTransitiveDescriptorSetWithSourceInfo) {
   // Source code info included.
   EXPECT_TRUE(descriptor_set.file(0).has_source_code_info());
   EXPECT_TRUE(descriptor_set.file(1).has_source_code_info());
+}
+
+TEST_F(CommandLineInterfaceTest, WriteTransitiveOptionImportDescriptorSet) {
+  CreateTempFile("google/protobuf/descriptor.proto",
+                 google::protobuf::DescriptorProto::descriptor()->file()->DebugString());
+  CreateTempFile("custom_option.proto",
+                 R"schema(
+                    syntax = "proto2";
+                    import "google/protobuf/descriptor.proto";
+                    extend .google.protobuf.FileOptions {
+                      optional int32 file_opt = 5000;
+                    }
+                )schema");
+  CreateTempFile("foo.proto",
+                 R"schema(
+                    syntax = "proto2";
+                    message Foo {}
+                 )schema");
+  CreateTempFile("bar.proto",
+                 R"schema(
+                    edition = "2024";
+                    import "foo.proto";
+                    import option "custom_option.proto";
+                    option (file_opt) = 1;
+                    message Bar {
+                      Foo foo = 1;
+                    }
+                 )schema");
+
+  Run("protocol_compiler --descriptor_set_out=$tmpdir/descriptor_set "
+      "--include_imports --proto_path=$tmpdir bar.proto "
+      "--experimental_editions");
+
+  ExpectNoErrors();
+
+  FileDescriptorSet descriptor_set;
+  ReadDescriptorSet("descriptor_set", &descriptor_set);
+  if (HasFatalFailure()) return;
+  EXPECT_EQ(4, descriptor_set.file_size());
+  if (descriptor_set.file(0).name() == "bar.proto") {
+    std::swap(descriptor_set.mutable_file()->mutable_data()[0],
+              descriptor_set.mutable_file()->mutable_data()[1]);
+  }
+  EXPECT_EQ("foo.proto", descriptor_set.file(0).name());
+  EXPECT_EQ("google/protobuf/descriptor.proto", descriptor_set.file(1).name());
+  EXPECT_EQ("custom_option.proto", descriptor_set.file(2).name());
+  EXPECT_EQ("bar.proto", descriptor_set.file(3).name());
+}
+
+TEST_F(CommandLineInterfaceTest, OptionImportWithDebugRedactFieldIsNotError) {
+  CreateTempFile("google/protobuf/descriptor.proto",
+                 google::protobuf::DescriptorProto::descriptor()->file()->DebugString());
+  CreateTempFile("custom_option.proto",
+                 R"schema(
+                    syntax = "proto2";
+                    import "google/protobuf/descriptor.proto";
+                    extend .google.protobuf.FileOptions {
+                      optional int32 file_opt = 5000 [debug_redact = true];
+                    }
+                )schema");
+  CreateTempFile("bar.proto",
+                 R"schema(
+                    edition = "2024";
+                    import option "custom_option.proto";
+                    option (file_opt) = 1;
+                    message Bar {
+                      int32 foo = 1;
+                    }
+                 )schema");
+
+  Run("protocol_compiler --descriptor_set_out=$tmpdir/descriptor_set "
+      "--include_imports --proto_path=$tmpdir bar.proto "
+      "--experimental_editions");
+
+  ExpectNoErrors();
+}
+
+TEST_F(CommandLineInterfaceTest, OptionImportWithDebugRedactIsError) {
+  CreateTempFile("google/protobuf/descriptor.proto",
+                 google::protobuf::DescriptorProto::descriptor()->file()->DebugString());
+  CreateTempFile("custom_option.proto",
+                 R"schema(
+                    syntax = "proto2";
+                    import "google/protobuf/descriptor.proto";
+                    enum MyEnum {
+                      MY_ENUM_VALUE = 0 [debug_redact = true];
+                    }
+                    extend .google.protobuf.FieldOptions {
+                      optional MyEnum file_opt = 5000 [debug_redact = true];
+                    }
+                )schema");
+  CreateTempFile("bar.proto",
+                 R"schema(
+                    edition = "2024";
+                    import option "custom_option.proto";
+                    message Bar {
+                      int32 foo = 1 [(file_opt) = MY_ENUM_VALUE];
+                    }
+                 )schema");
+
+  Run("protocol_compiler --descriptor_set_out=$tmpdir/descriptor_set "
+      "--include_imports --proto_path=$tmpdir bar.proto "
+      "--experimental_editions");
+
+  ExpectErrorSubstring(
+      "bar.proto: Option dependency custom_option.proto contains a custom "
+      "option file_opt marked debug_redact");
+}
+
+TEST_F(CommandLineInterfaceTest, OptionImportWithDebugRedactDeeplyNested) {
+  CreateTempFile("google/protobuf/descriptor.proto",
+                 google::protobuf::DescriptorProto::descriptor()->file()->DebugString());
+  CreateTempFile("custom_option.proto",
+                 R"schema(
+                    syntax = "proto2";
+                    import "google/protobuf/descriptor.proto";
+                    enum MyEnum {
+                      MY_ENUM_VALUE = 0 [debug_redact = true];
+                    }
+                    message Container {
+                      optional MyEnum enm = 1;
+                    }
+                    message MyMessage {
+                      optional MyMessage msg = 1;
+                      optional Container ctr = 2;
+                    }
+                    extend .google.protobuf.FieldOptions {
+                      optional MyMessage file_opt = 5000 [debug_redact = true];
+                    }
+                )schema");
+  CreateTempFile("bar.proto",
+                 R"schema(
+                    edition = "2024";
+                    import option "custom_option.proto";
+                    message Bar {
+                      int32 foo = 1 [(file_opt).msg = {}];
+                    }
+                 )schema");
+
+  Run("protocol_compiler --descriptor_set_out=$tmpdir/descriptor_set "
+      "--include_imports --proto_path=$tmpdir bar.proto "
+      "--experimental_editions");
+
+  ExpectErrorSubstring(
+      "bar.proto: Option dependency custom_option.proto contains a custom "
+      "option file_opt marked debug_redact");
 }
 
 TEST_F(CommandLineInterfaceTest, DescriptorSetOptionRetention) {
@@ -2829,8 +3918,9 @@ TEST_F(CommandLineInterfaceTest, ParseErrors) {
   Run("protocol_compiler --test_out=$tmpdir "
       "--proto_path=$tmpdir foo.proto");
 
-  ExpectErrorText(
-      "foo.proto:2:1: Expected top-level statement (e.g. \"message\").\n");
+  ExpectErrorSubstring(
+      "foo.proto:2:1: Expected top-level statement (e.g. "
+      "\"message\").\n");
 }
 
 TEST_F(CommandLineInterfaceTest, ParseErrors_DescriptorSetIn) {
@@ -2863,14 +3953,18 @@ TEST_F(CommandLineInterfaceTest, ParseErrorsMultipleFiles) {
   Run("protocol_compiler --test_out=$tmpdir "
       "--proto_path=$tmpdir foo.proto");
 
-  ExpectErrorText(
-      "bar.proto:2:1: Expected top-level statement (e.g. \"message\").\n");
-  ExpectErrorText(
-      "baz.proto:2:1: Import \"bar.proto\" was not found or had errors.\n");
-  ExpectErrorText(
-      "foo.proto:2:1: Import \"bar.proto\" was not found or had errors.\n");
-  ExpectErrorText(
-      "foo.proto:3:1: Import \"baz.proto\" was not found or had errors.\n");
+  ExpectErrorSubstring(
+      "bar.proto:2:1: Expected top-level statement (e.g. "
+      "\"message\").\n");
+  ExpectErrorSubstring(
+      "baz.proto:2:1: Import \"bar.proto\" was not found or had "
+      "errors.\n");
+  ExpectErrorSubstring(
+      "foo.proto:2:1: Import \"bar.proto\" was not found or had "
+      "errors.\n");
+  ExpectErrorSubstring(
+      "foo.proto:3:1: Import \"baz.proto\" was not found or had "
+      "errors.\n");
 }
 
 TEST_F(CommandLineInterfaceTest, RecursiveImportFails) {
@@ -3333,8 +4427,9 @@ TEST_F(CommandLineInterfaceTest, GccFormatErrors) {
   Run("protocol_compiler --test_out=$tmpdir "
       "--proto_path=$tmpdir --error_format=gcc foo.proto");
 
-  ExpectErrorText(
-      "foo.proto:2:1: Expected top-level statement (e.g. \"message\").\n");
+  ExpectErrorSubstring(
+      "foo.proto:2:1: Expected top-level statement (e.g. "
+      "\"message\").\n");
 }
 
 TEST_F(CommandLineInterfaceTest, MsvsFormatErrors) {
@@ -4117,6 +5212,7 @@ TEST_F(CommandLineInterfaceTest,
   ExpectNoErrors();
 }
 
+
 // Returns true if x is a prefix of y.
 bool IsPrefix(absl::Span<const int> x, absl::Span<const int> y) {
   return x.size() <= y.size() && x == y.subspan(0, x.size());
@@ -4161,6 +5257,222 @@ TEST_F(CommandLineInterfaceTest, SourceInfoOptionRetention) {
   for (const SourceCodeInfo::Location& location : source_code_info.location()) {
     EXPECT_FALSE(IsPrefix(declaration_option_path, location.path()));
   }
+}
+
+// ====== Visibility Tests =========
+
+TEST_F(CommandLineInterfaceTest, VisibilityFromSame) {
+  CreateTempFile("vis.proto", R"schema(
+        edition = "2024";
+        package vis.test;
+
+        local message LocalMessage {
+        }
+        export message ExportMessage {
+          LocalMessage foo = 1;
+        }
+        )schema");
+  Run("protocol_compiler --descriptor_set_out=$tmpdir/descriptor_set "
+      "--experimental_editions "  // remove when edition 2024 is valid
+      "--include_source_info --proto_path=$tmpdir vis.proto");
+
+  ExpectNoErrors();
+}
+
+TEST_F(CommandLineInterfaceTest, NonDefaultSymbolVisibilityBuiltInCodegen) {
+  CreateTempFile("vis.proto", R"schema(
+        edition = "2024";
+        package vis.test;
+        option features.default_symbol_visibility = EXPORT_ALL;
+
+        message TopLevelMessage {
+          message NestedMessage {
+          }
+          enum NestedEnum {
+            NESTED_ENUM_UNKNOWN = 0;
+            NESTED_ENUM_BAR = 1;
+          }
+        }
+        )schema");
+
+  CreateTempFile("good_importer.proto", R"schema(
+        edition = "2024";
+        import "vis.proto";
+        option features.default_symbol_visibility = EXPORT_ALL;
+
+        message GoodImport {
+          vis.test.TopLevelMessage foo = 1;
+          vis.test.TopLevelMessage.NestedMessage bar = 2;
+          vis.test.TopLevelMessage.NestedEnum baz = 3;
+        }
+        )schema");
+  Run("protocol_compiler --test_out=$tmpdir "
+      "--experimental_editions "  // remove when edition 2024 is valid
+      "--proto_path=$tmpdir good_importer.proto vis.proto");
+
+  ExpectNoErrors();
+}
+
+TEST_F(CommandLineInterfaceTest, NonDefaultSymbolVisibilityPluginCodegen) {
+  CreateTempFile("vis.proto", R"schema(
+        edition = "2024";
+        package vis.test;
+        option features.default_symbol_visibility = EXPORT_ALL;
+
+        message TopLevelMessage {
+          message NestedMessage {
+          }
+          enum NestedEnum {
+            NESTED_ENUM_UNKNOWN = 0;
+            NESTED_ENUM_BAR = 1;
+          }
+        }
+        )schema");
+
+  CreateTempFile("good_importer.proto", R"schema(
+        edition = "2024";
+        import "vis.proto";
+        option features.default_symbol_visibility = EXPORT_ALL;
+
+        message GoodImport {
+          vis.test.TopLevelMessage foo = 1;
+          vis.test.TopLevelMessage.NestedMessage bar = 2;
+          vis.test.TopLevelMessage.NestedEnum baz = 3;
+        }
+        )schema");
+  Run("protocol_compiler --plug_out=$tmpdir "
+      "--experimental_editions "  // remove when edition 2024 is valid
+      "--proto_path=$tmpdir good_importer.proto vis.proto");
+
+  ExpectNoErrors();
+}
+
+TEST_F(CommandLineInterfaceTest, ExplicitVisibilityFromOther) {
+  CreateTempFile("vis.proto", R"schema(
+        edition = "2024";
+        package vis.test;
+
+        local message LocalMessage {
+        }
+        export message ExportMessage {
+        }
+        )schema");
+
+  CreateTempFile("importer.proto",
+                 R"schema(
+        edition = "2024";
+        import "vis.proto";
+
+        message BadImport {
+          vis.test.LocalMessage foo = 1;
+        }
+      )schema");
+  Run("protocol_compiler --descriptor_set_out=$tmpdir/descriptor_set "
+      "--experimental_editions "  // remove when edition 2024 is valid
+      "--include_source_info --proto_path=$tmpdir importer.proto");
+
+  ExpectErrorSubstring(
+      "Symbol \"vis.test.LocalMessage\", "
+      "defined in \"vis.proto\"  is not visible from \"importer.proto\". It is "
+      "explicitly marked 'local' and cannot be accessed outside its own "
+      "file\n");
+}
+
+TEST_F(CommandLineInterfaceTest, Edition2024DefaultVisibilityFromOther) {
+  CreateTempFile("vis.proto", R"schema(
+        edition = "2024";
+        package vis.test;
+
+        message TopLevelMessage {
+          message NestedMessage {
+          }
+        }
+        )schema");
+
+  CreateTempFile("good_importer.proto", R"schema(
+        edition = "2024";
+        import "vis.proto";
+
+        message GoodImport {
+          vis.test.TopLevelMessage foo = 1;
+        }
+        )schema");
+  Run("protocol_compiler --descriptor_set_out=$tmpdir/descriptor_set "
+      "--experimental_editions "  // remove when edition 2024 is valid
+      "--include_source_info --proto_path=$tmpdir good_importer.proto");
+
+  ExpectNoErrors();
+
+  CreateTempFile("bad_importer.proto", R"schema(
+        edition = "2024";
+        import "vis.proto";
+
+        message BadImport {
+          vis.test.TopLevelMessage.NestedMessage foo = 1;
+        }
+        )schema");
+
+  Run("protocol_compiler --descriptor_set_out=$tmpdir/descriptor_set "
+      "--experimental_editions "  // remove when edition 2024 is valid
+      "--include_source_info --proto_path=$tmpdir bad_importer.proto");
+
+  ExpectErrorSubstring(
+      "Symbol "
+      "\"vis.test.TopLevelMessage.NestedMessage\", defined in \"vis.proto\"  "
+      "is not visible from \"bad_importer.proto\". It defaulted to local from "
+      "file-level 'option features.default_symbol_visibility = "
+      "'EXPORT_TOP_LEVEL'; and cannot be accessed outside its own file\n");
+}
+
+TEST_F(CommandLineInterfaceTest, VisibilityFromLocalExtender) {
+  CreateTempFile("vis.proto", R"schema(
+        edition = "2024";
+        package vis.test;
+
+        local message LocalExtendee {
+          extensions 1 to 100;
+        }
+        )schema");
+
+  CreateTempFile("bad_importer.proto", R"schema(
+        edition = "2024";
+        import "vis.proto";
+
+        extend vis.test.LocalExtendee {
+          string bar = 1;
+        }
+      )schema");
+
+  Run("protocol_compiler --descriptor_set_out=$tmpdir/descriptor_set "
+      "--experimental_editions "  // remove when edition 2024 is valid
+      "--include_source_info --proto_path=$tmpdir bad_importer.proto");
+
+  ExpectErrorSubstring(
+      "Symbol \"vis.test.LocalExtendee\", "
+      "defined in \"vis.proto\" target of extend is not visible from "
+      "\"bad_importer.proto\". It is explicitly marked 'local' and cannot be "
+      "accessed outside its own file\n");
+}
+
+TEST_F(CommandLineInterfaceTest, VisibilityFeatureSetStrictBadNestedMessage) {
+  CreateTempFile("vis.proto", R"schema(
+    edition = "2024";
+    package naming;
+
+    option features.default_symbol_visibility = STRICT;
+
+    local message LocalOuter {
+      export message Inner {
+      }
+    }
+  )schema");
+
+  Run("protocol_compiler --descriptor_set_out=$tmpdir/descriptor_set "
+      "--experimental_editions "  // remove when edition 2024 is valid
+      "--include_source_info --proto_path=$tmpdir vis.proto");
+  ExpectErrorSubstring(
+      "vis.proto: \"naming.LocalOuter.Inner\" is a nested message and cannot "
+      "be `export` with STRICT default_symbol_visibility");
 }
 
 // ===================================================================
@@ -4403,7 +5715,7 @@ TEST_P(EncodeDecodeTest, DecodeRaw) {
   message.set_optional_int32(123);
   message.set_optional_string("foo");
   std::string data;
-  message.SerializeToString(&data);
+  ABSL_CHECK(message.SerializeToString(&data));
 
   RedirectStdinFromText(data);
   EXPECT_TRUE(Run("--decode_raw", /*specify_proto_files=*/false));

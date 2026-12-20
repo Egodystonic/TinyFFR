@@ -1,9 +1,9 @@
 #!/bin/bash
 set -e
 
-# Host tools required by Android, WebGL, and iOS builds
+# Host tools required by Android, WASM, and iOS builds
 MOBILE_HOST_TOOLS="matc resgen cmgen filamesh uberz"
-WEB_HOST_TOOLS="${MOBILE_HOST_TOOLS} mipgen filamesh"
+WEB_HOST_TOOLS="${MOBILE_HOST_TOOLS} mipgen filamesh glslminifier"
 
 function print_help {
     local self_name=$(basename "$0")
@@ -25,6 +25,8 @@ function print_help {
     echo "        Enable matdbg."
     echo "    -t"
     echo "        Enable fgviewer."
+    echo "    -u"
+    echo "        Enable utils::Mutex debugging (lock-order inversion and self-deadlock detection)."
     echo "    -f"
     echo "        Always invoke CMake before incremental builds."
     echo "    -g"
@@ -34,16 +36,17 @@ function print_help {
     echo "    -m"
     echo "        Compile with make instead of ninja."
     echo "    -p platform1,platform2,..."
-    echo "        Where platformN is [desktop|android|ios|webgl|all]."
+    echo "        Where platformN is [desktop|android|ios|tvos|wasm|all]."
     echo "        Platform(s) to build, defaults to desktop."
-    echo "        Building for iOS will automatically perform a partial desktop build."
+    echo "        Building for iOS or tvOS will automatically perform a partial desktop build."
     echo "    -q abi1,abi2,..."
     echo "        Where platformN is [armeabi-v7a|arm64-v8a|x86|x86_64|all]."
     echo "        ABIs to build when the platform is Android. Defaults to all."
-    echo "    -u"
-    echo "        Run all unit tests, will trigger a debug build if needed."
     echo "    -v"
     echo "        Exclude Vulkan support from the Android build."
+    echo "    -E"
+    echo "        Disable C++ exceptions for the target build."
+    echo "        Separately built host tools retain exceptions because some tools require them."
     echo "    -W"
     echo "        Include WebGPU support for the target platform. (NOT functional atm)."
     echo "    -s"
@@ -51,8 +54,8 @@ function print_help {
     echo "    -e"
     echo "        Enable EGL on Linux support for desktop builds."
     echo "    -l"
-    echo "        Build arm64/x86_64 universal libraries."
-    echo "        For iOS, this builds universal binaries for devices and the simulator (implies -s)."
+    echo "        Build universal libraries/frameworks."
+    echo "        For iOS, this builds XCFrameworks for devices and the simulator (implies -s)."
     echo "        For macOS, this builds universal binaries for both Apple silicon and Intel-based Macs."
     echo "    -k sample1,sample2,..."
     echo "        When building for Android, also build select sample APKs."
@@ -79,8 +82,12 @@ function print_help {
     echo "        Enable perfetto traces on Android. Disabled by default on the Release build, enabled otherwise."
     echo "    -y build_type"
     echo "        Build the filament dependent tools (matc, resgen) separately from the project. This will set"
-    echo "        the tools as prebuilts that filament target will then use to build. The built_type option"
-    echo "        (debug|release) is meant to indicate the type of build of the resulting prebuilts."
+    echo "        the tools as prebuilts that filament target will then use to build. The build_type option"
+    echo "        (debug|release|none) is meant to indicate the type of build of the resulting prebuilts,"
+    echo "        or 'none' to disable the split build."
+    echo "        Defaults to 'release' (tools are always prebuilt as release unless overridden)."
+    echo "    -D"
+    echo "        Build Android Markdown documentation using Dokka."
     echo ""
     echo "Build types:"
     echo "    release"
@@ -170,8 +177,9 @@ ISSUE_RELEASE_BUILD=false
 # Default: build desktop only
 ISSUE_ANDROID_BUILD=false
 ISSUE_IOS_BUILD=false
+ISSUE_TVOS_BUILD=false
 ISSUE_DESKTOP_BUILD=true
-ISSUE_WEBGL_BUILD=false
+ISSUE_WASM_BUILD=false
 
 # Default: all
 ABI_ARMEABI_V7A=true
@@ -182,13 +190,13 @@ ABI_GRADLE_OPTION="all"
 
 ISSUE_ARCHIVES=false
 BUILD_JS_DOCS=false
+BUILD_DOKKA_DOCS=false
+PLATFORM_SPECIFIED=false
 
 ISSUE_CMAKE_ALWAYS=false
 
 ANDROID_SAMPLES=()
 BUILD_ANDROID_SAMPLES=false
-
-RUN_TESTS=false
 
 INSTALL_COMMAND=
 
@@ -204,6 +212,8 @@ MATDBG_OPTION="-DFILAMENT_ENABLE_MATDBG=OFF"
 MATDBG_GRADLE_OPTION=""
 FGVIEWER_OPTION="-DFILAMENT_ENABLE_FGVIEWER=OFF"
 FGVIEWER_GRADLE_OPTION=""
+MUTEX_DEBUG_OPTION="-DFILAMENT_DEBUG_MUTEX=OFF"
+MUTEX_DEBUG_GRADLE_OPTION=""
 
 MATOPT_OPTION=""
 MATOPT_GRADLE_OPTION=""
@@ -221,8 +231,8 @@ OSMESA_OPTION=""
 IOS_BUILD_SIMULATOR=false
 BUILD_UNIVERSAL_LIBRARIES=false
 
-ISSUE_SPLIT_BUILD=false
-SPLIT_BUILD_TYPE=""
+ISSUE_SPLIT_BUILD=true
+SPLIT_BUILD_TYPE="release"
 PREBUILT_TOOLS_DIR=""
 IMPORT_EXECUTABLES_DIR_OPTION="-DIMPORT_EXECUTABLES_DIR=out"
 
@@ -269,12 +279,15 @@ function build_tools_for_split_build {
         fi
     fi
 
+    # Host tools such as cmgen use exceptions even when the target runtime does not.
     cmake \
         -G "${BUILD_GENERATOR}" \
         -DFILAMENT_EXPORT_PREBUILT_EXECUTABLES_DIR=${PREBUILT_TOOLS_DIR} \
         -DCMAKE_BUILD_TYPE="${build_type_arg}" \
         ${WEBGPU_OPTION} \
         ${architectures} \
+        -DFILAMENT_ENABLE_EXCEPTIONS=ON \
+        ${MUTEX_DEBUG_OPTION} \
         ../..
 
     ${BUILD_COMMAND} ${WEB_HOST_TOOLS}
@@ -318,6 +331,8 @@ function build_desktop_target {
             ${BACKEND_DEBUG_FLAG_OPTION} \
             ${STEREOSCOPIC_OPTION} \
             ${OSMESA_OPTION} \
+            ${EXCEPTIONS_OPTION} \
+            ${MUTEX_DEBUG_OPTION} \
             ${architectures} \
             ../..
         ln -sf "out/cmake-${lc_target}/compile_commands.json" \
@@ -352,16 +367,75 @@ function build_desktop {
     fi
 }
 
-function build_webgl_with_target {
+# ==================================================================================================
+# Emdawnwebgpu (Dawn WebGPU bindings for WebAssembly/Emscripten)
+#
+# Builds the `emdawnwebgpu_pkg` target locally from `third_party/dawn` using Emscripten.
+#
+# Why this is needed:
+#   Emscripten's built-in remote port (`--use-port=emdawnwebgpu`) downloads a pinned, pre-built
+#   snapshot of Emdawnwebgpu that may lag behind in-tree `third_party/dawn` features (such as
+#   texture component swizzles and recent WebGPU spec updates).
+#
+#   Building `emdawnwebgpu_pkg` locally generates up-to-date C/C++ headers (webgpu.h, webgpu_cpp.h)
+#   and JavaScript runtime glue (library_webgpu.js, struct info tables) directly from the in-tree
+#   Dawn schema (dawn.json). The resulting `emdawnwebgpu.port.py` is then supplied to Emscripten
+#   via `--use-port=<path_to_port.py>` during compilation and linking of Filament's WebAssembly
+#   targets.
+#
+#   Note: If you want to use Emscripten's default built-in version of the port instead of the
+#   in-tree build from third_party/dawn, change `--use-port=${dawn_port_path}` to
+#   `--use-port=emdawnwebgpu` in `build_wasm_with_target` and skip `build_wasm_dawn_package`.
+# ==================================================================================================
+function build_wasm_dawn_package {
+    local dawn_build_dir="out/cmake-wasm-dawn"
+
+    echo "Building in-tree emdawnwebgpu_pkg from third_party/dawn..."
+    mkdir -p "${dawn_build_dir}"
+
+    (
+        # Apply the Emscripten environment within a subshell.
+        # shellcheck disable=SC1090
+        source "${EMSDK}/emsdk_env.sh"
+        pushd "${dawn_build_dir}" > /dev/null
+
+        if [[ ! -d "CMakeFiles" ]] || [[ "${ISSUE_CMAKE_ALWAYS}" == "true" ]]; then
+            emcmake cmake ../../third_party/dawn \
+                -G "${BUILD_GENERATOR}" \
+                -DDAWN_ABSEIL_DIR="${PWD}/../../third_party/abseil" \
+                -DDAWN_BUILD_TESTS=OFF \
+                -DDAWN_BUILD_SAMPLES=OFF \
+                -DDAWN_BUILD_PROTOBUF=OFF \
+                -DDAWN_SUPPORTS_CXX_MODULES=OFF \
+                -DTINT_BUILD_TESTS=OFF \
+                -DTINT_BUILD_BENCHMARKS=OFF
+        fi
+
+        cmake --build . --target emdawnwebgpu_pkg
+        popd > /dev/null
+    )
+}
+
+function build_wasm_with_target {
     local lc_target=$(echo "$1" | tr '[:upper:]' '[:lower:]')
 
-    echo "Building WebGL ${lc_target}..."
-    mkdir -p "out/cmake-webgl-${lc_target}"
-    pushd "out/cmake-webgl-${lc_target}" > /dev/null
+    echo "Building WASM ${lc_target}..."
+    mkdir -p "out/cmake-wasm-${lc_target}"
+    pushd "out/cmake-wasm-${lc_target}" > /dev/null
 
     if [[ ! "${BUILD_TARGETS}" ]]; then
         BUILD_TARGETS=${BUILD_CUSTOM_TARGETS}
         ISSUE_CMAKE_ALWAYS=true
+    fi
+
+    if [[ "${WEBGPU_OPTION}" == *"-DFILAMENT_SUPPORTS_WEBGPU=ON"* ]]; then
+        local root_dir="$(cd ../.. && pwd)"
+        local dawn_port_path="${root_dir}/out/cmake-wasm-dawn/emdawnwebgpu_pkg/emdawnwebgpu.port.py"
+        # Note: If you want to use Emscripten's default built-in version of the port instead
+        # of the in-tree package, replace "${dawn_port_path}" with "emdawnwebgpu"
+        # (i.e. --use-port=emdawnwebgpu).
+        WEBGPU_OPTION="${WEBGPU_OPTION} -DCMAKE_CXX_FLAGS=\"--use-port=${dawn_port_path}\""
+        WEBGPU_OPTION="${WEBGPU_OPTION} -DCMAKE_C_FLAGS=\"--use-port=${dawn_port_path}\""
     fi
 
     if [[ ! -d "CMakeFiles" ]] || [[ "${ISSUE_CMAKE_ALWAYS}" == "true" ]]; then
@@ -374,12 +448,14 @@ function build_webgl_with_target {
             ${IMPORT_EXECUTABLES_DIR_OPTION} \
             -DCMAKE_TOOLCHAIN_FILE="${EMSDK}/upstream/emscripten/cmake/Modules/Platform/Emscripten.cmake" \
             -DCMAKE_BUILD_TYPE="$1" \
-            -DCMAKE_INSTALL_PREFIX="../webgl-${lc_target}/filament" \
-            -DWEBGL=1 \
+            -DCMAKE_INSTALL_PREFIX="../wasm-${lc_target}/filament" \
+            -DWASM=1 \
             ${WEBGPU_OPTION} \
             ${BACKEND_DEBUG_FLAG_OPTION} \
+            ${EXCEPTIONS_OPTION} \
+            ${MUTEX_DEBUG_OPTION} \
             ../..
-        ln -sf "out/cmake-webgl-${lc_target}/compile_commands.json" \
+        ln -sf "out/cmake-wasm-${lc_target}/compile_commands.json" \
            ../../compile_commands.json
         ${BUILD_COMMAND} ${BUILD_TARGETS}
         )
@@ -411,7 +487,7 @@ function build_webgl_with_target {
     popd > /dev/null
 }
 
-function build_webgl {
+function build_wasm {
     # For the host tools, suppress install and always use Release.
     local old_install_command=${INSTALL_COMMAND}; INSTALL_COMMAND=
     local old_issue_debug_build=${ISSUE_DEBUG_BUILD}; ISSUE_DEBUG_BUILD=false
@@ -423,12 +499,16 @@ function build_webgl {
     ISSUE_DEBUG_BUILD=${old_issue_debug_build}
     ISSUE_RELEASE_BUILD=${old_issue_release_build}
 
+    if [[ "${WEBGPU_OPTION}" == *"-DFILAMENT_SUPPORTS_WEBGPU=ON"* ]]; then
+        build_wasm_dawn_package
+    fi
+
     if [[ "${ISSUE_DEBUG_BUILD}" == "true" ]]; then
-        build_webgl_with_target "Debug"
+        build_wasm_with_target "Debug"
     fi
 
     if [[ "${ISSUE_RELEASE_BUILD}" == "true" ]]; then
-        build_webgl_with_target "Release"
+        build_wasm_with_target "Release"
     fi
 }
 
@@ -457,6 +537,8 @@ function build_android_target {
             ${BACKEND_DEBUG_FLAG_OPTION} \
             ${STEREOSCOPIC_OPTION} \
             ${ENABLE_PERFETTO} \
+            ${EXCEPTIONS_OPTION} \
+            ${MUTEX_DEBUG_OPTION} \
             ../..
         ln -sf "out/cmake-android-${lc_target}-${arch}/compile_commands.json" \
            ../../compile_commands.json
@@ -556,36 +638,36 @@ function build_android {
         archive_android "Release"
     fi
 
+    local root_dir=$(pwd)
+
     pushd android > /dev/null
 
     if [[ "${ISSUE_DEBUG_BUILD}" == "true" ]]; then
+        local sample_targets=()
+        local skip_samples_option="-Pcom.google.android.filament.skip-samples"
+        if [[ "${BUILD_ANDROID_SAMPLES}" == "true" ]]; then
+            skip_samples_option=""
+            for sample in ${ANDROID_SAMPLES}; do
+                sample_targets+=(":samples:${sample}:assembleDebug")
+            done
+        fi
+
         ./gradlew \
             -Pcom.google.android.filament.dist-dir=../out/android-debug/filament \
+            -Pcom.google.android.filament.tools-dir=${root_dir}/out/debug/filament \
             -Pcom.google.android.filament.abis=${ABI_GRADLE_OPTION} \
+            ${skip_samples_option} \
             ${VULKAN_ANDROID_GRADLE_OPTION} \
             ${WEBGPU_ANDROID_GRADLE_OPTION} \
             ${MATDBG_GRADLE_OPTION} \
             ${FGVIEWER_GRADLE_OPTION} \
             ${MATOPT_GRADLE_OPTION} \
+            ${MUTEX_DEBUG_GRADLE_OPTION} \
             :filament-android:assembleDebug \
             :gltfio-android:assembleDebug \
-            :filament-utils-android:assembleDebug
-
-        ./gradlew \
-            -Pcom.google.android.filament.dist-dir=../out/android-debug/filament \
-            -Pcom.google.android.filament.abis=${ABI_GRADLE_OPTION} \
-            ${WEBGPU_ANDROID_GRADLE_OPTION} \
-            :filamat-android:assembleDebug
-
-        if [[ "${BUILD_ANDROID_SAMPLES}" == "true" ]]; then
-            for sample in ${ANDROID_SAMPLES}; do
-                ./gradlew \
-                    -Pcom.google.android.filament.dist-dir=../out/android-debug/filament \
-                    -Pcom.google.android.filament.abis=${ABI_GRADLE_OPTION} \
-                    ${MATOPT_GRADLE_OPTION} \
-                    :samples:${sample}:assembleDebug
-            done
-        fi
+            :filament-utils-android:assembleDebug \
+            :filamat-android:assembleDebug \
+            "${sample_targets[@]}"
 
         if [[ "${INSTALL_COMMAND}" ]]; then
             echo "Installing out/filamat-android-debug.aar..."
@@ -611,33 +693,31 @@ function build_android {
     fi
 
     if [[ "${ISSUE_RELEASE_BUILD}" == "true" ]]; then
+        local sample_targets=()
+        local skip_samples_option="-Pcom.google.android.filament.skip-samples"
+        if [[ "${BUILD_ANDROID_SAMPLES}" == "true" ]]; then
+            skip_samples_option=""
+            for sample in ${ANDROID_SAMPLES}; do
+                sample_targets+=(":samples:${sample}:assembleRelease")
+            done
+        fi
+
         ./gradlew \
             -Pcom.google.android.filament.dist-dir=../out/android-release/filament \
+            -Pcom.google.android.filament.tools-dir=${root_dir}/out/release/filament \
             -Pcom.google.android.filament.abis=${ABI_GRADLE_OPTION} \
+            ${skip_samples_option} \
             ${VULKAN_ANDROID_GRADLE_OPTION} \
             ${WEBGPU_ANDROID_GRADLE_OPTION} \
             ${MATDBG_GRADLE_OPTION} \
             ${FGVIEWER_GRADLE_OPTION} \
             ${MATOPT_GRADLE_OPTION} \
+            ${MUTEX_DEBUG_GRADLE_OPTION} \
             :filament-android:assembleRelease \
             :gltfio-android:assembleRelease \
-            :filament-utils-android:assembleRelease
-
-        ./gradlew \
-            -Pcom.google.android.filament.dist-dir=../out/android-release/filament \
-            -Pcom.google.android.filament.abis=${ABI_GRADLE_OPTION} \
-            ${WEBGPU_ANDROID_GRADLE_OPTION} \
-            :filamat-android:assembleRelease
-
-        if [[ "${BUILD_ANDROID_SAMPLES}" == "true" ]]; then
-            for sample in ${ANDROID_SAMPLES}; do
-                ./gradlew \
-                    -Pcom.google.android.filament.dist-dir=../out/android-release/filament \
-                    -Pcom.google.android.filament.abis=${ABI_GRADLE_OPTION} \
-                    ${MATOPT_GRADLE_OPTION} \
-                    :samples:${sample}:assembleRelease
-            done
-        fi
+            :filament-utils-android:assembleRelease \
+            :filamat-android:assembleRelease \
+            "${sample_targets[@]}"
 
         if [[ "${INSTALL_COMMAND}" ]]; then
             echo "Installing out/filamat-android-release.aar..."
@@ -669,18 +749,21 @@ function build_ios_target {
     local lc_target=$(echo "$1" | tr '[:upper:]' '[:lower:]')
     local arch=$2
     local platform=$3
+    # Output name: "ios" (default) or "tvos"; selects out/cmake-<name>-* and
+    # the out/<name>-<type>/filament install prefix.
+    local out_name=${4:-ios}
 
-    echo "Building iOS ${lc_target} (${arch}) for ${platform}..."
-    mkdir -p "out/cmake-ios-${lc_target}-${arch}"
+    echo "Building ${out_name} ${lc_target} (${arch}) for ${platform}..."
+    mkdir -p "out/cmake-${out_name}-${lc_target}-${arch}-${platform}"
 
-    pushd "out/cmake-ios-${lc_target}-${arch}" > /dev/null
+    pushd "out/cmake-${out_name}-${lc_target}-${arch}-${platform}" > /dev/null
 
     if [[ ! -d "CMakeFiles" ]] || [[ "${ISSUE_CMAKE_ALWAYS}" == "true" ]]; then
         cmake \
             -G "${BUILD_GENERATOR}" \
             ${IMPORT_EXECUTABLES_DIR_OPTION} \
             -DCMAKE_BUILD_TYPE="$1" \
-            -DCMAKE_INSTALL_PREFIX="../ios-${lc_target}/filament" \
+            -DCMAKE_INSTALL_PREFIX="../${out_name}-${lc_target}/filament" \
             -DIOS_ARCH="${arch}" \
             -DPLATFORM_NAME="${platform}" \
             -DIOS=1 \
@@ -690,8 +773,10 @@ function build_ios_target {
             ${MATDBG_OPTION} \
             ${MATOPT_OPTION} \
             ${STEREOSCOPIC_OPTION} \
+            ${EXCEPTIONS_OPTION} \
+            ${MUTEX_DEBUG_OPTION} \
             ../..
-        ln -sf "out/cmake-ios-${lc_target}-${arch}/compile_commands.json" \
+        ln -sf "out/cmake-${out_name}-${lc_target}-${arch}/compile_commands.json" \
            ../../compile_commands.json
     fi
 
@@ -718,6 +803,71 @@ function archive_ios {
     fi
 }
 
+function archive_tvos {
+    local lc_target=$(echo "$1" | tr '[:upper:]' '[:lower:]')
+
+    if [[ -d "out/tvos-${lc_target}/filament" ]]; then
+        if [[ "${ISSUE_ARCHIVES}" == "true" ]]; then
+            echo "Generating out/filament-${lc_target}-tvos.tgz..."
+            pushd "out/tvos-${lc_target}" > /dev/null
+            tar -czvf "../filament-${lc_target}-tvos.tgz" filament
+            popd > /dev/null
+        fi
+    fi
+}
+
+function build_tvos_type {
+    # Builds one configuration (Debug/Release) for tvOS: device + (optionally)
+    # simulator, then bundles XCFrameworks. Mirrors the iOS flow; tvOS
+    # simulators are arm64-only in practice (Apple silicon hosts).
+    local target=$1
+    local lc_target=$(echo "$1" | tr '[:upper:]' '[:lower:]')
+    local out_dir="out/tvos-${lc_target}/filament"
+    local lib_dir="${out_dir}/lib"
+
+    build_ios_target "${target}" "arm64" "appletvos" "tvos"
+
+    if [[ "${IOS_BUILD_SIMULATOR}" == "true" ]]; then
+        build_ios_target "${target}" "arm64" "appletvsimulator" "tvos"
+    fi
+
+    if [[ ! "${INSTALL_COMMAND}" ]]; then
+        echo "Skipping tvOS XCFramework bundling: pass -i to install the libraries first."
+        return
+    fi
+
+    local xcframework_paths=("${lib_dir}/arm64-appletvos")
+    if [[ -d "${lib_dir}/arm64-appletvsimulator" ]]; then
+        xcframework_paths+=("${lib_dir}/arm64-appletvsimulator")
+    fi
+
+    build/ios/create-xc-frameworks.sh -o "${lib_dir}" "${xcframework_paths[@]}"
+
+    rm -rf \
+        "${lib_dir}/arm64-appletvos" \
+        "${lib_dir}/arm64-appletvsimulator"
+
+    archive_tvos "${target}"
+}
+
+function build_tvos {
+    # Suppress intermediate desktop tools install
+    local old_install_command=${INSTALL_COMMAND}
+    INSTALL_COMMAND=
+
+    build_desktop "${MOBILE_HOST_TOOLS}"
+
+    INSTALL_COMMAND=${old_install_command}
+
+    if [[ "${ISSUE_DEBUG_BUILD}" == "true" ]]; then
+        build_tvos_type "Debug"
+    fi
+
+    if [[ "${ISSUE_RELEASE_BUILD}" == "true" ]]; then
+        build_tvos_type "Release"
+    fi
+}
+
 function build_ios {
     # Suppress intermediate desktop tools install
     local old_install_command=${INSTALL_COMMAND}
@@ -731,37 +881,78 @@ function build_ios {
     # only arm64 devices support OpenGL 3.0 / Metal
 
     if [[ "${ISSUE_DEBUG_BUILD}" == "true" ]]; then
+        local out_dir="out/ios-debug/filament"
+        local lib_dir="${out_dir}/lib"
+        
         build_ios_target "Debug" "arm64" "iphoneos"
+        
         if [[ "${IOS_BUILD_SIMULATOR}" == "true" ]]; then
+            build_ios_target "Debug" "arm64" "iphonesimulator"
             build_ios_target "Debug" "x86_64" "iphonesimulator"
+            
+            # Create a universal library for the simulator
+            build/ios/create-universal-libs.sh \
+                -o "${lib_dir}/universal" \
+                "${lib_dir}/arm64-iphonesimulator" \
+                "${lib_dir}/x86_64-iphonesimulator"
         fi
 
-        if [[ "${BUILD_UNIVERSAL_LIBRARIES}" == "true" ]]; then
-            build/ios/create-universal-libs.sh \
-                -o out/ios-debug/filament/lib/universal \
-                out/ios-debug/filament/lib/arm64 \
-                out/ios-debug/filament/lib/x86_64
-            rm -rf out/ios-debug/filament/lib/arm64
-            rm -rf out/ios-debug/filament/lib/x86_64
+        # Always create XCFrameworks
+        local xcframework_paths=("${lib_dir}/arm64-iphoneos")
+        if [[ -d "${lib_dir}/universal" ]]; then
+            xcframework_paths+=("${lib_dir}/universal")
+        elif [[ -d "${lib_dir}/arm64-iphonesimulator" ]]; then
+            # If we built only one simulator arch but not both
+            xcframework_paths+=("${lib_dir}/arm64-iphonesimulator")
+        elif [[ -d "${lib_dir}/x86_64-iphonesimulator" ]]; then
+            xcframework_paths+=("${lib_dir}/x86_64-iphonesimulator")
         fi
+
+        build/ios/create-xc-frameworks.sh -o "${lib_dir}" "${xcframework_paths[@]}"
+
+        rm -rf \
+            "${lib_dir}/arm64-iphoneos" \
+            "${lib_dir}/arm64-iphonesimulator" \
+            "${lib_dir}/x86_64-iphonesimulator" \
+            "${lib_dir}/universal"
 
         archive_ios "Debug"
     fi
 
     if [[ "${ISSUE_RELEASE_BUILD}" == "true" ]]; then
+        local out_dir="out/ios-release/filament"
+        local lib_dir="${out_dir}/lib"
+
         build_ios_target "Release" "arm64" "iphoneos"
+        
         if [[ "${IOS_BUILD_SIMULATOR}" == "true" ]]; then
+            build_ios_target "Release" "arm64" "iphonesimulator"
             build_ios_target "Release" "x86_64" "iphonesimulator"
+            
+            # Create a universal library for the simulator
+            build/ios/create-universal-libs.sh \
+                -o "${lib_dir}/universal" \
+                "${lib_dir}/arm64-iphonesimulator" \
+                "${lib_dir}/x86_64-iphonesimulator"
         fi
 
-        if [[ "${BUILD_UNIVERSAL_LIBRARIES}" == "true" ]]; then
-            build/ios/create-universal-libs.sh \
-                -o out/ios-release/filament/lib/universal \
-                out/ios-release/filament/lib/arm64 \
-                out/ios-release/filament/lib/x86_64
-            rm -rf out/ios-release/filament/lib/arm64
-            rm -rf out/ios-release/filament/lib/x86_64
+        # Always create XCFrameworks
+        local xcframework_paths=("${lib_dir}/arm64-iphoneos")
+        if [[ -d "${lib_dir}/universal" ]]; then
+            xcframework_paths+=("${lib_dir}/universal")
+        elif [[ -d "${lib_dir}/arm64-iphonesimulator" ]]; then
+            xcframework_paths+=("${lib_dir}/arm64-iphonesimulator")
+        elif [[ -d "${lib_dir}/x86_64-iphonesimulator" ]]; then
+            xcframework_paths+=("${lib_dir}/x86_64-iphonesimulator")
         fi
+
+        build/ios/create-xc-frameworks.sh -o "${lib_dir}" "${xcframework_paths[@]}"
+
+        rm -rf \
+            "${lib_dir}/arm64-iphoneos" \
+            "${lib_dir}/arm64-iphonesimulator" \
+            "${lib_dir}/x86_64-iphonesimulator" \
+            "${lib_dir}/universal"
 
         archive_ios "Release"
     fi
@@ -794,7 +985,7 @@ function validate_build_command {
         fi
     fi
     # If building a WebAssembly module, ensure we know where Emscripten lives.
-    if [[ "${EMSDK}" == "" ]] && [[ "${ISSUE_WEBGL_BUILD}" == "true" ]]; then
+    if [[ "${EMSDK}" == "" ]] && [[ "${ISSUE_WASM_BUILD}" == "true" ]]; then
         echo "Error: EMSDK is not set, exiting"
         exit 1
     fi
@@ -806,32 +997,6 @@ function validate_build_command {
     fi
 
     set -e
-}
-
-function run_test {
-    local test=$1
-    # The input string might contain arguments, so we use "set -- $test" to replace $1 with the
-    # first whitespace-separated token in the string.
-    # shellcheck disable=SC2086
-    set -- ${test}
-    local test_name=$(basename "$1")
-    # shellcheck disable=SC2086
-    ./out/cmake-debug/${test} --gtest_output="xml:out/test-results/${test_name}/sponge_log.xml"
-}
-
-function run_tests {
-    if [[ "${ISSUE_WEBGL_BUILD}" == "true" ]]; then
-        if ! echo "TypeScript $(tsc --version)" ; then
-            tsc --noEmit \
-                third_party/gl-matrix/gl-matrix.d.ts \
-                web/filament-js/filament.d.ts \
-                web/filament-js/test.ts
-        fi
-    else
-        while read -r test; do
-            run_test "${test}"
-        done < build/common/test_list.txt
-    fi
 }
 
 function check_debug_release_build {
@@ -850,7 +1015,7 @@ function check_debug_release_build {
 
 pushd "$(dirname "$0")" > /dev/null
 
-while getopts ":hacCfgimp:q:uvWslwedtk:bVx:S:X:Py:" opt; do
+while getopts ":hacCfgDimp:q:vWslwedtk:bVx:S:X:Py:ETu" opt; do
     case ${opt} in
         h)
             print_help
@@ -868,13 +1033,18 @@ while getopts ":hacCfgimp:q:uvWslwedtk:bVx:S:X:Py:" opt; do
             ;;
         d)
             PRINT_MATDBG_HELP=true
-            MATDBG_OPTION="-DFILAMENT_ENABLE_MATDBG=ON, -DFILAMENT_BUILD_FILAMAT=ON"
+            MATDBG_OPTION="-DFILAMENT_ENABLE_MATDBG=ON -DFILAMENT_BUILD_FILAMAT=ON"
             MATDBG_GRADLE_OPTION="-Pcom.google.android.filament.matdbg"
             ;;
         t)
             PRINT_FGVIEWER_HELP=true
             FGVIEWER_OPTION="-DFILAMENT_ENABLE_FGVIEWER=ON"
             FGVIEWER_GRADLE_OPTION="-Pcom.google.android.filament.fgviewer"
+            ;;
+        u)
+            MUTEX_DEBUG_OPTION="-DFILAMENT_DEBUG_MUTEX=ON"
+            MUTEX_DEBUG_GRADLE_OPTION="-Pcom.google.android.filament.mutexdebug"
+            echo "Enabled utils::Mutex debugging"
             ;;
         f)
             ISSUE_CMAKE_ALWAYS=true
@@ -891,6 +1061,7 @@ while getopts ":hacCfgimp:q:uvWslwedtk:bVx:S:X:Py:" opt; do
             BUILD_COMMAND="make"
             ;;
         p)
+            PLATFORM_SPECIFIED=true
             ISSUE_DESKTOP_BUILD=false
             platforms=$(echo "${OPTARG}" | tr ',' '\n')
             for platform in ${platforms}
@@ -905,18 +1076,21 @@ while getopts ":hacCfgimp:q:uvWslwedtk:bVx:S:X:Py:" opt; do
                     ios)
                         ISSUE_IOS_BUILD=true
                     ;;
-                    webgl)
-                        ISSUE_WEBGL_BUILD=true
+                    tvos)
+                        ISSUE_TVOS_BUILD=true
+                    ;;
+                    wasm)
+                        ISSUE_WASM_BUILD=true
                     ;;
                     all)
                         ISSUE_ANDROID_BUILD=true
                         ISSUE_IOS_BUILD=true
                         ISSUE_DESKTOP_BUILD=true
-                        ISSUE_WEBGL_BUILD=false
+                        ISSUE_WASM_BUILD=false
                     ;;
                     *)
                         echo "Unknown platform ${platform}"
-                        echo "Platform must be one of [desktop|android|ios|webgl|all]"
+                        echo "Platform must be one of [desktop|android|ios|tvos|wasm|all]"
                         echo ""
                         exit 1
                     ;;
@@ -960,10 +1134,6 @@ while getopts ":hacCfgimp:q:uvWslwedtk:bVx:S:X:Py:" opt; do
                 esac
             done
             ;;
-        u)
-            ISSUE_DEBUG_BUILD=true
-            RUN_TESTS=true
-            ;;
         v)
             VULKAN_ANDROID_OPTION="-DFILAMENT_SUPPORTS_VULKAN=OFF"
             VULKAN_ANDROID_GRADLE_OPTION="-Pcom.google.android.filament.exclude-vulkan"
@@ -971,7 +1141,8 @@ while getopts ":hacCfgimp:q:uvWslwedtk:bVx:S:X:Py:" opt; do
             echo "Consider using -c after changing this option to clear the Gradle cache."
             ;;
         W)
-            WEBGPU_OPTION="-DFILAMENT_SUPPORTS_WEBGPU=ON"
+            WEBGPU_OPTION='-DFILAMENT_SUPPORTS_WEBGPU=ON'
+
             WEBGPU_ANDROID_GRADLE_OPTION="-Pcom.google.android.filament.include-webgpu"
             echo "Enable support for WebGPU(Experimental) in the core Filament library."
             ;;
@@ -995,11 +1166,17 @@ while getopts ":hacCfgimp:q:uvWslwedtk:bVx:S:X:Py:" opt; do
         b)  ASAN_UBSAN_OPTION="-DFILAMENT_ENABLE_ASAN_UBSAN=ON"
             echo "Enabled ASAN/UBSAN"
             ;;
+        T)  ASAN_UBSAN_OPTION="-DFILAMENT_ENABLE_TSAN=ON"
+            echo "Enabled TSan"
+            ;;
         V)  COVERAGE_OPTION="-DFILAMENT_ENABLE_COVERAGE=ON"
             echo "Enabled coverage"
             ;;
         P)  ENABLE_PERFETTO="-DFILAMENT_ENABLE_PERFETTO=ON"
             echo "Enabled perfetto"
+            ;;
+        E)  EXCEPTIONS_OPTION="-DFILAMENT_ENABLE_EXCEPTIONS=OFF"
+            echo "Disabling exceptions."
             ;;
         x)  BACKEND_DEBUG_FLAG_OPTION="-DFILAMENT_BACKEND_DEBUG_FLAG=${OPTARG}"
             ;;
@@ -1019,15 +1196,21 @@ while getopts ":hacCfgimp:q:uvWslwedtk:bVx:S:X:Py:" opt; do
             ;;
         X)  OSMESA_OPTION="-DFILAMENT_OSMESA_PATH=${OPTARG}"
             ;;
+        D)
+            BUILD_DOKKA_DOCS=true
+            ;;
         y)
-            ISSUE_SPLIT_BUILD=true
             SPLIT_BUILD_TYPE=${OPTARG}
             case $(echo "${SPLIT_BUILD_TYPE}" | tr '[:upper:]' '[:lower:]') in
                 debug|release)
+                    ISSUE_SPLIT_BUILD=true
+                    ;;
+                none)
+                    ISSUE_SPLIT_BUILD=false
                     ;;
                 *)
                     echo "Unknown build type for -y: ${SPLIT_BUILD_TYPE}"
-                    echo "Build type must be one of [debug|release]"
+                    echo "Build type must be one of [debug|release|none]"
                     echo ""
                     exit 1
                     ;;
@@ -1048,7 +1231,7 @@ while getopts ":hacCfgimp:q:uvWslwedtk:bVx:S:X:Py:" opt; do
     esac
 done
 
-if [[ "$#" == "0" ]]; then
+if [[ "$#" == "0" ]] && [[ "${BUILD_DOKKA_DOCS}" != "true" ]]; then
     print_help
     exit 1
 fi
@@ -1065,14 +1248,12 @@ for arg; do
     fi
 done
 
-validate_build_command
-
-if [[ "${ISSUE_SPLIT_BUILD}" == "true" ]]; then
-    # Capitalize first letter of SPLIT_BUILD_TYPE
-    SPLIT_BUILD_TYPE_CAPITALIZED="$(echo ${SPLIT_BUILD_TYPE:0:1} | tr '[:lower:]' '[:upper:]')${SPLIT_BUILD_TYPE:1}"
-    build_tools_for_split_build "${SPLIT_BUILD_TYPE_CAPITALIZED}"
-    IMPORT_EXECUTABLES_DIR_OPTION="-DFILAMENT_IMPORT_PREBUILT_EXECUTABLES_DIR=${PREBUILT_TOOLS_DIR}"
+# Prevent building desktop if only docs are requested.
+if [[ "${BUILD_DOKKA_DOCS}" == "true" ]] && [[ "${PLATFORM_SPECIFIED}" != "true" ]]; then
+    ISSUE_DESKTOP_BUILD=false
 fi
+
+validate_build_command
 
 if [[ "${ISSUE_CLEAN}" == "true" ]]; then
     build_clean
@@ -1080,6 +1261,16 @@ fi
 
 if [[ "${ISSUE_CLEAN_AGGRESSIVE}" == "true" ]]; then
     build_clean_aggressive
+fi
+
+# Only runs the split build for tools if an actual debug or release build is requested.
+# This prevents the split build from being triggered when a clean (-c or -C) is requested.
+if [[ "${ISSUE_SPLIT_BUILD}" == "true" ]] && \
+   [[ "${ISSUE_DEBUG_BUILD}" == "true" || "${ISSUE_RELEASE_BUILD}" == "true" ]]; then
+    # Capitalize first letter of SPLIT_BUILD_TYPE
+    SPLIT_BUILD_TYPE_CAPITALIZED="$(echo ${SPLIT_BUILD_TYPE:0:1} | tr '[:lower:]' '[:upper:]')${SPLIT_BUILD_TYPE:1}"
+    build_tools_for_split_build "${SPLIT_BUILD_TYPE_CAPITALIZED}"
+    IMPORT_EXECUTABLES_DIR_OPTION="-DFILAMENT_IMPORT_PREBUILT_EXECUTABLES_DIR=${PREBUILT_TOOLS_DIR}"
 fi
 
 if [[ "${ISSUE_DESKTOP_BUILD}" == "true" ]]; then
@@ -1094,12 +1285,19 @@ if [[ "${ISSUE_IOS_BUILD}" == "true" ]]; then
     check_debug_release_build build_ios
 fi
 
-if [[ "${ISSUE_WEBGL_BUILD}" == "true" ]]; then
-    check_debug_release_build build_webgl
+if [[ "${ISSUE_TVOS_BUILD}" == "true" ]]; then
+    check_debug_release_build build_tvos
 fi
 
-if [[ "${RUN_TESTS}" == "true" ]]; then
-    run_tests
+if [[ "${ISSUE_WASM_BUILD}" == "true" ]]; then
+    check_debug_release_build build_wasm
+fi
+
+if [[ "${BUILD_DOKKA_DOCS}" == "true" ]]; then
+    echo "Generating Android Markdown documentation using Dokka..."
+    pushd android > /dev/null
+    ./gradlew filament-android:dokkaGfm
+    popd > /dev/null
 fi
 
 if [[ "${PRINT_MATDBG_HELP}" == "true" ]]; then

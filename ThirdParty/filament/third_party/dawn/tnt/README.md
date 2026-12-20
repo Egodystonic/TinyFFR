@@ -6,19 +6,17 @@ It is not automated at this point. Following are the rough steps on how to do it
 ```
 cd third_party
 mkdir dawn_copy && cd dawn_copy
-git init &&
-git fetch --depth=1 https://dawn.googlesource.com/dawn --tag chromium/7353
+git init
+git fetch --depth=1 https://dawn.googlesource.com/dawn refs/heads/chromium/8021
 git reset --hard FETCH_HEAD
 python3 tools/fetch_dawn_dependencies.py
 find . -name .git -type d -print0 | xargs -0 rm -r
 <update .gitignore to remove third_party/entries from there>
-rm -r test testing webgpu-cts docs
+rm -rf test testing webgpu-cts docs
 cp -r ../dawn/tnt .
 cd ..
 rm -rf dawn
 mv dawn_copy dawn
-patch -p2 < dawn/tnt/dawn-generator-CMakeList.patch
-patch -p2 < dawn/tnt/remove-vk-macos-restriction.patch
 # remove redundant 3rd party dependencies with Filament itself
 rm -rf \
     dawn/third_party/abseil-cpp \
@@ -26,12 +24,12 @@ rm -rf \
     dawn/third_party/spirv-cross \
     dawn/third_party/spirv-headers \
     dawn/third_party/spirv-tools
+cd ..
+for i in `find third_party/dawn/tnt -name "*.patch"`; do patch -p1 < ${i}; done
 git add dawn
-<may need to add following separately>
-git add dawn/third_party/dxc/ dawn/third_party/vulkan-loader/src/ dawn/third_party/spirv-tools/src/ dawn/third_party/glslang/
 ```
 
-For each matched dependency (Known: absiel, spirv-tools, spirv-headers,
+For each matched dependency (Known: abseil, spirv-tools, spirv-headers,
 glslang) follow the relevant instructions in the dependency tnt folder and update it to the
 version in the new Dawn commit.
 

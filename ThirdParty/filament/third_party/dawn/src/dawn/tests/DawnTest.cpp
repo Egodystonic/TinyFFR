@@ -25,51 +25,88 @@
 // OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-#include "dawn/tests/DawnTest.h"
+#ifdef UNSAFE_BUFFERS_BUILD
+// TODO(crbug.com/40285824): Remove this and convert code to safer constructs.
+#pragma allow_unsafe_buffers
+#endif
+
+#include "src/dawn/tests/DawnTest.h"
 
 #include <algorithm>
 #include <atomic>
 #include <cstdio>
+#include <format>
 #include <fstream>
 #include <iomanip>
+#include <limits>
 #include <regex>
 #include <set>
+#include <span>
 #include <sstream>
 #include <string_view>
 #include <tuple>
 #include <unordered_map>
 #include <unordered_set>
 
-#include "dawn/common/Assert.h"
-#include "dawn/common/GPUInfo.h"
-#include "dawn/common/Log.h"
-#include "dawn/common/Math.h"
-#include "dawn/common/Platform.h"
-#include "dawn/common/StringViewUtils.h"
-#include "dawn/common/SystemUtils.h"
+// Need to be included before GLFW/glfw3.h to avoid MSVC warning C4005: 'APIENTRY': macro
+// redefinition
+#if DAWN_PLATFORM_IS(WINDOWS)
+#include "src/utils/windows_with_undefs.h"
+
+// Must come after windows_with_undefs
+#include <comdef.h>
+#include <versionhelpers.h>
+#endif
+
+#if DAWN_PLATFORM_IS(ANDROID)
+#include <android/api-level.h>
+#endif
+
 #include "dawn/dawn_proc.h"
-#include "dawn/native/Device.h"
-#include "dawn/native/Instance.h"
-#include "dawn/native/dawn_platform.h"
-#include "dawn/tests/MockCallback.h"
-#include "dawn/tests/PartitionAllocSupport.h"
-#include "dawn/utils/ComboRenderPipelineDescriptor.h"
-#include "dawn/utils/PlatformDebugLogger.h"
-#include "dawn/utils/SystemUtils.h"
-#include "dawn/utils/TerribleCommandBuffer.h"
-#include "dawn/utils/TestUtils.h"
-#include "dawn/utils/Timer.h"
-#include "dawn/utils/WGPUHelpers.h"
-#include "dawn/utils/WireHelper.h"
 #include "dawn/wire/WireClient.h"
 #include "dawn/wire/WireServer.h"
 #include "partition_alloc/pointers/raw_ptr.h"
+#include "src/dawn/common/GPUInfo.h"
+#include "src/dawn/common/Math.h"
+#include "src/dawn/common/StringViewUtils.h"
+#include "src/dawn/common/SystemUtils.h"
+#include "src/dawn/tests/MockCallback.h"
+#include "src/dawn/tests/PartitionAllocSupport.h"
+#include "src/dawn/utils/ComboRenderPipelineDescriptor.h"
+#include "src/dawn/utils/PlatformDebugLogger.h"
+#include "src/dawn/utils/SystemUtils.h"
+#include "src/dawn/utils/TerribleCommandBuffer.h"
+#include "src/dawn/utils/TestUtils.h"
+#include "src/dawn/utils/Timer.h"
+#include "src/dawn/utils/WGPUHelpers.h"
+#include "src/dawn/utils/WireHelper.h"
+#include "src/utils/assert.h"
+#include "src/utils/crash_handler.h"
+#include "src/utils/log.h"
+#include "src/utils/platform.h"
+
+#ifdef DAWN_SUPPORTS_GLFW_FOR_WINDOWING
+#include "GLFW/glfw3.h"
+#include "webgpu/webgpu_glfw.h"
+#endif
+
+#ifdef DAWN_ENABLE_BACKEND_WEBGPU
+#include "dawn/native/WebGPUBackend.h"
+#include "dawn/replay/Replay.h"
+#endif
 
 #if defined(DAWN_ENABLE_BACKEND_OPENGL)
 #include "dawn/native/OpenGLBackend.h"
 #endif  // DAWN_ENABLE_BACKEND_OPENGL
 
 namespace dawn {
+
+void GLFWindowDestroyer::operator()(GLFWwindow* ptr) {
+#ifdef DAWN_SUPPORTS_GLFW_FOR_WINDOWING
+    glfwDestroyWindow(ptr);
+#endif
+}
+
 namespace {
 
 using testing::_;
@@ -144,6 +181,117 @@ struct ParamTogglesHelper {
 };
 }  // anonymous namespace
 
+#ifdef DAWN_ENABLE_BACKEND_WEBGPU
+class Recorder {
+  public:
+    static std::unique_ptr<Recorder> CreateAndStart(wgpu::Device device) {
+        // Allocate memory first
+        auto recorder = std::unique_ptr<Recorder>(new Recorder(device));
+
+        // Then pass reference of streams.
+        native::webgpu::StartCapture(device.Get(), recorder->mCommandStream,
+                                     recorder->mContentStream);
+
+        return recorder;
+    }
+
+    void SetSurfaces(std::vector<wgpu::Surface> surfaces) { mSurfaces = std::move(surfaces); }
+
+    void EndCapture() {
+        if (mCapture) {
+            return;
+        }
+
+        native::webgpu::EndCapture(mDevice.Get());
+        // Make sure at TearDown the device is released as the DawnTest will check device count.
+        mDevice = nullptr;
+
+        auto commandData = mCommandStream.str();
+        auto contentData = mContentStream.str();
+        std::istringstream commandIStream(commandData);
+        std::istringstream contentIStream(contentData);
+
+        mCapture = replay::Capture::Create(commandIStream, commandData.size(), contentIStream,
+                                           contentData.size());
+    }
+
+    replay::Replay* Replay(wgpu::Device device) {
+        DAWN_ASSERT(mCapture);
+        mReplay = replay::Replay::Create(device, std::move(mCapture));
+
+        if (!mSurfaces.empty()) {
+            mReplay->SetSurfaces(mSurfaces);
+        }
+
+        bool result = mReplay->Play();
+        EXPECT_TRUE(result);
+        return mReplay.get();
+    }
+
+    replay::Capture* GetCapture() {
+        if (mReplay) {
+            return mReplay->GetCapture();
+        }
+
+        DAWN_ASSERT(mCapture);
+        return mCapture.get();
+    }
+
+    replay::Replay* GetReplay() const {
+        DAWN_ASSERT(mReplay);
+        return mReplay.get();
+    }
+
+    ~Recorder() {
+        if (mDevice != nullptr) {
+            native::webgpu::EndCapture(mDevice.Get());
+        }
+    }
+
+  private:
+    explicit Recorder(wgpu::Device device) : mDevice(device) {}
+
+    wgpu::Device mDevice;
+    std::vector<wgpu::Surface> mSurfaces;
+    std::ostringstream mCommandStream;
+    std::ostringstream mContentStream;
+
+    std::unique_ptr<replay::Replay> mReplay;
+    // Store the capture once EndCapture, it is moved to mReplay after a replay is started.
+    std::unique_ptr<replay::Capture> mCapture;
+};
+#else
+// A No-op version implementation of the Capture Replay functionality.
+namespace replay {
+
+struct SurfaceInfo {
+    uint32_t width;
+    uint32_t height;
+};
+
+class Capture {
+  public:
+    std::vector<SurfaceInfo> GetSurfaceInfos() const { DAWN_UNREACHABLE(); }
+};
+
+class Replay {
+  public:
+    template <typename T>
+    T GetObjectByLabel(std::string_view label) const {
+        DAWN_UNREACHABLE();
+    }
+};
+}  // namespace replay
+
+class Recorder {
+  public:
+    static std::unique_ptr<Recorder> CreateAndStart(wgpu::Device device) { DAWN_UNREACHABLE(); }
+    void SetSurfaces(std::vector<wgpu::Surface> surfaces) {}
+    void EndCapture() { DAWN_UNREACHABLE(); }
+    replay::Replay* Replay(wgpu::Device device) { DAWN_UNREACHABLE(); }
+};
+#endif
+
 DawnTestBase::PrintToStringParamName::PrintToStringParamName(const char* test) : mTest(test) {}
 
 std::string DawnTestBase::PrintToStringParamName::SanitizeParamName(
@@ -166,16 +314,20 @@ std::string DawnTestBase::PrintToStringParamName::SanitizeParamName(
         sanitizedName.resize(sanitizedName.length() - 1);
     }
 
-    // We don't know the test name at this point, but the format usually looks like
-    // this.
-    std::string prefix = mTest + ".TheTestNameUsuallyGoesHere/";
-    std::string testFormat = prefix + sanitizedName;
-    if (testFormat.length() > 220) {
+    // We don't know the test name, so assume that it is the longest one we
+    // have found in the wild for the purposes of calculating length.
+    std::string longestKnownTest =
+        (std::string("OpenGLES_EGLSync/SharedTextureMemoryTests.") +
+         std::string("GetPropertiesAHardwareBufferPropertiesRequiresAHBFeature/"));
+    std::string testFormat = longestKnownTest + sanitizedName;
+    if (testFormat.length() > 240) {
         // The bots don't support test names longer than 256. Shorten the name and append a unique
         // index if we're close. The failure log will still print the full param name.
+        // We use a number < 256 to leave a bit of buffer in case a new test gets added that is
+        // slightly longer than our longest known test.
         std::string suffix = std::string("__") + std::to_string(index);
         size_t targetLength = sanitizedName.length();
-        targetLength -= testFormat.length() - 220;
+        targetLength -= testFormat.length() - 240;
         targetLength -= suffix.length();
         sanitizedName.resize(targetLength);
         sanitizedName = sanitizedName + suffix;
@@ -199,7 +351,13 @@ void DawnTestEnvironment::SetEnvironment(DawnTestEnvironment* env) {
     gTestEnv = env;
 }
 
+// static
+DawnTestEnvironment* DawnTestEnvironment::GetEnvironment() {
+    return gTestEnv;
+}
+
 DawnTestEnvironment::DawnTestEnvironment(int argc, char** argv) {
+    InstallCrashHandler(argv[0]);
     InitializePartitionAllocForTesting();
     InitializeDanglingPointerDetectorForTesting();
 
@@ -244,6 +402,20 @@ void DawnTestEnvironment::ParseArgs(int argc, char** argv) {
 
         if (strcmp("--run-suppressed-tests", argv[i]) == 0) {
             mRunSuppressedTests = true;
+            continue;
+        }
+
+        if (strcmp("--check-capture-replay", argv[i]) == 0) {
+            mCheckCaptureReplay = true;
+            // Force WebGPU backend.
+            mBackendTypeFilter = wgpu::BackendType::WebGPU;
+            mHasBackendTypeFilter = true;
+            continue;
+        }
+
+        // This is passed in by the bots on the dawn CQ for dawn end2end tests.
+        if (strcmp("--test-launcher-bot-mode", argv[i]) == 0) {
+            mIsTestLauncherBotMode = true;
             continue;
         }
 
@@ -349,15 +521,52 @@ void DawnTestEnvironment::ParseArgs(int argc, char** argv) {
                 mBackendTypeFilter = wgpu::BackendType::OpenGLES;
             } else if (strcmp("vulkan", param) == 0) {
                 mBackendTypeFilter = wgpu::BackendType::Vulkan;
+            } else if (strcmp("webgpu", param) == 0) {
+                mBackendTypeFilter = wgpu::BackendType::WebGPU;
             } else {
-                ErrorLog()
-                    << "Invalid backend \"" << param
-                    << "\". Valid backends are: d3d12, metal, null, opengl, opengles, vulkan.";
+                ErrorLog() << "Invalid backend \"" << param
+                           << "\". Valid backends are: d3d12, metal, null, opengl, opengles, "
+                              "vulkan, webgpu.";
                 DAWN_UNREACHABLE();
             }
             mHasBackendTypeFilter = true;
             continue;
         }
+
+        constexpr const char kWebGPUInnerBackendTypeArg[] = "--webgpu-inner-backend=";
+        argLen = sizeof(kWebGPUInnerBackendTypeArg) - 1;
+        if (strncmp(argv[i], kWebGPUInnerBackendTypeArg, argLen) == 0) {
+            const char* param = argv[i] + argLen;
+            if (strcmp("undefined", param) == 0) {
+                mWebGPUInnerBackendTypeFilter = wgpu::BackendType::Undefined;
+            } else if (strcmp("d3d11", param) == 0) {
+                mWebGPUInnerBackendTypeFilter = wgpu::BackendType::D3D11;
+            } else if (strcmp("d3d12", param) == 0) {
+                mWebGPUInnerBackendTypeFilter = wgpu::BackendType::D3D12;
+            } else if (strcmp("metal", param) == 0) {
+                mWebGPUInnerBackendTypeFilter = wgpu::BackendType::Metal;
+            } else if (strcmp("null", param) == 0) {
+                mWebGPUInnerBackendTypeFilter = wgpu::BackendType::Null;
+            } else if (strcmp("opengl", param) == 0) {
+                mWebGPUInnerBackendTypeFilter = wgpu::BackendType::OpenGL;
+            } else if (strcmp("opengles", param) == 0) {
+                mWebGPUInnerBackendTypeFilter = wgpu::BackendType::OpenGLES;
+            } else if (strcmp("vulkan", param) == 0) {
+                mWebGPUInnerBackendTypeFilter = wgpu::BackendType::Vulkan;
+            } else if (strcmp("fallback", param) == 0) {
+                mWebGPUInnerBackendTypeFilter = wgpu::BackendType::Undefined;
+                mWebGPUInnerForceFallbackAdapter = true;
+            } else {
+                ErrorLog()
+                    << "Invalid inner backend \"" << param
+                    << "\". Valid backends are: undefined, d3d11, d3d12, metal, null, opengl, "
+                       "opengles, vulkan, fallback.";
+                DAWN_UNREACHABLE();
+            }
+            mHasWebGPUInnerBackendTypeFilter = true;
+            continue;
+        }
+
         if (strcmp("-h", argv[i]) == 0 || strcmp("--help", argv[i]) == 0) {
             InfoLog()
                 << "\n\nUsage: " << argv[0]
@@ -382,7 +591,10 @@ void DawnTestEnvironment::ParseArgs(int argc, char** argv) {
                    "  --adapter-vendor-id: Select adapter by vendor id to run end2end tests"
                    "on multi-GPU systems \n"
                    "  --backend: Select adapter by backend type. Valid backends are: d3d12, metal, "
-                   "null, opengl, opengles, vulkan\n"
+                   "null, opengl, opengles, vulkan, webgpu\n"
+                   "  --webgpu-inner-backend: Select inner backend for WebGPU backend. "
+                   "Valid backends are: undefined, d3d11, d3d12, metal, null, opengl, opengles, "
+                   "vulkan, fallback\n"
                    "  --exclusive-device-type-preference: Comma-delimited list of preferred device "
                    "types. For each backend, tests will run only on adapters that match the first "
                    "available device type\n"
@@ -406,6 +618,13 @@ void DawnTestEnvironment::ParseArgs(int argc, char** argv) {
             << "--use-wire and --enable-implicit-device-sync cannot be used at the same time";
         DAWN_UNREACHABLE();
     }
+
+    // TODO(crbug.com/452924800): Remove once these tests work properly with
+    // the WebGPU on WebGPU backend with wire.
+    if (mUseWire && mCheckCaptureReplay) {
+        ErrorLog() << "--use-wire and --check-capture-replay cannot be used at the same time";
+        DAWN_UNREACHABLE();
+    }
 }
 
 std::unique_ptr<native::Instance> DawnTestEnvironment::CreateInstance(
@@ -427,15 +646,12 @@ std::unique_ptr<native::Instance> DawnTestEnvironment::CreateInstance(
     wgpu::InstanceDescriptor instanceDesc{};
     instanceDesc.nextInChain = &dawnInstanceDesc;
     std::vector<wgpu::InstanceFeatureName> features = {
-        wgpu::InstanceFeatureName::MultipleDevicesPerAdapter};
-    if (!UsesWire()) {
-        features.push_back(wgpu::InstanceFeatureName::TimedWaitAny);
-    }
+        wgpu::InstanceFeatureName::MultipleDevicesPerAdapter,
+        wgpu::InstanceFeatureName::TimedWaitAny};
     instanceDesc.requiredFeatureCount = features.size();
     instanceDesc.requiredFeatures = features.data();
 
-    auto instance = std::make_unique<native::Instance>(
-        reinterpret_cast<const WGPUInstanceDescriptor*>(&instanceDesc));
+    auto instance = std::make_unique<native::Instance>(&instanceDesc);
 
 #ifdef DAWN_ENABLE_BACKEND_OPENGLES
     if (GetEnvironmentVar("ANGLE_DEFAULT_PLATFORM").first.empty()) {
@@ -443,11 +659,7 @@ std::unique_ptr<native::Instance> DawnTestEnvironment::CreateInstance(
         if (!mANGLEBackend.empty()) {
             anglePlatform = mANGLEBackend.c_str();
         } else {
-#if DAWN_PLATFORM_IS(WINDOWS)
-            anglePlatform = "d3d11";
-#else
             anglePlatform = "swiftshader";
-#endif
         }
         SetEnvironmentVar("ANGLE_DEFAULT_PLATFORM", anglePlatform);
     }
@@ -487,13 +699,17 @@ void DawnTestEnvironment::SelectPreferredAdapterProperties(const native::Instanc
     std::set<std::tuple<wgpu::BackendType, std::string, bool>> adapterNameSet;
     for (wgpu::FeatureLevel featureLevel :
          {wgpu::FeatureLevel::Core, wgpu::FeatureLevel::Compatibility}) {
-        wgpu::RequestAdapterOptions adapterOptions;
+        wgpu::RequestAdapterOptions adapterOptions = {};
         adapterOptions.featureLevel = featureLevel;
 
         auto adapters = instance->EnumerateAdapters(&adapterOptions);
 
         // Include enumerating WebGPU-on-WebGPU backends.
         wgpu::RequestAdapterWebGPUBackendOptions webgpuBackendOptions = {};
+        if (HasWebGPUInnerBackendTypeFilter()) {
+            adapterOptions.backendType = GetWebGPUInnerBackendTypeFilter();
+            adapterOptions.forceFallbackAdapter = GetWebGPUInnerForceFallbackAdapter();
+        }
         adapterOptions.nextInChain = &webgpuBackendOptions;
 
         {
@@ -507,6 +723,17 @@ void DawnTestEnvironment::SelectPreferredAdapterProperties(const native::Instanc
             wgpu::Adapter adapter = wgpu::Adapter(nativeAdapter.Get());
             wgpu::AdapterInfo info;
             adapter.GetInfo(&info);
+
+            // Unless it is WebGPU adapter, the wgpuBackendType stays undefined.
+            wgpu::BackendType wgpuBackendType = wgpu::BackendType::Undefined;
+            if (info.backendType == wgpu::BackendType::WebGPU) {
+                // Chain in the extension to get the inner backend type of the WebGPU adapter.
+                wgpu::AdapterPropertiesWGPU wgpuProperties;
+                wgpu::AdapterInfo wgpuInfo;
+                wgpuInfo.nextInChain = &wgpuProperties;
+                adapter.GetInfo(&wgpuInfo);
+                wgpuBackendType = wgpuProperties.backendType;
+            }
 
             // Skip non-OpenGLES/D3D11 compat adapters. Metal/Vulkan/D3D12 support
             // core WebGPU.
@@ -560,7 +787,8 @@ void DawnTestEnvironment::SelectPreferredAdapterProperties(const native::Instanc
                                                        isDefaultingCompatibilityMode);
             if (adapterNameSet.find(adapterTypeAndName) == adapterNameSet.end()) {
                 adapterNameSet.insert(adapterTypeAndName);
-                mAdapterProperties.emplace_back(info, selected, isDefaultingCompatibilityMode);
+                mAdapterProperties.emplace_back(info, selected, isDefaultingCompatibilityMode,
+                                                wgpuBackendType);
             }
         }
     }
@@ -698,8 +926,16 @@ bool DawnTestEnvironment::IsImplicitDeviceSyncEnabled() const {
     return mEnableImplicitDeviceSync;
 }
 
+bool DawnTestEnvironment::IsCaptureReplayCheckingEnabled() const {
+    return mCheckCaptureReplay;
+}
+
 bool DawnTestEnvironment::RunSuppressedTests() const {
     return mRunSuppressedTests;
+}
+
+bool DawnTestEnvironment::IsTestLauncherBotMode() const {
+    return mIsTestLauncherBotMode;
 }
 
 native::BackendValidationLevel DawnTestEnvironment::GetBackendValidationLevel() const {
@@ -724,6 +960,18 @@ bool DawnTestEnvironment::HasBackendTypeFilter() const {
 
 wgpu::BackendType DawnTestEnvironment::GetBackendTypeFilter() const {
     return mBackendTypeFilter;
+}
+
+bool DawnTestEnvironment::HasWebGPUInnerBackendTypeFilter() const {
+    return mHasWebGPUInnerBackendTypeFilter;
+}
+
+wgpu::BackendType DawnTestEnvironment::GetWebGPUInnerBackendTypeFilter() const {
+    return mWebGPUInnerBackendTypeFilter;
+}
+
+bool DawnTestEnvironment::GetWebGPUInnerForceFallbackAdapter() const {
+    return mWebGPUInnerForceFallbackAdapter;
 }
 
 const char* DawnTestEnvironment::GetWireTraceDir() const {
@@ -757,10 +1005,10 @@ DawnTestBase::DawnTestBase(const AdapterTestParam& param) : mParam(param) {
         DAWN_ASSERT(callbackInfo.mode == WGPUCallbackMode_AllowSpontaneous);
 
         // Use the required toggles of test case when creating adapter.
-        ParamTogglesHelper deviceTogglesHelper(gCurrentTest->mParam, native::ToggleStage::Adapter);
+        ParamTogglesHelper adapterTogglesHelper(gCurrentTest->mParam, native::ToggleStage::Adapter);
 
         wgpu::RequestAdapterOptions adapterOptions;
-        adapterOptions.nextInChain = &deviceTogglesHelper.togglesDesc;
+        adapterOptions.nextInChain = &adapterTogglesHelper.togglesDesc;
         adapterOptions.featureLevel = gCurrentTest->mParam.adapterProperties.compatibilityMode
                                           ? wgpu::FeatureLevel::Compatibility
                                           : wgpu::FeatureLevel::Core;
@@ -768,6 +1016,14 @@ DawnTestBase::DawnTestBase(const AdapterTestParam& param) : mParam(param) {
         wgpu::RequestAdapterWebGPUBackendOptions webgpuBackendOptions = {};
         if (gCurrentTest->mParam.adapterProperties.backendType == wgpu::BackendType::WebGPU) {
             adapterOptions.backendType = wgpu::BackendType::Undefined;
+
+            if (gTestEnv->HasWebGPUInnerBackendTypeFilter()) {
+                adapterOptions.backendType = gTestEnv->GetWebGPUInnerBackendTypeFilter();
+                adapterOptions.forceFallbackAdapter =
+                    gTestEnv->GetWebGPUInnerForceFallbackAdapter();
+            }
+
+            webgpuBackendOptions.nextInChain = adapterOptions.nextInChain;
             adapterOptions.nextInChain = &webgpuBackendOptions;
         } else {
             adapterOptions.backendType = gCurrentTest->mParam.adapterProperties.backendType;
@@ -781,14 +1037,15 @@ DawnTestBase::DawnTestBase(const AdapterTestParam& param) : mParam(param) {
                 WGPUAdapterInfo info = {};
                 native::GetProcs().adapterGetInfo(candidate.Get(), &info);
 
-                const auto& param = gCurrentTest->mParam;
+                const auto& testParam = gCurrentTest->mParam;
                 bool result =
-                    (param.adapterProperties.selected &&
-                     info.deviceID == param.adapterProperties.deviceID &&
-                     info.vendorID == param.adapterProperties.vendorID &&
-                     info.adapterType == native::ToAPI(param.adapterProperties.adapterType) &&
-                     std::string_view(info.device.data, info.device.length) ==
-                         param.adapterProperties.name);
+                    (testParam.adapterProperties.selected &&
+                     info.deviceID == testParam.adapterProperties.deviceID &&
+                     info.vendorID == testParam.adapterProperties.vendorID &&
+                     info.adapterType ==
+                         static_cast<WGPUAdapterType>(testParam.adapterProperties.adapterType) &&
+                     DAWN_UNSAFE_TODO(std::string_view(info.device.data, info.device.length)) ==
+                         testParam.adapterProperties.name);
                 native::GetProcs().adapterInfoFreeMembers(info);
                 return result;
             });
@@ -819,11 +1076,15 @@ DawnTestBase::DawnTestBase(const AdapterTestParam& param) : mParam(param) {
             gCurrentTest->mNextIsolationKeyQueue.pop();
         }
         WGPUDevice cDevice = gCurrentTest->CreateDeviceImpl(std::move(isolationKey), descriptor);
-        DAWN_ASSERT(cDevice != nullptr);
 
-        gCurrentTest->mLastCreatedBackendDevice = cDevice;
-        callbackInfo.callback(WGPURequestDeviceStatus_Success, cDevice, kEmptyOutputStringView,
-                              callbackInfo.userdata1, callbackInfo.userdata2);
+        // Device creation might be failed, and in this case the test should be skipped or failed.
+        if (cDevice == nullptr) {
+            callbackInfo.callback(WGPURequestDeviceStatus_Error, nullptr, kEmptyOutputStringView,
+                                  callbackInfo.userdata1, callbackInfo.userdata2);
+        } else {
+            callbackInfo.callback(WGPURequestDeviceStatus_Success, cDevice, kEmptyOutputStringView,
+                                  callbackInfo.userdata1, callbackInfo.userdata2);
+        }
 
         // Returning a placeholder future that we should never be waiting on.
         return {0};
@@ -854,75 +1115,86 @@ DawnTestBase::~DawnTestBase() {
     EXPECT_EQ(gTestEnv->GetInstance()->GetDeviceCountForTesting(), 0u);
 
     // Unsets the platform since we are cleaning the per-test platform up with the test case.
-    native::FromAPI(gTestEnv->GetInstance()->Get())->SetPlatformForTesting(nullptr);
+    gTestEnv->GetInstance()->SetPlatformForTesting(nullptr);
 
     gCurrentTest = nullptr;
 }
 
+bool DawnTestBase::IsBackend(wgpu::BackendType backend) const {
+    return mParam.adapterProperties.backendType == backend || IsWebGPUOn(backend);
+}
+
 bool DawnTestBase::IsD3D11() const {
-    return mParam.adapterProperties.backendType == wgpu::BackendType::D3D11;
+    return IsBackend(wgpu::BackendType::D3D11);
 }
 
 bool DawnTestBase::IsD3D12() const {
-    return mParam.adapterProperties.backendType == wgpu::BackendType::D3D12;
+    return IsBackend(wgpu::BackendType::D3D12);
 }
 
 bool DawnTestBase::IsMetal() const {
-    return mParam.adapterProperties.backendType == wgpu::BackendType::Metal;
+    return IsBackend(wgpu::BackendType::Metal);
 }
 
 bool DawnTestBase::IsNull() const {
-    return mParam.adapterProperties.backendType == wgpu::BackendType::Null;
+    return IsBackend(wgpu::BackendType::Null);
 }
 
 bool DawnTestBase::IsWebGPUOnWebGPU() const {
     return mParam.adapterProperties.backendType == wgpu::BackendType::WebGPU;
 }
 
+bool DawnTestBase::IsWebGPUOn(wgpu::BackendType backend) const {
+    return IsWebGPUOnWebGPU() && mParam.adapterProperties.innerBackendType == backend;
+}
+
 bool DawnTestBase::IsOpenGL() const {
-    return mParam.adapterProperties.backendType == wgpu::BackendType::OpenGL;
+    return IsBackend(wgpu::BackendType::OpenGL);
 }
 
 bool DawnTestBase::IsOpenGLES() const {
-    return mParam.adapterProperties.backendType == wgpu::BackendType::OpenGLES;
+    return IsBackend(wgpu::BackendType::OpenGLES);
 }
 
 bool DawnTestBase::IsVulkan() const {
-    return mParam.adapterProperties.backendType == wgpu::BackendType::Vulkan;
+    return IsBackend(wgpu::BackendType::Vulkan);
 }
 
 bool DawnTestBase::IsAMD() const {
-    return gpu_info::IsAMD(mParam.adapterProperties.vendorID);
+    return gpu_info::IsAMD(mAdapterInfo->vendorID);
 }
 
 bool DawnTestBase::IsApple() const {
-    return gpu_info::IsApple(mParam.adapterProperties.vendorID);
+    return gpu_info::IsApple(mAdapterInfo->vendorID);
 }
 
 bool DawnTestBase::IsARM() const {
-    return gpu_info::IsARM(mParam.adapterProperties.vendorID);
+    return gpu_info::IsARM(mAdapterInfo->vendorID);
 }
 
 bool DawnTestBase::IsImgTec() const {
-    return gpu_info::IsImgTec(mParam.adapterProperties.vendorID);
+    return gpu_info::IsImgTec(mAdapterInfo->vendorID);
 }
 
 bool DawnTestBase::IsIntel() const {
-    return gpu_info::IsIntel(mParam.adapterProperties.vendorID);
+    return gpu_info::IsIntel(mAdapterInfo->vendorID);
 }
 
 bool DawnTestBase::IsNvidia() const {
-    return gpu_info::IsNvidia(mParam.adapterProperties.vendorID);
+    return gpu_info::IsNvidia(mAdapterInfo->vendorID);
 }
 
 bool DawnTestBase::IsQualcomm() const {
-    return gpu_info::IsQualcomm_PCI(mParam.adapterProperties.vendorID) ||
-           gpu_info::IsQualcomm_ACPI(mParam.adapterProperties.vendorID);
+    return gpu_info::IsQualcommPCI(mAdapterInfo->vendorID) ||
+           gpu_info::IsQualcommACPI(mAdapterInfo->vendorID);
+}
+
+bool DawnTestBase::IsSamsung() const {
+    return gpu_info::IsSamsung(mAdapterInfo->vendorID);
 }
 
 bool DawnTestBase::IsSwiftshader() const {
-    return gpu_info::IsGoogleSwiftshader(mParam.adapterProperties.vendorID,
-                                         mParam.adapterProperties.deviceID);
+    return gpu_info::IsGoogleSwiftshader(mAdapterInfo->vendorID, mAdapterInfo->deviceID);
 }
 
 bool DawnTestBase::IsANGLE() const {
@@ -934,49 +1206,48 @@ bool DawnTestBase::IsANGLESwiftShader() const {
            (mParam.adapterProperties.name.find("SwiftShader") != std::string::npos);
 }
 
-bool DawnTestBase::IsANGLED3D11() const {
-    return (mParam.adapterProperties.name.find("ANGLE") == 0u) &&
-           (mParam.adapterProperties.name.find("Direct3D11") != std::string::npos);
-}
-
 bool DawnTestBase::IsWARP() const {
-    return gpu_info::IsMicrosoftWARP(mParam.adapterProperties.vendorID,
-                                     mParam.adapterProperties.deviceID);
+    return gpu_info::IsMicrosoftWARP(mAdapterInfo->vendorID, mAdapterInfo->deviceID);
 }
 
 bool DawnTestBase::IsMesaSoftware() const {
-    return gpu_info::IsMesaSoftware(mParam.adapterProperties.vendorID,
-                                    mParam.adapterProperties.deviceID);
+    return gpu_info::IsMesaSoftware(mAdapterInfo->vendorID, mAdapterInfo->deviceID);
 }
 
 bool DawnTestBase::IsIntelGen9() const {
-    return gpu_info::IsIntelGen9(mParam.adapterProperties.vendorID,
-                                 mParam.adapterProperties.deviceID);
+    return gpu_info::IsIntelGen9(mAdapterInfo->vendorID, mAdapterInfo->deviceID);
 }
 
 bool DawnTestBase::IsIntelGen12() const {
-    return gpu_info::IsIntelGen12LP(mParam.adapterProperties.vendorID,
-                                    mParam.adapterProperties.deviceID) ||
-           gpu_info::IsIntelGen12HP(mParam.adapterProperties.vendorID,
-                                    mParam.adapterProperties.deviceID);
+    return gpu_info::IsIntelGen12LP(mAdapterInfo->vendorID, mAdapterInfo->deviceID) ||
+           gpu_info::IsIntelGen12HP(mAdapterInfo->vendorID, mAdapterInfo->deviceID);
 }
 
 bool DawnTestBase::IsIntelGen12OrLater() const {
-    return gpu_info::IsIntelGen12LP(mParam.adapterProperties.vendorID,
-                                    mParam.adapterProperties.deviceID) ||
-           gpu_info::IsIntelGen12HP(mParam.adapterProperties.vendorID,
-                                    mParam.adapterProperties.deviceID) ||
-           gpu_info::IsIntelXeLPG(mParam.adapterProperties.vendorID,
-                                  mParam.adapterProperties.deviceID) ||
-           gpu_info::IsIntelXe2LPG(mParam.adapterProperties.vendorID,
-                                   mParam.adapterProperties.deviceID) ||
-           gpu_info::IsIntelXe2HPG(mParam.adapterProperties.vendorID,
-                                   mParam.adapterProperties.deviceID);
+    return gpu_info::IsIntelGen12LP(mAdapterInfo->vendorID, mAdapterInfo->deviceID) ||
+           gpu_info::IsIntelGen12HP(mAdapterInfo->vendorID, mAdapterInfo->deviceID) ||
+           gpu_info::IsIntelXeLPG(mAdapterInfo->vendorID, mAdapterInfo->deviceID) ||
+           gpu_info::IsIntelXe2LPG(mAdapterInfo->vendorID, mAdapterInfo->deviceID) ||
+           gpu_info::IsIntelXe2HPG(mAdapterInfo->vendorID, mAdapterInfo->deviceID);
 }
 
 bool DawnTestBase::IsWindows() const {
 #if DAWN_PLATFORM_IS(WINDOWS)
     return true;
+#else
+    return false;
+#endif
+}
+
+bool DawnTestBase::IsWindows11() const {
+    return IsWindowsVersionAtLeast(22000u);
+}
+
+bool DawnTestBase::IsWindowsVersionAtLeast(uint32_t buildNumber,
+                                           uint32_t updateBuildRevision) const {
+#if DAWN_PLATFORM_IS(WINDOWS)
+    const WindowsVersion currentVersion = GetCurrentWindowsVersion();
+    return currentVersion >= WindowsVersion{buildNumber, updateBuildRevision};
 #else
     return false;
 #endif
@@ -990,15 +1261,19 @@ bool DawnTestBase::IsLinux() const {
 #endif
 }
 
-bool DawnTestBase::IsMacOS(int32_t majorVersion, int32_t minorVersion) const {
+bool DawnTestBase::IsMacOS() const {
 #if DAWN_PLATFORM_IS(MACOS)
-    if (majorVersion == -1 && minorVersion == -1) {
-        return true;
-    }
-    int32_t majorVersionOut, minorVersionOut = 0;
-    GetMacOSVersion(&majorVersionOut, &minorVersionOut);
-    return (majorVersion != -1 && majorVersion == majorVersionOut) &&
-           (minorVersion != -1 && minorVersion == minorVersionOut);
+    return true;
+#else
+    return false;
+#endif
+}
+
+bool DawnTestBase::IsMacOSVersionAtLeast(uint32_t majorVersion,
+                                         uint32_t minorVersion,
+                                         uint32_t patchVersion) const {
+#if DAWN_PLATFORM_IS(MACOS)
+    return dawn::IsMacOSVersionAtLeast(majorVersion, minorVersion, patchVersion);
 #else
     return false;
 #endif
@@ -1012,8 +1287,33 @@ bool DawnTestBase::IsAndroid() const {
 #endif
 }
 
+bool DawnTestBase::IsAndroidOlderThan(uint32_t version) const {
+#if DAWN_PLATFORM_IS(ANDROID)
+    // Android API level == (Android version + 20)
+    return static_cast<uint32_t>(android_get_device_api_level()) < (version + 20);
+#else
+    return false;
+#endif
+}
+
 bool DawnTestBase::IsChromeOS() const {
 #if DAWN_PLATFORM_IS(CHROMEOS)
+    return true;
+#else
+    return false;
+#endif
+}
+
+bool DawnTestBase::IsX86() const {
+#if DAWN_PLATFORM_IS(X86)
+    return true;
+#else
+    return false;
+#endif
+}
+
+bool DawnTestBase::Is32Bit() const {
+#if DAWN_PLATFORM_IS(32_BIT)
     return true;
 #else
     return false;
@@ -1058,8 +1358,27 @@ bool DawnTestBase::RunSuppressedTests() const {
     return gTestEnv->RunSuppressedTests();
 }
 
+bool DawnTestBase::IsTestLauncherBotMode() const {
+    return gTestEnv->IsTestLauncherBotMode();
+}
+
 bool DawnTestBase::IsDXC() const {
     return HasToggleEnabled("use_dxc");
+}
+
+bool DawnTestBase::IsCaptureReplayCheckingEnabled() const {
+    return mCheckCaptureReplay;
+}
+
+replay::Capture* DawnTestBase::GetCapture() const {
+#ifdef DAWN_ENABLE_BACKEND_WEBGPU
+    if (mRecorder) {
+        return mRecorder->GetCapture();
+    }
+    return nullptr;
+#else
+    return nullptr;
+#endif
 }
 
 // static
@@ -1080,11 +1399,15 @@ bool DawnTestBase::IsTsan() {
 #endif
 }
 
-bool DawnTestBase::HasToggleEnabled(const char* toggle) const {
-    auto toggles = native::GetTogglesUsed(backendDevice);
+bool DawnTestBase::HasToggleEnabled(const char* toggle, const wgpu::Device& d) const {
+    auto toggles = native::GetTogglesUsed(GetWireHelper()->GetBackendDevice(d));
     return std::find_if(toggles.begin(), toggles.end(), [toggle](const char* name) {
                return strcmp(toggle, name) == 0;
            }) != toggles.end();
+}
+
+bool DawnTestBase::HasToggleEnabled(const char* toggle) const {
+    return HasToggleEnabled(toggle, device);
 }
 
 bool DawnTestBase::HasVendorIdFilter() const {
@@ -1111,6 +1434,10 @@ native::Adapter DawnTestBase::GetAdapter() const {
     return mBackendAdapter;
 }
 
+utils::WireHelper* DawnTestBase::GetWireHelper() const {
+    return mWireHelper.get();
+}
+
 std::vector<wgpu::FeatureName> DawnTestBase::GetRequiredFeatures() {
     return {};
 }
@@ -1135,23 +1462,23 @@ const dawn::utils::ComboLimits& DawnTestBase::GetSupportedLimits() {
 }
 
 bool DawnTestBase::SupportsFeatures(const std::vector<wgpu::FeatureName>& features) {
-    DAWN_ASSERT(mBackendAdapter);
-    wgpu::SupportedFeatures supportedFeatures;
-    native::GetProcs().adapterGetFeatures(
-        mBackendAdapter.Get(), reinterpret_cast<WGPUSupportedFeatures*>(&supportedFeatures));
-
-    std::unordered_set<wgpu::FeatureName> supportedSet;
-    for (uint32_t i = 0; i < supportedFeatures.featureCount; ++i) {
-        wgpu::FeatureName f = supportedFeatures.features[i];
-        supportedSet.insert(f);
-    }
-
+    auto supportedSet = GetSupportedFeatures();
     for (wgpu::FeatureName f : features) {
-        if (supportedSet.count(f) == 0) {
+        if (!supportedSet.contains(f)) {
             return false;
         }
     }
     return true;
+}
+
+std::set<wgpu::FeatureName> DawnTestBase::GetSupportedFeatures() {
+    DAWN_ASSERT(adapter.Get() != nullptr);
+
+    wgpu::SupportedFeatures supportedFeatures;
+    adapter.GetFeatures(&supportedFeatures);
+
+    return std::set<wgpu::FeatureName>(supportedFeatures.features,
+                                       supportedFeatures.features + supportedFeatures.featureCount);
 }
 
 uint64_t DawnTestBase::GetDeprecationWarningCountForTesting() const {
@@ -1229,7 +1556,7 @@ wgpu::Device DawnTestBase::CreateDevice(std::string isolationKey) {
     // to CreateDeviceImpl.
     mNextIsolationKeyQueue.push(std::move(isolationKey));
 
-    // RequestDevice is overriden by CreateDeviceImpl and device descriptor is ignored by it.
+    // RequestDevice is overridden by CreateDeviceImpl and device descriptor is ignored by it.
     wgpu::DeviceDescriptor deviceDesc = {};
 
     // Set up the mocks for device loss.
@@ -1238,48 +1565,136 @@ wgpu::Device DawnTestBase::CreateDevice(std::string isolationKey) {
     deviceDesc.SetUncapturedErrorCallback(mDeviceErrorCallback.TemplatedCallback(),
                                           mDeviceErrorCallback.TemplatedCallbackUserdata());
 
-    adapter.RequestDevice(&deviceDesc, wgpu::CallbackMode::AllowSpontaneous,
-                          [&apiDevice](wgpu::RequestDeviceStatus, wgpu::Device result,
-                                       wgpu::StringView) { apiDevice = std::move(result); });
-    FlushWire();
-    DAWN_ASSERT(apiDevice);
-
-    // The loss of the device is expected to happen at the end of the test so add it directly.
-    // We don't know if the device will be dropped or Destroy()ed, so we can't check device=null.
-    EXPECT_CALL(mDeviceLostCallback, Call(_, wgpu::DeviceLostReason::Destroyed, _))
+    // Set the expectation for device lost callback with FailedCreation before requesting the
+    // device, in order to handle the possible device creation failure. If device creation failed,
+    // it will get called before the RequestDevice callback get called in the overridden
+    // adapterRequestDevice.
+    mDeviceLostCallbackFailedCreationAllowedCount = 1;
+    EXPECT_CALL(mDeviceLostCallback, Call(_, wgpu::DeviceLostReason::FailedCreation, _))
         .Times(AtMost(1))
+        .WillOnce([this](const wgpu::Device&, wgpu::DeviceLostReason, wgpu::StringView) {
+            GTEST_ASSERT_LT(mDeviceLostCallbackFailedCreationCalledCount,
+                            mDeviceLostCallbackFailedCreationAllowedCount);
+            mDeviceLostCallbackFailedCreationCalledCount++;
+        })
         .RetiresOnSaturation();
 
-    apiDevice.SetLoggingCallback([](wgpu::LoggingType type, wgpu::StringView message) {
-        std::string_view view = {message.data, message.length};
-        switch (type) {
-            case wgpu::LoggingType::Verbose:
-                DebugLog() << view;
-                break;
-            case wgpu::LoggingType::Warning:
-                WarningLog() << view;
-                break;
-            case wgpu::LoggingType::Error:
-                ErrorLog() << view;
-                break;
-            default:
-                InfoLog() << view;
-                break;
-        }
-    });
+    adapter.RequestDevice(
+        &deviceDesc, wgpu::CallbackMode::AllowSpontaneous,
+        [&apiDevice, this](wgpu::RequestDeviceStatus status, wgpu::Device d, wgpu::StringView) {
+            if (status == wgpu::RequestDeviceStatus::Success) {
+                apiDevice = std::move(d);
+
+                apiDevice.SetLoggingCallback([](wgpu::LoggingType type, wgpu::StringView message) {
+                    std::string_view view = {message.data, message.length};
+                    switch (type) {
+                        case wgpu::LoggingType::Verbose:
+                            DebugLog() << view;
+                            break;
+                        case wgpu::LoggingType::Warning:
+                            WarningLog() << view;
+                            break;
+                        case wgpu::LoggingType::Error:
+                            ErrorLog() << view;
+                            break;
+                        default:
+                            InfoLog() << view;
+                            break;
+                    }
+                });
+
+                // The device lost callback should not be called with FailedCreation if device
+                // creation succeed, and should be never called with FailedCreation in the future.
+                GTEST_ASSERT_EQ(mDeviceLostCallbackFailedCreationCalledCount, 0u);
+                mDeviceLostCallbackFailedCreationAllowedCount = 0;
+
+                // The loss of the device is expected to happen at the end of the test so add it
+                // directly. We don't know if the device will be dropped or Destroy()ed, so we can't
+                // check device==null.
+                EXPECT_CALL(mDeviceLostCallback, Call(_, wgpu::DeviceLostReason::Destroyed, _))
+                    .Times(AtMost(1))
+                    .RetiresOnSaturation();
+            } else {
+                // The device lost callback should have been called exactly once with reason
+                // FailedCreation if device creation fails.
+                GTEST_ASSERT_EQ(mDeviceLostCallbackFailedCreationCalledCount, 1u);
+            }
+        });
+    FlushWire();
 
     return apiDevice;
+}
+
+void DawnTestBase::HandleDeviceCreationFailure() {
+    // Check for specific known reasons for device creation failure and skip the test
+    static auto IsBackendTypeInParam = [](wgpu::BackendType backendType,
+                                          const AdapterTestParam& param) {
+        return param.adapterProperties.backendType == backendType;
+    };
+
+    static auto IsToggleDisabledInParam = [](const char* toggle, const AdapterTestParam& param) {
+        const auto& disabledToggles = param.forceDisabledWorkarounds;
+        return std::find_if(disabledToggles.cbegin(), disabledToggles.cend(),
+                            [toggle](const char* t) -> bool { return strcmp(toggle, t) == 0; }) !=
+               disabledToggles.cend();
+    };
+
+    struct AllowedFailureCase {
+        std::function<bool(const AdapterTestParam&)> matches;
+        const char* reason;
+    };
+
+    std::initializer_list<AllowedFailureCase> allowedFailureCases = {
+        // Skip the test if D3D12 device creation failed due to disabling DXC on backends that
+        // don't have FXC.
+        // See http://crbug.com/462234642 for more details.
+        {[](const AdapterTestParam& param) {
+             return IsBackendTypeInParam(wgpu::BackendType::D3D12, param) &&
+                    IsToggleDisabledInParam("use_dxc", param);
+         },
+         "D3D12 device creation with UseDXC disabled failed, likely due to FXC compiler "
+         "unavailable."},
+    };
+
+    // Skip the test if any allowed failure case matches.
+    for (const AllowedFailureCase& case_ : allowedFailureCases) {
+        if (case_.matches(mParam)) {
+            GTEST_SKIP_(case_.reason);
+        }
+    }
+
+    // Skip the test if required features are not supported by the adapter.
+    std::vector<wgpu::FeatureName> requiredFeatures = GetRequiredFeatures();
+    if (!requiredFeatures.empty() && !SupportsFeatures(requiredFeatures)) {
+        auto supportedSet = GetSupportedFeatures();
+        std::ostringstream features;
+        const char* sep = "";
+        for (wgpu::FeatureName f : requiredFeatures) {
+            if (!supportedSet.contains(f)) {
+                features << sep << f;
+                sep = ", ";
+            }
+        }
+        GTEST_SKIP_("") << "Skipping test because " << features.str()
+                        << " is not supported by the adapter.";
+    }
+
+    // Otherwise fail the test.
+    GTEST_FATAL_FAILURE_("Device creation failed.");
 }
 
 void DawnTestBase::SetUp() {
     // Setup the per-test platform. Tests can provide one by overloading CreateTestPlatform.
     // This is NOT a thread-safe operation and is allowed here for testing only.
     mTestPlatform = CreateTestPlatform();
-    native::FromAPI(gTestEnv->GetInstance()->Get())->SetPlatformForTesting(mTestPlatform.get());
+    gTestEnv->GetInstance()->SetPlatformForTesting(mTestPlatform.get());
 
     // By default we enable all the WGSL language features (including experimental, testing and
     // unsafe ones) in the tests.
     WGPUInstanceDescriptor instanceDesc = {};
+    std::vector<WGPUInstanceFeatureName> features = {WGPUInstanceFeatureName_TimedWaitAny};
+    instanceDesc.requiredFeatureCount = features.size();
+    instanceDesc.requiredFeatures = features.data();
     WGPUDawnWireWGSLControl wgslControl;
     wgslControl.chain.sType = WGPUSType_DawnWireWGSLControl;
     wgslControl.enableExperimental = 1u;
@@ -1294,7 +1709,8 @@ void DawnTestBase::SetUp() {
         "_" + ::testing::UnitTest::GetInstance()->current_test_info()->name();
     mWireHelper->BeginWireTrace(traceName.c_str());
 
-    // RequestAdapter is overriden to ignore RequestAdapterOptions, and select based on test params.
+    // RequestAdapter is overridden to ignore RequestAdapterOptions, and select based on test
+    // params.
     instance.RequestAdapter(
         nullptr, wgpu::CallbackMode::AllowSpontaneous,
         [](wgpu::RequestAdapterStatus status, wgpu::Adapter result, wgpu::StringView message,
@@ -1307,18 +1723,30 @@ void DawnTestBase::SetUp() {
         mBackendAdapter.SetUseTieredLimits(true);
     }
     adapter.GetLimits(adapterLimits.GetLinked());
+    mAdapterInfo = std::make_unique<wgpu::AdapterInfo>();
+    adapter.GetInfo(mAdapterInfo.get());
 
     device = CreateDevice();
-    backendDevice = mLastCreatedBackendDevice;
-    DAWN_ASSERT(backendDevice);
-    DAWN_ASSERT(device);
-    device.GetLimits(deviceLimits.GetLinked());
 
+    // If device creation failed, handle it and return.
+    if (!device) {
+        return HandleDeviceCreationFailure();
+    }
+
+    device.GetLimits(deviceLimits.GetLinked());
     queue = device.GetQueue();
+
+    mCheckCaptureReplay = gTestEnv->IsCaptureReplayCheckingEnabled();
+
+    if (IsCaptureReplayCheckingEnabled()) {
+        mRecorder = Recorder::CreateAndStart(device);
+    }
 }
 
 void DawnTestBase::TearDown() {
     ResolveDeferredExpectationsNow();
+
+    mRecorder.reset();
 
     if (mRequireUseTieredLimits) {
         mBackendAdapter.SetUseTieredLimits(false);
@@ -1331,6 +1759,12 @@ void DawnTestBase::TearDown() {
         float real_time_taken = mTimer->GetElapsedTime();
         EXPECT_GE(mExpectedTimeMaxSec, real_time_taken);
     }
+
+    mAdapterInfo = nullptr;
+
+    // At this point the capture context has been cleared and all surfaces held by it are released.
+    // Now it's safe to destroy the windows.
+    mReplayWindows.clear();
 }
 
 void DawnTestBase::DestroyDevice(wgpu::Device deviceToDestroy) {
@@ -1355,6 +1789,7 @@ void DawnTestBase::LoseDeviceForTesting(wgpu::Device deviceToLose) {
         .Times(1);
     resolvedDevice.ForceLoss(wgpu::DeviceLostReason::Unknown, "Device lost for testing");
     resolvedDevice.Tick();
+    FlushWire();
 }
 
 std::ostringstream& DawnTestBase::AddBufferExpectation(const char* file,
@@ -1363,13 +1798,13 @@ std::ostringstream& DawnTestBase::AddBufferExpectation(const char* file,
                                                        uint64_t offset,
                                                        uint64_t size,
                                                        detail::Expectation* expectation) {
-    uint64_t alignedSize = Align(size, uint64_t(4));
+    uint64_t alignedSize = Align(size, uint64_t{4});
     auto readback = ReserveReadback(device, alignedSize);
 
     // We need to enqueue the copy immediately because by the time we resolve the expectation,
     // the buffer might have been modified.
     wgpu::CommandEncoder encoder = device.CreateCommandEncoder();
-    encoder.CopyBufferToBuffer(buffer, offset, readback.buffer, readback.offset, alignedSize);
+    encoder.CopyBufferToBuffer(buffer, offset, readback.buffer, 0, alignedSize);
 
     wgpu::CommandBuffer commands = encoder.Finish();
     queue.Submit(1, &commands);
@@ -1378,7 +1813,6 @@ std::ostringstream& DawnTestBase::AddBufferExpectation(const char* file,
     deferred.file = file;
     deferred.line = line;
     deferred.readbackSlot = readback.slot;
-    deferred.readbackOffset = readback.offset;
     deferred.size = size;
     deferred.expectation.reset(expectation);
 
@@ -1420,8 +1854,8 @@ std::ostringstream& DawnTestBase::AddTextureExpectationImpl(const char* file,
     // the texture might have been modified.
     wgpu::TexelCopyTextureInfo texelCopyTextureInfo =
         utils::CreateTexelCopyTextureInfo(texture, level, origin, aspect);
-    wgpu::TexelCopyBufferInfo texelCopyBufferInfo = utils::CreateTexelCopyBufferInfo(
-        readback.buffer, readback.offset, bytesPerRow, rowsPerImage);
+    wgpu::TexelCopyBufferInfo texelCopyBufferInfo =
+        utils::CreateTexelCopyBufferInfo(readback.buffer, 0, bytesPerRow, rowsPerImage);
 
     wgpu::CommandEncoder encoder = targetDevice.CreateCommandEncoder();
     encoder.CopyTextureToBuffer(&texelCopyTextureInfo, &texelCopyBufferInfo, &extent);
@@ -1433,7 +1867,6 @@ std::ostringstream& DawnTestBase::AddTextureExpectationImpl(const char* file,
     deferred.file = file;
     deferred.line = line;
     deferred.readbackSlot = readback.slot;
-    deferred.readbackOffset = readback.offset;
     deferred.size = size;
     deferred.rowBytes = extent.width * dataSize;
     deferred.bytesPerRow = bytesPerRow;
@@ -1540,7 +1973,8 @@ std::ostringstream& DawnTestBase::ExpectSampledFloatDataImpl(wgpu::Texture textu
 
     // Create and initialize the slot buffer so that it won't unexpectedly affect the count of
     // resources lazily cleared.
-    const std::vector<float> initialBufferData(width * height * componentCount * sampleCount, 0.f);
+    const std::vector<float> initialBufferData(
+        static_cast<size_t>(width) * height * componentCount * sampleCount, 0.f);
     wgpu::Buffer readbackBuffer = utils::CreateBufferFromData(
         device, initialBufferData.data(), sizeof(float) * initialBufferData.size(),
         wgpu::BufferUsage::CopySrc | wgpu::BufferUsage::Storage);
@@ -1586,8 +2020,10 @@ std::ostringstream& DawnTestBase::ExpectMultisampledFloatData(wgpu::Texture text
                                                               uint32_t arrayLayer,
                                                               uint32_t mipLevel,
                                                               detail::Expectation* expectation) {
-    return ExpectSampledFloatDataImpl(texture, width, height, componentCount, sampleCount,
-                                      arrayLayer, mipLevel, wgpu::TextureAspect::All, expectation);
+    return ExpectSampledFloatDataImpl(
+        texture, /*width=*/width, /*height=*/height, /*componentCount=*/componentCount,
+        /*sampleCount=*/sampleCount,
+        /*arrayLayer=*/arrayLayer, /*mipLevel=*/mipLevel, wgpu::TextureAspect::All, expectation);
 }
 
 std::ostringstream& DawnTestBase::ExpectSampledDepthData(wgpu::Texture texture,
@@ -1596,7 +2032,9 @@ std::ostringstream& DawnTestBase::ExpectSampledDepthData(wgpu::Texture texture,
                                                          uint32_t arrayLayer,
                                                          uint32_t mipLevel,
                                                          detail::Expectation* expectation) {
-    return ExpectSampledFloatDataImpl(texture, width, height, 1, 1, arrayLayer, mipLevel,
+    return ExpectSampledFloatDataImpl(texture, /*width=*/width, /*height=*/height,
+                                      /*componentCount=*/1, /*sampleCount=*/1,
+                                      /*arrayLayer=*/arrayLayer, /*mipLevel=*/mipLevel,
                                       wgpu::TextureAspect::DepthOnly, expectation);
 }
 
@@ -1735,7 +2173,7 @@ std::ostringstream& DawnTestBase::ExpectAttachmentDepthStencilTestData(
     wgpu::CommandBuffer commands = commandEncoder.Finish();
     queue.Submit(1, &commands);
 
-    std::vector<uint32_t> colorData(width * height, 1u);
+    std::vector<uint32_t> colorData(static_cast<size_t>(width) * height, 1u);
     return EXPECT_TEXTURE_EQ(colorData.data(), colorTexture, {0, 0}, {width, height});
 }
 
@@ -1785,63 +2223,58 @@ void DawnTestBase::WaitABit(wgpu::Instance targetInstance) {
 void DawnTestBase::FlushWire() {
     if (gTestEnv->UsesWire()) {
         bool C2SFlushed = mWireHelper->FlushClient();
-        bool S2CFlushed = mWireHelper->FlushServer();
         DAWN_ASSERT(C2SFlushed);
-        DAWN_ASSERT(S2CFlushed);
     }
 }
 
 void DawnTestBase::WaitForAllOperations() {
-    do {
-        FlushWire();
-        if (UsesWire() && instance != nullptr) {
-            instance.ProcessEvents();
-        }
-    } while (dawn::native::InstanceProcessEvents(gTestEnv->GetInstance()->Get()) ||
-             !mWireHelper->IsIdle());
+    mWireHelper->WaitUntilIdle(gTestEnv->GetInstance(), instance);
 }
 
 DawnTestBase::ReadbackReservation DawnTestBase::ReserveReadback(wgpu::Device targetDevice,
                                                                 uint64_t readbackSize) {
+    // This readback might be called from multiple threads
+    Mutex::AutoLock lg(&mMutex);
+
+    size_t readbackSlot = mReadbackSlots.size();
+    std::string readbackLabel = std::format("readback_buffer_{}", readbackSlot);
+
     ReadbackSlot slot;
     slot.device = targetDevice;
     slot.bufferSize = readbackSize;
+    slot.label = readbackLabel;
 
     // Create and initialize the slot buffer so that it won't unexpectedly affect the count of
     // resource lazy clear in the tests.
     const std::vector<uint8_t> initialBufferData(readbackSize, 0u);
-    slot.buffer =
-        utils::CreateBufferFromData(targetDevice, initialBufferData.data(), readbackSize,
-                                    wgpu::BufferUsage::MapRead | wgpu::BufferUsage::CopyDst);
 
-    // This readback might be called from multiple threads
-    Mutex::AutoLock lg(&mMutex);
+    slot.buffer = utils::CreateBufferFromData(
+        targetDevice, initialBufferData.data(), readbackSize,
+        wgpu::BufferUsage::MapRead | wgpu::BufferUsage::CopyDst, readbackLabel);
 
     ReadbackReservation reservation;
     reservation.device = targetDevice;
     reservation.buffer = slot.buffer;
-    reservation.slot = mReadbackSlots.size();
-    reservation.offset = 0;
+    reservation.slot = readbackSlot;
 
     mReadbackSlots.push_back(std::move(slot));
     return reservation;
 }
 
-void DawnTestBase::MapSlotsSynchronously() {
+void DawnTestBase::MapSlotsSynchronously(std::span<ReadbackSlot> readbacks) {
     // Initialize numPendingMapOperations before mapping, just in case the callback is called
     // immediately.
-    mNumPendingMapOperations = mReadbackSlots.size();
+    std::atomic<size_t> pendingMaps = 0;
+    pendingMaps = readbacks.size();
 
     // Map all readback slots
-    for (size_t slotIndex = 0; slotIndex < mReadbackSlots.size(); ++slotIndex) {
-        auto& slot = mReadbackSlots[slotIndex];
+    for (size_t slotIndex = 0; slotIndex < readbacks.size(); ++slotIndex) {
+        auto& slot = readbacks[slotIndex];
 
         slot.buffer.MapAsync(wgpu::MapMode::Read, 0, wgpu::kWholeMapSize,
                              wgpu::CallbackMode::AllowProcessEvents,
-                             [this, &slot](wgpu::MapAsyncStatus status, wgpu::StringView) {
+                             [&slot, &pendingMaps](wgpu::MapAsyncStatus status, wgpu::StringView) {
                                  DAWN_ASSERT(status == wgpu::MapAsyncStatus::Success);
-                                 Mutex::AutoLock lg(&mMutex);
-
                                  if (status == wgpu::MapAsyncStatus::Success) {
                                      slot.mappedData = slot.buffer.GetConstMappedRange();
                                      DAWN_ASSERT(slot.mappedData != nullptr);
@@ -1849,12 +2282,12 @@ void DawnTestBase::MapSlotsSynchronously() {
                                      slot.mappedData = nullptr;
                                  }
 
-                                 mNumPendingMapOperations.fetch_sub(1, std::memory_order_release);
+                                 pendingMaps.fetch_sub(1, std::memory_order_release);
                              });
     }
 
     // Busy wait until all map operations are done.
-    while (mNumPendingMapOperations.load(std::memory_order_acquire) != 0) {
+    while (pendingMaps.load(std::memory_order_acquire) != 0) {
         WaitABit();
     }
 }
@@ -1864,16 +2297,14 @@ void DawnTestBase::ResolveExpectations() {
         EXPECT_TRUE(mReadbackSlots[expectation.readbackSlot].mappedData != nullptr);
 
         // Get a pointer to the mapped copy of the data for the expectation.
-        const char* data =
-            static_cast<const char*>(mReadbackSlots[expectation.readbackSlot].mappedData);
+        const auto& slot = mReadbackSlots[expectation.readbackSlot];
+        const char* data = static_cast<const char*>(slot.mappedData);
 
         // Handle the case where the device was lost so the expected data couldn't be read back.
         if (data == nullptr) {
             InfoLog() << "Skipping deferred expectation because the device was lost";
             continue;
         }
-
-        data += expectation.readbackOffset;
 
         uint32_t size;
         std::vector<char> packedData;
@@ -1907,6 +2338,96 @@ void DawnTestBase::ResolveExpectations() {
     }
 }
 
+// Called at TearDown when all test body finishes.
+// We capture the WebGPU API calls within the whole test body, including the copy to the readback
+// buffers. We compare whether values stored in replayed readback buffers are the exact same bytes
+// as those in the original test body readback buffers so that we can make sure everything
+// participating the computations of read back values is working correctly in capture/replay. The
+// replayed readback buffer has usage MapRead so we map them and check the data directly.
+void DawnTestBase::CheckReplayedReadbackBuffers(std::span<ReadbackSlot> existingReadbacks) {
+    if (!IsCaptureReplayCheckingEnabled()) {
+        return;
+    }
+    // Stop recording.
+    DAWN_ASSERT(mRecorder.get());
+    mRecorder->EndCapture();
+
+    // Create windows and surfaces for replay.
+    auto surfaceInfos = GetCapture()->GetSurfaceInfos();
+
+    if (!surfaceInfos.empty()) {
+#ifdef DAWN_SUPPORTS_GLFW_FOR_WINDOWING
+        std::vector<wgpu::Surface> surfaces;
+
+        for (const auto& info : surfaceInfos) {
+            // Set GLFW_NO_API to avoid GLFW bringing up a GL context that we won't use.
+            glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
+            auto replayWindow = std::unique_ptr<GLFWwindow, GLFWindowDestroyer>(glfwCreateWindow(
+                info.width, info.height, "DawnTest Replay Window", nullptr, nullptr));
+
+            // Create surfaces and windows for the replay.
+            surfaces.push_back(
+                wgpu::glfw::CreateSurfaceForWindow(GetInstance(), replayWindow.get()));
+            mReplayWindows.push_back(std::move(replayWindow));
+        }
+
+        mRecorder->SetSurfaces(std::move(surfaces));
+#else
+        DAWN_UNREACHABLE();
+#endif
+    }
+
+    // TODO(crbug.com/462149555): For now simply use the webgpu "outer" device for replay.
+    // Ideally we would replay on a new device or the inner device (need public API to expose
+    // it).
+    wgpu::Device replayDevice = device;
+
+    auto replay = mRecorder->Replay(replayDevice);
+
+    for (auto& readback : existingReadbacks) {
+        auto replayedBuffer = replay->GetObjectByLabel<wgpu::Buffer>(readback.label);
+        EXPECT_EQ(replayedBuffer.GetSize(), readback.bufferSize);
+        EXPECT_TRUE(replayedBuffer.GetUsage() & wgpu::BufferUsage::MapRead);
+
+        wgpu::Future f = replayedBuffer.MapAsync(
+            wgpu::MapMode::Read, 0, wgpu::kWholeMapSize, wgpu::CallbackMode::AllowProcessEvents,
+            [](wgpu::MapAsyncStatus status, wgpu::StringView) {
+                DAWN_ASSERT(status == wgpu::MapAsyncStatus::Success);
+            });
+        wgpu::WaitStatus status = instance.WaitAny(f, std::numeric_limits<uint64_t>::max());
+        ASSERT_EQ(status, wgpu::WaitStatus::Success);
+
+        // Compare the raw bytes of originalData and replayData to see if they are an exact match.
+        // We use direct for loop here.
+        auto originalData = static_cast<const uint8_t*>(readback.mappedData);
+        auto replayData = static_cast<const uint8_t*>(replayedBuffer.GetConstMappedRange());
+        for (size_t i = 0; i < readback.bufferSize; ++i) {
+            if (originalData[i] != replayData[i]) {
+                testing::AssertionResult result = testing::AssertionFailure()
+                                                  << "Original data[" << i << "] to be "
+                                                  << originalData[i] << ", replayed "
+                                                  << replayData[i] << "\n";
+                if (readback.bufferSize <= 1024) {
+                    result << "Original:\n";
+                    printBuffer(result, originalData, readback.bufferSize);
+
+                    result << "Replayed:\n";
+                    printBuffer(result, replayData, readback.bufferSize);
+                }
+                EXPECT_TRUE(result) << " Failure at Capture Replay Check";
+                break;
+            }
+        }
+
+        replayedBuffer.Unmap();
+    }
+
+    // Start a new recorder if we still have device
+    if (device != nullptr) {
+        mRecorder = Recorder::CreateAndStart(device);
+    }
+}
+
 std::unique_ptr<platform::Platform> DawnTestBase::CreateTestPlatform() {
     return nullptr;
 }
@@ -1920,15 +2441,17 @@ void DawnTestBase::StartTestTimer(float expected_max_time) {
 void DawnTestBase::ResolveDeferredExpectationsNow() {
     FlushWire();
 
-    MapSlotsSynchronously();
-
     Mutex::AutoLock lg(&mMutex);
+    MapSlotsSynchronously(mReadbackSlots);
+    CheckReplayedReadbackBuffers(mReadbackSlots);
     ResolveExpectations();
 
     mDeferredExpectations.clear();
     for (size_t i = 0; i < mReadbackSlots.size(); ++i) {
         mReadbackSlots[i].buffer.Unmap();
     }
+
+    mReadbackSlots.clear();
 }
 
 bool utils::RGBA8::operator<=(const utils::RGBA8& other) const {

@@ -3,16 +3,16 @@
 // Redistribution and use in source and binary forms, with or without
 // modification, are permitted provided that the following conditions are met:
 //
-// 1. Redistributions of source code must retain the above copyright notice, this
-//    list of conditions and the following disclaimer.
+//  1. Redistributions of source code must retain the above copyright notice, this
+//     list of conditions and the following disclaimer.
 //
-// 2. Redistributions in binary form must reproduce the above copyright notice,
-//    this list of conditions and the following disclaimer in the documentation
-//    and/or other materials provided with the distribution.
+//  2. Redistributions in binary form must reproduce the above copyright notice,
+//     this list of conditions and the following disclaimer in the documentation
+//     and/or other materials provided with the distribution.
 //
-// 3. Neither the name of the copyright holder nor the names of its
-//    contributors may be used to endorse or promote products derived from
-//    this software without specific prior written permission.
+//  3. Neither the name of the copyright holder nor the names of its
+//     contributors may be used to endorse or promote products derived from
+//     this software without specific prior written permission.
 //
 // THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
 // AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
@@ -31,36 +31,42 @@ package parser
 
 import (
 	"fmt"
-	"os"
+	"path/filepath"
 	"strconv"
 
+	"dawn.googlesource.com/dawn/tools/src/fileutils"
+	"dawn.googlesource.com/dawn/tools/src/oswrapper"
 	"dawn.googlesource.com/dawn/tools/src/tint/intrinsic/ast"
 	"dawn.googlesource.com/dawn/tools/src/tint/intrinsic/lexer"
 	"dawn.googlesource.com/dawn/tools/src/tint/intrinsic/tok"
 )
 
 // Parse produces a list of tokens for the given source code
-func Parse(source, filepath string) (*ast.AST, error) {
+func Parse(source, filepath string, fsReader oswrapper.FilesystemReader) (*ast.AST, error) {
 	out := &ast.AST{}
-	if err := parse(source, filepath, out); err != nil {
+	if err := parse(source, filepath, fsReader, out); err != nil {
 		return nil, err
 	}
 	return out, nil
 }
 
-func parse(source, filepath string, out *ast.AST) error {
+func parse(source, filepath string, fsReader oswrapper.FilesystemReader, out *ast.AST) error {
 	runes := []rune(source)
 	tokens, err := lexer.Lex(runes, filepath)
 	if err != nil {
 		return err
 	}
-	p := parser{tokens: tokens}
+	p := parser{
+		tokens:   tokens,
+		fsReader: fsReader,
+	}
 	return p.parse(out)
 }
 
 type parser struct {
-	tokens []tok.Token
-	err    error
+	tokens   []tok.Token
+	fsReader oswrapper.FilesystemReader
+	err      error
 }
 
 func (p *parser) parse(out *ast.AST) error {
@@ -178,17 +184,18 @@ func (p *parser) matcherDecl() ast.MatcherDecl {
 }
 
 func (p *parser) importDecl(out *ast.AST) {
-	p.expect(tok.Import, "import declaration")
+	t := p.expect(tok.Import, "import declaration")
 	path := p.string()
 
-	content, err := os.ReadFile(path)
+	absPath := filepath.Join(fileutils.DawnRoot(p.fsReader), path)
+	content, err := p.fsReader.ReadFile(absPath)
 	if err != nil {
 		p.err = fmt.Errorf("%v failed to load '%v': %w",
-			p.tokens[0].Source, path, err)
+			t.Source, absPath, err)
 		return
 	}
 
-	p.err = parse(string(content), path, out)
+	p.err = parse(string(content), path, p.fsReader, out)
 }
 
 func (p *parser) typeDecl(decos ast.Attributes) ast.TypeDecl {

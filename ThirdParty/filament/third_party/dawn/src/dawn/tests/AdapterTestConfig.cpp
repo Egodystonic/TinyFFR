@@ -25,7 +25,7 @@
 // OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-#include "dawn/tests/AdapterTestConfig.h"
+#include "src/dawn/tests/AdapterTestConfig.h"
 
 #include <webgpu/webgpu_cpp.h>
 
@@ -34,7 +34,7 @@
 #include <string>
 #include <vector>
 
-#include "dawn/common/Assert.h"
+#include "src/utils/assert.h"
 
 BackendTestConfig::BackendTestConfig(wgpu::BackendType backendType,
                                      std::initializer_list<const char*> forceEnabledWorkarounds,
@@ -93,7 +93,8 @@ BackendTestConfig VulkanBackend(std::initializer_list<const char*> forceEnabledW
 
 TestAdapterProperties::TestAdapterProperties(const wgpu::AdapterInfo& info,
                                              bool selected,
-                                             bool compatibilityMode)
+                                             bool compatibilityMode,
+                                             wgpu::BackendType innerBackendType)
     : vendorID(info.vendorID),
       vendorName(info.vendor),
       architecture(info.architecture),
@@ -102,8 +103,12 @@ TestAdapterProperties::TestAdapterProperties(const wgpu::AdapterInfo& info,
       driverDescription(info.description),
       adapterType(info.adapterType),
       backendType(info.backendType),
+      innerBackendType(innerBackendType),
       compatibilityMode(compatibilityMode),
-      selected(selected) {}
+      selected(selected) {
+    DAWN_ASSERT((backendType == wgpu::BackendType::WebGPU) !=
+                (innerBackendType == wgpu::BackendType::Undefined));
+}
 
 std::string TestAdapterProperties::ParamName() const {
     switch (backendType) {

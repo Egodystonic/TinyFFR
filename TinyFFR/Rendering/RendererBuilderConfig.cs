@@ -27,7 +27,8 @@ public enum RenderingBackendApi {
 	/// <summary>
 	/// Apple's Metal API.
 	/// </summary>
-	Metal = 3
+	Metal = 3,
+	WebGpu = 4
 }
 
 /// <summary>
@@ -102,6 +103,8 @@ public sealed record RendererBuilderConfig {
 	public bool EnableMinimizedWindowFramePacing { get; init; } = true;
 
 	internal RenderingBackendApi GetActualRenderingApi() {
+		if (RenderingApi == RenderingBackendApi.WebGpu) return RenderingBackendApi.WebGpu;
+
 		if (OperatingSystem.IsMacOS()) {
 			if (RenderingApi is not (RenderingBackendApi.SystemRecommended or RenderingBackendApi.Metal)) {
 				throw new InvalidOperationException($"Rendering API '{RenderingApi}' is not supported on MacOS; only '{nameof(RenderingBackendApi.Metal)}' is available.");

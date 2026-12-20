@@ -46,6 +46,7 @@ class GPURenderPassEncoder final : public interop::GPURenderPassEncoder {
     GPURenderPassEncoder(const wgpu::RenderPassDescriptor& desc, wgpu::RenderPassEncoder enc);
 
     // Implicit cast operator to Dawn GPU object
+    // NOLINTNEXTLINE(google-explicit-constructor)
     inline operator const wgpu::RenderPassEncoder&() const { return enc_; }
 
     // interop::GPURenderPassEncoder interface compliance
@@ -78,6 +79,11 @@ class GPURenderPassEncoder final : public interop::GPURenderPassEncoder {
                       interop::Uint32Array dynamicOffsetsData,
                       interop::GPUSize64 dynamicOffsetsDataStart,
                       interop::GPUSize32 dynamicOffsetsDataLength) override;
+    void setImmediates(Napi::Env env,
+                       interop::GPUSize32 rangeOffset,
+                       interop::AllowSharedBufferSource data,
+                       interop::GPUSize64 dataOffsetElements,
+                       std::optional<interop::GPUSize64> sizeElements) override;
     void pushDebugGroup(Napi::Env, std::string groupLabel) override;
     void popDebugGroup(Napi::Env) override;
     void insertDebugMarker(Napi::Env, std::string markerLabel) override;

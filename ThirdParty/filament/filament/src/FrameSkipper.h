@@ -17,8 +17,9 @@
 #ifndef TNT_FILAMENT_DETAILS_FRAMESKIPPER_H
 #define TNT_FILAMENT_DETAILS_FRAMESKIPPER_H
 
-#include <backend/Handle.h>
 #include <private/backend/DriverApi.h>
+
+#include <backend/Handle.h>
 
 #include <array>
 
@@ -71,10 +72,17 @@ public:
     // Returns true if rendering can proceed. Always call submitFrame() when done.
     bool shouldRenderFrame(backend::DriverApi& driver) const noexcept;
 
+    // Call this when a frame is skipped (i.e. submitFrame() is NOT called)
+    void frameSkipped() noexcept {
+        if (mFrameToSkip) {
+            mFrameToSkip--;
+        }
+    }
+
     void submitFrame(backend::DriverApi& driver) noexcept;
 
     // set frameCount frame to report as "skip". For debugging.
-    void skipNextFrames(size_t frameCount) const noexcept;
+    void skipNextFrames(size_t frameCount) noexcept;
     // return remaining number of frame to be skipped
     size_t getFrameToSkipCount() const noexcept;
 
@@ -89,7 +97,7 @@ private:
     // === Begin TinyFFR Alteration ===
     uint8_t mLatency;
     // === End TinyFFR Alteration ===
-    mutable uint16_t mFrameToSkip{};
+    uint16_t mFrameToSkip{};
 };
 
 } // namespace filament

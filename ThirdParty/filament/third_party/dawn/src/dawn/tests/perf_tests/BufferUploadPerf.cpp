@@ -25,10 +25,16 @@
 // OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
+#ifdef UNSAFE_BUFFERS_BUILD
+// TODO(crbug.com/40285824): Remove this and convert code to safer constructs.
+#pragma allow_unsafe_buffers
+#endif
+
+#include <array>
 #include <vector>
 
-#include "dawn/tests/perf_tests/DawnPerfTest.h"
-#include "dawn/utils/WGPUHelpers.h"
+#include "src/dawn/tests/perf_tests/DawnPerfTest.h"
+#include "src/dawn/utils/WGPUHelpers.h"
 
 namespace dawn {
 namespace {
@@ -110,7 +116,8 @@ class BufferUploadPerf : public DawnPerfTestWithParams<BufferUploadParams> {
           data(static_cast<size_t>(GetParam().uploadSize)) {}
     ~BufferUploadPerf() override = default;
 
-    void SetUp() override;
+  protected:
+    void SetUpPerfTest() override;
 
   private:
     void Step() override;
@@ -119,9 +126,7 @@ class BufferUploadPerf : public DawnPerfTestWithParams<BufferUploadParams> {
     std::vector<uint8_t> data;
 };
 
-void BufferUploadPerf::SetUp() {
-    DawnPerfTestWithParams<BufferUploadParams>::SetUp();
-
+void BufferUploadPerf::SetUpPerfTest() {
     wgpu::BufferDescriptor desc = {};
     desc.size = data.size();
     desc.usage = wgpu::BufferUsage::CopyDst;
@@ -176,7 +181,8 @@ class BufferMapExtendedUsagesPerf : public DawnPerfTestWithParams<BufferUploadPa
           data(static_cast<size_t>(GetParam().uploadSize)) {}
     ~BufferMapExtendedUsagesPerf() override = default;
 
-    void SetUp() override;
+  protected:
+    void SetUpPerfTest() override;
 
   private:
     void Step() override;
@@ -188,8 +194,8 @@ class BufferMapExtendedUsagesPerf : public DawnPerfTestWithParams<BufferUploadPa
                          size_t offset,
                          size_t size);
 
-    wgpu::Buffer buffers[kNumIterations];
-    wgpu::Buffer stagingBuffers[kNumIterations];
+    std::array<wgpu::Buffer, kNumIterations> buffers;
+    std::array<wgpu::Buffer, kNumIterations> stagingBuffers;
     std::vector<uint8_t> data;
 };
 
@@ -202,12 +208,15 @@ std::vector<wgpu::FeatureName> BufferMapExtendedUsagesPerf::GetRequiredFeatures(
     return requiredFeatures;
 }
 
-void BufferMapExtendedUsagesPerf::SetUp() {
-    DawnPerfTestWithParams<BufferUploadParams>::SetUp();
-
+void BufferMapExtendedUsagesPerf::SetUpPerfTest() {
     // Skip all tests if the BufferMapExtendedUsages feature is not supported.
     DAWN_TEST_UNSUPPORTED_IF(GetParam().uploadMethod == UploadMethod::MapWithExtendedUsages &&
                              !device.HasFeature(wgpu::FeatureName::BufferMapExtendedUsages));
+
+    // TODO(crbug.com/501291263): Causes an OOM on Win/AMD RX 5500 XT.
+    DAWN_SUPPRESS_TEST_IF(IsWindows11() && IsAMD() && IsVulkan() &&
+                          GetParam().uploadMethod == UploadMethod::MapWithExtendedUsages &&
+                          GetParam().uploadSize == UploadSize::BufferSize_16MB);
 
     for (auto& buffer : buffers) {
         wgpu::BufferDescriptor desc = {};

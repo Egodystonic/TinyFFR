@@ -15,7 +15,8 @@
  */
 
 #include "details/View.h"
-#include "filament/View.h"
+
+#include <filament/View.h>
 
 #include <stdint.h>
 
@@ -58,6 +59,18 @@ Viewport const& View::getViewport() const noexcept {
     return downcast(this)->getViewport();
 }
 
+void View::setGridSize(double size) noexcept {
+    downcast(this)->setGridSize(size);
+}
+
+double View::getGridSize() const noexcept {
+    return downcast(this)->getGridSize();
+}
+
+double View::getEffectiveGridSize() const noexcept {
+    return downcast(this)->getEffectiveGridSize();
+}
+
 void View::setFrustumCullingEnabled(bool const culling) noexcept {
     downcast(this)->setFrustumCullingEnabled(culling);
 }
@@ -96,6 +109,10 @@ View::FroxelConfigurationInfoWithAge View::getFroxelConfigurationInfo() const no
 
 void View::setShadowingEnabled(bool const enabled) noexcept {
     downcast(this)->setShadowingEnabled(enabled);
+}
+
+void View::setTighterShadowCasterCullingEnabled(bool const enabled) noexcept {
+    downcast(this)->setTighterShadowCasterCullingEnabled(enabled);
 }
 
 void View::setRenderTarget(RenderTarget* renderTarget) noexcept {
@@ -152,6 +169,14 @@ void View::setGuardBandOptions(GuardBandOptions const options) noexcept {
 
 GuardBandOptions const& View::getGuardBandOptions() const noexcept {
     return downcast(this)->getGuardBandOptions();
+}
+
+void View::setMotionVectorsOptions(MotionVectorsOptions const options) noexcept {
+    downcast(this)->setMotionVectorsOptions(options);
+}
+
+MotionVectorsOptions const& View::getMotionVectorsOptions() const noexcept {
+    return downcast(this)->getMotionVectorsOptions();
 }
 
 void View::setColorGrading(ColorGrading* colorGrading) noexcept {
@@ -306,6 +331,10 @@ bool View::isShadowingEnabled() const noexcept {
     return downcast(this)->isShadowingEnabled();
 }
 
+bool View::isTighterShadowCasterCullingEnabled() const noexcept {
+    return downcast(this)->isTighterShadowCasterCullingEnabled();
+}
+
 void View::setScreenSpaceRefractionEnabled(bool const enabled) noexcept {
     downcast(this)->setScreenSpaceRefractionEnabled(enabled);
 }
@@ -345,6 +374,10 @@ math::float4 View::getMaterialGlobal(uint32_t const index) const {
 
 utils::Entity View::getFogEntity() const noexcept {
     return downcast(this)->getFogEntity();
+}
+
+int32_t View::getVisibleRenderableCount() const noexcept {
+    return downcast(this)->getVisibleRenderableCount();
 }
 
 void View::clearFrameHistory(Engine& engine) noexcept {

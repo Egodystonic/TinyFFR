@@ -25,15 +25,17 @@
 // OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-#include "dawn/tests/unittests/native/mocks/TextureMock.h"
+#include "src/dawn/tests/unittests/native/mocks/TextureMock.h"
 
-#include "dawn/native/ChainUtils.h"
+#include "src/dawn/native/ChainUtils.h"
 
 namespace dawn::native {
 
 TextureMock::TextureMock(DeviceMock* device, const UnpackedPtr<TextureDescriptor>& descriptor)
     : TextureBase(device, descriptor) {
-    ON_CALL(*this, DestroyImpl).WillByDefault([this] { this->TextureBase::DestroyImpl(); });
+    ON_CALL(*this, DestroyImpl).WillByDefault([this](DestroyReason reason) {
+        this->TextureBase::DestroyImpl(reason);
+    });
 }
 
 TextureMock::TextureMock(DeviceMock* device, const TextureDescriptor* descriptor)
@@ -44,7 +46,9 @@ TextureMock::~TextureMock() = default;
 TextureViewMock::TextureViewMock(TextureBase* texture,
                                  const UnpackedPtr<TextureViewDescriptor>& descriptor)
     : TextureViewBase(texture, descriptor) {
-    ON_CALL(*this, DestroyImpl).WillByDefault([this] { this->TextureViewBase::DestroyImpl(); });
+    ON_CALL(*this, DestroyImpl).WillByDefault([this](DestroyReason reason) {
+        this->TextureViewBase::DestroyImpl(reason);
+    });
 }
 
 TextureViewMock::~TextureViewMock() = default;

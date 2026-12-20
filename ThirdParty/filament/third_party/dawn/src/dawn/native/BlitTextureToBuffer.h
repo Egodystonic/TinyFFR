@@ -28,13 +28,14 @@
 #ifndef SRC_DAWN_NATIVE_BLITTEXTURETOBUFFER_H_
 #define SRC_DAWN_NATIVE_BLITTEXTURETOBUFFER_H_
 
-#include "dawn/native/Error.h"
+#include "src/dawn/native/Error.h"
 
 namespace dawn::native {
 
 struct Format;
 struct TextureCopy;
 struct BufferCopy;
+struct BlockExtent3D;
 
 bool IsFormatSupportedByTextureToBufferBlit(wgpu::TextureFormat format);
 
@@ -42,7 +43,7 @@ MaybeError BlitTextureToBuffer(DeviceBase* device,
                                CommandEncoder* commandEncoder,
                                const TextureCopy& src,
                                const BufferCopy& dst,
-                               const Extent3D& copyExtent);
+                               const BlockExtent3D& copyExtent);
 
 }  // namespace dawn::native
 

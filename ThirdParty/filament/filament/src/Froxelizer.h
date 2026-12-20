@@ -19,30 +19,31 @@
 
 #include "Allocators.h"
 
-#include "details/Scene.h"
 #include "details/Engine.h"
+#include "details/Scene.h"
 
-#include "private/filament/EngineEnums.h"
-#include "private/filament/UibStructs.h"
+#include <private/filament/EngineEnums.h>
+#include <private/filament/UibStructs.h>
 
 #include <filament/View.h>
 #include <filament/Viewport.h>
 
 #include <backend/Handle.h>
 
+#include <utils/bitset.h>
+#include <utils/compiler.h>
+#include <utils/debug.h>
+#include <utils/Slice.h>
+
 #include <math/mat4.h>
 #include <math/vec2.h>
 #include <math/vec3.h>
 #include <math/vec4.h>
 
-#include <utils/compiler.h>
-#include <utils/debug.h>
-#include <utils/bitset.h>
-#include <utils/Slice.h>
-
-#include <cstdint>
 #include <cstddef>
+#include <cstdint>
 #include <limits>
+#include <optional>
 #include <utility>
 
 namespace filament {
@@ -89,12 +90,15 @@ public:
 
     void terminate(backend::DriverApi& driverApi) noexcept;
 
-    // GPU buffer containing records. Valid after construction.
+    // Lazily allocates the GPU buffers for records and froxels if not already created.
+    void ensureBuffersCreated(backend::DriverApi& driverApi) noexcept;
+
+    // GPU buffer containing records. Lazily created via ensureBuffersCreated().
     backend::Handle<backend::HwBufferObject> getRecordBuffer() const noexcept {
         return mRecordsBuffer;
     }
 
-    // GPU buffer containing froxels. Valid after construction.
+    // GPU buffer containing froxels. Lazily created via ensureBuffersCreated().
     backend::Handle<backend::HwBufferObject> getFroxelBuffer() const noexcept {
         return mFroxelsBuffer;
     }
@@ -114,7 +118,7 @@ public:
      *
      * return true if updateUniforms() needs to be called
      */
-    bool prepare(backend::DriverApi& driverApi, RootArenaScope& rootArenaScope,
+    bool prepare(backend::DriverApi& driverApi, LinearAllocatorArena& arena,
             Viewport const& viewport,
             const math::mat4f& projection, float projectionNear, float projectionFar,
             math::float4 const& clipTransform) noexcept;
@@ -142,7 +146,7 @@ public:
     static size_t getFroxelRecordBufferByteCount(FEngine::DriverApi& driverApi) noexcept;
 
     // send froxel data to GPU
-    void commit(backend::DriverApi& driverApi);
+    void commit(backend::DriverApi& driverApi, LinearAllocatorArena& arena);
 
 
     /*
@@ -215,6 +219,8 @@ private:
     inline void setProjection(const math::mat4f& projection, float near, float far) noexcept;
     bool update() noexcept;
 
+    void resetLocalArena() noexcept;
+
     void froxelizeLoop(FEngine& engine,
             math::mat4f const& viewMatrix, const FScene::LightSoa& lightData) const noexcept;
 
@@ -252,7 +258,7 @@ private:
             size_t froxelBufferEntryCount, Viewport const& viewport) noexcept;
 
     // internal state dependent on the viewport and needed for froxelizing
-    LinearAllocatorArena mArena;                        // ~256 KiB
+    std::optional<LinearAllocatorArena> mArena;         // ~256 KiB
 
     // 4096 froxels fits in a 16KiB buffer, the minimum guaranteed in GLES 3.x and Vulkan 1.1
     uint32_t mFroxelBufferEntryCount = 4096;

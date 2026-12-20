@@ -27,6 +27,8 @@
 
 #include "src/tint/lang/glsl/writer/raise/binary_polyfill.h"
 
+#include <vector>
+
 #include "src/tint/lang/core/fluent_types.h"  // IWYU pragma: export
 #include "src/tint/lang/core/ir/builder.h"
 #include "src/tint/lang/core/ir/module.h"
@@ -57,61 +59,46 @@ struct State {
     /// Process the module.
     void Process() {
         // Find the binary instructions that need replacing.
-        Vector<core::ir::Binary*, 4> binary_worklist;
+        std::vector<std::function<void()>> worklist;
+        worklist.reserve(128);
+
         for (auto* inst : ir.Instructions()) {
-            if (auto* binary = inst->As<core::ir::Binary>()) {
-                switch (binary->Op()) {
-                    case core::BinaryOp::kAnd:
-                    case core::BinaryOp::kOr: {
-                        if (binary->LHS()->Type()->IsBoolScalarOrVector()) {
-                            binary_worklist.Push(binary);
-                        }
-                        break;
-                    }
-                    case core::BinaryOp::kModulo: {
-                        if (binary->LHS()->Type()->IsFloatScalarOrVector()) {
-                            binary_worklist.Push(binary);
-                        }
-                        break;
-                    }
-                    case core::BinaryOp::kEqual:
-                    case core::BinaryOp::kNotEqual:
-                    case core::BinaryOp::kLessThan:
-                    case core::BinaryOp::kGreaterThan:
-                    case core::BinaryOp::kLessThanEqual:
-                    case core::BinaryOp::kGreaterThanEqual:
-                        if (!binary->LHS()->Type()->Is<core::type::Scalar>()) {
-                            binary_worklist.Push(binary);
-                        }
-                        break;
-                    default:
-                        break;
-                }
+            core::ir::Binary* binary = inst->As<core::ir::Binary>();
+            if (binary == nullptr) {
                 continue;
             }
-        }
 
-        // Replace the binary calls
-        for (auto* binary : binary_worklist) {
             switch (binary->Op()) {
                 case core::BinaryOp::kAnd:
-                case core::BinaryOp::kOr:
-                    BitwiseBoolean(binary);
+                case core::BinaryOp::kOr: {
+                    if (binary->LHS()->Type()->IsBoolScalarOrVector()) {
+                        worklist.push_back([this, binary] { BitwiseBoolean(binary); });
+                    }
                     break;
-                case core::BinaryOp::kModulo:
-                    FloatModulo(binary);
+                }
+                case core::BinaryOp::kModulo: {
+                    if (binary->LHS()->Type()->IsFloatScalarOrVector()) {
+                        worklist.push_back([this, binary] { FloatModulo(binary); });
+                    }
                     break;
+                }
                 case core::BinaryOp::kEqual:
                 case core::BinaryOp::kNotEqual:
                 case core::BinaryOp::kLessThan:
                 case core::BinaryOp::kGreaterThan:
                 case core::BinaryOp::kLessThanEqual:
                 case core::BinaryOp::kGreaterThanEqual:
-                    ConvertRelational(binary);
+                    if (!binary->LHS()->Type()->Is<core::type::Scalar>()) {
+                        worklist.push_back([this, binary] { ConvertRelational(binary); });
+                    }
                     break;
                 default:
-                    TINT_UNIMPLEMENTED();
+                    break;
             }
+        }
+
+        for (auto& cb : worklist) {
+            cb();
         }
     }
 
@@ -137,7 +124,7 @@ struct State {
                 func = glsl::BuiltinFn::kGreaterThanEqual;
                 break;
             default:
-                TINT_UNREACHABLE();
+                TINT_IR_UNREACHABLE(ir);
         }
         b.InsertBefore(binary, [&] {
             b.CallWithResult<glsl::ir::BuiltinCall>(binary->DetachResult(), func, binary->LHS(),
@@ -155,13 +142,13 @@ struct State {
             core::ir::Value* result = nullptr;
             switch (binary->Op()) {
                 case core::BinaryOp::kAnd:
-                    result = b.And(res_ty, lhs, rhs)->Result();
+                    result = b.And(lhs, rhs)->Result();
                     break;
                 case core::BinaryOp::kOr:
-                    result = b.Or(res_ty, lhs, rhs)->Result();
+                    result = b.Or(lhs, rhs)->Result();
                     break;
                 default:
-                    TINT_UNREACHABLE();
+                    TINT_IR_UNREACHABLE(ir);
             }
             b.ConvertWithResult(binary->DetachResult(), result);
         });
@@ -178,10 +165,10 @@ struct State {
             b.Append(f->Block(), [&] {
                 core::ir::Value* ret = nullptr;
 
-                ret = b.Divide(type, x, y)->Result();
+                ret = b.Divide(x, y)->Result();
                 ret = b.Call(type, core::BuiltinFn::kTrunc, ret)->Result();
-                ret = b.Multiply(type, y, ret)->Result();
-                ret = b.Subtract(type, x, ret)->Result();
+                ret = b.Multiply(y, ret)->Result();
+                ret = b.Subtract(x, ret)->Result();
                 b.Return(f, ret);
             });
             return f;
@@ -216,12 +203,7 @@ struct State {
 }  // namespace
 
 Result<SuccessType> BinaryPolyfill(core::ir::Module& ir) {
-    auto result = ValidateAndDumpIfNeeded(
-        ir, "glsl.BinaryPolyfill",
-        core::ir::Capabilities{core::ir::Capability::kAllowDuplicateBindings});
-    if (result != Success) {
-        return result.Failure();
-    }
+    core::ir::AssertValid(ir, "before glsl.BinaryPolyfill");
 
     State{ir}.Process();
 

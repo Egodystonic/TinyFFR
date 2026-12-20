@@ -5,8 +5,11 @@
 // license that can be found in the LICENSE file or at
 // https://developers.google.com/open-source/licenses/bsd
 
+#include "absl/log/absl_check.h"
 #include "google/protobuf/arena_test_util.h"
-#include "google/protobuf/map_lite_test_util.h"
+#include "google/protobuf/map_lite_unittest.pb.h"
+#include "google/protobuf/map_test_util.h"
+
 #include <gtest/gtest.h>
 
 
@@ -23,7 +26,7 @@ class LiteArenaTest : public testing::Test {
     arena_.reset(new Arena(options));
     // Trigger the allocation of the first arena block, so that further use of
     // the arena will not require any heap allocations.
-    Arena::CreateArray<char>(arena_.get(), 1);
+    (void)Arena::CreateArray<char>(arena_.get(), 1);
   }
 
   std::unique_ptr<Arena> arena_;
@@ -40,13 +43,13 @@ TEST_F(LiteArenaTest, MapNoHeapAllocation) {
 
     proto2_unittest::TestArenaMapLite* from =
         Arena::Create<proto2_unittest::TestArenaMapLite>(arena_.get());
-    MapLiteTestUtil::SetArenaMapFields(from);
-    from->SerializeToString(&data);
+    MapTestUtil::SetArenaMapFields(from);
+    ABSL_CHECK(from->SerializeToString(&data));
 
     proto2_unittest::TestArenaMapLite* to =
         Arena::Create<proto2_unittest::TestArenaMapLite>(arena_.get());
-    to->ParseFromString(data);
-    MapLiteTestUtil::ExpectArenaMapFieldsSet(*to);
+    ABSL_CHECK(to->ParseFromString(data));
+    MapTestUtil::ExpectArenaMapFieldsSet(*to);
   }
 }
 
@@ -59,7 +62,7 @@ TEST_F(LiteArenaTest, UnknownFieldMemLeak) {
     data.append("a");
   }
   data[1] = data.size() - 2;
-  message->ParseFromString(data);
+  ABSL_CHECK(message->ParseFromString(data));
 }
 
 }  // namespace

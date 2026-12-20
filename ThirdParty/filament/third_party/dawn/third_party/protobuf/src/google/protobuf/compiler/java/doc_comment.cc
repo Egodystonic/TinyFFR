@@ -258,12 +258,6 @@ void WriteDeprecatedJavadoc(io::Printer* printer, const FieldDescriptor* field,
     return;
   }
 
-  // Lite codegen does not annotate set & clear methods with @Deprecated.
-  if (field->file()->options().optimize_for() == FileOptions::LITE_RUNTIME &&
-      (type == SETTER || type == CLEARER)) {
-    return;
-  }
-
   std::string startLine = "0";
   SourceLocation location;
   if (field->GetSourceLocation(&location)) {
@@ -282,11 +276,13 @@ void WriteFieldAccessorDocComment(io::Printer* printer,
                                   const FieldDescriptor* field,
                                   const FieldAccessorType type,
                                   const Options options, const bool builder,
-                                  const bool kdoc) {
+                                  const bool kdoc, const bool is_private) {
   printer->Print("/**\n");
   WriteDocCommentBody(printer, field, options, kdoc);
   WriteDebugString(printer, field, options, kdoc);
-  if (!kdoc) WriteDeprecatedJavadoc(printer, field, type, options);
+  if (!kdoc && !is_private) {
+    WriteDeprecatedJavadoc(printer, field, type, options);
+  }
   switch (type) {
     case HAZZER:
       printer->Print(" * @return Whether the $name$ field is set.\n", "name",
@@ -299,6 +295,11 @@ void WriteFieldAccessorDocComment(io::Printer* printer,
     case SETTER:
       printer->Print(" * @param value The $name$ to set.\n", "name",
                      field->camelcase_name());
+      if (field->enum_type() != nullptr && !field->enum_type()->is_closed()) {
+        printer->Print(
+            " * @throws IllegalArgumentException if UNRECOGNIZED is "
+            "provided.\n");
+      }
       break;
     case CLEARER:
       // Print nothing
@@ -321,6 +322,11 @@ void WriteFieldAccessorDocComment(io::Printer* printer,
       printer->Print(" * @param index The index to set the value at.\n");
       printer->Print(" * @param value The $name$ to set.\n", "name",
                      field->camelcase_name());
+      if (field->enum_type() != nullptr && !field->enum_type()->is_closed()) {
+        printer->Print(
+            " * @throws IllegalArgumentException if UNRECOGNIZED is "
+            "provided.\n");
+      }
       break;
     case LIST_ADDER:
       printer->Print(" * @param value The $name$ to add.\n", "name",
@@ -329,6 +335,11 @@ void WriteFieldAccessorDocComment(io::Printer* printer,
     case LIST_MULTI_ADDER:
       printer->Print(" * @param values The $name$ to add.\n", "name",
                      field->camelcase_name());
+      if (field->enum_type() != nullptr && !field->enum_type()->is_closed()) {
+        printer->Print(
+            " * @throws IllegalArgumentException if UNRECOGNIZED is "
+            "provided.\n");
+      }
       break;
   }
   if (builder) {
@@ -342,11 +353,13 @@ void WriteFieldEnumValueAccessorDocComment(io::Printer* printer,
                                            const FieldAccessorType type,
                                            const Options options,
                                            const bool builder,
-                                           const bool kdoc) {
+                                           const bool is_private) {
   printer->Print("/**\n");
-  WriteDocCommentBody(printer, field, options, kdoc);
-  WriteDebugString(printer, field, options, kdoc);
-  if (!kdoc) WriteDeprecatedJavadoc(printer, field, type, options);
+  WriteDocCommentBody(printer, field, options, /* kdoc = */ false);
+  WriteDebugString(printer, field, options, /* kdoc = */ false);
+  if (!is_private) {
+    WriteDeprecatedJavadoc(printer, field, type, options);
+  }
   switch (type) {
     case HAZZER:
       // Should never happen
@@ -408,16 +421,16 @@ void WriteFieldEnumValueAccessorDocComment(io::Printer* printer,
   printer->Print(" */\n");
 }
 
-void WriteFieldStringBytesAccessorDocComment(io::Printer* printer,
-                                             const FieldDescriptor* field,
-                                             const FieldAccessorType type,
-                                             const Options options,
-                                             const bool builder,
-                                             const bool kdoc) {
+void WriteFieldStringBytesAccessorDocComment(
+    io::Printer* printer, const FieldDescriptor* field,
+    const FieldAccessorType type, const Options options, const bool builder,
+    const bool kdoc, const bool is_private) {
   printer->Print("/**\n");
   WriteDocCommentBody(printer, field, options, kdoc);
   WriteDebugString(printer, field, options, kdoc);
-  if (!kdoc) WriteDeprecatedJavadoc(printer, field, type, options);
+  if (!kdoc && !is_private) {
+    WriteDeprecatedJavadoc(printer, field, type, options);
+  }
   switch (type) {
     case HAZZER:
       // Should never happen
@@ -491,10 +504,12 @@ void WriteEnumValueDocComment(io::Printer* printer,
   printer->Print("/**\n");
   WriteDocCommentBody(printer, value, options, /* kdoc */ false);
 
-  printer->Print(
-      " * <code>$def$</code>\n"
-      " */\n",
-      "def", EscapeJavadoc(FirstLineOf(value->DebugString())));
+  if (!options.strip_nonfunctional_codegen) {
+    printer->Print(
+        " * <code>$def$</code>\n"
+        " */\n",
+        "def", EscapeJavadoc(FirstLineOf(value->DebugString())));
+  }
 }
 
 void WriteServiceDocComment(io::Printer* printer,

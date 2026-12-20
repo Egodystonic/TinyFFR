@@ -48,10 +48,11 @@ If you don't have the `libx11-xbc-dev` supporting library, then you must use the
 
 #### With GN
 
-Set `dawn_build_node_bindings = true` in `args.gn` and build the `dawn_node` target:
+When the `dawn_node` variable is set in `.gclient`, `dawn_node` will be
+available to build by default.
+
 ```sh
-gn gen out/Default --args='dawn_build_node_bindings=true'
-autoninja -C out/Default dawn_node
+autoninja -C out/YOUR_BUILD_DIR dawn_node
 ```
 
 #### With CMake
@@ -137,24 +138,23 @@ To test against SwiftShader (software implementation of Vulkan) instead of the d
 VK_ICD_FILENAMES=<swiftshader-cmake-build>/Linux/vk_swiftshader_icd.json ./tools/run run-cts --bin=<path-build-dir> [WebGPU CTS query]
 ```
 
-To test against Lavapipe (mesa's software implementation of Vulkan), similarly to SwiftShader, prefix `./tools/run run-cts` with `VK_ICD_FILENAMES=<lavapipe-install-dir>/share/vulkan/icd.d/lvp_icd.x86_64.json`. For example:
+To test against Lavapipe (mesa's software implementation of Vulkan), similarly to SwiftShader, prefix `./tools/run run-cts` with `VK_ICD_FILENAMES=<path-to-lvp_icd.json>`. If using the version built by Dawn, this will be `lvp_icd.json` in the root of the build directory. For example:
 
 ```sh
-VK_ICD_FILENAMES=<lavapipe-install-dir>/share/vulkan/icd.d/lvp_icd.x86_64.json ./tools/run run-cts --bin=<path-build-dir> [WebGPU CTS query]
+VK_ICD_FILENAMES=<path-build-dir>/lvp_icd.json ./tools/run run-cts --bin=<path-build-dir> [WebGPU CTS query]
 ```
 
 The `--flag` parameter must be passed in multiple times, once for each flag begin set. Here are some common arguments:
 
 - `backend=<null|webgpu|d3d11|d3d12|metal|vulkan|opengl|opengles>`
 - `adapter=<name-of-adapter>` - specifies the adapter to use. May be a substring of the full adapter name. Pass an invalid adapter name and `--verbose` to see all possible adapters.
-- `dlldir=<path>` - used to add an extra DLL search path on Windows, primarily to load the right d3dcompiler_47.dll
 - `enable-dawn-features=<features>` - enable [Dawn toggles](https://dawn.googlesource.com/dawn/+/refs/heads/main/src/dawn/native/Toggles.cpp), e.g. `dump_shaders`
 - `disable-dawn-features=<features>` - disable [Dawn toggles](https://dawn.googlesource.com/dawn/+/refs/heads/main/src/dawn/native/Toggles.cpp)
 
-For example, on Windows, to use the d3dcompiler_47.dll from a Chromium checkout, and to dump shader output, we could run the following using Git Bash:
+For example, to dump shader output, we could run the following using Git Bash:
 
 ```sh
-./tools/run run-cts --verbose --bin=/c/src/dawn/out/active --cts=/c/src/webgpu-cts --flag=dlldir="C:\src\chromium\src\out\Release" --flag=enable-dawn-features=dump_shaders 'webgpu:shader,execution,builtin,abs:integer_builtin_functions,abs_unsigned:storageClass="storage";storageMode="read_write";containerType="vector";isAtomic=false;baseType="u32";type="vec2%3Cu32%3E"'
+./tools/run run-cts --verbose --bin=/c/src/dawn/out/active --cts=/c/src/webgpu-cts --flag=enable-dawn-features=dump_shaders 'webgpu:shader,execution,builtin,abs:integer_builtin_functions,abs_unsigned:storageClass="storage";storageMode="read_write";containerType="vector";isAtomic=false;baseType="u32";type="vec2%3Cu32%3E"'
 ```
 
 Note that we pass `--verbose` above so that all test output, including the dumped shader, is written to stdout.
@@ -238,7 +238,7 @@ Open or create the `.vscode/launch.json` file, and add:
         "--",
         "placeholder-arg",
         "--gpu-provider",
-        "[path-to-cts.js]", // REPLACE: [path-to-cts.js]
+        "[path-to-cts.cjs]", // REPLACE: [path-to-cts.cjs]
         "[test-query]" // REPLACE: [test-query]
       ],
       "cwd": "[cts-root]" // REPLACE: [cts-root]
@@ -250,7 +250,7 @@ Open or create the `.vscode/launch.json` file, and add:
 Replacing:
 
 - `[cts-root]` with the path to the CTS root directory. If you are editing the `.vscode/launch.json` from within the CTS workspace, then you may use `${workspaceFolder}`.
-- `[cts.js]` this is the path to the `cts.js` file that should be copied to the output directory by the [build step](#build)
+- `[cts.cjs]` this is the path to the `cts.cjs` file that should be copied to the output directory by the [build step](#build)
 - `test-query` with the test query string. Example: `webgpu:shader,execution,builtin,abs:*`
 
 ## Debugging C++
@@ -263,7 +263,7 @@ cd <cts-root-dir>
     -e "require('./src/common/tools/setup-ts-in-node.js');require('./src/common/runtime/cmdline.ts');" \
     -- \
     placeholder-arg \
-    --gpu-provider [path to cts.js] \
+    --gpu-provider [path to cts.cjs] \
     [test-query]
 ```
 
@@ -279,7 +279,7 @@ launch.json. For example:
 loop:nested_loops:preventValueOptimizations=false'
 <SNIP>
 Running:
-  Cmd: /home/user/src/dawn/third_party/node/node-linux-x64/bin/node -e "require('./out-node/common/runtime/cmdline.js');" -- placeholder-arg --gpu-provider /home/user/src/dawn/build-clang/cts.js --verbose --quiet --gpu-provider-flag verbose=1 --colors --gpu-provider-flag enable-dawn-features=allow_unsafe_apis "webgpu:shader,execution,flow_control,loop:nested_loops:preventValueOptimizations=false"
+  Cmd: /home/user/src/dawn/third_party/node/node-linux-x64/bin/node -e "require('./out-node/common/runtime/cmdline.js');" -- placeholder-arg --gpu-provider /home/user/src/dawn/build-clang/cts.cjs --verbose --quiet --gpu-provider-flag verbose=1 --colors --gpu-provider-flag enable-dawn-features=allow_unsafe_apis "webgpu:shader,execution,flow_control,loop:nested_loops:preventValueOptimizations=false"
   Dir: /home/user/src/dawn/third_party/webgpu-cts
 
   For VS Code launch.json:
@@ -290,7 +290,7 @@ Running:
         "--",
         "placeholder-arg",
         "--gpu-provider",
-        "/home/user/src/dawn/build-clang/cts.js",
+        "/home/user/src/dawn/build-clang/cts.cjs",
         "--verbose",
         "--quiet",
         "--gpu-provider-flag",
@@ -316,6 +316,24 @@ and [this extension for MSVC](https://marketplace.visualstudio.com/items?itemNam
 ## Recipes for building software GPUs
 
 ### Building Lavapipe (LLVM Vulkan)
+
+#### Building as part of Dawn
+
+Dawn can automatically build and configure Lavapipe as part of its build process on Linux.
+
+> **Note:** Building Mesa/Lavapipe as part of Dawn is only supported on Linux.
+
+1.  **GN Build:**
+    *   Ensure `checkout_mesa = True` is set in your `.gclient` file's `custom_vars` section, and run `gclient sync`.
+    *   Add `tint_build_mesa = true` to your `args.gn`.
+    *   Build with `ninja`.
+2.  **CMake Build:**
+    *   Add `-DTINT_BUILD_MESA=ON` to your CMake configuration command.
+    *   Build with `ninja` or `make`.
+
+The build system will automatically copy `libvulkan_lvp.so` and `lvp_icd.json` to the root of your build directory.
+
+#### Building manually
 
 ### System requirements
 

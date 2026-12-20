@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2018 The Android Open Source Project
+ * Copyright (C) 2025 The Android Open Source Project
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -14,49 +14,80 @@
  * limitations under the License.
  */
 
+/*
+ *  This tool loads an object, applies a material, and renders a sequence of frames
+ *  while varying material parameters, saving each frame as a PNG image.
+ *
+ *  The parameters file format is line-based. Each line specifies a parameter to vary:
+ *      param_name start_value [end_value]
+ *
+ *  - param_name: The name of the material parameter.
+ *  - start_value: The value at the first frame.
+ *  - end_value: (Optional) The value at the last frame. If omitted, defaults to start_value.
+ *
+ *  Values can be scalars or vectors. Vectors are enclosed in curly braces with comma-separated components.
+ *  Examples:
+ *      roughness 0.0 1.0
+ *      baseColor {0.1, 0.2, 0.3} {1.0, 0.0, 0.0}
+ *      clearCoat 1.0
+ *
+ *  Comments start with '#' or '//'. Empty lines are ignored.
+ */
+
 #include "common/arguments.h"
 
-#include <atomic>
-#include <fstream>
-#include <iomanip>
-#include <iostream>
-#include <map>
-#include <memory>
-#include <string>
-#include <sstream>
-#include <utility>
-#include <vector>
+#include "generated/resources/resources.h"
 
-#include <getopt/getopt.h>
+#include <imageio/ImageEncoder.h>
 
-#include <utils/Path.h>
+#include <image/ColorTransform.h>
+#include <image/LinearImage.h>
 
-#include <backend/PixelBufferDescriptor.h>
+#include <filamentapp/AssetLoader.h>
+#include <filamentapp/DesktopAssetLoader.h>
+#include <filamentapp/FilamentApp2.h>
+#include <filamentapp/IBL.h>
+#include <filamentapp/MeshAssimp.h>
 
 #include <filament/Color.h>
 #include <filament/Engine.h>
 #include <filament/LightManager.h>
 #include <filament/Material.h>
 #include <filament/MaterialInstance.h>
-#include <filament/Renderer.h>
 #include <filament/RenderableManager.h>
+#include <filament/Renderer.h>
 #include <filament/Scene.h>
 #include <filament/Skybox.h>
 #include <filament/TransformManager.h>
 #include <filament/View.h>
 
-#include <image/ColorTransform.h>
-#include <imageio/ImageEncoder.h>
+#include <backend/PixelBufferDescriptor.h>
+
+#include <utils/getopt.h>
+#include <utils/Path.h>
 
 #include <math/mat3.h>
 #include <math/mat4.h>
+#include <math/vec2.h>
+#include <math/vec3.h>
 #include <math/vec4.h>
-#include <math/norm.h>
 
-#include <filamentapp/Config.h>
-#include <filamentapp/IBL.h>
-#include <filamentapp/FilamentApp.h>
-#include <filamentapp/MeshAssimp.h>
+#include <samples/SampleConfig.h>
+
+#include <algorithm>
+#include <atomic>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <cstdlib>
+#include <fstream>
+#include <iomanip>
+#include <iostream>
+#include <map>
+#include <memory>
+#include <sstream>
+#include <utility>
+#include <vector>
 
 using namespace filament::math;
 using namespace filament;
@@ -64,174 +95,59 @@ using namespace filamat;
 using namespace utils;
 using namespace image;
 
-struct Param {
-    std::string name;
-    float start = 0.0f;
-    float end = 0.0f;
+namespace {
+
+struct App {
+    SampleConfig config;
+    FilamentApp2* filamentApp;
 };
 
-const int FRAME_TO_SKIP = 10;
+struct Param {
+    utils::CString name;
+    std::vector<float> start;
+    std::vector<float> end;
+};
 
-static std::vector<Path> g_filenames;
-static std::vector<char> g_materialBuffer;
-static Path g_materialPath;
-static Path g_paramsPath;
-static bool g_lightOn = false;
-static bool g_skyboxOn = true;
-static Skybox* g_skybox = nullptr;
-static int g_materialVariantCount = 1;
-static int g_currentFrame = 0;
-static std::atomic_int g_savedFrames(0);
-static std::vector<Param> g_parameters;
-static std::string g_prefix;
-static uint32_t g_clearColor = 0x000000;
+constexpr int FRAME_TO_SKIP = 10;
+
+std::vector<char> g_materialBuffer;
+Path g_materialPath;
+Path g_paramsPath;
+bool g_lightOn = false;
+bool g_skyboxOn = true;
+Skybox* g_skybox = nullptr;
+int g_materialVariantCount = 1;
+int g_currentFrame = 0;
+std::atomic_int g_savedFrames(0);
+std::vector<Param> g_parameters;
+std::vector<Param> g_activeParameters;
+utils::CString g_prefix;
+uint32_t g_clearColor = 0x000000;
+uint32_t g_width = 512;
+uint32_t g_height = 512;
 
 std::unique_ptr<MeshAssimp> g_meshSet;
-static std::map<std::string, MaterialInstance*> g_meshMaterialInstances;
-static const Material* g_material = nullptr;
-static MaterialInstance* g_materialInstance = nullptr;
-static Entity g_light;
+filament::app::AssetLoader* g_assetLoader = nullptr;
+std::map<utils::CString, MaterialInstance*> g_meshMaterialInstances;
+const Material* g_material = nullptr;
+MaterialInstance* g_materialInstance = nullptr;
+Entity g_light;
 
-static Config g_config;
+SampleConfig g_config;
+float g_meshScale = 1.0f;
+FilamentApp2* g_filamentApp = nullptr;
 
-static void printUsage(char* name) {
-    std::string exec_name(Path(name).getName());
-    std::string usage(
-            "SAMPLE_FRAME_GENERATOR tests a material by varying float parameters\n"
-            "Usage:\n"
-            "    SAMPLE_FRAME_GENERATOR [options] <mesh files (.obj, .fbx)>\n"
-            "\n"
-            "This tool loads an object, applies the specified material and renders N\n"
-            "frames as specified by the -c flag. For each frame rendered, the material\n"
-            "parameters are recomputed based on the start and end values specified in the\n"
-            "params file (see -p). Each frame is finally saved as a PNG.\n\n"
-            "The --params and --material parameters are mandatory.\n\n"
-            "Example of a parameters file that varies only the roughness:\n\n"
-            "roughness  0.0 1.0\n"
-            "metallic   1.0 1.0\n"
-            "\n"
-            "Options:\n"
-            "   --help, -h\n"
-            "       Prints this message\n\n"
-            "API_USAGE"
-            "   --ibl=<path to cmgen IBL>, -i <path>\n"
-            "       Applies an IBL generated by cmgen's deploy option\n\n"
-            "   --scale=[number], -s [number]\n"
-            "       Applies uniform scale\n\n"
-            "   --material=<path>, -m <path>\n"
-            "       Path to a compiled material file (see matc)\n\n"
-            "   --params=<path>, -p <path>\n"
-            "       Path to a parameters file\n"
-            "       Each line: param_name start end\n\n"
-            "   --count=[integer > 0 && <= 256], -c [integer > 0 && <= 256]\n"
-            "       Number of material variants to render\n\n"
-            "   --light-on, -l\n"
-            "       Turn on the directional light\n\n"
-            "   --prefix=[prefix], -x [prefix]\n"
-            "       Prefix of the output files\n\n"
-            "   --skybox-off, -y\n"
-            "       Hide the skybox, showing the clear color\n\n"
-            "   --clear-color=0xRRGGBB, -b 0xRRGGBB\n"
-            "       Set the clear color\n\n"
-    );
-    const std::string from("SAMPLE_FRAME_GENERATOR");
-    for (size_t pos = usage.find(from); pos != std::string::npos; pos = usage.find(from, pos)) {
-        usage.replace(pos, from.length(), exec_name);
-    }
-    const std::string apiUsage("API_USAGE");
-    for (size_t pos = usage.find(apiUsage); pos != std::string::npos; pos = usage.find(apiUsage, pos)) {
-        usage.replace(pos, apiUsage.length(), samples::getBackendAPIArgumentsUsage());
-    }
-    std::cout << usage;
-}
-
-static int handleCommandLineArgments(int argc, char* argv[], Config* config) {
-    static constexpr const char* OPTSTR = "ha:s:li:m:c:p:x:yb:";
-    static const struct option OPTIONS[] = {
-            { "help",        no_argument,       nullptr, 'h' },
-            { "api",         required_argument, nullptr, 'a' },
-            { "ibl",         required_argument, nullptr, 'i' },
-            { "scale",       required_argument, nullptr, 's' },
-            { "material",    required_argument, nullptr, 'm' },
-            { "params",      required_argument, nullptr, 'p' },
-            { "count",       required_argument, nullptr, 'c' },
-            { "light-on",    no_argument,       nullptr, 'l' },
-            { "skybox-off",  no_argument,       nullptr, 'y' },
-            { "prefix",      required_argument, nullptr, 'x' },
-            { "clear-color", required_argument, nullptr, 'b' },
-            { nullptr, 0, nullptr, 0 }  // termination of the option list
-    };
-    int opt;
-    int option_index = 0;
-    while ((opt = getopt_long(argc, argv, OPTSTR, OPTIONS, &option_index)) >= 0) {
-        std::string arg(optarg ? optarg : "");
-        switch (opt) {
-            default:
-            case 'h':
-                printUsage(argv[0]);
-                exit(0);
-            case 'a':
-                config->backend = samples::parseArgumentsForBackend(arg);
-                break;
-            case 'i':
-                config->iblDirectory = arg;
-                break;
-            case 's':
-                try {
-                    config->scale = std::stof(arg);
-                } catch (std::invalid_argument& e) {
-                    // keep scale of 1.0
-                } catch (std::out_of_range& e) {
-                    // keep scale of 1.0
-                }
-                break;
-            case 'b':
-                try {
-                    g_clearColor = (uint32_t) std::stoul(arg, nullptr, 16);
-                } catch (std::invalid_argument& e) {
-                    // keep default color
-                } catch (std::out_of_range& e) {
-                    // keep default color
-                }
-                break;
-            case 'm':
-                g_materialPath = arg;
-                break;
-            case 'p':
-                g_paramsPath = arg;
-                break;
-            case 'x':
-                g_prefix = arg;
-                break;
-            case 'l':
-                g_lightOn = true;
-                break;
-            case 'y':
-                g_skyboxOn = false;
-            case 'c':
-                try {
-                    g_materialVariantCount = std::min(std::max(1, std::stoi(arg)), 256);
-                } catch (std::invalid_argument& e) {
-                    // keep count of 1
-                } catch (std::out_of_range& e) {
-                    // keep count of 1
-                }
-                break;
-        }
-    }
-
-    return optind;
-}
-
-static void cleanup(Engine* engine, View*, Scene*) {
+// Prints the usage message to the console.
+// Parses command line arguments and populates the SampleConfig object.
+// Cleans up Filament resources (entities, materials, etc.) before exit.
+void cleanup(Engine* engine, View*, Scene*) {
     for (auto& renderable: g_meshSet->getRenderables()) {
-        auto instance = engine->getRenderableManager().getInstance(renderable);
-        if (instance) {
+        if (engine->getRenderableManager().getInstance(renderable)) {
             engine->destroy(renderable);
         }
     }
 
-    for (auto material : g_meshMaterialInstances) {
+    for (auto const& material : g_meshMaterialInstances) {
         engine->destroy(material.second);
     }
 
@@ -243,52 +159,136 @@ static void cleanup(Engine* engine, View*, Scene*) {
     engine->destroy(g_material);
 
     g_meshSet.reset(nullptr);
+    g_assetLoader = nullptr;
 
     engine->destroy(g_light);
     EntityManager& em = EntityManager::get();
     em.destroy(g_light);
 }
 
-static std::ifstream::pos_type getFileSize(const char* filename) {
+// Helper function to get the size of a file.
+std::ifstream::pos_type getFileSize(const char* filename) {
     std::ifstream in(filename, std::ifstream::ate | std::ifstream::binary);
     return in.tellg();
 }
 
-static void readMaterial(Engine* engine) {
-    long fileSize = static_cast<long>(getFileSize(g_materialPath.c_str()));
-    if (fileSize <= 0) {
-        return;
-    }
-
-    std::ifstream in(g_materialPath.c_str(), std::ifstream::in | std::ios::binary);
-    if (in.is_open()) {
-        g_materialBuffer.resize(static_cast<unsigned long>(fileSize));
-        if (in.read(g_materialBuffer.data(), fileSize)) {
-            g_material = Material::Builder()
-                    .package((void*) g_materialBuffer.data(), (size_t) fileSize)
-                    .build(*engine);
-            g_materialInstance = g_material->createInstance();
+// Reads the compiled material file and creates a Filament Material instance.
+void readMaterial(Engine* engine) {
+    if (!g_materialPath.isEmpty()) {
+        long const fileSize = getFileSize(g_materialPath.c_str());
+        if (fileSize > 0) {
+            std::ifstream in(g_materialPath.c_str(), std::ifstream::in | std::ios::binary);
+            if (in.is_open()) {
+                g_materialBuffer.resize(static_cast<unsigned long>(fileSize));
+                if (in.read(g_materialBuffer.data(), fileSize)) {
+                    g_material = Material::Builder()
+                                         .package(g_materialBuffer.data(), size_t(fileSize))
+                                         .build(*engine);
+                    g_materialInstance = g_material->createInstance();
+                    return;
+                }
+            }
         }
     }
+
+    g_material = Material::Builder()
+                         .package(RESOURCES_AIDEFAULTMAT_DATA, RESOURCES_AIDEFAULTMAT_SIZE)
+                         .build(*engine);
+    g_materialInstance = g_material->createInstance();
 }
 
-static void readParameters() {
+std::vector<float> parseFloats(std::istream& stream) {
+    std::vector<float> values;
+    stream >> std::ws;
+    if (stream.peek() == '{') {
+        char c;
+        stream >> c; // consume '{'
+        while (stream.good()) {
+            stream >> std::ws;
+            if (stream.peek() == '}') {
+                stream >> c; // consume '}'
+                break;
+            }
+            float v;
+            stream >> v;
+            if (!stream.fail()) {
+                values.push_back(v);
+            }
+            stream >> std::ws;
+            if (stream.peek() == ',') {
+                stream >> c; // consume ','
+            }
+        }
+    } else {
+        float v;
+        stream >> v;
+        if (!stream.fail()) {
+            values.push_back(v);
+        }
+    }
+    return values;
+}
+
+// Reads the parameters file which defines how material properties change over frames.
+void readParameters() {
+    if (g_paramsPath.isEmpty()) {
+        Param param;
+        param.name = "roughness";
+        param.start = { 0.0f };
+        param.end = { 1.0f };
+        g_parameters.push_back(param);
+        return;
+    }
     std::ifstream in(g_paramsPath.c_str(), std::ifstream::in);
     if (in.is_open()) {
-        std::string line;
-        while (std::getline(in, line)) {
+        char line[512];
+        while (in.getline(line, sizeof(line))) {
+            if (line[0] == '\0' || line[0] == '#' || (line[0] == '/' && line[1] == '/')) continue;
             std::istringstream lineStream(line);
             Param param;
-            lineStream >> param.name;
-            lineStream >> param.start;
-            lineStream >> param.end;
+            char tempName[256];
+            lineStream >> tempName;
+            param.name = utils::CString(tempName);
+            param.start = parseFloats(lineStream);
+            param.end = parseFloats(lineStream);
+
+            if (param.end.empty()) {
+                param.end = param.start;
+            }
+
+            if (param.start.size() != param.end.size()) {
+                std::cerr << "Error: Parameter " << param.name.c_str_safe()
+                          << " has mismatching dimensions: " << param.start.size() << " vs "
+                          << param.end.size() << std::endl;
+                continue;
+            }
+            if (param.start.empty() || param.start.size() > 4) {
+                std::cerr << "Error: Parameter " << param.name.c_str_safe()
+                          << " has invalid dimension: " << param.start.size() << std::endl;
+                continue;
+            }
+
             g_parameters.push_back(param);
         }
     }
 }
 
-static void setup(Engine* engine, View* view, Scene* scene) {
-    g_meshSet = std::make_unique<MeshAssimp>(*engine);
+void setParameter(MaterialInstance* mi, const utils::CString& name,
+        const std::vector<float>& values) {
+    if (values.size() == 1) {
+        mi->setParameter(name.c_str(), values[0]);
+    } else if (values.size() == 2) {
+        mi->setParameter(name.c_str(), float2{values[0], values[1]});
+    } else if (values.size() == 3) {
+        mi->setParameter(name.c_str(), float3{values[0], values[1], values[2]});
+    } else if (values.size() == 4) {
+        mi->setParameter(name.c_str(), float4{values[0], values[1], values[2], values[3]});
+    }
+}
+
+// Sets up the scene: loads mesh, material, lights, and camera.
+void setup(Engine* engine, View*, Scene* scene) {
+    g_meshSet = std::make_unique<MeshAssimp>(*engine, g_assetLoader);
 
     readMaterial(engine);
     readParameters();
@@ -298,18 +298,23 @@ static void setup(Engine* engine, View* view, Scene* scene) {
         return;
     }
 
-    for (auto& filename : g_filenames) {
+    for (const auto& fname : g_config.positionalArgs) {
+        Path filename(fname.c_str_safe());
         g_meshSet->addFromFile(filename, g_meshMaterialInstances);
+    }
+    if (g_meshSet->getRenderables().empty()) {
+        g_meshSet->addFromFile("assets/models/material_sphere/material_sphere.obj",
+                g_meshMaterialInstances);
     }
 
     auto& tcm = engine->getTransformManager();
-    auto ei = tcm.getInstance(g_meshSet->getRenderables()[0]);
-    tcm.setTransform(ei, mat4f{ mat3f(g_config.scale), float3(0.0f, 0.0f, -4.0f) } *
+    auto const ei = tcm.getInstance(g_meshSet->getRenderables()[0]);
+    tcm.setTransform(ei, mat4f{ mat3f(g_meshScale), float3(0.0f, 0.0f, -4.0f) } *
             tcm.getWorldTransform(ei));
 
     auto& rcm = engine->getRenderableManager();
-    for (auto renderable : g_meshSet->getRenderables()) {
-        auto instance = rcm.getInstance(renderable);
+    for (auto const renderable : g_meshSet->getRenderables()) {
+        auto const instance = rcm.getInstance(renderable);
         if (!instance) continue;
 
         rcm.setCastShadows(instance, true);
@@ -333,113 +338,193 @@ static void setup(Engine* engine, View* view, Scene* scene) {
         scene->addEntity(g_light);
     }
 
+    g_activeParameters.clear();
+    g_activeParameters.reserve(g_parameters.size());
     for (const auto& p : g_parameters) {
-        g_materialInstance->setParameter(p.name.c_str(), p.start);
+        if (g_material->hasParameter(p.name.c_str())) {
+            setParameter(g_materialInstance, p.name, p.start);
+            g_activeParameters.push_back(p);
+        }
     }
 
-    if (!g_skyboxOn) {
-        auto ibl = FilamentApp::get().getIBL();
-        if (ibl) ibl->getSkybox()->setLayerMask(0xff, 0x00);
-    } else {
+    auto const ibl = g_filamentApp->getIBL();
+    if (!ibl || !g_skyboxOn) {
         g_skybox = Skybox::Builder().color({
-                ((g_clearColor >> 16) & 0xFF) / 255.0f,
-                ((g_clearColor >>  8) & 0xFF) / 255.0f,
-                ((g_clearColor      ) & 0xFF) / 255.0f,
+                float((g_clearColor >> 16) & 0xFF) / 255.0f,
+                float((g_clearColor >>  8) & 0xFF) / 255.0f,
+                float((g_clearColor      ) & 0xFF) / 255.0f,
                 1.0f
         }).build(*engine);
         scene->setSkybox(g_skybox);
     }
 }
 
-static void render(Engine*, View*, Scene*, Renderer*) {
-    int frame = g_currentFrame - FRAME_TO_SKIP - 1;
+// Called every frame to update material parameters based on the current frame index.
+void render(Engine*, View*, Scene*, Renderer*) {
+    int const frame = g_currentFrame - FRAME_TO_SKIP - 1;
     if (frame >= 0 && frame < g_materialVariantCount) {
-        for (const auto& p : g_parameters) {
-            g_materialInstance->setParameter(p.name.c_str(),
-                    p.start + frame * ((p.end - p.start) / float(g_materialVariantCount - 1)));
+        float const t = (g_materialVariantCount > 1) ? (float(frame) / float(g_materialVariantCount - 1)) : 0.0f;
+        for (auto const& [name, start, end] : g_activeParameters) {
+            std::vector<float> current(start.size());
+            for (size_t i = 0; i < current.size(); ++i) {
+                current[i] = start[i] + t * (end[i] - start[i]);
+            }
+            setParameter(g_materialInstance, name, current);
         }
     }
 }
 
-static void postRender(Engine*, View* view, Scene*, Renderer* renderer) {
+// Called after rendering to capture the frame and save it as a PNG file.
+void postRender(Engine*, View* view, Scene*, Renderer* renderer) {
     int frame = g_currentFrame - FRAME_TO_SKIP - 1;
     // Account for the back buffer
     if (frame >= 1 && frame < g_materialVariantCount + 1) {
         frame -= 1;
 
         const Viewport& vp = view->getViewport();
-        uint8_t* pixels = new uint8_t[vp.width * vp.height * 3];
+        uint8_t const* pixels = new uint8_t[size_t(vp.width) * vp.height * 3];
 
         struct CaptureState {
             View* view = nullptr;
             int currentFrame = 0;
         };
 
-        backend::PixelBufferDescriptor buffer(pixels, vp.width * vp.height * 3,
+        backend::PixelBufferDescriptor buffer(pixels, size_t(vp.width) * vp.height * 3,
                 backend::PixelBufferDescriptor::PixelDataFormat::RGB,
                 backend::PixelBufferDescriptor::PixelDataType::UBYTE,
-                [](void* buffer, size_t size, void* user) {
-                    CaptureState* state = static_cast<CaptureState*>(user);
+                [](void* buffer, size_t, void* user) {
+                    CaptureState const* state = static_cast<CaptureState*>(user);
                     const Viewport& v = state->view->getViewport();
 
-                    LinearImage image(toLinear<uint8_t>(v.width, v.height, v.width * 3,
+                    LinearImage const image(toLinear<uint8_t>(v.width, v.height, v.width * 3,
                             static_cast<uint8_t*>(buffer)));
 
-                    int digits = (int) log10 ((double) g_materialVariantCount) + 1;
+                    int const digits = int(log10(double(g_materialVariantCount))) + 1;
 
-                    std::ostringstream stringStream;
-                    stringStream << "./" << g_prefix;
-                    stringStream << std::setfill('0') << std::setw(digits);
-                    stringStream << std::to_string(state->currentFrame);
-                    stringStream << ".png";
-
-                    std::string name = stringStream.str();
-                    Path out(name);
+                    char nameBuf[512];
+                    snprintf(nameBuf, sizeof(nameBuf), "./%s%0*d.png", g_prefix.c_str_safe(),
+                            digits, state->currentFrame);
+                    utils::CString const name(nameBuf);
+                    Path const out(name.c_str());
 
                     std::ofstream outputStream(out, std::ios::binary | std::ios::trunc);
-                    ImageEncoder::encode(outputStream, ImageEncoder::Format::PNG, image, "", name);
+                    ImageEncoder::encode(outputStream, ImageEncoder::Format::PNG, image, "",
+                            name.c_str());
 
                     delete[] static_cast<uint8_t*>(buffer);
                     delete state;
 
-                    g_savedFrames++;
+                    ++g_savedFrames;
                 },
                 new CaptureState { view, frame }
         );
 
         renderer->readPixels(
-                (uint32_t) vp.left, (uint32_t) vp.bottom, vp.width, vp.height, std::move(buffer));
+                uint32_t(vp.left), uint32_t(vp.bottom), vp.width, vp.height, std::move(buffer));
     }
 
     if (g_savedFrames.load() == g_materialVariantCount) {
-        FilamentApp::get().close();
+        g_filamentApp->close();
     }
 
     g_currentFrame++;
 }
 
-int main(int argc, char* argv[]) {
-    int option_index = handleCommandLineArgments(argc, argv, &g_config);
-    int num_args = argc - option_index;
-    if (num_args < 1 || g_materialPath.isEmpty() || g_paramsPath.isEmpty()) {
-        printUsage(argv[0]);
-        return 1;
-    }
+} // namespace
 
-    for (int i = option_index; i < argc; i++) {
-        utils::Path filename = argv[i];
-        if (!filename.exists()) {
-            std::cerr << "file " << argv[i] << " not found!" << std::endl;
+// Main entry point: parses args, validates inputs, and runs the Filament application.
+
+std::unique_ptr<FilamentApp2> createSampleApp(SampleConfig config,
+        filament::app::DisplayManager* dm, filament::app::AssetLoader* loader) {
+    auto app = std::make_shared<App>();
+    g_config = config;
+    g_assetLoader = loader;
+    app->config = config;
+    g_meshScale = config.getFloat("scale", 1.0f);
+    utils::CString clearColorStr = config.getString("clear-color");
+    if (!clearColorStr.empty()) {
+        char* end = nullptr;
+        g_clearColor = uint32_t(strtoul(clearColorStr.c_str(), &end, 16));
+    }
+    g_width = uint32_t(config.getInt("size", 512));
+    g_height = g_width;
+    g_materialPath = config.getString("material").c_str_safe();
+    g_paramsPath = config.getString("params").c_str_safe();
+    g_prefix = config.getString("prefix");
+    g_lightOn = config.getBool("light-on");
+    if (config.getBool("skybox-off")) {
+        g_skyboxOn = false;
+    }
+    g_materialVariantCount = config.getInt("count", 1);
+    config.width = g_width;
+    config.height = g_height;
+    auto fApp = samples::getBuilder(config, dm, loader)
+                        .setup(setup)
+                        .cleanup(cleanup)
+                        .preRender(render)
+                        .postRender(postRender)
+                        .build();
+    app->filamentApp = fApp.get();
+    g_filamentApp = fApp.get();
+    return fApp;
+}
+
+samples::SampleParameters createAppParameters() {
+    return {
+        samples::Parameter::makeFloat("scale", 's', "Applies uniform scale", 1.0f),
+        samples::Parameter::makeString("clear-color", 'b',
+                "Clear color for the render target [hex]", ""),
+        samples::Parameter::makeInt("size", 'S', "Size of the square render window", 512, 1),
+        samples::Parameter::makeString("material", 'm',
+                "Path to a compiled material file (see matc)", ""),
+        samples::Parameter::makeString("params", 'p', "Path to a parameters file", ""),
+        samples::Parameter::makeString("prefix", 'P', "Prefix for the rendered output frames", ""),
+        samples::Parameter::makeBool("light-on", 'l', "Turn on the directional light", false),
+        samples::Parameter::makeBool("skybox-off", 'Y', "Turn off the skybox", false),
+        samples::Parameter::makeInt("count", 'C', "Number of material variants to render", 1, 1,
+                256),
+    };
+}
+
+#ifndef __ANDROID__
+int main(int const argc, char* argv[]) {
+    samples::CommandLineSpecification spec = {
+        .sampleDescription =
+                "SAMPLE_FRAME_GENERATOR tests a material by varying float parameters\n\n"
+                "This tool loads an object, applies the specified material and renders N\n"
+                "frames as specified by the -c flag. For each frame rendered, the material\n"
+                "parameters are recomputed based on the start and end values specified in the\n"
+                "params file (see -p). Each frame is finally saved as a PNG.\n\n"
+                "The --params and --material parameters are mandatory.\n\n"
+                "Example of a parameters file that varies only the roughness:\n\n"
+                "       # default\n"
+                "       baseColor  {1,1,1}\n"
+                "       metallic   1.0\n"
+                "       # interpolated\n"
+                "       roughness  0.0 1.0",
+        .positionalArgsDescription = { "[mesh files (.obj, .fbx)]" },
+        .requiredPositionalArgCount = 0,
+        .parameters = createAppParameters(),
+    };
+
+    SampleConfig config;
+    config.title = "Frame Generator";
+    config.headless = true;
+    samples::handleCommandLineArguments(argc, argv, &config, spec);
+    auto dm = samples::getDisplayManager(config);
+    auto loader = samples::getAssetLoader(config);
+
+    for (const auto& fname : config.positionalArgs) {
+        Path const filename(fname.c_str_safe());
+        if (!loader->exists(filename)) {
+            std::cerr << "file " << filename << " not found!" << std::endl;
             return 1;
         }
-        g_filenames.push_back(filename);
     }
 
-    g_config.title = "Frame Generator";
-    g_config.headless = true;
-    FilamentApp& filamentApp = FilamentApp::get();
-    filamentApp.run(g_config,
-            setup, cleanup, FilamentApp::ImGuiCallback(), render, postRender, 512, 512);
+    auto fApp = createSampleApp(config, dm.get(), loader.get());
+    fApp->run();
 
     return 0;
 }
+#endif

@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk.WebAssembly">
+
+	<PropertyGroup>
+		<TargetFramework>net11.0</TargetFramework>
+		<OutputType>Exe</OutputType>
+		<RootNamespace>Egodystonic.TinyFFR.Web.HelloCube</RootNamespace>
+		<WasmBuildNative>true</WasmBuildNative>
+		<WasmEnableThreads>false</WasmEnableThreads>
+		<CompressionEnabled>false</CompressionEnabled>
+		<TffrThirdPartyBuildOutputDir>$(MSBuildThisFileDirectory)../../../ThirdParty/build_output/</TffrThirdPartyBuildOutputDir>
+		<TffrWebLibDir>$(TffrThirdPartyBuildOutputDir)web/Release/lib/</TffrWebLibDir>
+		<WasmCachePath>$(TffrThirdPartyBuildOutputDir)emscripten_cache/</WasmCachePath>
+		<EmccExtraLDFlags>--use-port=$(TffrThirdPartyBuildOutputDir)filament_wasm/dawn/emdawnwebgpu_pkg/emdawnwebgpu.port.py -sMIN_WEBGL_VERSION=2 -sMAX_WEBGL_VERSION=2 -sFULL_ES3=1 -lGL</EmccExtraLDFlags>
+	</PropertyGroup>
+
+	<ItemGroup>
+		<ProjectReference Include="../../../TinyFFR/TinyFFR.csproj" />
+		<NativeFileReference Include="$(TffrWebLibDir)*.a" />
+	</ItemGroup>
+
+</Project>

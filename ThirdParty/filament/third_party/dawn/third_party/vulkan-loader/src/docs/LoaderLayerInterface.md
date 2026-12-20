@@ -25,6 +25,7 @@
   - [Fuchsia Layer Discovery](#fuchsia-layer-discovery)
   - [macOS Layer Discovery](#macos-layer-discovery)
     - [Example macOS Implicit Layer Search Path](#example-macos-implicit-layer-search-path)
+    - [Use App Bundled Layers exclusively](#use-app-bundled-layers-exclusively)
   - [Layer Filtering](#layer-filtering)
     - [Layer Enable Filtering](#layer-enable-filtering)
     - [Layer Disable Filtering](#layer-disable-filtering)
@@ -453,6 +454,15 @@ following:
   /usr/share/vulkan/implicit_layer.d
 ```
 
+#### Use App Bundled Layers exclusively
+
+By default, the Vulkan Loader searches various system and user paths
+for layer manifests. Defining the environment variable
+`VK_LOADER_SEARCH_ONLY_IN_BUNDLE` makes the Vulkan Loader only search
+for layer manifests in `(bundle)/Contents/Resources/`. This is
+intended for applications including layers inside of the app bundle
+so that any layers elsewhere on the system do not affect the app.
+
 ### Layer Filtering
 
 **NOTE:** This functionality is only available with Loaders built with version
@@ -563,7 +573,7 @@ i.e. they do not require any external context to be enabled, will be enabled.
 
 ##### `VK_INSTANCE_LAYERS`
 
-The original `VK_INSTANCE_LAYERS` can be viewed as a special case of the new
+The original `VK_INSTANCE_LAYERS` can be viewed as a special case of
 `VK_LOADER_LAYERS_ENABLE`.
 Because of this, any layers enabled via `VK_INSTANCE_LAYERS` will be treated the
 same as layers enabled with `VK_LOADER_LAYERS_ENABLE` and will therefore

@@ -28,8 +28,8 @@
 #include <string>
 #include <vector>
 
-#include "dawn/tests/perf_tests/DawnPerfTest.h"
-#include "dawn/utils/WGPUHelpers.h"
+#include "src/dawn/tests/perf_tests/DawnPerfTest.h"
+#include "src/dawn/utils/WGPUHelpers.h"
 
 namespace dawn {
 namespace {
@@ -57,7 +57,8 @@ class VulkanZeroInitializeWorkgroupMemoryExtensionTest
 
     ~VulkanZeroInitializeWorkgroupMemoryExtensionTest() override = default;
 
-    void SetUp() override;
+  protected:
+    void SetUpPerfTest() override;
 
   private:
     void Step() override;
@@ -66,9 +67,7 @@ class VulkanZeroInitializeWorkgroupMemoryExtensionTest
     wgpu::ComputePipeline mPipeline;
 };
 
-void VulkanZeroInitializeWorkgroupMemoryExtensionTest::SetUp() {
-    DawnPerfTestWithParams<ZeroInitializeWorkgroupMemoryParams>::SetUp();
-
+void VulkanZeroInitializeWorkgroupMemoryExtensionTest::SetUpPerfTest() {
     std::ostringstream ostream;
     ostream << R"(
         @group(0) @binding(0) var<storage, read_write> dst : array<f32>;
@@ -95,7 +94,7 @@ void VulkanZeroInitializeWorkgroupMemoryExtensionTest::SetUp() {
     csDesc.compute.module = utils::CreateShaderModule(device, ostream.str().c_str());
     mPipeline = device.CreateComputePipeline(&csDesc);
 
-    std::array<float, kWorkgroupArraySize * kNumIterations> data;
+    std::array<float, static_cast<size_t>(kWorkgroupArraySize) * kNumIterations> data{};
     data.fill(1);
     wgpu::Buffer buffer = utils::CreateBufferFromData(
         device, data.data(), sizeof(data), wgpu::BufferUsage::CopyDst | wgpu::BufferUsage::Storage);

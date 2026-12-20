@@ -15,19 +15,20 @@
  */
 
 #include "MaterialCache.h"
+
 #include "MaterialParser.h"
 
-#include <backend/DriverEnums.h>
+#include "details/Engine.h"
+#include "details/Material.h"
 
-#include <details/Engine.h>
-#include <details/Material.h>
+#include <backend/DriverEnums.h>
 
 #include <utils/Logger.h>
 
 namespace filament {
 
-size_t MaterialCache::Key::Hash::operator()(
-        filament::MaterialCache::Key const& key) const noexcept {
+size_t MaterialCache::MaterialKey::Hash::operator()(
+        filament::MaterialCache::MaterialKey const& key) const noexcept {
     uint32_t crc;
     if (key.parser->getMaterialCrc32(&crc)) {
         return size_t(crc);
@@ -35,39 +36,97 @@ size_t MaterialCache::Key::Hash::operator()(
     return size_t(key.parser->computeCrc32());
 }
 
-bool MaterialCache::Key::operator==(Key const& rhs) const noexcept {
-    return parser == rhs.parser;
+bool MaterialCache::MaterialKey::operator==(MaterialKey const& rhs) const noexcept {
+    return *parser == *rhs.parser;
 }
+
+MaterialCache::MaterialCache(uint32_t materialCapacity, uint32_t programCapacity)
+        : mDefinitions("MaterialCache::mDefinitions", materialCapacity),
+          mPrograms("MaterialCache::mPrograms", programCapacity) {}
 
 MaterialCache::~MaterialCache() {
-    if (!mDefinitions.empty()) {
-        LOG(WARNING) << "MaterialCache was destroyed but wasn't empty";
-    }
+    assert_invariant(mDefinitions.empty());
+    assert_invariant(mPrograms.empty());
+    assert_invariant(mSpecializationConstantsInternPool.empty());
 }
 
-MaterialDefinition* UTILS_NULLABLE MaterialCache::acquire(FEngine& engine,
-        const void* UTILS_NONNULL data, size_t size) noexcept {
+void MaterialCache::terminate(FEngine& engine) {
+    mPrograms.clearLruCache([&engine](ProgramCacheEntry& entry) {
+        engine.getDriverApi().destroyProgram(entry.program);
+    });
+    mDefinitions.clearLruCache([&engine](MaterialDefinition& definition) {
+        definition.terminate(engine);
+    });
+}
+
+MaterialDefinition* UTILS_NULLABLE MaterialCache::acquireMaterial(FEngine& engine,
+        const void* UTILS_NONNULL data, size_t size, bool const copyPayload) noexcept {
+    constexpr size_t crc32ChunkSize = sizeof(uint64_t) + sizeof(uint32_t) + sizeof(uint32_t);
+    MaterialParser probeParser({}, data, size, false);
+    if (size > crc32ChunkSize && probeParser.parseChunkContainer()) {
+        const MaterialKey probeKey{ &probeParser };
+        return mDefinitions.acquire(probeKey,
+                [&]() -> std::pair<MaterialKey, std::unique_ptr<MaterialDefinition>> {
+                    std::unique_ptr<MaterialParser> parser = MaterialDefinition::createParser(
+                            engine.getBackend(), engine.getShaderLanguage(), data, size,
+                            copyPayload);
+                    assert_invariant(parser);
+                    std::unique_ptr<MaterialDefinition> definition =
+                            MaterialDefinition::create(engine, std::move(parser));
+                    if (!definition) {
+                        return { MaterialKey{ &probeParser }, nullptr };
+                    }
+                    const MaterialKey key{ &definition->getMaterialParser() };
+                    return { key, std::move(definition) };
+                });
+    }
+
     std::unique_ptr<MaterialParser> parser = MaterialDefinition::createParser(engine.getBackend(),
-            engine.getShaderLanguage(), data, size);
+            engine.getShaderLanguage(), data, size, copyPayload);
     assert_invariant(parser);
 
-    // The `key` must be constructed using parser.get() before parser is moved into the lambda
-    // function. This prevents a potential crash or undefined behavior, as accessing a moved-from
-    // object is unsafe. The validity of the generated key is guaranteed because the
-    // MaterialDefinition object (which owns the same parser object) created within the lambda is
-    // subsequently used as the associated value in the map.
-    const Key key{ parser.get() };
+    const MaterialKey key{ parser.get() };
 
     return mDefinitions.acquire(key, [&engine, parser = std::move(parser)]() mutable {
         return MaterialDefinition::create(engine, std::move(parser));
     });
 }
 
-void MaterialCache::release(FEngine& engine, MaterialDefinition const& definition) noexcept {
-    mDefinitions.release(Key{ &definition.getMaterialParser() },
+void MaterialCache::releaseMaterial(FEngine& engine,
+        MaterialDefinition const& definition) noexcept {
+    mDefinitions.release(MaterialKey{ &definition.getMaterialParser() },
             [&engine](MaterialDefinition& definition) {
                 definition.terminate(engine);
             });
+}
+
+backend::Handle<backend::HwProgram> MaterialCache::acquireProgram(
+        ProgramSpecialization const& key) noexcept {
+    ProgramCacheEntry const* entry = mPrograms.acquire(key);
+    return entry ? entry->program : backend::Handle<backend::HwProgram>{};
+}
+
+backend::Handle<backend::HwProgram> MaterialCache::getOrAcquireProgram(FEngine& engine,
+        ProgramSpecialization const& key, MaterialDefinition const& definition,
+        MaterialParser const& parser, backend::CompilerPriorityQueue priorityQueue,
+        bool isGet) noexcept {
+    auto factory = [this, &engine, &definition, &parser, &key, priorityQueue]() {
+        ProgramCacheEntry entry{
+            definition.compileProgram(engine, parser, key, priorityQueue),
+            mSpecializationConstantsInternPool.acquire(key.specializationConstants),
+        };
+        assert_invariant(entry.constants.get().data() == key.specializationConstants.data());
+        return entry;
+    };
+    ProgramCacheEntry const* entry = isGet ? mPrograms.get(key, factory)
+                                           : mPrograms.acquire(key, factory);
+    return entry ? entry->program : backend::Handle<backend::HwProgram>{};
+}
+
+void MaterialCache::releaseProgram(FEngine& engine, ProgramSpecialization const& key) noexcept {
+    mPrograms.release(key, [&engine](ProgramCacheEntry& entry) {
+        engine.getDriverApi().destroyProgram(entry.program);
+    });
 }
 
 } // namespace filament

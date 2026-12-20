@@ -38,7 +38,7 @@ void main() {
 
     // In USE_OPTIMIZED_DEPTH_VERTEX_SHADER mode, we can even skip this if we're already in
     // VERTEX_DOMAIN_DEVICE and we don't have VSM.
-#if !defined(VERTEX_DOMAIN_DEVICE) || defined(VARIANT_HAS_VSM)
+#if !defined(VERTEX_DOMAIN_DEVICE) || defined(VARIANT_HAS_MNT)
     // Run initMaterialVertex to compute material.worldPosition.
     MaterialVertexInputs material;
     initMaterialVertex(material);
@@ -61,7 +61,7 @@ void main() {
         toTangentFrame(mesh_tangents, material.worldNormal, vertex_worldTangent.xyz);
 
         #if defined(VARIANT_HAS_SKINNING_OR_MORPHING)
-        if ((object_uniforms_flagsChannels & FILAMENT_OBJECT_MORPHING_ENABLED_BIT) != 0) {
+        if ((object_uniforms_flagsChannels & FILAMENT_OBJECT_MORPHING_TANGENT_BIT) != 0) {
             #if defined(LEGACY_MORPHING)
             vec3 normal0, normal1, normal2, normal3;
             toTangentFrame(mesh_custom4, normal0);
@@ -96,7 +96,7 @@ void main() {
         toTangentFrame(mesh_tangents, material.worldNormal);
 
         #if defined(VARIANT_HAS_SKINNING_OR_MORPHING)
-        if ((object_uniforms_flagsChannels & FILAMENT_OBJECT_MORPHING_ENABLED_BIT) != 0) {
+        if ((object_uniforms_flagsChannels & FILAMENT_OBJECT_MORPHING_TANGENT_BIT) != 0) {
             #if defined(LEGACY_MORPHING)
             vec3 normal0, normal1, normal2, normal3;
             toTangentFrame(mesh_custom4, normal0);
@@ -162,12 +162,17 @@ void main() {
     vertex_worldNormal = material.worldNormal;
 #endif
 
-#if defined(VARIANT_HAS_SHADOWING) && defined(VARIANT_HAS_DIRECTIONAL_LIGHTING)
-    vertex_lightSpacePosition = computeLightSpacePosition(
-            vertex_worldPosition.xyz, vertex_worldNormal,
-            frameUniforms.lightDirection,
-            shadowUniforms.shadows[0].normalBias,
-            shadowUniforms.shadows[0].lightFromWorldMatrix);
+#if defined(MATERIAL_HAS_SHADOWING) && defined(MATERIAL_HAS_LIGHTING)
+    if (RUNTIME_CONFIG_HAS_SHADOWING && RUNTIME_CONFIG_HAS_DIRECTIONAL_LIGHTING) {
+        vertex_lightSpacePosition = computeLightSpacePosition(
+                vertex_worldPosition.xyz, vertex_worldNormal,
+                frameUniforms.lightDirection,
+                shadowUniforms.shadows[0].normalBias,
+                shadowUniforms.shadows[0].lightFromWorldMatrix);
+    }
+    else {
+        vertex_lightSpacePosition = vec4(0.0);
+    }
 #endif
 
 #endif // !defined(USE_OPTIMIZED_DEPTH_VERTEX_SHADER)
@@ -176,13 +181,13 @@ void main() {
 
 #if defined(VERTEX_DOMAIN_DEVICE)
     // The other vertex domains are handled in initMaterialVertex()->computeWorldPosition()
+#if defined(MATERIAL_HAS_CLIP_SPACE_POSITION) && CLIENT_MATERIAL_API_LEVEL >= UNSTABLE_MATERIAL_API_LEVEL
+    position = material.clipSpacePosition;
+#elif defined(MATERIAL_HAS_CLIP_SPACE_TRANSFORM) && !defined(USE_OPTIMIZED_DEPTH_VERTEX_SHADER)
+    position = getMaterialClipSpaceTransform(material) * getPosition();
+#else
     position = getPosition();
-
-#if !defined(USE_OPTIMIZED_DEPTH_VERTEX_SHADER)
-#if defined(MATERIAL_HAS_CLIP_SPACE_TRANSFORM)
-    position = getMaterialClipSpaceTransform(material) * position;
 #endif
-#endif // !USE_OPTIMIZED_DEPTH_VERTEX_SHADER
 
 #if defined(MATERIAL_HAS_VERTEX_DOMAIN_DEVICE_JITTERED)
     // Apply the clip-space transform which is normally part of the projection
@@ -192,12 +197,33 @@ void main() {
     position = getClipFromWorldMatrix() * getWorldPosition(material);
 #endif
 
+#if defined(VARIANT_HAS_MOT)
+#if defined(VERTEX_DOMAIN_DEVICE) || defined(VERTEX_DOMAIN_VIEW)
+    // v1 limitation: camera-locked geometry reports no motion
+    vertex_motionCurrClip = vec4(0.0, 0.0, 0.0, 1.0);
+    vertex_motionPrevClip = vec4(0.0, 0.0, 0.0, 1.0);
+#else
+    highp mat4 prevClipFromWorld = getPrevClipFromWorldMatrix();
+    highp vec4 p = getWorldPosition(material);              // after materialVertex()
+#if defined(VERTEX_DOMAIN_OBJECT)
+    highp vec4 q = object_uniforms_prevWorldFromWorldMatrix * p;
+#else
+    highp vec4 q = p;                                       // VERTEX_DOMAIN_WORLD
+#endif
+    vertex_motionCurrClip = prevClipFromWorld * p;
+    vertex_motionPrevClip = prevClipFromWorld * q;
+#endif
+#endif
+
 #if defined(VERTEX_DOMAIN_DEVICE)
     // GL convention to inverted DX convention (must happen after clipSpaceTransform)
     position.z = position.z * -0.5 + 0.5;
 #endif
 
-#if defined(VARIANT_HAS_VSM)
+#if defined(VARIANT_HAS_MNT)
+    #if !defined(VARIANT_DEPTH)
+    #   error VARIANT_HAS_MNT defined but not VARIANT_DEPTH
+    #endif
     // For VSM, we use the linear light-space Z coordinate as the depth metric, which works for both
     // directional and spot lights and can be safely interpolated.
     // The value is guaranteed to be between [-znear, -zfar] by construction of viewFromWorldMatrix,

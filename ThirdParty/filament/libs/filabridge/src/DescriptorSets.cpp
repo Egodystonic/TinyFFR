@@ -14,8 +14,7 @@
  * limitations under the License.
  */
 
-#include "private/filament/DescriptorSets.h"
-
+#include <private/filament/DescriptorSets.h>
 #include <private/filament/EngineEnums.h>
 #include <private/filament/Variant.h>
 
@@ -24,9 +23,9 @@
 #include <backend/DriverEnums.h>
 
 #include <utils/CString.h>
+#include <utils/debug.h>
 #include <utils/Panic.h>
 #include <utils/StaticString.h>
-#include <utils/debug.h>
 
 #include <algorithm>
 #include <cstddef>
@@ -41,7 +40,7 @@ namespace filament::descriptor_sets {
 using namespace backend;
 
 // used to generate shadow-maps, structure and postfx passes
-static constexpr std::initializer_list<DescriptorSetLayoutBinding> depthVariantDescriptorSetLayoutList = {
+static constexpr std::initializer_list<DescriptorSetLayoutDescriptor> depthVariantDescriptorSetLayoutList = {
     { DescriptorType::UNIFORM_BUFFER, ShaderStageFlags::VERTEX | ShaderStageFlags::FRAGMENT,  +PerViewBindingPoints::FRAME_UNIFORMS },
 };
 
@@ -50,7 +49,7 @@ static constexpr std::initializer_list<DescriptorSetLayoutBinding> depthVariantD
 // dedicated SSR vertex shader), which uses perViewDescriptorSetLayout.
 // This means that PerViewBindingPoints::SHADOWS must be in the layout even though it's not used
 // by the SSR variant.
-static constexpr std::initializer_list<DescriptorSetLayoutBinding> ssrVariantDescriptorSetLayoutList = {
+static constexpr std::initializer_list<DescriptorSetLayoutDescriptor> ssrVariantDescriptorSetLayoutList = {
     { DescriptorType::UNIFORM_BUFFER, ShaderStageFlags::VERTEX | ShaderStageFlags::FRAGMENT,  +PerViewBindingPoints::FRAME_UNIFORMS },
     { DescriptorType::UNIFORM_BUFFER, ShaderStageFlags::VERTEX | ShaderStageFlags::FRAGMENT,  +PerViewBindingPoints::SHADOWS        },
     { DescriptorType::SAMPLER_2D_FLOAT,                          ShaderStageFlags::FRAGMENT,  +PerViewBindingPoints::STRUCTURE, DescriptorFlags::UNFILTERABLE },
@@ -72,7 +71,7 @@ static constexpr std::initializer_list<DescriptorSetLayoutBinding> ssrVariantDes
 //
 // The SamplerType to use depends on the Variant. Variant::VSM is set for all cases except PCM.
 //
-static constexpr std::initializer_list<DescriptorSetLayoutBinding> perViewDescriptorSetLayoutList = {
+static constexpr std::initializer_list<DescriptorSetLayoutDescriptor> perViewDescriptorSetLayoutList = {
     { DescriptorType::UNIFORM_BUFFER, ShaderStageFlags::VERTEX | ShaderStageFlags::FRAGMENT,  +PerViewBindingPoints::FRAME_UNIFORMS },
     { DescriptorType::UNIFORM_BUFFER, ShaderStageFlags::VERTEX | ShaderStageFlags::FRAGMENT,  +PerViewBindingPoints::SHADOWS        },
     { DescriptorType::UNIFORM_BUFFER,                            ShaderStageFlags::FRAGMENT,  +PerViewBindingPoints::LIGHTS         },
@@ -87,7 +86,7 @@ static constexpr std::initializer_list<DescriptorSetLayoutBinding> perViewDescri
     { DescriptorType::SAMPLER_CUBE_FLOAT,                        ShaderStageFlags::FRAGMENT,  +PerViewBindingPoints::FOG            },
 };
 
-static constexpr std::initializer_list<DescriptorSetLayoutBinding> perRenderableDescriptorSetLayoutList = {
+static constexpr std::initializer_list<DescriptorSetLayoutDescriptor> perRenderableDescriptorSetLayoutList = {
     { DescriptorType::UNIFORM_BUFFER,           ShaderStageFlags::VERTEX | ShaderStageFlags::FRAGMENT,  +PerRenderableBindingPoints::OBJECT_UNIFORMS, DescriptorFlags::DYNAMIC_OFFSET },
     { DescriptorType::UNIFORM_BUFFER,           ShaderStageFlags::VERTEX | ShaderStageFlags::FRAGMENT,  +PerRenderableBindingPoints::BONES_UNIFORMS,  DescriptorFlags::DYNAMIC_OFFSET },
     { DescriptorType::UNIFORM_BUFFER,           ShaderStageFlags::VERTEX | ShaderStageFlags::FRAGMENT,  +PerRenderableBindingPoints::MORPHING_UNIFORMS         },
@@ -168,42 +167,36 @@ DescriptorSetLayout const& getPerRenderableLayout() noexcept {
 
 utils::CString getDescriptorName(DescriptorSetBindingPoints const set,
         descriptor_binding_t const binding) noexcept {
-    using namespace std::literals;
-
-    static std::unordered_map<descriptor_binding_t, std::string_view> const set0{{
-        { +PerViewBindingPoints::FRAME_UNIFORMS, "FrameUniforms"sv },
-        { +PerViewBindingPoints::SHADOWS,        "ShadowUniforms"sv },
-        { +PerViewBindingPoints::LIGHTS,         "LightsUniforms"sv },
-        { +PerViewBindingPoints::RECORD_BUFFER,  "FroxelRecordUniforms"sv },
-        { +PerViewBindingPoints::FROXEL_BUFFER,  "FroxelsUniforms"sv },
-        { +PerViewBindingPoints::STRUCTURE,      "sampler0_structure"sv },
-        { +PerViewBindingPoints::SHADOW_MAP,     "sampler0_shadowMap"sv },
-        { +PerViewBindingPoints::IBL_DFG_LUT,    "sampler0_iblDFG"sv },
-        { +PerViewBindingPoints::IBL_SPECULAR,   "sampler0_iblSpecular"sv },
-        { +PerViewBindingPoints::SSAO,           "sampler0_ssao"sv },
-        { +PerViewBindingPoints::SSR,            "sampler0_ssr"sv },
-        { +PerViewBindingPoints::FOG,            "sampler0_fog"sv },
-    }};
-
-    static std::unordered_map<descriptor_binding_t, std::string_view> const set1{{
-        { +PerRenderableBindingPoints::OBJECT_UNIFORMS,             "ObjectUniforms"sv },
-        { +PerRenderableBindingPoints::BONES_UNIFORMS,              "BonesUniforms"sv },
-        { +PerRenderableBindingPoints::MORPHING_UNIFORMS,           "MorphingUniforms"sv },
-        { +PerRenderableBindingPoints::MORPH_TARGET_POSITIONS,      "sampler1_positions"sv },
-        { +PerRenderableBindingPoints::MORPH_TARGET_TANGENTS,       "sampler1_tangents"sv },
-        { +PerRenderableBindingPoints::BONES_INDICES_AND_WEIGHTS,   "sampler1_indicesAndWeights"sv },
-    }};
-
     switch (set) {
         case DescriptorSetBindingPoints::PER_VIEW: {
-            auto const pos = set0.find(binding);
-            assert_invariant(pos != set0.end());
-            return { pos->second.data(), pos->second.size() };
+            switch (PerViewBindingPoints(binding)) {
+                case PerViewBindingPoints::FRAME_UNIFORMS: return "FrameUniforms";
+                case PerViewBindingPoints::SHADOWS:        return "ShadowUniforms";
+                case PerViewBindingPoints::LIGHTS:         return "LightsUniforms";
+                case PerViewBindingPoints::RECORD_BUFFER:  return "FroxelRecordUniforms";
+                case PerViewBindingPoints::FROXEL_BUFFER:  return "FroxelsUniforms";
+                case PerViewBindingPoints::STRUCTURE:      return "sampler0_structure";
+                case PerViewBindingPoints::SHADOW_MAP:     return "sampler0_shadowMap";
+                case PerViewBindingPoints::IBL_DFG_LUT:    return "sampler0_iblDFG";
+                case PerViewBindingPoints::IBL_SPECULAR:   return "sampler0_iblSpecular";
+                case PerViewBindingPoints::SSAO:           return "sampler0_ssao";
+                case PerViewBindingPoints::SSR:            return "sampler0_ssr";
+                case PerViewBindingPoints::FOG:            return "sampler0_fog";
+            }
+            assert_invariant(false);
+            break;
         }
         case DescriptorSetBindingPoints::PER_RENDERABLE: {
-            auto const pos = set1.find(binding);
-            assert_invariant(pos != set1.end());
-            return { pos->second.data(), pos->second.size() };
+            switch (PerRenderableBindingPoints(binding)) {
+                case PerRenderableBindingPoints::OBJECT_UNIFORMS:           return "ObjectUniforms";
+                case PerRenderableBindingPoints::BONES_UNIFORMS:            return "BonesUniforms";
+                case PerRenderableBindingPoints::MORPHING_UNIFORMS:         return "MorphingUniforms";
+                case PerRenderableBindingPoints::MORPH_TARGET_POSITIONS:    return "sampler1_positions";
+                case PerRenderableBindingPoints::MORPH_TARGET_TANGENTS:     return "sampler1_tangents";
+                case PerRenderableBindingPoints::BONES_INDICES_AND_WEIGHTS: return "sampler1_indicesAndWeights";
+            }
+            assert_invariant(false);
+            break;
         }
         case DescriptorSetBindingPoints::PER_MATERIAL: {
             assert_invariant(binding < 1);
@@ -216,51 +209,53 @@ utils::CString getDescriptorName(DescriptorSetBindingPoints const set,
 DescriptorSetLayout getPerViewDescriptorSetLayout(
         MaterialDomain const domain,
         bool const isLit, bool const isSSR, bool const hasFog,
-        bool const isVSM) noexcept {
+        bool const isShadowSampler2D) noexcept {
 
     switch (domain) {
         case MaterialDomain::SURFACE: {
             //
-            // CAVEAT: The logic here must match MaterialBuilder::checkMaterialLevelFeatures()
+            // CAVEAT: The logic here must match MaterialBuilder::checkMaterialLevelFeatures().
+            // MaterialDefinition::checkSamplerLimits() also uses this layout when validating
+            // against the device limits (material.check_device_sampler_limits).
             //
             auto layout = perViewDescriptorSetLayout;
             // remove descriptors not needed for unlit materials
             if (!isLit) {
-                layout.bindings.erase(
-                        std::remove_if(layout.bindings.begin(), layout.bindings.end(),
+                layout.descriptors.erase(
+                        std::remove_if(layout.descriptors.begin(), layout.descriptors.end(),
                                 [](auto const& entry) {
                                     return  entry.binding == PerViewBindingPoints::IBL_DFG_LUT ||
                                             entry.binding == PerViewBindingPoints::IBL_SPECULAR;
                                 }),
-                        layout.bindings.end());
+                        layout.descriptors.end());
             }
             // remove descriptors not needed for SSRs
             if (!isSSR) {
-                layout.bindings.erase(
-                        std::remove_if(layout.bindings.begin(), layout.bindings.end(),
+                layout.descriptors.erase(
+                        std::remove_if(layout.descriptors.begin(), layout.descriptors.end(),
                                 [](auto const& entry) {
                                     return entry.binding == PerViewBindingPoints::SSR;
                                 }),
-                        layout.bindings.end());
+                        layout.descriptors.end());
 
             }
             // remove fog descriptor if filtered out
             if (!hasFog) {
-                layout.bindings.erase(
-                        std::remove_if(layout.bindings.begin(), layout.bindings.end(),
+                layout.descriptors.erase(
+                        std::remove_if(layout.descriptors.begin(), layout.descriptors.end(),
                                 [](auto const& entry) {
                                     return entry.binding == PerViewBindingPoints::FOG;
                                 }),
-                        layout.bindings.end());
+                        layout.descriptors.end());
             }
 
             // change the SHADOW_MAP descriptor type for VSM
-            if (isVSM) {
-                auto const pos = std::find_if(layout.bindings.begin(), layout.bindings.end(),
+            if (isShadowSampler2D) {
+                auto const pos = std::find_if(layout.descriptors.begin(), layout.descriptors.end(),
                         [](auto const& v) {
                             return v.binding == PerViewBindingPoints::SHADOW_MAP;
                         });
-                if (pos != layout.bindings.end()) {
+                if (pos != layout.descriptors.end()) {
                     pos->type = DescriptorType::SAMPLER_2D_ARRAY_FLOAT;
                 }
             }
@@ -278,15 +273,18 @@ DescriptorSetLayout getPerViewDescriptorSetLayoutWithVariant(
         Variant const variant,
         MaterialDomain const domain,
         bool const isLit, bool const isSSR, bool const hasFog) noexcept {
-    if (Variant::isValidDepthVariant(variant)) {
-        return depthVariantDescriptorSetLayout;
-    }
-    if (Variant::isSSRVariant(variant)) {
-        return ssrVariantDescriptorSetLayout;
+    bool const isSurface = domain == MaterialDomain::SURFACE;
+    if (isSurface) {
+        if (Variant::isValidDepthVariant(variant)) {
+            return depthVariantDescriptorSetLayout;
+        }
+        if (Variant::isSSRVariant(variant)) {
+            return ssrVariantDescriptorSetLayout;
+        }
     }
     // We need to filter out all the descriptors not included in the "resolved" layout below
     return getPerViewDescriptorSetLayout(domain, isLit, isSSR, hasFog,
-            Variant::isVSMVariant(variant));
+            isSurface && Variant::isShadowSampler2DVariant(variant));
 }
 
 DescriptorType getDescriptorType(SamplerType const type, SamplerFormat const format) {

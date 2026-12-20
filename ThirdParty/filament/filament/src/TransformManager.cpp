@@ -42,6 +42,10 @@ Entity const* TransformManager::getEntities() const noexcept {
     return downcast(this)->getEntities();
 }
 
+Slice<Entity const> TransformManager::getAllEntities() const noexcept {
+    return downcast(this)->getAllEntities();
+}
+
 TransformManager::Instance TransformManager::getInstance(Entity const e) const noexcept {
     return downcast(this)->getInstance(e);
 }
@@ -55,7 +59,7 @@ void TransformManager::create(Entity const entity, Instance const parent, const 
 }
 
 void TransformManager::create(Entity const entity, Instance const parent) {
-    downcast(this)->create(entity, parent, mat4f{});
+    downcast(this)->create(entity, parent);
 }
 
 void TransformManager::destroy(Entity const e) noexcept {
@@ -104,11 +108,9 @@ size_t TransformManager::getChildren(Instance const i, Entity* children,
 }
 
 void TransformManager::openLocalTransformTransaction() noexcept {
-    downcast(this)->openLocalTransformTransaction();
 }
 
 void TransformManager::commitLocalTransformTransaction() noexcept {
-    downcast(this)->commitLocalTransformTransaction();
 }
 
 TransformManager::children_iterator TransformManager::getChildrenBegin(
@@ -119,6 +121,11 @@ TransformManager::children_iterator TransformManager::getChildrenBegin(
 TransformManager::children_iterator TransformManager::getChildrenEnd(
         Instance const parent) const noexcept {
     return downcast(this)->getChildrenEnd(parent);
+}
+
+TransformManager::children_range TransformManager::getChildrenRange(
+        Instance const parent) const noexcept {
+    return downcast(this)->getChildrenRange(parent);
 }
 
 void TransformManager::setAccurateTranslationsEnabled(bool const enable) noexcept {

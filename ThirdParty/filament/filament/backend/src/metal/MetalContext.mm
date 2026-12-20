@@ -18,10 +18,12 @@
 
 #include "MetalHandles.h"
 
+#include <utils/debug.h>
 #include <utils/FixedCapacityVector.h>
 #include <utils/Logger.h>
-#include <utils/debug.h>
+#include <utils/Mutex.h>
 
+#include <memory>
 #include <utility>
 
 namespace filament {
@@ -64,9 +66,14 @@ void initializeSupportedGpuFamilies(MetalContext* context) {
 
         if ([device supportsFamily:MTLGPUFamilyMac2]) {
             highestSupportedFamily.mac = 2;
-        } else if ([device supportsFamily:MTLGPUFamilyMac1]) {
+        }
+#if !defined(FILAMENT_APPLETV)
+        // MTLGPUFamilyMac1 is deprecated as of the tvOS 16 SDK, and no tvOS device is a
+        // Mac1-but-not-Mac2 GPU; skip the fallback probe there.
+        else if ([device supportsFamily:MTLGPUFamilyMac1]) {
             highestSupportedFamily.mac = 1;
         }
+#endif
     } else {
 #if TARGET_OS_IOS
         using FeatureSet = std::pair<MTLFeatureSet, uint8_t>;
@@ -114,9 +121,7 @@ void logMTLCommandBufferError(MTLCommandBufferError error) {
     MTL_COMMAND_ERROR_CASE(MTLCommandBufferErrorOutOfMemory)
     MTL_COMMAND_ERROR_CASE(MTLCommandBufferErrorInvalidResource)
 
-    if (@available(macOS 11.0, *)) {
-        MTL_COMMAND_ERROR_CASE(MTLCommandBufferErrorMemoryless)
-    }
+    MTL_COMMAND_ERROR_CASE(MTLCommandBufferErrorMemoryless)
 
     if (@available(iOS 15.0, macOS 12.0, *)) {
         MTL_COMMAND_ERROR_CASE(MTLCommandBufferErrorStackOverflow)
@@ -132,28 +137,32 @@ id<MTLCommandBuffer> getPendingCommandBuffer(MetalContext* context) {
         return context->pendingCommandBuffer;
     }
     context->pendingCommandBuffer = [context->commandQueue commandBuffer];
-    // It's safe for this block to capture the context variable. MetalDriver::terminate will ensure
-    // all frames and their completion handlers finish before context is deallocated.
+    // Use a weak_ptr to DriverLifetimeTracker to ensure that the driver and context have not been
+    // destroyed before this completion handler runs asynchronously.
+    std::weak_ptr<DriverLifetimeTracker> weakDriverLifetime = context->driverLifetimeTracker;
     const uint64_t thisCommandBufferId = context->pendingCommandBufferId;
     [context->pendingCommandBuffer addCompletedHandler:^(id <MTLCommandBuffer> buffer) {
-        context->resourceTracker.clearResources((__bridge void*) buffer);
+        if (auto driverTracker = weakDriverLifetime.lock()) {
+            utils::LockGuard const lock(driverTracker->mutex);
+            if (driverTracker->driver) {
+                context->resourceTracker.clearResources((__bridge void*) buffer);
 
-        // Command buffers should complete in order, so latestCompletedCommandBufferId will only
-        // ever increase.
-        context->latestCompletedCommandBufferId = thisCommandBufferId;
+                // Command buffers should complete in order, so latestCompletedCommandBufferId will
+                // only ever increase.
+                context->latestCompletedCommandBufferId = thisCommandBufferId;
 
-        auto errorCode = (MTLCommandBufferError)buffer.error.code;
-        if (@available(macOS 11.0, *)) {
-            if (errorCode == MTLCommandBufferErrorMemoryless) {
-                LOG(WARNING) << "Metal: memoryless geometry limit reached. Continuing with private "
-                                "storage mode.";
-                context->memorylessLimitsReached = true;
+                auto errorCode = (MTLCommandBufferError)buffer.error.code;
+                if (errorCode == MTLCommandBufferErrorMemoryless) {
+                    LOG(WARNING) << "Metal: memoryless geometry limit reached. Continuing with "
+                                    "private storage mode.";
+                    context->memorylessLimitsReached = true;
+                }
+
+                if (UTILS_UNLIKELY(errorCode != MTLCommandBufferErrorNone)) {
+                    logMTLCommandBufferError(errorCode);
+                    context->commandBufferErrors.push(buffer.error);
+                }
             }
-        }
-
-        if (UTILS_UNLIKELY(errorCode != MTLCommandBufferErrorNone)) {
-            logMTLCommandBufferError(errorCode);
-            context->commandBufferErrors.push(buffer.error);
         }
     }];
     FILAMENT_CHECK_POSTCONDITION(context->pendingCommandBuffer)

@@ -1,6 +1,6 @@
 #pragma once
 
-#if !defined(TFFR_WIN) && !defined(TFFR_LINUX) && !defined(TFFR_MACOS)
+#if !defined(TFFR_WIN) && !defined(TFFR_LINUX) && !defined(TFFR_MACOS) && !defined(TFFR_WEB)
 #error "Require definition of at least one of TFFR_ platform specifier"
 #endif
 #include "utils_and_constants.h"

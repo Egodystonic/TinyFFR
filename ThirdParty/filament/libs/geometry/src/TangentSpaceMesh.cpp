@@ -14,16 +14,16 @@
  * limitations under the License.
  */
 
-#include <geometry/TangentSpaceMesh.h>
-
 #include "MikktspaceImpl.h"
 #include "TangentSpaceMeshInternal.h"
 
-#include <math/mat3.h>
-#include <math/norm.h>
+#include <geometry/TangentSpaceMesh.h>
 
 #include <utils/Log.h>
 #include <utils/Panic.h>
+
+#include <math/mat3.h>
+#include <math/norm.h>
 
 #include <vector>
 
@@ -239,6 +239,7 @@ void flatShadingMethod(TangentSpaceMeshInput const* input, TangentSpaceMeshOutpu
         noexcept {
     bool const isTriangle16 = input->triangles16 != nullptr;
     size_t const triangleCount = input->triangleCount;
+    size_t const vertexCount = input->vertexCount;
     size_t const tstride = isTriangle16 ? sizeof(ushort3) : sizeof(uint3);
     size_t const outVertexCount = triangleCount * 3;
 
@@ -315,6 +316,11 @@ void flatShadingMethod(TangentSpaceMeshInput const* input, TangentSpaceMeshOutpu
                 uint3(*(ushort3*)(pointerAdd(triangles, tindex, tstride))) :
                 *(uint3*)(pointerAdd(triangles, tindex, tstride));
 
+        FILAMENT_CHECK_PRECONDITION(
+                tri.x < vertexCount && tri.y < vertexCount && tri.z < vertexCount)
+                << "Triangle index out of bounds:"
+                << " vertexCount=" << vertexCount;
+
         float3 const pa = *pointerAdd(positions, tri.x, pstride);
         float3 const pb = *pointerAdd(positions, tri.y, pstride);
         float3 const pc = *pointerAdd(positions, tri.z, pstride);
@@ -387,7 +393,7 @@ void tangentsProvidedMethod(TangentSpaceMeshInput const* input, TangentSpaceMesh
 
     for (size_t qindex = 0; qindex < vertexCount; ++qindex) {
         float3 const& n = *pointerAdd(normal, qindex, nstride);
-        float4 const& t4 = *pointerAdd(tanvec, qindex, nstride);
+        float4 const& t4 = *pointerAdd(tanvec, qindex, tstride);
         float3 tv = t4.xyz;
         float3 b = t4.w > 0 ? cross(tv, n) : cross(n, tv);
 
@@ -439,7 +445,10 @@ void lengyelMethod(TangentSpaceMeshInput const* input, TangentSpaceMeshOutput* o
     std::vector<float3> tan2(vertexCount, float3{0.0f});
     for (size_t a = 0; a < triangleCount; ++a) {
         uint3 tri = triangles16 ? uint3(triangles16[a]) : triangles32[a];
-        assert_invariant(tri.x < vertexCount && tri.y < vertexCount && tri.z < vertexCount);
+        FILAMENT_CHECK_PRECONDITION(tri.x < vertexCount && tri.y < vertexCount &&
+                tri.z < vertexCount)
+                << "Triangle index out of bounds:"
+                << " vertexCount=" << vertexCount;
         float3 const& v1 = *pointerAdd(positions, tri.x, positionStride);
         float3 const& v2 = *pointerAdd(positions, tri.y, positionStride);
         float3 const& v3 = *pointerAdd(positions, tri.z, positionStride);

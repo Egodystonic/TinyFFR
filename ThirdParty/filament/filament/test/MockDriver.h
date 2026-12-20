@@ -20,6 +20,8 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <backend/DriverEnums.h>
+
 #include "private/backend/CommandStream.h"
 #include "private/backend/Driver.h"
 
@@ -39,7 +41,14 @@ using ::testing::Return;
 // testing complex rendering logic is limited.
 class MockDriver : public Driver {
 public:
-    MockDriver() = default;
+    MockDriver() {
+        // Material creation validates sampler usage against these, so default to permissive
+        // values rather than gmock's default of 0.
+        ON_CALL(*this, getMaxTextureCount(_)).WillByDefault(Return(MAX_SAMPLER_COUNT));
+        ON_CALL(*this, getMaxSamplerCount(_)).WillByDefault(Return(MAX_SAMPLER_COUNT));
+        ON_CALL(*this, getExternalTextureCost()).WillByDefault(Return(size_t(1)));
+        ON_CALL(*this, getExternalSamplerCost()).WillByDefault(Return(size_t(1)));
+    }
     ~MockDriver() override = default;
 
     uint64_t nextFakeHandle = 1;
@@ -67,6 +76,7 @@ public:
     MOCK_METHOD(bool, isTextureFormatSupported, (backend::TextureFormat format), (override));
     MOCK_METHOD(bool, isTextureSwizzleSupported, (), (override));
     MOCK_METHOD(bool, isTextureFormatMipmappable, (backend::TextureFormat format), (override));
+    MOCK_METHOD(bool, isTextureFormatFilterable, (backend::TextureFormat format), (override));
     MOCK_METHOD(bool, isRenderTargetFormatSupported, (backend::TextureFormat format), (override));
     MOCK_METHOD(bool, isFrameBufferFetchSupported, (), (override));
     MOCK_METHOD(bool, isFrameBufferFetchMultiSampleSupported, (), (override));
@@ -81,10 +91,15 @@ public:
     MOCK_METHOD(bool, isDepthStencilBlitSupported, (backend::TextureFormat format), (override));
     MOCK_METHOD(bool, isProtectedTexturesSupported, (), (override));
     MOCK_METHOD(bool, isDepthClampSupported, (), (override));
+    MOCK_METHOD(bool, isAsynchronousModeEnabled, (), (override));
     MOCK_METHOD(uint8_t, getMaxDrawBuffers, (), (override));
     MOCK_METHOD(size_t, getMaxUniformBufferSize, (), (override));
     MOCK_METHOD(size_t, getMaxTextureSize, (backend::SamplerType target), (override));
     MOCK_METHOD(size_t, getMaxArrayTextureLayers, (), (override));
+    MOCK_METHOD(size_t, getMaxTextureCount, (backend::ShaderStage stage), (override));
+    MOCK_METHOD(size_t, getMaxSamplerCount, (backend::ShaderStage stage), (override));
+    MOCK_METHOD(size_t, getExternalTextureCost, (), (override));
+    MOCK_METHOD(size_t, getExternalSamplerCost, (), (override));
     MOCK_METHOD(math::float2, getClipSpaceParams, (), (override));
     MOCK_METHOD(void, setupExternalImage2, (backend::Platform::ExternalImageHandleRef image),
             (override));
@@ -95,9 +110,11 @@ public:
     MOCK_METHOD(backend::FeatureLevel, getFeatureLevel, (), (override));
     MOCK_METHOD(size_t, getUniformBufferOffsetAlignment, (), (override));
     MOCK_METHOD(bool, isCompositorTimingSupported, (), (override));
+    MOCK_METHOD(bool, isPresentationTimeSupported, (), (override));
     MOCK_METHOD(bool, queryFrameTimestamps, (SwapChainHandle, uint64_t, FrameTimestamps*), (override));
     MOCK_METHOD(bool, queryCompositorTiming, (SwapChainHandle, CompositorTiming*), (override));
     MOCK_METHOD(void, fenceCancel, (backend::FenceHandle), (override));
+    MOCK_METHOD(bool, cancelAsyncJob, (backend::AsyncCallId), (override));
 
 
     ShaderModel getShaderModel() const noexcept final { return ShaderModel::DESKTOP; }
@@ -117,6 +134,9 @@ public:
     void debugCommandEnd(CommandStream* cmds, bool synchronous,
             const char* methodName) noexcept override {}
     void purge() noexcept override {}
+    void purgeAll() noexcept override {}
+    void scheduleCallback(CallbackHandler* handler, void* user,
+            CallbackHandler::Callback callback) override {}
 
     template<typename T>
     friend class ConcreteDispatcher;
@@ -126,7 +146,7 @@ public:
 #define DECL_DRIVER_API_SYNCHRONOUS(RetType, methodName, paramsDecl, params)
 #define DECL_DRIVER_API_RETURN(RetType, methodName, paramsDecl, params)                            \
     RetType methodName##S() noexcept override {                                                    \
-        return RetType((RetType::HandleId) nextFakeHandle++);                                      \
+        return RetType(nextFakeHandle++);                                      \
     }                                                                                              \
     UTILS_ALWAYS_INLINE inline void methodName##R(RetType, paramsDecl) {}
 

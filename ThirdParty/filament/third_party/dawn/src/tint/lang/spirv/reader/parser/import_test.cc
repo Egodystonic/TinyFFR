@@ -127,6 +127,31 @@ TEST_F(SpirvParserTest, Import_VulkanMemoryModel_IgnoredImport) {
                   SPV_ENV_UNIVERSAL_1_3);
 }
 
+TEST_F(SpirvParserTest, Import_16BitStorage_IgnoredImport) {
+    EXPECT_IR_SPV(R"(
+               OpCapability Shader
+               OpExtension "SPV_KHR_16bit_storage"
+               OpMemoryModel Logical GLSL450
+               OpEntryPoint GLCompute %main "main"
+               OpExecutionMode %main LocalSize 1 1 1
+       %void = OpTypeVoid
+    %void_fn = OpTypeFunction %void
+
+       %main = OpFunction %void None %void_fn
+ %main_start = OpLabel
+               OpReturn
+               OpFunctionEnd
+)",
+                  R"(
+%main = @compute @workgroup_size(1u, 1u, 1u) func():void {
+  $B1: {
+    ret
+  }
+}
+)",
+                  SPV_ENV_UNIVERSAL_1_0);
+}
+
 TEST_F(SpirvParserTest, Import_NonSemantic_IgnoredExtInsts) {
     // This is the clspv-compiled output of this OpenCL C:
     //    kernel void foo(global int*A) { A=A; }
@@ -199,6 +224,51 @@ $B1: {  # root
     %6:ptr<storage, u32, read_write> = access %4, 0u, 0u
     ret
   }
+}
+)");
+}
+
+TEST_F(SpirvParserTest, Capability_Unsupported_Tessellation) {
+    auto result = Run(R"(
+               OpCapability Shader
+               OpCapability Tessellation
+               OpMemoryModel Logical GLSL450
+               OpEntryPoint GLCompute %main "main"
+               OpExecutionMode %main LocalSize 1 1 1
+       %void = OpTypeVoid
+    %void_fn = OpTypeFunction %void
+       %main = OpFunction %void None %void_fn
+ %main_start = OpLabel
+               OpReturn
+               OpFunctionEnd
+)");
+    EXPECT_NE(result, Success);
+    EXPECT_EQ(result.Failure().reason, "SPIR-V capability 'Tessellation' is not supported");
+}
+
+TEST_F(SpirvParserTest, Capability_Supported_SampledCubeArray) {
+    EXPECT_IR(R"(
+               OpCapability Shader
+               OpCapability SampledCubeArray
+               OpMemoryModel Logical GLSL450
+               OpEntryPoint GLCompute %main "main"
+               OpExecutionMode %main LocalSize 1 1 1
+               OpDecorate %var DescriptorSet 0
+               OpDecorate %var Binding 0
+       %float = OpTypeFloat 32
+    %cube_arr = OpTypeImage %float Cube 0 1 0 1 Unknown
+%ptr_cube_arr = OpTypePointer UniformConstant %cube_arr
+         %var = OpVariable %ptr_cube_arr UniformConstant
+        %void = OpTypeVoid
+     %void_fn = OpTypeFunction %void
+        %main = OpFunction %void None %void_fn
+  %main_start = OpLabel
+                OpReturn
+                OpFunctionEnd
+)",
+              R"(
+$B1: {  # root
+  %1:ptr<handle, spirv.image<f32, cube, not_depth, arrayed, single_sampled, sampling_compatible, undefined, read_write>, read> = var undef @binding_point(0, 0)
 }
 )");
 }

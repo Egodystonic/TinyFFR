@@ -30,14 +30,18 @@
 #include <atomic>
 #include <cstdint>
 #include <utility>
+#include <vector>
 
 #include "src/tint/lang/core/fluent_types.h"
 #include "src/tint/lang/core/ir/builder.h"
 #include "src/tint/lang/core/ir/constant.h"
 #include "src/tint/lang/core/ir/core_builtin_call.h"
 #include "src/tint/lang/core/ir/function.h"
+#include "src/tint/lang/core/ir/module.h"
 #include "src/tint/lang/core/ir/validator.h"
+#include "src/tint/lang/core/number.h"
 #include "src/tint/lang/core/type/depth_multisampled_texture.h"
+#include "src/tint/lang/core/type/manager.h"
 #include "src/tint/lang/core/type/multisampled_texture.h"
 #include "src/tint/lang/core/type/scalar.h"
 #include "src/tint/lang/core/type/storage_texture.h"
@@ -59,12 +63,15 @@
 namespace tint::msl::writer::raise {
 namespace {
 
-using namespace tint::core::fluent_types;  // NOLINT
+using namespace tint::core::fluent_types;     // NOLINT
+using namespace tint::core::number_suffixes;  // NOLINT
 
 /// PIMPL state for the transform.
 struct State {
     /// The IR module.
     core::ir::Module& ir;
+
+    BuiltinPolyfillConfig config;
 
     /// The IR builder.
     core::ir::Builder b{ir};
@@ -81,215 +88,281 @@ struct State {
     /// Process the module.
     void Process() {
         // Find the builtins that need replacing.
-        Vector<core::ir::CoreBuiltinCall*, 4> builtin_worklist;
+        std::vector<std::function<void()>> call_worklist;
+        call_worklist.reserve(128);
+
+        // Find the construct calls to replace with make_filled_subgroup_matrix
+        Vector<core::ir::Construct*, 4> construct_worklist;
         for (auto* inst : ir.Instructions()) {
             if (auto* builtin = inst->As<core::ir::CoreBuiltinCall>()) {
                 switch (builtin->Func()) {
+                    // Atomics.
                     case core::BuiltinFn::kAtomicAdd:
-                    case core::BuiltinFn::kAtomicAnd:
-                    case core::BuiltinFn::kAtomicCompareExchangeWeak:
-                    case core::BuiltinFn::kAtomicExchange:
-                    case core::BuiltinFn::kAtomicLoad:
-                    case core::BuiltinFn::kAtomicMax:
-                    case core::BuiltinFn::kAtomicMin:
-                    case core::BuiltinFn::kAtomicOr:
-                    case core::BuiltinFn::kAtomicStore:
-                    case core::BuiltinFn::kAtomicSub:
-                    case core::BuiltinFn::kAtomicXor:
-                    case core::BuiltinFn::kDistance:
-                    case core::BuiltinFn::kDot:
-                    case core::BuiltinFn::kFrexp:
-                    case core::BuiltinFn::kLength:
-                    case core::BuiltinFn::kModf:
-                    case core::BuiltinFn::kPack2X16Float:
-                    case core::BuiltinFn::kQuadSwapDiagonal:
-                    case core::BuiltinFn::kQuadSwapX:
-                    case core::BuiltinFn::kQuadSwapY:
-                    case core::BuiltinFn::kQuantizeToF16:
-                    case core::BuiltinFn::kSign:
-                    case core::BuiltinFn::kSubgroupMatrixLoad:
-                    case core::BuiltinFn::kSubgroupMatrixStore:
-                    case core::BuiltinFn::kSubgroupMatrixMultiply:
-                    case core::BuiltinFn::kSubgroupMatrixMultiplyAccumulate:
-                    case core::BuiltinFn::kTextureDimensions:
-                    case core::BuiltinFn::kTextureGather:
-                    case core::BuiltinFn::kTextureGatherCompare:
-                    case core::BuiltinFn::kTextureLoad:
-                    case core::BuiltinFn::kTextureNumLayers:
-                    case core::BuiltinFn::kTextureNumLevels:
-                    case core::BuiltinFn::kTextureNumSamples:
-                    case core::BuiltinFn::kTextureSample:
-                    case core::BuiltinFn::kTextureSampleBias:
-                    case core::BuiltinFn::kTextureSampleCompare:
-                    case core::BuiltinFn::kTextureSampleCompareLevel:
-                    case core::BuiltinFn::kTextureSampleGrad:
-                    case core::BuiltinFn::kTextureSampleLevel:
-                    case core::BuiltinFn::kTextureStore:
-                    case core::BuiltinFn::kStorageBarrier:
-                    case core::BuiltinFn::kWorkgroupBarrier:
-                    case core::BuiltinFn::kTextureBarrier:
-                    case core::BuiltinFn::kUnpack2X16Float:
-                        builtin_worklist.Push(builtin);
+                        call_worklist.push_back([this, builtin] {
+                            AtomicCall(builtin, msl::BuiltinFn::kAtomicFetchAddExplicit);
+                        });
                         break;
+                    case core::BuiltinFn::kAtomicAnd:
+                        call_worklist.push_back([this, builtin] {
+                            AtomicCall(builtin, msl::BuiltinFn::kAtomicFetchAndExplicit);
+                        });
+                        break;
+                    case core::BuiltinFn::kAtomicCompareExchangeWeak:
+                        call_worklist.push_back(
+                            [this, builtin] { AtomicCompareExchangeWeak(builtin); });
+                        break;
+                    case core::BuiltinFn::kAtomicExchange:
+                        call_worklist.push_back([this, builtin] {
+                            AtomicCall(builtin, msl::BuiltinFn::kAtomicExchangeExplicit);
+                        });
+                        break;
+                    case core::BuiltinFn::kAtomicLoad:
+                        call_worklist.push_back([this, builtin] {
+                            AtomicCall(builtin, msl::BuiltinFn::kAtomicLoadExplicit);
+                        });
+                        break;
+                    case core::BuiltinFn::kAtomicMax:
+                        call_worklist.push_back([this, builtin] {
+                            AtomicCall(builtin, msl::BuiltinFn::kAtomicFetchMaxExplicit);
+                        });
+                        break;
+                    case core::BuiltinFn::kAtomicMin:
+                        call_worklist.push_back([this, builtin] {
+                            AtomicCall(builtin, msl::BuiltinFn::kAtomicFetchMinExplicit);
+                        });
+                        break;
+                    case core::BuiltinFn::kAtomicStoreMin:
+                        call_worklist.push_back([this, builtin] {
+                            AtomicCall(builtin, msl::BuiltinFn::kAtomicMinExplicit);
+                        });
+                        break;
+                    case core::BuiltinFn::kAtomicStoreMax:
+                        call_worklist.push_back([this, builtin] {
+                            AtomicCall(builtin, msl::BuiltinFn::kAtomicMaxExplicit);
+                        });
+                        break;
+                    case core::BuiltinFn::kAtomicOr:
+                        call_worklist.push_back([this, builtin] {
+                            AtomicCall(builtin, msl::BuiltinFn::kAtomicFetchOrExplicit);
+                        });
+                        break;
+                    case core::BuiltinFn::kAtomicStore:
+                        call_worklist.push_back([this, builtin] {
+                            AtomicCall(builtin, msl::BuiltinFn::kAtomicStoreExplicit);
+                        });
+                        break;
+                    case core::BuiltinFn::kAtomicSub:
+                        call_worklist.push_back([this, builtin] {
+                            AtomicCall(builtin, msl::BuiltinFn::kAtomicFetchSubExplicit);
+                        });
+                        break;
+                    case core::BuiltinFn::kAtomicXor:
+                        call_worklist.push_back([this, builtin] {
+                            AtomicCall(builtin, msl::BuiltinFn::kAtomicFetchXorExplicit);
+                        });
+                        break;
+
+                    // Arithmetic builtins.
+                    case core::BuiltinFn::kDistance:
+                        call_worklist.push_back([this, builtin] { Distance(builtin); });
+                        break;
+                    case core::BuiltinFn::kDot:
+                        call_worklist.push_back([this, builtin] { Dot(builtin); });
+                        break;
+                    case core::BuiltinFn::kFirstLeadingBit:
+                        call_worklist.push_back([this, builtin] { FirstLeadingBit(builtin); });
+                        break;
+                    case core::BuiltinFn::kFirstTrailingBit:
+                        call_worklist.push_back([this, builtin] { FirstTrailingBit(builtin); });
+                        break;
+                    case core::BuiltinFn::kFrexp:
+                        call_worklist.push_back([this, builtin] { Frexp(builtin); });
+                        break;
+                    case core::BuiltinFn::kLength:
+                        call_worklist.push_back([this, builtin] { Length(builtin); });
+                        break;
+                    case core::BuiltinFn::kModf:
+                        call_worklist.push_back([this, builtin] { Modf(builtin); });
+                        break;
+                    case core::BuiltinFn::kQuantizeToF16:
+                        call_worklist.push_back([this, builtin] { QuantizeToF16(builtin); });
+                        break;
+                    case core::BuiltinFn::kSign:
+                        call_worklist.push_back([this, builtin] { Sign(builtin); });
+                        break;
+
+                    // Texture builtins.
+                    case core::BuiltinFn::kTextureDimensions:
+                        call_worklist.push_back([this, builtin] { TextureDimensions(builtin); });
+                        break;
+                    case core::BuiltinFn::kTextureGather:
+                        call_worklist.push_back([this, builtin] { TextureGather(builtin); });
+                        break;
+                    case core::BuiltinFn::kTextureGatherCompare:
+                        call_worklist.push_back([this, builtin] { TextureGatherCompare(builtin); });
+                        break;
+                    case core::BuiltinFn::kTextureLoad:
+                        call_worklist.push_back([this, builtin] { TextureLoad(builtin); });
+                        break;
+                    case core::BuiltinFn::kTextureNumLayers:
+                        call_worklist.push_back([this, builtin] { TextureNumLayers(builtin); });
+                        break;
+                    case core::BuiltinFn::kTextureNumLevels:
+                        call_worklist.push_back([this, builtin] { TextureNumLevels(builtin); });
+                        break;
+                    case core::BuiltinFn::kTextureNumSamples:
+                        call_worklist.push_back([this, builtin] { TextureNumSamples(builtin); });
+                        break;
+                    case core::BuiltinFn::kTextureSample:
+                        call_worklist.push_back([this, builtin] { TextureSample(builtin); });
+                        break;
+                    case core::BuiltinFn::kTextureSampleBias:
+                        call_worklist.push_back([this, builtin] { TextureSampleBias(builtin); });
+                        break;
+                    case core::BuiltinFn::kTextureSampleCompare:
+                        call_worklist.push_back([this, builtin] { TextureSampleCompare(builtin); });
+                        break;
+                    case core::BuiltinFn::kTextureSampleCompareLevel:
+                        call_worklist.push_back(
+                            [this, builtin] { TextureSampleCompareLevel(builtin); });
+                        break;
+                    case core::BuiltinFn::kTextureSampleGrad:
+                        call_worklist.push_back([this, builtin] { TextureSampleGrad(builtin); });
+                        break;
+                    case core::BuiltinFn::kTextureSampleLevel:
+                        call_worklist.push_back([this, builtin] { TextureSampleLevel(builtin); });
+                        break;
+                    case core::BuiltinFn::kTextureStore:
+                        call_worklist.push_back([this, builtin] { TextureStore(builtin); });
+                        break;
+
+                    // Barriers.
+                    case core::BuiltinFn::kStorageBarrier:
+                        call_worklist.push_back(
+                            [this, builtin] { ThreadgroupBarrier(builtin, BarrierType::kDevice); });
+                        break;
+                    case core::BuiltinFn::kWorkgroupBarrier:
+                        call_worklist.push_back([this, builtin] {
+                            ThreadgroupBarrier(builtin, BarrierType::kThreadGroup);
+                        });
+                        break;
+                    case core::BuiltinFn::kTextureBarrier:
+                        call_worklist.push_back([this, builtin] {
+                            ThreadgroupBarrier(builtin, BarrierType::kTexture);
+                        });
+                        break;
+
+                    // QuadSwap builtins.
+                    case core::BuiltinFn::kQuadSwapDiagonal:
+                        call_worklist.push_back([this, builtin] { QuadSwap(builtin, 0b11); });
+                        break;
+                    case core::BuiltinFn::kQuadSwapX:
+                        call_worklist.push_back([this, builtin] { QuadSwap(builtin, 0b01); });
+                        break;
+                    case core::BuiltinFn::kQuadSwapY:
+                        call_worklist.push_back([this, builtin] { QuadSwap(builtin, 0b10); });
+                        break;
+
+                    // Pack/unpack builtins.
+                    case core::BuiltinFn::kInsertBits:
+                        call_worklist.push_back([this, builtin] { InsertBits(builtin); });
+                        break;
+                    case core::BuiltinFn::kPack2X16Float:
+                        call_worklist.push_back([this, builtin] { Pack2x16Float(builtin); });
+                        break;
+                    case core::BuiltinFn::kUnpack2X16Float:
+                        call_worklist.push_back([this, builtin] { Unpack2x16Float(builtin); });
+                        break;
+                    case core::BuiltinFn::kUnpack2X16Snorm:
+                        if (config.polyfill_unpack_2x16_snorm) {
+                            call_worklist.push_back([this, builtin] { Unpack2x16Snorm(builtin); });
+                        }
+                        break;
+                    case core::BuiltinFn::kUnpack2X16Unorm:
+                        if (config.polyfill_unpack_2x16_unorm) {
+                            call_worklist.push_back([this, builtin] { Unpack2x16Unorm(builtin); });
+                        }
+                        break;
+
+                    // Subgroup matrix builtins.
+                    case core::BuiltinFn::kSubgroupMatrixLoad:
+                        call_worklist.push_back([this, builtin] { SubgroupMatrixLoad(builtin); });
+                        break;
+                    case core::BuiltinFn::kSubgroupMatrixStore:
+                        call_worklist.push_back([this, builtin] { SubgroupMatrixStore(builtin); });
+                        break;
+                    case core::BuiltinFn::kSubgroupMatrixMultiply:
+                        call_worklist.push_back(
+                            [this, builtin] { SubgroupMatrixMultiply(builtin); });
+                        break;
+                    case core::BuiltinFn::kSubgroupMatrixMultiplyAccumulate:
+                        call_worklist.push_back(
+                            [this, builtin] { SubgroupMatrixMultiplyAccumulate(builtin); });
+                        break;
+                    case core::BuiltinFn::kSubgroupMatrixScalarAdd:
+                        call_worklist.push_back(
+                            [this, builtin] { SubgroupMatrixScalarAdd(builtin); });
+                        break;
+                    case core::BuiltinFn::kSubgroupMatrixScalarSubtract:
+                        call_worklist.push_back(
+                            [this, builtin] { SubgroupMatrixScalarSubtract(builtin); });
+                        break;
+                    case core::BuiltinFn::kSubgroupMatrixScalarMultiply:
+                        call_worklist.push_back(
+                            [this, builtin] { SubgroupMatrixScalarMultiply(builtin); });
+                        break;
+
+                    // Workarounds
+                    case core::BuiltinFn::kTanh:
+                        if (builtin->Args()[0]->Type()->DeepestElement()->Is<core::type::F16>() &&
+                            config.polyfill_tanh_f16) {
+                            call_worklist.push_back([this, builtin] { Tanh(builtin); });
+                        }
+                        break;
+
                     default:
                         break;
+                }
+            }
+            if (auto* construct = inst->As<core::ir::Construct>()) {
+                if (construct->Result()->Type()->Is<core::type::SubgroupMatrix>()) {
+                    construct_worklist.Push(construct);
                 }
             }
         }
 
         // Replace the builtins that we found.
-        for (auto* builtin : builtin_worklist) {
-            switch (builtin->Func()) {
-                // Atomics.
-                case core::BuiltinFn::kAtomicAdd:
-                    AtomicCall(builtin, msl::BuiltinFn::kAtomicFetchAddExplicit);
-                    break;
-                case core::BuiltinFn::kAtomicAnd:
-                    AtomicCall(builtin, msl::BuiltinFn::kAtomicFetchAndExplicit);
-                    break;
-                case core::BuiltinFn::kAtomicCompareExchangeWeak:
-                    AtomicCompareExchangeWeak(builtin);
-                    break;
-                case core::BuiltinFn::kAtomicExchange:
-                    AtomicCall(builtin, msl::BuiltinFn::kAtomicExchangeExplicit);
-                    break;
-                case core::BuiltinFn::kAtomicLoad:
-                    AtomicCall(builtin, msl::BuiltinFn::kAtomicLoadExplicit);
-                    break;
-                case core::BuiltinFn::kAtomicMax:
-                    AtomicCall(builtin, msl::BuiltinFn::kAtomicFetchMaxExplicit);
-                    break;
-                case core::BuiltinFn::kAtomicMin:
-                    AtomicCall(builtin, msl::BuiltinFn::kAtomicFetchMinExplicit);
-                    break;
-                case core::BuiltinFn::kAtomicOr:
-                    AtomicCall(builtin, msl::BuiltinFn::kAtomicFetchOrExplicit);
-                    break;
-                case core::BuiltinFn::kAtomicStore:
-                    AtomicCall(builtin, msl::BuiltinFn::kAtomicStoreExplicit);
-                    break;
-                case core::BuiltinFn::kAtomicSub:
-                    AtomicCall(builtin, msl::BuiltinFn::kAtomicFetchSubExplicit);
-                    break;
-                case core::BuiltinFn::kAtomicXor:
-                    AtomicCall(builtin, msl::BuiltinFn::kAtomicFetchXorExplicit);
-                    break;
-
-                // Arithmetic builtins.
-                case core::BuiltinFn::kDistance:
-                    Distance(builtin);
-                    break;
-                case core::BuiltinFn::kDot:
-                    Dot(builtin);
-                    break;
-                case core::BuiltinFn::kFrexp:
-                    Frexp(builtin);
-                    break;
-                case core::BuiltinFn::kLength:
-                    Length(builtin);
-                    break;
-                case core::BuiltinFn::kModf:
-                    Modf(builtin);
-                    break;
-                case core::BuiltinFn::kQuantizeToF16:
-                    QuantizeToF16(builtin);
-                    break;
-                case core::BuiltinFn::kSign:
-                    Sign(builtin);
-                    break;
-
-                // Texture builtins.
-                case core::BuiltinFn::kTextureDimensions:
-                    TextureDimensions(builtin);
-                    break;
-                case core::BuiltinFn::kTextureGather:
-                    TextureGather(builtin);
-                    break;
-                case core::BuiltinFn::kTextureGatherCompare:
-                    TextureGatherCompare(builtin);
-                    break;
-                case core::BuiltinFn::kTextureLoad:
-                    TextureLoad(builtin);
-                    break;
-                case core::BuiltinFn::kTextureNumLayers:
-                    TextureNumLayers(builtin);
-                    break;
-                case core::BuiltinFn::kTextureNumLevels:
-                    TextureNumLevels(builtin);
-                    break;
-                case core::BuiltinFn::kTextureNumSamples:
-                    TextureNumSamples(builtin);
-                    break;
-                case core::BuiltinFn::kTextureSample:
-                    TextureSample(builtin);
-                    break;
-                case core::BuiltinFn::kTextureSampleBias:
-                    TextureSampleBias(builtin);
-                    break;
-                case core::BuiltinFn::kTextureSampleCompare:
-                    TextureSampleCompare(builtin);
-                    break;
-                case core::BuiltinFn::kTextureSampleCompareLevel:
-                    TextureSampleCompareLevel(builtin);
-                    break;
-                case core::BuiltinFn::kTextureSampleGrad:
-                    TextureSampleGrad(builtin);
-                    break;
-                case core::BuiltinFn::kTextureSampleLevel:
-                    TextureSampleLevel(builtin);
-                    break;
-                case core::BuiltinFn::kTextureStore:
-                    TextureStore(builtin);
-                    break;
-
-                // Barriers.
-                case core::BuiltinFn::kStorageBarrier:
-                    ThreadgroupBarrier(builtin, BarrierType::kDevice);
-                    break;
-                case core::BuiltinFn::kWorkgroupBarrier:
-                    ThreadgroupBarrier(builtin, BarrierType::kThreadGroup);
-                    break;
-                case core::BuiltinFn::kTextureBarrier:
-                    ThreadgroupBarrier(builtin, BarrierType::kTexture);
-                    break;
-
-                // QuadSwap builtins.
-                case core::BuiltinFn::kQuadSwapDiagonal:
-                    QuadSwap(builtin, 0b11);
-                    break;
-                case core::BuiltinFn::kQuadSwapX:
-                    QuadSwap(builtin, 0b01);
-                    break;
-                case core::BuiltinFn::kQuadSwapY:
-                    QuadSwap(builtin, 0b10);
-                    break;
-
-                // Pack/unpack builtins.
-                case core::BuiltinFn::kPack2X16Float:
-                    Pack2x16Float(builtin);
-                    break;
-                case core::BuiltinFn::kUnpack2X16Float:
-                    Unpack2x16Float(builtin);
-                    break;
-
-                // Subgroup matrix builtins.
-                case core::BuiltinFn::kSubgroupMatrixLoad:
-                    SubgroupMatrixLoad(builtin);
-                    break;
-                case core::BuiltinFn::kSubgroupMatrixStore:
-                    SubgroupMatrixStore(builtin);
-                    break;
-                case core::BuiltinFn::kSubgroupMatrixMultiply:
-                    SubgroupMatrixMultiply(builtin);
-                    break;
-                case core::BuiltinFn::kSubgroupMatrixMultiplyAccumulate:
-                    SubgroupMatrixMultiplyAccumulate(builtin);
-                    break;
-
-                default:
-                    break;
-            }
+        for (auto& cb : call_worklist) {
+            cb();
         }
+
+        // Replace the construct calls
+        for (auto* construct : construct_worklist) {
+            Construct(construct);
+        }
+    }
+
+    /// Replace construct calls with the intrinsic to make a filled matrix
+    /// @param construct the construct call instruction
+    void Construct(core::ir::Construct* construct) {
+        core::ir::Value* value = nullptr;
+
+        auto* sm_ty = construct->Result()->Type()->As<core::type::SubgroupMatrix>();
+        TINT_ASSERT(sm_ty);
+
+        auto args = construct->Args();
+        if (args.size() > 0) {
+            value = args[0];
+        } else {
+            value = b.Zero(sm_ty->DeepestElement());
+        }
+
+        b.InsertBefore(construct, [&] {
+            b.CallExplicitWithResult<msl::ir::BuiltinCall>(
+                construct->DetachResult(), msl::BuiltinFn::kMakeFilledSimdgroupMatrix,
+                Vector<core::ir::TemplateParameter, 1>{sm_ty}, value);
+        });
+        construct->Destroy();
     }
 
     /// Replace an atomic builtin call with an equivalent MSL intrinsic.
@@ -345,6 +418,20 @@ struct State {
         builtin->Destroy();
     }
 
+    /// Clamp the offset argument of insertBits to 31 to work around crbug.com/506180954. This is
+    /// safe because offset can only be greater than 31 if count is 0 due to the clamping already
+    /// done in the IR builtin polyfill, which means this will be a no-op. If offset is <= 31, then
+    /// this polyfill has no effect on behavior.
+    /// @param builtin the builtin call instruction
+    void InsertBits(core::ir::CoreBuiltinCall* builtin) {
+        b.InsertBefore(builtin, [&] {
+            auto* offset = builtin->Args()[2];
+            auto* clamped = b.Min(offset, 31_u);
+            builtin->SetOperand(core::ir::CoreBuiltinCall::kArgsOperandOffset + 2,
+                                clamped->Result());
+        });
+    }
+
     /// Polyfill a distance call if necessary.
     /// @param builtin the builtin call instruction
     void Distance(core::ir::CoreBuiltinCall* builtin) {
@@ -353,7 +440,7 @@ struct State {
             auto* arg1 = builtin->Args()[1];
             if (arg0->Type()->Is<core::type::Scalar>()) {
                 // Calls to `distance` with a scalar argument are replaced with `abs(a - b)`.
-                auto* sub = b.Subtract(builtin->Result()->Type(), arg0, arg1);
+                auto* sub = b.Subtract(arg0, arg1);
                 b.CallWithResult(builtin->DetachResult(), core::BuiltinFn::kAbs, sub);
             } else {
                 b.CallWithResult<msl::ir::BuiltinCall>(builtin->DetachResult(),
@@ -385,10 +472,10 @@ struct State {
                     auto* func = b.Function("tint_dot", el_ty);
                     func->SetParams({lhs, rhs});
                     b.Append(func->Block(), [&] {
-                        auto* mul = b.Multiply(vec, lhs, rhs);
+                        auto* mul = b.Multiply(lhs, rhs);
                         auto* sum = b.Access(el_ty, mul, u32(0))->Result();
                         for (uint32_t i = 1; i < vec->Width(); i++) {
-                            sum = b.Add(el_ty, sum, b.Access(el_ty, mul, u32(i)))->Result();
+                            sum = b.Add(sum, b.Access(el_ty, mul, u32(i)))->Result();
                         }
                         b.Return(func, sum);
                     });
@@ -399,6 +486,24 @@ struct State {
                 b.CallWithResult<msl::ir::BuiltinCall>(builtin->DetachResult(),
                                                        msl::BuiltinFn::kDot, arg0, arg1);
             }
+        });
+        builtin->Destroy();
+    }
+
+    /// Polyfill a tanh f16 call
+    /// @param builtin the builtin call instruction
+    ///
+    /// Converts the `f16` to an `f32`, runs `tanh` on the `f32` and converts back to the `f16`
+    /// result.
+    void Tanh(core::ir::CoreBuiltinCall* builtin) {
+        const auto& args = builtin->Args();
+
+        b.InsertBefore(builtin, [&] {
+            auto* f32_ty = ty.MatchWidth(ty.f32(), builtin->Result()->Type());
+
+            auto* in = b.Convert(f32_ty, args[0]);
+            auto* c = b.Call(f32_ty, core::BuiltinFn::kTanh, in);
+            b.ConvertWithResult(builtin->DetachResult(), c);
         });
         builtin->Destroy();
     }
@@ -478,6 +583,7 @@ struct State {
     /// @param builtin the builtin call instruction
     void Pack2x16Float(core::ir::CoreBuiltinCall* builtin) {
         // Replace the call with `as_type<uint>(half2(value))`.
+        ir.properties.Add(core::ir::Property::kAllow16BitFloats);
         b.InsertBefore(builtin, [&] {
             auto* convert = b.Convert<vec2<f16>>(builtin->Args()[0]);
             auto* bitcast = b.Bitcast(ty.u32(), convert);
@@ -492,6 +598,7 @@ struct State {
         auto* arg = builtin->Args()[0];
 
         // Convert the argument to f16 and then back again.
+        ir.properties.Add(core::ir::Property::kAllow16BitFloats);
         b.InsertBefore(builtin, [&] {
             b.ConvertWithResult(builtin->DetachResult(),
                                 b.Convert(ty.MatchWidth(ty.f16(), arg->Type()), arg));
@@ -510,12 +617,11 @@ struct State {
             if (type->IsIntegerScalarOrVector()) {
                 core::ir::Value* pos_one = b.MatchWidth(i32(1), type);
                 core::ir::Value* neg_one = b.MatchWidth(i32(-1), type);
-                const core::type::Type* bool_type = ty.MatchWidth(ty.bool_(), type);
                 auto* zero = b.Zero(type);
                 auto* sign = b.Call(type, core::BuiltinFn::kSelect, neg_one, pos_one,
-                                    b.GreaterThan(bool_type, arg, zero));
+                                    b.GreaterThan(arg, zero));
                 b.CallWithResult(builtin->DetachResult(), core::BuiltinFn::kSelect, sign, zero,
-                                 b.Equal(bool_type, arg, zero));
+                                 b.Equal(arg, zero));
             } else {
                 b.CallWithResult<msl::ir::BuiltinCall>(builtin->DetachResult(),
                                                        msl::BuiltinFn::kSign, arg);
@@ -537,7 +643,7 @@ struct State {
             // If we need a LOD argument, use the one provided or default to 0.
             core::ir::Value* lod = nullptr;
             if (needs_lod_arg) {
-                if (builtin->Args().Length() == 1) {
+                if (builtin->Args().size() == 1) {
                     lod = b.Value(u32(0));
                 } else {
                     lod = builtin->Args()[1];
@@ -580,10 +686,10 @@ struct State {
         auto* component = builtin->Args()[0]->As<core::ir::Constant>();
         if (component) {
             tex = builtin->Args()[1];
-            args = builtin->Args().Offset(2);
+            args = Vector<core::ir::Value*, 4>{builtin->Args().subspan(2)};
         } else {
             tex = builtin->Args()[0];
-            args = builtin->Args().Offset(1);
+            args = Vector<core::ir::Value*, 4>{builtin->Args().subspan(1)};
         }
         auto* tex_type = tex->Type()->As<core::type::Texture>();
 
@@ -615,7 +721,7 @@ struct State {
     /// @param builtin the builtin call instruction
     void TextureGatherCompare(core::ir::CoreBuiltinCall* builtin) {
         // The MSL intrinsic is a member function, so we split the first argument off as the object.
-        auto args = Vector<core::ir::Value*, 4>(builtin->Args().Offset(1));
+        auto args = Vector<core::ir::Value*, 4>(builtin->Args().subspan(1));
         auto* call = b.MemberCallWithResult<msl::ir::MemberBuiltinCall>(
             builtin->DetachResult(), msl::BuiltinFn::kGatherCompare, builtin->Args()[0],
             std::move(args));
@@ -687,9 +793,7 @@ struct State {
                 const uint32_t kArrayIndex = 2;
                 auto* index_arg = builtin->Args()[kArrayIndex];
                 if (index_arg->Type()->IsSignedIntegerScalar()) {
-                    builtin->SetArg(kArrayIndex, b.Call(ty.i32(), core::BuiltinFn::kMax, index_arg,
-                                                        b.Zero<i32>())
-                                                     ->Result());
+                    builtin->SetArg(kArrayIndex, b.Max(index_arg, b.Zero<i32>())->Result());
                 }
             }
         });
@@ -717,7 +821,7 @@ struct State {
     /// @param builtin the builtin call instruction
     void TextureSample(core::ir::CoreBuiltinCall* builtin) {
         // The MSL intrinsic is a member function, so we split the first argument off as the object.
-        auto args = Vector<core::ir::Value*, 4>(builtin->Args().Offset(1));
+        auto args = Vector<core::ir::Value*, 4>(builtin->Args().subspan(1));
         auto* call = b.MemberCallWithResult<msl::ir::MemberBuiltinCall>(
             builtin->DetachResult(), msl::BuiltinFn::kSample, builtin->Args()[0], std::move(args));
         call->InsertBefore(builtin);
@@ -731,7 +835,7 @@ struct State {
         // The MSL intrinsic is a member function, so we split the first argument off as the object.
         auto* tex = builtin->Args()[0];
         auto* tex_type = tex->Type()->As<core::type::Texture>();
-        auto args = Vector<core::ir::Value*, 4>(builtin->Args().Offset(1));
+        auto args = Vector<core::ir::Value*, 4>(builtin->Args().subspan(1));
 
         b.InsertBefore(builtin, [&] {
             // Wrap the bias argument in a constructor for the MSL `bias` builtin type.
@@ -754,7 +858,7 @@ struct State {
     /// @param builtin the builtin call instruction
     void TextureSampleCompare(core::ir::CoreBuiltinCall* builtin) {
         // The MSL intrinsic is a member function, so we split the first argument off as the object.
-        auto args = Vector<core::ir::Value*, 4>(builtin->Args().Offset(1));
+        auto args = Vector<core::ir::Value*, 4>(builtin->Args().subspan(1));
         auto* call = b.MemberCallWithResult<msl::ir::MemberBuiltinCall>(
             builtin->DetachResult(), msl::BuiltinFn::kSampleCompare, builtin->Args()[0],
             std::move(args));
@@ -768,7 +872,7 @@ struct State {
     void TextureSampleCompareLevel(core::ir::CoreBuiltinCall* builtin) {
         // The MSL intrinsic is a member function, so we split the first argument off as the object.
         auto* tex = builtin->Args()[0];
-        auto args = Vector<core::ir::Value*, 4>(builtin->Args().Offset(1));
+        auto args = Vector<core::ir::Value*, 4>(builtin->Args().subspan(1));
 
         // The overloads that don't use an offset all have the depth_ref as their final argument.
         const bool has_offset = !args.Back()->Type()->Is<core::type::F32>();
@@ -797,7 +901,7 @@ struct State {
         // The MSL intrinsic is a member function, so we split the first argument off as the object.
         auto* tex = builtin->Args()[0];
         auto* tex_type = tex->Type()->As<core::type::Texture>();
-        auto args = Vector<core::ir::Value*, 4>(builtin->Args().Offset(1));
+        auto args = Vector<core::ir::Value*, 4>(builtin->Args().subspan(1));
 
         b.InsertBefore(builtin, [&] {
             // Find the ddx and ddy arguments.
@@ -825,7 +929,7 @@ struct State {
                     break;
                 case core::type::TextureDimension::k1d:
                 case core::type::TextureDimension::kNone:
-                    TINT_UNREACHABLE();
+                    TINT_IR_UNREACHABLE(ir);
             }
             args[grad_idx] = b.Construct(ty.Get<msl::type::Gradient>(dim), ddx, ddy)->Result();
 
@@ -851,7 +955,7 @@ struct State {
         // The MSL intrinsic is a member function, so we split the first argument off as the object.
         auto* tex = builtin->Args()[0];
         auto* tex_type = tex->Type()->As<core::type::Texture>();
-        auto args = Vector<core::ir::Value*, 4>(builtin->Args().Offset(1));
+        auto args = Vector<core::ir::Value*, 4>(builtin->Args().subspan(1));
 
         b.InsertBefore(builtin, [&] {
             // Wrap the LOD argument in a constructor for the MSL `level` builtin type.
@@ -950,9 +1054,51 @@ struct State {
     /// @param builtin the builtin call instruction
     void Unpack2x16Float(core::ir::CoreBuiltinCall* builtin) {
         // Replace the call with `float2(as_type<half2>(value))`.
+        ir.properties.Add(core::ir::Property::kAllow16BitFloats);
         b.InsertBefore(builtin, [&] {
             auto* bitcast = b.Bitcast<vec2<f16>>(builtin->Args()[0]);
             b.ConvertWithResult(builtin->DetachResult(), bitcast);
+        });
+        builtin->Destroy();
+    }
+
+    /// Polyfill a `unpack2x16snorm` builtin call
+    /// @param builtin the builtin call instruction
+    void Unpack2x16Snorm(core::ir::CoreBuiltinCall* builtin) {
+        auto* arg = builtin->Args()[0];
+        b.InsertBefore(builtin, [&] {
+            auto* conv = b.Convert(ty.i32(), arg);
+            auto* x = b.ShiftLeft(conv, 16_u);
+
+            auto* vec = b.Construct(ty.vec2i(), x, conv);
+            auto* v = b.ShiftRight(vec, b.Splat(ty.vec2u(), 16_u));
+
+            auto* flt = b.Convert(ty.vec2f(), v);
+            auto* scale = b.Divide(flt, 32767_f);
+
+            auto* lower = b.Splat(ty.vec2f(), -1_f);
+            auto* upper = b.Splat(ty.vec2f(), 1_f);
+            b.Clamp(scale, lower, upper)->SetResult(builtin->DetachResult());
+        });
+        builtin->Destroy();
+    }
+
+    /// Polyfill a `unpack2x16unorm` builtin call
+    /// @param builtin the builtin call instruction
+    void Unpack2x16Unorm(core::ir::CoreBuiltinCall* builtin) {
+        auto* arg = builtin->Args()[0];
+        b.InsertBefore(builtin, [&] {
+            auto* x = b.ShiftLeft(arg, 16_u);
+
+            auto* vec = b.Construct(ty.vec2u(), x, arg);
+            auto* v = b.ShiftRight(vec, b.Splat(ty.vec2u(), 16_u));
+
+            auto* flt = b.Convert(ty.vec2f(), v);
+            auto* scale = b.Divide(flt, 65535_f);
+
+            auto* lower = b.Splat(ty.vec2f(), 0_f);
+            auto* upper = b.Splat(ty.vec2f(), 1_f);
+            b.Clamp(scale, lower, upper)->SetResult(builtin->DetachResult());
         });
         builtin->Destroy();
     }
@@ -961,22 +1107,66 @@ struct State {
     /// @param builtin the builtin call instruction
     void SubgroupMatrixLoad(core::ir::CoreBuiltinCall* builtin) {
         b.InsertBefore(builtin, [&] {
+            TINT_IR_ASSERT(ir, builtin->ExplicitTemplateParams().Length() == 2);
             auto* p = builtin->Args()[0];
             auto* offset = builtin->Args()[1];
-            auto* col_major = builtin->Args()[2];
-            auto* stride = builtin->Args()[3];
+            auto* stride = b.InsertBitcastIfNeeded(ty.u32(), builtin->Args()[2]);
+
+            // If the array was a vec3, then FixTypeLayout may have inserted a (soon to be)
+            // redundant pointer offset call. Elide it here.
+            if (auto* p_res = p->As<core::ir::InstructionResult>()) {
+                if (auto* pre_cast = p_res->Instruction()->As<msl::ir::BuiltinCall>()) {
+                    if (pre_cast->Func() == msl::BuiltinFn::kPointerOffset &&
+                        pre_cast->Args()[1] == b.Constant(u32(0))) {
+                        p = pre_cast->Args()[0];
+
+                        if (p_res->NumUsages() == 1) {
+                            pre_cast->Destroy();
+                        }
+                    }
+                }
+            }
+
+            TINT_IR_ASSERT(
+                ir, std::holds_alternative<core::Majorness>(builtin->ExplicitTemplateParams()[1]));
+            auto* col_major =
+                b.Constant(std::get<core::Majorness>(builtin->ExplicitTemplateParams()[1]) ==
+                           core::Majorness::kColMajor);
 
             auto* ptr = p->Type()->As<core::type::Pointer>();
             auto* arr = ptr->StoreType()->As<core::type::Array>();
+            const uint32_t arr_stride = arr->ImplicitStride();
 
-            // Make a pointer to the first element of the array that we will read from.
-            auto* elem_ptr = ty.ptr(ptr->AddressSpace(), arr->ElemType(), ptr->Access());
-            auto* src = b.Access(elem_ptr, p, offset);
+            auto* mat = builtin->Result()->Type()->As<core::type::SubgroupMatrix>();
+            auto* mat_ele = mat->Type();
+
+            core::ir::Value* src = nullptr;
+            if (arr->ElemType() != mat_ele) {
+                // MSL requires that pointee type match matrix element type.
+                // Use pointer offset to generate the correct pointer.
+                // Note: the offset needs converted to bytes.
+                offset = b.InsertBitcastIfNeeded(ty.u32(), offset);
+                offset = b.Multiply(offset, u32(arr_stride))->Result();
+                src = b.CallExplicit<msl::ir::BuiltinCall>(
+                           ty.ptr(ptr->AddressSpace(), mat_ele, ptr->Access()),
+                           msl::BuiltinFn::kPointerOffset,
+                           Vector<core::ir::TemplateParameter, 1>{mat_ele}, p, offset)
+                          ->Result();
+
+                // Stride is changed to elements_per_row which is in terms of matrix element type.
+                stride = b.InsertBitcastIfNeeded(ty.u32(), stride);
+                stride = b.Multiply(stride, u32(arr_stride / mat_ele->Size()))->Result();
+            } else {
+                // Make a pointer to the first element of the array that we will read from.
+                auto* elem_ptr = ty.ptr(ptr->AddressSpace(), arr->ElemType(), ptr->Access());
+                src = b.Access(elem_ptr, p, offset)->Result();
+            }
 
             // The origin is always (0, 0), as we use `offset` to set the start of the data.
             auto* matrix_origin = b.Zero<vec2<u64>>();
 
             // Convert the u32 stride to the ulong that MSL expects.
+            ir.properties.Add(core::ir::Property::kAllow64BitIntegers);
             auto* elements_per_row =
                 b.Call<msl::ir::BuiltinCall>(ty.u64(), msl::BuiltinFn::kConvert, stride);
 
@@ -998,20 +1188,63 @@ struct State {
     /// @param builtin the builtin call instruction
     void SubgroupMatrixStore(core::ir::CoreBuiltinCall* builtin) {
         b.InsertBefore(builtin, [&] {
+            TINT_IR_ASSERT(ir, builtin->ExplicitTemplateParams().Length() == 1);
             auto* p = builtin->Args()[0];
             auto* offset = builtin->Args()[1];
             auto* value = builtin->Args()[2];
-            auto* col_major = builtin->Args()[3];
-            auto* stride = builtin->Args()[4];
+            auto* stride = b.InsertBitcastIfNeeded(ty.u32(), builtin->Args()[3]);
+
+            // If the array was a vec3, then FixTypeLayout may have inserted a (soon to be)
+            // redundant pointer offset call. Elide it here.
+            if (auto* p_res = p->As<core::ir::InstructionResult>()) {
+                if (auto* pre_cast = p_res->Instruction()->As<msl::ir::BuiltinCall>()) {
+                    if (pre_cast->Func() == msl::BuiltinFn::kPointerOffset &&
+                        pre_cast->Args()[1] == b.Constant(u32(0))) {
+                        p = pre_cast->Args()[0];
+
+                        if (p_res->NumUsages() == 1) {
+                            pre_cast->Destroy();
+                        }
+                    }
+                }
+            }
+
+            TINT_IR_ASSERT(
+                ir, std::holds_alternative<core::Majorness>(builtin->ExplicitTemplateParams()[0]));
+            auto* col_major =
+                b.Constant(std::get<core::Majorness>(builtin->ExplicitTemplateParams()[0]) ==
+                           core::Majorness::kColMajor);
 
             auto* ptr = p->Type()->As<core::type::Pointer>();
             auto* arr = ptr->StoreType()->As<core::type::Array>();
+            const uint32_t arr_stride = arr->ImplicitStride();
 
-            // Make a pointer to the first element of the array that we will write to.
-            auto* elem_ptr = ty.ptr(ptr->AddressSpace(), arr->ElemType(), ptr->Access());
-            auto* dst = b.Access(elem_ptr, p, offset);
+            auto* mat = value->Type()->As<core::type::SubgroupMatrix>();
+            auto* mat_ele = mat->Type();
+
+            core::ir::Value* dst = nullptr;
+            if (arr->ElemType() != mat_ele) {
+                // MSL requires that pointee type match matrix element type.
+                // Use pointer offset to generate the correct pointer.
+                // Note: the offset needs converted to bytes.
+                offset = b.InsertBitcastIfNeeded(ty.u32(), offset);
+                offset = b.Multiply(offset, u32(arr_stride))->Result();
+                dst = b.CallExplicit<msl::ir::BuiltinCall>(
+                           ty.ptr(ptr->AddressSpace(), mat_ele, ptr->Access()),
+                           msl::BuiltinFn::kPointerOffset,
+                           Vector<core::ir::TemplateParameter, 1>{mat_ele}, p, offset)
+                          ->Result();
+
+                // Stride is changed to elements_per_row which is in terms of matrix element type.
+                stride = b.Multiply(stride, u32(arr_stride / mat_ele->Size()))->Result();
+            } else {
+                // Make a pointer to the first element of the array that we will write to.
+                auto* elem_ptr = ty.ptr(ptr->AddressSpace(), arr->ElemType(), ptr->Access());
+                dst = b.Access(elem_ptr, p, offset)->Result();
+            }
 
             // Convert the u32 stride to the ulong that MSL expects.
+            ir.properties.Add(core::ir::Property::kAllow64BitIntegers);
             auto* elements_per_row =
                 b.Call<msl::ir::BuiltinCall>(ty.u64(), msl::BuiltinFn::kConvert, stride);
 
@@ -1064,26 +1297,204 @@ struct State {
         });
         builtin->Destroy();
     }
+
+    core::ir::Value* MakeSubgroupRightMatrix(const core::type::SubgroupMatrix* sm_ty,
+                                             core::ir::Value* scalar) {
+        auto* right_ty = ty.subgroup_matrix(core::SubgroupMatrixKind::kRight, sm_ty->Type(),
+                                            sm_ty->Columns(), sm_ty->Rows());
+        return b
+            .CallExplicit<msl::ir::BuiltinCall>(
+                right_ty, msl::BuiltinFn::kMakeDiagonalSimdgroupMatrix,
+                Vector<core::ir::TemplateParameter, 1>{right_ty}, scalar)
+            ->Result();
+    }
+
+    core::ir::Value* MakeSubgroupAccumulatorMatrix(const core::type::SubgroupMatrix* result_ty,
+                                                   core::ir::Value* scalar) {
+        return b
+            .CallExplicit<msl::ir::BuiltinCall>(
+                result_ty, msl::BuiltinFn::kMakeFilledSimdgroupMatrix,
+                Vector<core::ir::TemplateParameter, 1>{result_ty}, scalar)
+            ->Result();
+    }
+
+    core::ir::Value* ConvertSubgroupMatrixToLeft(const core::type::SubgroupMatrix* sm_ty,
+                                                 core::ir::Value* mat) {
+        auto* left_ty = ty.subgroup_matrix(core::SubgroupMatrixKind::kLeft, sm_ty->Type(),
+                                           sm_ty->Columns(), sm_ty->Rows());
+        return b
+            .CallExplicit<msl::ir::BuiltinCall>(left_ty, msl::BuiltinFn::kConvert,
+                                                Vector<core::ir::TemplateParameter, 1>{left_ty},
+                                                mat)
+            ->Result();
+    }
+
+    core::ir::Value* One(const core::type::SubgroupMatrix* sm_ty) {
+        return sm_ty->DeepestElement()->Is<core::type::F32>() ? b.Constant(1_f) : b.Constant(1_h);
+    }
+
+    /// Replace a subgroupMatrixScalarAdd builtin.
+    /// @param builtin the builtin call instruction
+    void SubgroupMatrixScalarAdd(core::ir::CoreBuiltinCall* builtin) {
+        b.InsertBefore(builtin, [&] {
+            auto* mat = builtin->Args()[0];
+            auto* scalar = builtin->Args()[1];
+
+            auto* sm_ty = mat->Type()->As<core::type::SubgroupMatrix>();
+            TINT_ASSERT(sm_ty);
+
+            auto* result_ty = ty.subgroup_matrix(core::SubgroupMatrixKind::kResult, sm_ty->Type(),
+                                                 sm_ty->Columns(), sm_ty->Rows());
+
+            // Declare a local variable to receive the result.
+            auto* tmp = b.Var(ty.ptr<function>(result_ty));
+            auto* val = ConvertSubgroupMatrixToLeft(sm_ty, mat);
+            auto* identity = MakeSubgroupRightMatrix(sm_ty, One(sm_ty));
+            auto* acc = MakeSubgroupAccumulatorMatrix(result_ty, scalar);
+
+            // Note: We need to use a `load` instruction to pass the variable, as the intrinsic
+            // definition expects a value type (as we do not have reference types in the IR). The
+            // printer will just fold away the load, which achieves the pass-by-reference semantics
+            // that we want.
+            b.Call<msl::ir::BuiltinCall>(ty.void_(), msl::BuiltinFn::kSimdgroupMultiplyAccumulate,
+                                         b.Load(tmp->Result()), val, identity, acc);
+            auto* ld = b.Load(tmp);
+
+            b.CallExplicitWithResult<msl::ir::BuiltinCall>(
+                builtin->DetachResult(), msl::BuiltinFn::kConvert,
+                Vector<core::ir::TemplateParameter, 1>{sm_ty}, ld);
+        });
+        builtin->Destroy();
+    }
+
+    /// Replace a subgroupMatrixScalarSubtract builtin.
+    /// @param builtin the builtin call instruction
+    void SubgroupMatrixScalarSubtract(core::ir::CoreBuiltinCall* builtin) {
+        b.InsertBefore(builtin, [&] {
+            auto* mat = builtin->Args()[0];
+            auto* scalar = builtin->Args()[1];
+
+            auto* sm_ty = mat->Type()->As<core::type::SubgroupMatrix>();
+            TINT_ASSERT(sm_ty);
+
+            auto* result_ty = ty.subgroup_matrix(core::SubgroupMatrixKind::kResult, sm_ty->Type(),
+                                                 sm_ty->Columns(), sm_ty->Rows());
+
+            // Declare a local variable to receive the result.
+            auto* tmp = b.Var(ty.ptr<function>(result_ty));
+            auto* val = ConvertSubgroupMatrixToLeft(sm_ty, mat);
+            auto* identity = MakeSubgroupRightMatrix(sm_ty, One(sm_ty));
+            auto* acc = MakeSubgroupAccumulatorMatrix(result_ty, b.Negation(scalar)->Result());
+
+            // Note: We need to use a `load` instruction to pass the variable, as the intrinsic
+            // definition expects a value type (as we do not have reference types in the IR). The
+            // printer will just fold away the load, which achieves the pass-by-reference semantics
+            // that we want.
+            b.Call<msl::ir::BuiltinCall>(ty.void_(), msl::BuiltinFn::kSimdgroupMultiplyAccumulate,
+                                         b.Load(tmp->Result()), val, identity, acc);
+            auto* ld = b.Load(tmp);
+
+            b.CallExplicitWithResult<msl::ir::BuiltinCall>(
+                builtin->DetachResult(), msl::BuiltinFn::kConvert,
+                Vector<core::ir::TemplateParameter, 1>{sm_ty}, ld);
+        });
+        builtin->Destroy();
+    }
+
+    /// Replace a subgroupMatrixScalarMultiply builtin.
+    /// @param builtin the builtin call instruction
+    void SubgroupMatrixScalarMultiply(core::ir::CoreBuiltinCall* builtin) {
+        b.InsertBefore(builtin, [&] {
+            auto* mat = builtin->Args()[0];
+            auto* scalar = builtin->Args()[1];
+
+            auto* sm_ty = mat->Type()->As<core::type::SubgroupMatrix>();
+            TINT_ASSERT(sm_ty);
+
+            auto* result_ty = ty.subgroup_matrix(core::SubgroupMatrixKind::kResult, sm_ty->Type(),
+                                                 sm_ty->Columns(), sm_ty->Rows());
+
+            // Declare a local variable to receive the result.
+            auto* tmp = b.Var(ty.ptr<function>(result_ty));
+            auto* val = ConvertSubgroupMatrixToLeft(sm_ty, mat);
+            auto* mul = MakeSubgroupRightMatrix(sm_ty, scalar);
+
+            // Note: We need to use a `load` instruction to pass the variable, as the intrinsic
+            // definition expects a value type (as we do not have reference types in the IR). The
+            // printer will just fold away the load, which achieves the pass-by-reference semantics
+            // that we want.
+            b.Call<msl::ir::BuiltinCall>(ty.void_(), msl::BuiltinFn::kSimdgroupMultiply,
+                                         b.Load(tmp->Result()), val, mul);
+            auto* ld = b.Load(tmp);
+
+            b.CallExplicitWithResult<msl::ir::BuiltinCall>(
+                builtin->DetachResult(), msl::BuiltinFn::kConvert,
+                Vector<core::ir::TemplateParameter, 1>{sm_ty}, ld);
+        });
+        builtin->Destroy();
+    }
+
+    // Replace firstLeadingBit builtin
+    // @param builtin the builtin call instruction
+    void FirstLeadingBit(core::ir::CoreBuiltinCall* builtin) {
+        b.InsertBefore(builtin, [&] {
+            // %x = %input;
+            // if (%input is signed) {
+            //   %x = select(~u32(%x), u32(%x), u32(%x) , 0x80000000);
+            // }
+            // %clz = countLeadingZeros(%x)
+            // %result = 31 - %clz
+
+            auto* arg = builtin->Args()[0];
+            auto* u32_ty = ty.MatchWidth(ty.u32(), arg->Type());
+            core::ir::Constant* c31 = b.MatchWidth(u32(31), arg->Type());
+            auto* use_arg = b.InsertBitcastIfNeeded(u32_ty, arg);
+            if (arg->Type()->IsSignedIntegerScalarOrVector()) {
+                auto* flip = b.Complement(use_arg);
+                use_arg = b.Call(u32_ty, core::BuiltinFn::kSelect, flip, use_arg,
+                                 b.LessThan(use_arg, b.MatchWidth(u32(0x80000000), arg->Type())))
+                              ->Result();
+            }
+            auto* clz = b.Call(u32_ty, core::BuiltinFn::kCountLeadingZeros, use_arg);
+            core::ir::Instruction* result = b.Subtract(c31, clz);
+            if (arg->Type()->IsSignedIntegerScalarOrVector()) {
+                result = b.Bitcast(arg->Type(), result);
+            }
+            result->SetResult(builtin->DetachResult());
+        });
+        builtin->Destroy();
+    }
+
+    // Replace firstTrailingBit builtin
+    // @param builtin the builtin call instruction
+    void FirstTrailingBit(core::ir::CoreBuiltinCall* builtin) {
+        b.InsertBefore(builtin, [&] {
+            // %ctz = countTrailingZeros(%input)
+            // %result = select(%ctz, -1, %input == 0)
+            auto* arg = builtin->Args()[0];
+            auto* ctz =
+                b.Call(builtin->Result()->Type(), core::BuiltinFn::kCountTrailingZeros, arg);
+            core::ir::Constant* n1 = nullptr;
+            if (arg->Type()->IsUnsignedIntegerScalarOrVector()) {
+                n1 = b.MatchWidth(u32(-1), arg->Type());
+            } else {
+                n1 = b.MatchWidth(i32(-1), arg->Type());
+            }
+            auto* eq = b.Equal(arg, b.Zero(arg->Type()));
+            b.CallWithResult(builtin->DetachResult(), core::BuiltinFn::kSelect, ctz, n1, eq);
+        });
+        builtin->Destroy();
+    }
 };
 
 }  // namespace
 
-Result<SuccessType> BuiltinPolyfill(core::ir::Module& ir) {
-    auto result =
-        ValidateAndDumpIfNeeded(ir, "msl.BuiltinPolyfill",
-                                core::ir::Capabilities{
-                                    core::ir::Capability::kAllow8BitIntegers,
-                                    core::ir::Capability::kAllowPointersAndHandlesInStructures,
-                                    core::ir::Capability::kAllowPrivateVarsInFunctions,
-                                    core::ir::Capability::kAllowAnyLetType,
-                                    core::ir::Capability::kAllowNonCoreTypes,
-                                    core::ir::Capability::kAllowWorkspacePointerInputToEntryPoint,
-                                });
-    if (result != Success) {
-        return result.Failure();
-    }
+Result<SuccessType> BuiltinPolyfill(core::ir::Module& ir, const BuiltinPolyfillConfig& config) {
+    AssertValid(ir, "before msl.BuiltinPolyfill");
 
-    State{ir}.Process();
+    State{ir, config}.Process();
+
+    ir.properties.Add(core::ir::Property::kAllowNonCoreTypes);
 
     return Success;
 }

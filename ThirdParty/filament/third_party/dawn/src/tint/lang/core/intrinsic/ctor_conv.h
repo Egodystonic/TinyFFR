@@ -37,6 +37,8 @@
 #ifndef SRC_TINT_LANG_CORE_INTRINSIC_CTOR_CONV_H_
 #define SRC_TINT_LANG_CORE_INTRINSIC_CTOR_CONV_H_
 
+// clang-format off
+
 #include <cstdint>
 
 #include "src/tint/utils/rtti/traits.h"
@@ -66,6 +68,8 @@ enum class CtorConv : uint8_t {
     kSubgroup_matrix_left,
     kSubgroup_matrix_right,
     kSubgroup_matrix_result,
+    kU16,
+    kU64,
     kNone,
 };
 
@@ -80,7 +84,7 @@ const char* str(CtorConv i);
 template <typename STREAM>
     requires(traits::IsOStream<STREAM>)
 auto& operator<<(STREAM& o, CtorConv c) {
-    return o << str(c);
+  return o << str(c);
 }
 
 /// @param n the width of the vector
@@ -125,5 +129,7 @@ inline CtorConv MatrixCtorConv(uint32_t c, uint32_t r) {
 }
 
 }  // namespace tint::core::intrinsic
+
+// clang-format on
 
 #endif  // SRC_TINT_LANG_CORE_INTRINSIC_CTOR_CONV_H_

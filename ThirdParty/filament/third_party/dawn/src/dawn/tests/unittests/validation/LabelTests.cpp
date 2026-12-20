@@ -26,10 +26,11 @@
 // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 #include <string>
-#include "dawn/tests/unittests/validation/ValidationTest.h"
-#include "dawn/utils/ComboRenderBundleEncoderDescriptor.h"
-#include "dawn/utils/ComboRenderPipelineDescriptor.h"
-#include "dawn/utils/WGPUHelpers.h"
+
+#include "src/dawn/tests/unittests/validation/ValidationTest.h"
+#include "src/dawn/utils/ComboRenderBundleEncoderDescriptor.h"
+#include "src/dawn/utils/ComboRenderPipelineDescriptor.h"
+#include "src/dawn/utils/WGPUHelpers.h"
 
 namespace dawn {
 namespace {
@@ -100,6 +101,25 @@ TEST_F(LabelTest, BindGroupLayout) {
     {
         descriptor.label = label.c_str();
         wgpu::BindGroupLayout bindGroupLayout = device.CreateBindGroupLayout(&descriptor);
+        std::string readbackLabel = native::GetObjectLabelForTesting(bindGroupLayout.Get());
+        ASSERT_EQ(label, readbackLabel);
+    }
+
+    // Test setting a label on a bad BindGroupLayout
+    {
+        wgpu::BindGroupLayoutEntry entry;
+        entry.binding = -1;
+        entry.visibility = wgpu::ShaderStage(0xFFFF);
+
+        descriptor.entryCount = 1;
+        descriptor.entries = &entry;
+
+        device.PushErrorScope(wgpu::ErrorFilter::Validation);
+        wgpu::BindGroupLayout bindGroupLayout = device.CreateBindGroupLayout(&descriptor);
+
+        device.PopErrorScope(wgpu::CallbackMode::AllowProcessEvents,
+                             [](wgpu::PopErrorScopeStatus, wgpu::ErrorType, wgpu::StringView) {});
+        bindGroupLayout.SetLabel(label.c_str());
         std::string readbackLabel = native::GetObjectLabelForTesting(bindGroupLayout.Get());
         ASSERT_EQ(label, readbackLabel);
     }
@@ -243,7 +263,7 @@ TEST_F(LabelTest, ExternalTexture) {
 
     wgpu::ExternalTextureDescriptor descriptor;
     descriptor.plane0 = texture.CreateView();
-    std::array<float, 12> mPlaceholderConstantArray;
+    std::array<float, 12> mPlaceholderConstantArray = {};
     descriptor.yuvToRgbConversionMatrix = mPlaceholderConstantArray.data();
     descriptor.gamutConversionMatrix = mPlaceholderConstantArray.data();
     descriptor.srcTransferFunctionParameters = mPlaceholderConstantArray.data();

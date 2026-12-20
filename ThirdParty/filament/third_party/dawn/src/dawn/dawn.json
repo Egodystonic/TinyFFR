@@ -35,6 +35,7 @@
         "c_prefix": "WGPU",
         "namespace": "wgpu",
         "proc_table_prefix": "Dawn",
+        "impl_dir": "src",
         "native_namespace": "dawn native",
         "copyright_year": "2019"
     },
@@ -231,7 +232,7 @@
         ]
     },
     "dawn toggles descriptor": {
-        "tags": ["dawn", "native"],
+        "tags": ["dawn", "native", "art_experimental"],
         "category": "structure",
         "chained": "in",
         "chain roots": ["instance descriptor", "request adapter options", "device descriptor"],
@@ -265,6 +266,41 @@
             {"name": "userdata", "type": "void *"}
         ]
     },
+    "dawn load cache data callback": {
+        "tags": ["dawn", "native"],
+        "category": "callback function",
+        "returns": "size_t",
+        "args": [
+            {"name": "key size", "type": "size_t"},
+            {"name": "key", "type": "uint8_t", "annotation": "const*", "length": "key size"},
+            {"name": "value size", "type": "size_t"},
+            {"name": "value", "type": "uint8_t", "annotation": "*", "length": "value size"}
+        ]
+    },
+    "dawn load cache data callback info": {
+        "tags": ["dawn", "native"],
+        "category": "callback info",
+        "members": [
+            {"name": "callback", "type": "dawn load cache data callback", "default": "nullptr"}
+        ]
+    },
+    "dawn store cache data callback": {
+        "tags": ["dawn", "native"],
+        "category": "callback function",
+        "args": [
+            {"name": "key size", "type": "size_t"},
+            {"name": "key", "type": "uint8_t", "annotation": "const*", "length": "key size"},
+            {"name": "value size", "type": "size_t"},
+            {"name": "value", "type": "uint8_t", "annotation": "const*", "length": "value size"}
+        ]
+    },
+    "dawn store cache data callback info": {
+        "tags": ["dawn", "native"],
+        "category": "callback info",
+        "members": [
+            {"name": "callback", "type": "dawn store cache data callback", "default": "nullptr"}
+        ]
+    },
     "dawn cache device descriptor" : {
         "tags": ["dawn", "native"],
         "category": "structure",
@@ -272,9 +308,8 @@
         "chain roots": ["device descriptor"],
         "members": [
             {"name": "isolation key", "type": "string view"},
-            {"name": "load data function", "type": "dawn load cache data function", "default": "nullptr"},
-            {"name": "store data function", "type": "dawn store cache data function", "default": "nullptr"},
-            {"name": "function userdata", "type": "void *", "default": "nullptr"}
+            {"name": "dawn load cache data callback info", "type": "dawn load cache data callback info"},
+            {"name": "dawn store cache data callback info", "type": "dawn store cache data callback info"}
         ]
     },
     "dawn device allocator control": {
@@ -287,7 +322,7 @@
       ]
     },
     "dawn WGSL blocklist": {
-        "tags": ["dawn", "native"],
+        "tags": ["dawn"],
         "category": "structure",
         "chained": "in",
         "chain roots": ["instance descriptor"],
@@ -325,6 +360,7 @@
         "methods": [
             {
                 "name": "set label",
+                "no autolock": true,
                 "args": [
                     {"name": "label", "type": "string view"}
                 ]
@@ -349,7 +385,7 @@
         "members": [
             {"name": "label", "type": "string view", "optional": true},
             {"name": "layout", "type": "bind group layout"},
-            {"name": "entry count", "type": "size_t"},
+            {"name": "entry count", "type": "size_t", "default": 0},
             {"name": "entries", "type": "bind group entry", "annotation": "const*", "length": "entry count"}
         ]
     },
@@ -358,6 +394,7 @@
         "methods": [
             {
                 "name": "set label",
+                "no autolock": true,
                 "args": [
                     {"name": "label", "type": "string view"}
                 ]
@@ -368,7 +405,7 @@
     "buffer binding type": {
         "category": "enum",
         "values": [
-            {"value": 0, "name": "binding not used"},
+            {"value": 0, "name": "binding not used", "jsrepr": "undefined"},
             {"value": 1, "name": "undefined", "jsrepr": "undefined", "valid": false},
             {"value": 2, "name": "uniform"},
             {"value": 3, "name": "storage"},
@@ -388,7 +425,7 @@
     "sampler binding type": {
         "category": "enum",
         "values": [
-            {"value": 0, "name": "binding not used"},
+            {"value": 0, "name": "binding not used", "jsrepr": "undefined"},
             {"value": 1, "name": "undefined", "jsrepr": "undefined", "valid": false},
             {"value": 2, "name": "filtering"},
             {"value": 3, "name": "non filtering"},
@@ -415,7 +452,7 @@
     "texture sample type": {
         "category": "enum",
         "values": [
-            {"value": 0, "name": "binding not used"},
+            {"value": 0, "name": "binding not used", "jsrepr": "undefined"},
             {"value": 1, "name": "undefined", "jsrepr": "undefined", "valid": false},
             {"value": 2, "name": "float"},
             {"value": 3, "name": "unfilterable float"},
@@ -465,9 +502,18 @@
         "category": "structure",
         "chained": "in",
         "chain roots": ["bind group entry"],
-        "tags": ["dawn"],
         "members": [
             {"name": "external texture", "type": "external texture"}
+        ]
+    },
+
+    "texel buffer binding entry": {
+        "category": "structure",
+        "tags": ["dawn"],
+        "chained": "in",
+        "chain roots": ["bind group entry"],
+        "members": [
+            {"name": "texel buffer view", "type": "texel buffer view"}
         ]
     },
 
@@ -475,18 +521,26 @@
         "category": "structure",
         "chained": "in",
         "chain roots": ["bind group layout entry"],
-        "tags": ["dawn"],
         "members": []
     },
 
     "storage texture access": {
         "category": "enum",
         "values": [
-            {"value": 0, "name": "binding not used"},
+            {"value": 0, "name": "binding not used", "jsrepr": "undefined"},
             {"value": 1, "name": "undefined", "jsrepr": "undefined", "valid": false},
             {"value": 2, "name": "write only"},
             {"value": 3, "name": "read only"},
             {"value": 4, "name": "read write"}
+        ]
+    },
+    "texel buffer access": {
+        "category": "enum",
+        "tags": ["dawn"],
+        "values": [
+            {"value": 0, "name": "undefined", "jsrepr": "undefined", "valid": false},
+            {"value": 1, "name": "read only"},
+            {"value": 2, "name": "read write"}
         ]
     },
     "storage texture binding layout": {
@@ -498,7 +552,16 @@
             {"name": "view dimension", "type": "texture view dimension", "default": "2D"}
         ]
     },
-
+    "texel buffer binding layout": {
+        "category": "structure",
+        "tags": ["dawn"],
+        "chained": "in",
+        "chain roots": ["bind group layout entry"],
+        "members": [
+            {"name": "access", "type": "texel buffer access", "default": "read write"},
+            {"name": "format", "type": "texture format"}
+        ]
+    },
     "bind group layout entry": {
         "category": "structure",
         "extensible": "in",
@@ -512,12 +575,13 @@
             {"name": "storage texture", "type": "storage texture binding layout", "default": "zero"}
         ]
     },
+
     "bind group layout descriptor": {
         "category": "structure",
         "extensible": "in",
         "members": [
             {"name": "label", "type": "string view", "optional": true},
-            {"name": "entry count", "type": "size_t"},
+            {"name": "entry count", "type": "size_t", "default": 0},
             {"name": "entries", "type": "bind group layout entry", "annotation": "const*", "length": "entry count"}
         ]
     },
@@ -549,8 +613,8 @@
             {"value": 13, "name": "one minus constant"},
             {"value": 14, "name": "src1"},
             {"value": 15, "name": "one minus src1"},
-            {"value": 16, "name": "src1 alpha"},
-            {"value": 17, "name": "one minus src1 alpha"}
+            {"value": 16, "name": "src1 alpha", "jsrepr": "'src1-alpha'"},
+            {"value": 17, "name": "one minus src1 alpha", "jsrepr": "'one-minus-src1-alpha'"}
         ]
     },
     "blend operation": {
@@ -588,6 +652,7 @@
         "methods": [
             {
                 "name": "map async",
+                "no autolock": true,
                 "returns": "future",
                 "args": [
                     {"name": "mode", "type": "map mode"},
@@ -635,7 +700,16 @@
                 ]
             },
             {
+                "name": "create texel view",
+                "returns": "texel buffer view",
+                "tags": ["dawn"],
+                "args": [
+                    {"name": "descriptor", "type": "texel buffer view descriptor", "annotation": "const*"}
+                ]
+            },
+            {
                 "name": "set label",
+                "no autolock": true,
                 "args": [
                     {"name": "label", "type": "string view"}
                 ]
@@ -652,13 +726,16 @@
             },
             {
                 "name": "get map state",
+                "no autolock": true,
                 "returns": "buffer map state"
             },
             {
-                "name": "unmap"
+                "name": "unmap",
+                "no autolock": true
             },
             {
-                "name": "destroy"
+                "name": "destroy",
+                "no autolock": true
             }
         ]
     },
@@ -736,7 +813,8 @@
             {"value": 64, "name": "uniform"},
             {"value": 128, "name": "storage"},
             {"value": 256, "name": "indirect"},
-            {"value": 512, "name": "query resolve"}
+            {"value": 512, "name": "query resolve"},
+            {"value": 1024, "name": "texel buffer", "tags": ["dawn"]}
         ]
     },
     "char": {
@@ -775,6 +853,7 @@
         "methods": [
             {
                 "name": "set label",
+                "no autolock": true,
                 "args": [
                     {"name": "label", "type": "string view"}
                 ]
@@ -894,8 +973,8 @@
                 "args": [
                     {"name": "buffer", "type": "buffer"},
                     {"name": "buffer offset", "type": "uint64_t"},
-                    {"name": "data", "type": "uint8_t", "annotation": "const*", "length": "size"},
-                    {"name": "size", "type": "uint64_t"}
+                    {"name": "data", "type": "void", "annotation": "const*", "length": "size"},
+                    {"name": "size", "type": "size_t"}
                 ]
             },
             {
@@ -907,6 +986,7 @@
             },
             {
                 "name": "set label",
+                "no autolock": true,
                 "args": [
                     {"name": "label", "type": "string view"}
                 ]
@@ -1067,17 +1147,24 @@
             },
             {
                 "name": "set label",
+                "no autolock": true,
                 "args": [
                     {"name": "label", "type": "string view"}
                 ]
             },
             {
-                "name": "set immediate data",
-                "tags": ["dawn"],
+                "name": "set immediates",
                 "args": [
                     {"name": "offset", "type": "uint32_t"},
                     {"name": "data", "type": "void", "annotation": "const*", "length": "size"},
                     {"name": "size", "type": "size_t"}
+                ]
+            },
+            {
+                "name": "set resource table",
+                "tags": ["dawn"],
+                "args": [
+                    {"name": "table", "type": "resource table", "optional": true}
                 ]
             }
         ]
@@ -1097,6 +1184,7 @@
         "methods": [
             {
                 "name": "get bind group layout",
+                "no autolock": true,
                 "returns": "bind group layout",
                 "args": [
                     {"name": "group index", "type": "uint32_t"}
@@ -1104,6 +1192,7 @@
             },
             {
                 "name": "set label",
+                "no autolock": true,
                 "args": [
                     {"name": "label", "type": "string view"}
                 ]
@@ -1207,6 +1296,7 @@
         "methods": [
             {
                 "name": "create bind group",
+                "no autolock": true,
                 "returns": "bind group",
                 "args": [
                     {"name": "descriptor", "type": "bind group descriptor", "annotation": "const*"}
@@ -1214,6 +1304,7 @@
             },
             {
                 "name": "create bind group layout",
+                "no autolock": true,
                 "returns": "bind group layout",
                 "args": [
                     {"name": "descriptor", "type": "bind group layout descriptor", "annotation": "const*"}
@@ -1251,7 +1342,16 @@
                 ]
             },
             {
+                "name": "create error compute pipeline",
+                "returns": "compute pipeline",
+                "tags": ["dawn"],
+                "args": [
+                    {"name": "label", "type": "string view"}
+                ]
+            },
+            {
                 "name": "create compute pipeline async",
+                "no autolock": true,
                 "returns": "future",
                 "args": [
                     {"name": "descriptor", "type": "compute pipeline descriptor", "annotation": "const*"},
@@ -1261,7 +1361,7 @@
             {
                 "name": "create external texture",
                 "returns": "external texture",
-                "tags": ["dawn"],
+                "tags": ["dawn", "art_experimental"],
                 "args": [
                     {"name": "external texture descriptor", "type": "external texture descriptor", "annotation": "const*"}
                 ]
@@ -1269,7 +1369,7 @@
             {
                 "name": "create error external texture",
                 "returns": "external texture",
-                "tags": ["dawn"]
+                "tags": ["dawn", "art_experimental"]
             },
             {
                 "name": "create pipeline layout",
@@ -1287,6 +1387,7 @@
             },
             {
                 "name": "create render pipeline async",
+                "no autolock": true,
                 "returns": "future",
                 "args": [
                     {"name": "descriptor", "type": "render pipeline descriptor", "annotation": "const*"},
@@ -1309,7 +1410,16 @@
                 ]
             },
             {
+                "name": "create error render pipeline",
+                "returns": "render pipeline",
+                "tags": ["dawn"],
+                "args": [
+                    {"name": "label", "type": "string view"}
+                ]
+            },
+            {
                 "name": "create sampler",
+                "no autolock": true,
                 "returns": "sampler",
                 "args": [
                     {"name": "descriptor", "type": "sampler descriptor", "annotation": "const*", "optional": true}
@@ -1334,9 +1444,18 @@
             },
             {
                 "name": "create texture",
+                "no autolock": true,
                 "returns": "texture",
                 "args": [
                     {"name": "descriptor", "type": "texture descriptor", "annotation": "const*"}
+                ]
+            },
+            {
+                "name": "create resource table",
+                "tags": ["dawn"],
+                "returns": "resource table",
+                "args": [
+                    {"name": "descriptor", "type": "resource table descriptor", "annotation": "const*"}
                 ]
             },
             {
@@ -1385,6 +1504,7 @@
             },
             {
                 "name": "get limits",
+                "no autolock": true,
                 "returns": "status",
                 "args": [
                     {"name": "limits", "type": "limits", "annotation": "*"}
@@ -1396,6 +1516,7 @@
             },
             {
                 "name": "has feature",
+                "no autolock": true,
                 "returns": "bool",
                 "args": [
                     {"name": "feature", "type": "feature name"}
@@ -1403,12 +1524,14 @@
             },
             {
                 "name": "get features",
+                "no autolock": true,
                 "args": [
                     {"name": "features", "type": "supported features", "annotation": "*"}
                 ]
             },
             {
                 "name": "get adapter info",
+                "no autolock": true,
                 "returns": "status",
                 "args": [
                     {"name": "adapter info", "type": "adapter info", "annotation": "*"}
@@ -1416,11 +1539,13 @@
             },
             {
                 "name": "get adapter",
+                "no autolock": true,
                 "returns": "adapter",
                 "tags": ["dawn"]
             },
             {
                 "name": "get queue",
+                "no autolock": true,
                 "returns": "queue"
             },
             {
@@ -1592,7 +1717,6 @@
         "category": "structure",
         "chained": "out",
         "chain roots": ["limits"],
-        "tags": ["compat"],
         "members": [
             {"name": "max storage buffers in vertex stage", "type": "uint32_t", "default": "limit u32 undefined"},
             {"name": "max storage textures in vertex stage", "type": "uint32_t", "default": "limit u32 undefined"},
@@ -1688,7 +1812,7 @@
     },
     "extent 2D": {
         "category": "structure",
-        "tags": ["dawn"],
+        "tags": ["dawn", "art_experimental"],
         "members": [
             {"name": "width", "type": "uint32_t"},
             {"name": "height", "type": "uint32_t"}
@@ -1704,29 +1828,32 @@
     },
     "external texture": {
         "category": "object",
-        "tags": ["dawn"],
         "methods": [
             {
                 "name": "set label",
+                "no autolock": true,
                 "args": [
                     {"name": "label", "type": "string view"}
                 ]
             },
             {
-                "name": "destroy"
+                "name": "destroy",
+                "tags": ["dawn", "art_experimental"]
             },
             {
-                "name": "expire"
+                "name": "expire",
+                "tags": ["dawn"]
             },
             {
-                "name": "refresh"
+                "name": "refresh",
+                "tags": ["dawn"]
             }
         ]
     },
-    "external texture rotation":{
+    "external texture rotation": {
         "category": "enum",
-        "tags": ["dawn"],
-        "_comment": "ANGLEs are clockwise rotation degrees and not trigonometric.",
+        "tags": ["dawn", "art_experimental"],
+        "_comment": "Angles are clockwise rotation degrees and not trigonometric.",
         "values": [
             {"value": 1, "name": "rotate 0 degrees"},
             {"value": 2, "name": "rotate 90 degrees"},
@@ -1737,7 +1864,7 @@
     "external texture descriptor": {
         "category": "structure",
         "extensible": "in",
-        "tags": ["dawn"],
+        "tags": ["dawn", "art_experimental"],
         "members": [
             {"name": "label", "type": "string view", "optional": true},
             {"name": "plane 0", "type": "texture view"},
@@ -1758,6 +1885,61 @@
             {"name": "rotation", "type": "external texture rotation", "default": "rotate 0 degrees"}
         ]
     },
+    "color space primaries dawn": {
+        "category": "enum",
+        "tags": ["dawn", "art"],
+        "values": [
+            {"value": 1, "name": "sRGB", "enum_value_conflict": true},
+            {"value": 1, "name": "rec 709", "enum_value_conflict": true, "is_proxy": true, "_comment": "sRGB and Rec709 have the same primaries"},
+            {"value": 2, "name": "rec 601"},
+            {"value": 3, "name": "rec 2020"},
+            {"value": 4, "name": "display p3"}
+        ]
+    },
+    "color space transfer dawn": {
+        "category": "enum",
+        "tags": ["dawn", "art"],
+        "values": [
+            {"value": 1, "name": "identity"},
+            {"value": 2, "name": "sRGB"},
+            {"value": 3, "name": "display p3"},
+            {"value": 4, "name": "SMPTE_170M"},
+            {"value": 5, "name": "HLG"},
+            {"value": 6, "name": "PQ"},
+            {"value": 7, "name": "BT_1886"}
+        ]
+    },
+    "color space y cb cr range dawn": {
+        "category": "enum",
+        "tags": ["dawn", "art"],
+        "values": [
+            {"value": 1, "name": "identity"},
+            {"value": 2, "name": "narrow"},
+            {"value": 3, "name": "full"}
+        ]
+    },
+    "color space y cb cr matrix dawn": {
+        "category": "enum",
+        "tags": ["dawn", "art"],
+        "values": [
+            {"value": 1, "name": "identity"},
+            {"value": 2, "name": "rec 601"},
+            {"value": 3, "name": "rec 709"},
+            {"value": 4, "name": "rec 2020"}
+        ]
+    },
+    "color space dawn" : {
+        "category": "structure",
+        "extensible": "in",
+        "tags": ["dawn", "art"],
+        "members": [
+            {"name": "primaries", "type": "color space primaries dawn"},
+            {"name": "transfer", "type": "color space transfer dawn", "default": "identity"},
+            {"name": "y cb cr range", "type": "color space y cb cr range dawn", "default": "identity"},
+            {"name": "y cb cr matrix", "type": "color space y cb cr matrix dawn", "default": "identity"},
+            {"name": "hdr reference white luminance", "type": "float", "default": "0", "_comment": "0 is the default value and gets remapped to 203 nits for HLG and PQ transfer functions."}
+        ]
+    },
     "status": {
         "category": "enum",
         "values": [
@@ -1771,6 +1953,7 @@
         "methods": [
             {
                 "name": "set label",
+                "no autolock": true,
                 "args": [
                     {"name": "label", "type": "string view"}
                 ]
@@ -1829,12 +2012,23 @@
             {"name": "label", "type": "string view", "optional": true}
         ]
     },
+    "shared buffer memory from windows handle descriptor": {
+        "category": "structure",
+        "chained": "in",
+        "chain roots": ["shared buffer memory descriptor"],
+        "tags": ["dawn", "native"],
+        "members": [
+            {"name": "handle", "type": "void *"},
+            {"name": "size", "type": "uint64_t"}
+        ]
+    },
     "shared texture memory": {
         "category": "object",
         "tags": ["dawn", "native"],
         "methods": [
             {
                 "name": "set label",
+                "no autolock": true,
                 "args": [
                     {"name": "label", "type": "string view"}
                 ]
@@ -1911,7 +2105,8 @@
             {"name": "initialized", "type": "bool"},
             {"name": "fence count", "type": "size_t", "default": "0"},
             {"name": "fences", "type": "shared fence", "annotation": "const*", "length": "fence count"},
-            {"name": "signaled values", "type": "uint64_t", "annotation": "const*", "length": "fence count"}
+            {"name": "signaled value count", "type": "size_t", "default": 0},
+            {"name": "signaled values", "type": "uint64_t", "annotation": "const*", "length": "signaled value count"}
         ]
     },
     "shared buffer memory end access state": {
@@ -1922,7 +2117,8 @@
             {"name": "initialized", "type": "bool"},
             {"name": "fence count", "type": "size_t", "default": "0"},
             {"name": "fences", "type": "shared fence", "annotation": "const*", "length": "fence count"},
-            {"name": "signaled values", "type": "uint64_t", "annotation": "const*", "length": "fence count"}
+            {"name": "signaled value count", "type": "size_t", "default": 0},
+            {"name": "signaled values", "type": "uint64_t", "annotation": "const*", "length": "signaled value count"}
         ]
     },
     "shared texture memory vk dedicated allocation descriptor": {
@@ -1940,8 +2136,7 @@
         "chain roots": ["shared texture memory descriptor"],
         "tags": ["dawn", "native"],
         "members": [
-            {"name": "handle", "type": "void *"},
-            {"name": "use external format", "type" : "bool"}
+            {"name": "handle", "type": "void *"}
         ]
     },
     "shared texture memory dma buf plane": {
@@ -2030,7 +2225,8 @@
             {"name": "initialized", "type": "bool"},
             {"name": "fence count", "type": "size_t"},
             {"name": "fences", "type": "shared fence", "annotation": "const*", "length": "fence count"},
-            {"name": "signaled values", "type": "uint64_t", "annotation": "const*", "length": "fence count"}
+            {"name": "signaled value count", "type": "size_t", "default": 0},
+            {"name": "signaled values", "type": "uint64_t", "annotation": "const*", "length": "signaled value count"}
         ]
     },
     "shared texture memory end access state": {
@@ -2041,7 +2237,17 @@
             {"name": "initialized", "type": "bool"},
             {"name": "fence count", "type": "size_t"},
             {"name": "fences", "type": "shared fence", "annotation": "const*", "length": "fence count"},
-            {"name": "signaled values", "type": "uint64_t", "annotation": "const*", "length": "fence count"}
+            {"name": "signaled value count", "type": "size_t", "default": 0},
+            {"name": "signaled values", "type": "uint64_t", "annotation": "const*", "length": "signaled value count"}
+        ]
+    },
+    "shared texture memory metal end access state": {
+        "category": "structure",
+        "chained": "out",
+        "chain roots": ["shared texture memory end access state"],
+        "tags": ["dawn", "native"],
+        "members": [
+            {"name": "commands scheduled future", "type": "future"}
         ]
     },
     "shared texture memory vk image layout begin state": {
@@ -2088,6 +2294,12 @@
         "category": "object",
         "tags": ["dawn", "native"],
         "methods": [
+            {
+                "name": "set label",
+                "args": [
+                    {"name": "label", "type": "string view"}
+                ]
+            },
             {
                 "name": "export info",
                 "args": [
@@ -2284,6 +2496,9 @@
             {"value": 18, "name": "subgroups"},
             {"value": 19, "name": "texture formats tier1"},
             {"value": 20, "name": "texture formats tier2"},
+            {"value": 21, "name": "primitive index"},
+            {"value": 22, "name": "texture component swizzle"},
+            {"value": 23, "name": "subgroup size control"},
 
             {"value": 0, "name": "dawn internal usages", "tags": ["dawn"]},
             {"value": 1, "name": "dawn multi planar formats", "tags": ["dawn"]},
@@ -2297,55 +2512,63 @@
             {"value": 10, "name": "pixel local storage coherent", "tags": ["dawn"]},
             {"value": 11, "name": "pixel local storage non coherent", "tags": ["dawn"]},
             {"value": 12, "name": "unorm16 texture formats", "tags": ["dawn", "emscripten"], "jsrepr": "'chromium-experimental-unorm16-texture-formats'"},
-            {"value": 13, "name": "snorm16 texture formats", "tags": ["dawn", "emscripten"], "jsrepr": "'chromium-experimental-snorm16-texture-formats'"},
-            {"value": 14, "name": "multi planar format extended usages", "tags": ["dawn"]},
-            {"value": 15, "name": "multi planar format p010", "tags": ["dawn"]},
-            {"value": 16, "name": "host mapped pointer", "tags": ["dawn"]},
-            {"value": 17, "name": "multi planar render targets", "tags": ["dawn"]},
-            {"value": 18, "name": "multi planar format nv12a", "tags": ["dawn"]},
-            {"value": 19, "name": "framebuffer fetch", "tags": ["dawn"]},
-            {"value": 20, "name": "buffer map extended usages", "tags": ["dawn"]},
-            {"value": 21, "name": "adapter properties memory heaps", "tags": ["dawn"]},
-            {"value": 22, "name": "adapter properties D3D", "tags": ["dawn"]},
-            {"value": 23, "name": "adapter properties vk", "tags": ["dawn"]},
-            {"value": 24, "name": "r8 unorm storage", "tags": ["dawn"]},
-            {"value": 25, "name": "dawn format capabilities", "tags": ["dawn"]},
-            {"value": 26, "name": "dawn drm format capabilities", "tags": ["dawn"]},
-            {"value": 27, "name": "norm16 texture formats", "tags": ["dawn"]},
-            {"value": 28, "name": "multi planar format nv16", "tags": ["dawn"]},
-            {"value": 29, "name": "multi planar format nv24", "tags": ["dawn"]},
-            {"value": 30, "name": "multi planar format p210", "tags": ["dawn"]},
-            {"value": 31, "name": "multi planar format p410", "tags": ["dawn"]},
+            {"value": 13, "name": "multi planar format extended usages", "tags": ["dawn"]},
+            {"value": 14, "name": "multi planar format p010", "tags": ["dawn"]},
+            {"value": 15, "name": "host mapped pointer", "tags": ["dawn"]},
+            {"value": 16, "name": "multi planar render targets", "tags": ["dawn"]},
+            {"value": 17, "name": "multi planar format nv12a", "tags": ["dawn"]},
+            {"value": 18, "name": "framebuffer fetch", "tags": ["dawn"]},
+            {"value": 19, "name": "buffer map extended usages", "tags": ["dawn"]},
+            {"value": 20, "name": "adapter properties memory heaps", "tags": ["dawn"]},
+            {"value": 21, "name": "adapter properties D3D", "tags": ["dawn"]},
+            {"value": 22, "name": "adapter properties vk", "tags": ["dawn"]},
+            {"value": 23, "name": "dawn format capabilities", "tags": ["dawn"]},
+            {"value": 24, "name": "dawn drm format capabilities", "tags": ["dawn"]},
+            {"value": 25, "name": "multi planar format nv16", "tags": ["dawn"]},
+            {"value": 26, "name": "multi planar format nv24", "tags": ["dawn"]},
+            {"value": 27, "name": "multi planar format p210", "tags": ["dawn"]},
+            {"value": 28, "name": "multi planar format p410", "tags": ["dawn"]},
 
-            {"value": 32, "name": "shared texture memory vk dedicated allocation", "tags": ["dawn", "native"]},
-            {"value": 33, "name": "shared texture memory a hardware buffer", "tags": ["dawn", "native"]},
-            {"value": 34, "name": "shared texture memory dma buf", "tags": ["dawn", "native"]},
-            {"value": 35, "name": "shared texture memory opaque FD", "tags": ["dawn", "native"]},
-            {"value": 36, "name": "shared texture memory zircon handle", "tags": ["dawn", "native"]},
-            {"value": 37, "name": "shared texture memory DXGI shared handle", "tags": ["dawn", "native"]},
-            {"value": 38, "name": "shared texture memory D3D11 texture 2D", "tags": ["dawn", "native"]},
-            {"value": 39, "name": "shared texture memory IO surface", "tags": ["dawn", "native"]},
-            {"value": 40, "name": "shared texture memory EGL image", "tags": ["dawn", "native"]},
-            {"value": 41, "name": "shared fence vk semaphore opaque FD", "tags": ["dawn", "native"]},
-            {"value": 42, "name": "shared fence sync FD", "tags": ["dawn", "native"]},
-            {"value": 43, "name": "shared fence vk semaphore zircon handle", "tags": ["dawn", "native"]},
-            {"value": 44, "name": "shared fence DXGI shared handle", "tags": ["dawn", "native"]},
-            {"value": 45, "name": "shared fence MTL shared event", "tags": ["dawn", "native"]},
-            {"value": 46, "name": "shared buffer memory D3D12 resource", "tags": ["dawn", "native"]},
-            {"value": 47, "name": "static samplers", "tags": ["dawn"]},
-            {"value": 48, "name": "y cb cr vulkan samplers", "tags": ["dawn"]},
-            {"value": 49, "name": "shader module compilation options", "tags": ["dawn"]},
+            {"value": 29, "name": "shared texture memory vk dedicated allocation", "tags": ["dawn", "native"]},
+            {"value": 30, "name": "shared texture memory a hardware buffer", "tags": ["dawn", "native", "art_experimental"]},
+            {"value": 31, "name": "shared texture memory dma buf", "tags": ["dawn", "native"]},
+            {"value": 32, "name": "shared texture memory opaque FD", "tags": ["dawn", "native"]},
+            {"value": 33, "name": "shared texture memory zircon handle", "tags": ["dawn", "native"]},
+            {"value": 34, "name": "shared texture memory DXGI shared handle", "tags": ["dawn", "native"]},
+            {"value": 35, "name": "shared texture memory D3D11 texture 2D", "tags": ["dawn", "native"]},
+            {"value": 36, "name": "shared texture memory IO surface", "tags": ["dawn", "native"]},
+            {"value": 37, "name": "shared texture memory EGL image", "tags": ["dawn", "native"]},
+            {"value": 38, "name": "shared fence vk semaphore opaque FD", "tags": ["dawn", "native"]},
+            {"value": 39, "name": "shared fence sync FD", "tags": ["dawn", "native", "art_experimental"]},
+            {"value": 40, "name": "shared fence vk semaphore zircon handle", "tags": ["dawn", "native"]},
+            {"value": 41, "name": "shared fence DXGI shared handle", "tags": ["dawn", "native"]},
+            {"value": 42, "name": "shared fence MTL shared event", "tags": ["dawn", "native"]},
+            {"value": 43, "name": "shared buffer memory D3D12 resource", "tags": ["dawn", "native"]},
+            {"value": 44, "name": "static samplers", "tags": ["dawn"]},
+            {"value": 45, "name": "y cb cr vulkan samplers", "tags": ["dawn", "art_experimental"]},
+            {"value": 46, "name": "shader module compilation options", "tags": ["dawn"]},
 
-            {"value": 50, "name": "dawn load resolve texture", "tags": ["dawn"]},
-            {"value": 51, "name": "dawn partial load resolve texture", "tags": ["dawn"]},
-            {"value": 52, "name": "multi draw indirect", "tags": ["dawn", "emscripten"], "jsrepr": "'chromium-experimental-multi-draw-indirect'"},
-            {"value": 53, "name": "dawn texel copy buffer row alignment", "tags": ["dawn"]},
-            {"value": 54, "name": "flexible texture views", "tags": ["dawn"]},
-            {"value": 55, "name": "chromium experimental subgroup matrix", "tags": ["dawn"]},
-            {"value": 56, "name": "shared fence EGL sync", "tags": ["dawn", "native"]},
-            {"value": 57, "name": "dawn device allocator control", "tags": ["dawn"]},
-            {"value": 58, "name": "texture component swizzle", "tags": ["dawn"]},
-            {"value": 59, "name": "chromium experimental primitive id", "tags": ["dawn"]}
+            {"value": 47, "name": "dawn load resolve texture", "tags": ["dawn"]},
+            {"value": 48, "name": "dawn partial load resolve texture", "tags": ["dawn"]},
+            {"value": 49, "name": "multi draw indirect", "tags": ["dawn", "emscripten"], "jsrepr": "'chromium-experimental-multi-draw-indirect'"},
+            {"value": 50, "name": "dawn texel copy buffer row alignment", "tags": ["dawn"]},
+            {"value": 51, "name": "flexible texture views", "tags": ["dawn"]},
+            {"value": 52, "name": "chromium experimental subgroup matrix", "tags": ["dawn", "emscripten"]},
+            {"value": 53, "name": "shared fence EGL sync", "tags": ["dawn", "native"]},
+            {"value": 54, "name": "dawn device allocator control", "tags": ["dawn"]},
+            {"value": 55, "name": "adapter properties WGPU", "tags": ["dawn"]},
+            {"value": 56, "name": "shared buffer memory from windows handle", "tags": ["dawn"]},
+            {"value": 57, "name": "shared texture memory D3D12 resource", "tags": ["dawn", "native"]},
+            {"value": 58, "name": "chromium experimental sampling resource table", "tags": ["dawn"]},
+            {"value": 59, "name": "atomic vec2u min max", "tags": ["dawn"]},
+            {"value": 60, "name": "unorm16 formats for external texture", "tags": ["dawn"]},
+            {"value": 61, "name": "opaque y cb cr android for external texture", "tags": ["dawn", "art_experimental"]},
+            {"value": 62, "name": "unorm16 filterable", "tags": ["dawn"]},
+            {"value": 63, "name": "render pass render area", "tags": ["dawn"]},
+            {"value": 64, "name": "adapter properties drm", "tags": ["dawn", "native"]},
+            {"value": 65, "name": "texture compression unaligned", "tags": ["dawn"]},
+            {"value": 66, "name": "dawn allow undefined load store op", "tags": ["dawn", "native"]},
+            {"value": 67, "name": "buffer map write extended usages", "tags": ["dawn"]}
         ]
     },
     "filter mode": {
@@ -2646,7 +2869,7 @@
     },
     "origin 2D": {
         "category": "structure",
-        "tags": ["dawn"],
+        "tags": ["dawn", "art_experimental"],
         "members": [
             {"name": "x", "type": "uint32_t", "default": "0"},
             {"name": "y", "type": "uint32_t", "default": "0"}
@@ -2666,10 +2889,20 @@
         "methods": [
             {
                 "name": "set label",
+                "no autolock": true,
                 "args": [
                     {"name": "label", "type": "string view"}
                 ]
             }
+        ]
+    },
+    "pipeline layout resource table": {
+        "category": "structure",
+        "tags": ["dawn"],
+        "chained": "in",
+        "chain roots": ["pipeline layout descriptor"],
+        "members": [
+            {"name": "uses resource table", "type": "bool", "default": "false"}
         ]
     },
     "pipeline layout descriptor": {
@@ -2747,6 +2980,7 @@
         "methods": [
             {
                 "name": "set label",
+                "no autolock": true,
                 "args": [
                     {"name": "label", "type": "string view"}
                 ]
@@ -2840,6 +3074,7 @@
             },
             {
                 "name": "set label",
+                "no autolock": true,
                 "args": [
                     {"name": "label", "type": "string view"}
                 ]
@@ -2882,6 +3117,7 @@
         "methods": [
             {
                 "name": "set label",
+                "no autolock": true,
                 "args": [
                     {"name": "label", "type": "string view"}
                 ]
@@ -2984,13 +3220,13 @@
             },
             {
                 "name": "set label",
+                "no autolock": true,
                 "args": [
                     {"name": "label", "type": "string view"}
                 ]
             },
             {
-                "name": "set immediate data",
-                "tags": ["dawn"],
+                "name": "set immediates",
                 "args": [
                     {"name": "offset", "type": "uint32_t"},
                     {"name": "data", "type": "void", "annotation": "const*", "length": "size"},
@@ -3022,6 +3258,16 @@
         ]
     },
 
+    "render bundle encoder resource table": {
+        "category": "structure",
+        "tags": ["dawn"],
+        "chained": "in",
+        "chain roots": ["render bundle encoder descriptor"],
+        "members": [
+            {"name": "uses resource table", "type": "bool", "default": "false"}
+        ]
+    },
+
     "render pass color attachment": {
         "category": "structure",
         "extensible": "in",
@@ -3032,15 +3278,6 @@
             {"name": "load op", "type": "load op"},
             {"name": "store op", "type": "store op"},
             {"name": "clear value", "type": "color"}
-        ]
-    },
-    "dawn render pass color attachment render to single sampled": {
-        "tags": ["dawn"],
-        "category": "structure",
-        "chained": "in",
-        "chain roots": ["render pass color attachment"],
-        "members": [
-            {"name": "implicit sample count", "type": "uint32_t", "default": 1}
         ]
     },
     "render pass depth stencil attachment": {
@@ -3071,10 +3308,14 @@
             {"name": "timestamp writes", "type": "pass timestamp writes", "annotation": "const*", "optional": true}
         ]
     },
-    "render pass descriptor max draw count": {
-        "category": "typedef",
-        "type": "render pass max draw count",
-        "tags": ["dawn"]
+    "dawn render pass sample count": {
+        "tags": ["dawn"],
+        "category": "structure",
+        "chained": "in",
+        "chain roots": ["render pass descriptor"],
+        "members": [
+            {"name": "sample count", "type": "uint32_t", "default": 1}
+        ]
     },
     "render pass max draw count": {
         "category": "structure",
@@ -3084,16 +3325,14 @@
             {"name": "max draw count", "type": "uint64_t", "default": 50000000}
         ]
     },
-    "render pass descriptor expand resolve rect": {
+    "render pass render area rect": {
         "category": "structure",
         "tags": ["dawn"],
         "chained": "in",
         "chain roots": ["render pass descriptor"],
         "members": [
-            {"name": "x", "type": "uint32_t"},
-            {"name": "y", "type": "uint32_t"},
-            {"name": "width", "type": "uint32_t"},
-            {"name": "height", "type": "uint32_t"}
+            {"name": "origin", "type": "origin 2D"},
+            {"name": "size", "type": "extent 2D"}
         ]
     },
     "render pass descriptor resolve rect": {
@@ -3307,17 +3546,24 @@
             },
             {
                 "name": "set label",
+                "no autolock": true,
                 "args": [
                     {"name": "label", "type": "string view"}
                 ]
             },
             {
-                "name": "set immediate data",
-                "tags": ["dawn"],
+                "name": "set immediates",
                 "args": [
                     {"name": "offset", "type": "uint32_t"},
                     {"name": "data", "type": "void", "annotation": "const*", "length": "size"},
                     {"name": "size", "type": "size_t"}
+                ]
+            },
+            {
+                "name": "set resource table",
+                "tags": ["dawn"],
+                "args": [
+                    {"name": "table", "type": "resource table"}
                 ]
             }
         ]
@@ -3327,6 +3573,7 @@
         "methods": [
             {
                 "name": "get bind group layout",
+                "no autolock": true,
                 "returns": "bind group layout",
                 "args": [
                     {"name": "group index", "type": "uint32_t"}
@@ -3334,6 +3581,7 @@
             },
             {
                 "name": "set label",
+                "no autolock": true,
                 "args": [
                     {"name": "label", "type": "string view"}
                 ]
@@ -3458,7 +3706,6 @@
             {"name": "alpha", "type": "blend component"}
         ]
     },
-
     "render pipeline descriptor": {
         "category": "structure",
         "extensible": "in",
@@ -3472,12 +3719,79 @@
             {"name": "fragment", "type": "fragment state", "annotation": "const*", "optional": true}
         ]
     },
-
+    "resource table descriptor": {
+        "category": "structure",
+        "tags": ["dawn"],
+        "extensible": "in",
+        "members": [
+            {"name": "label", "type": "string view", "optional": true},
+            {"name": "size", "type": "uint32_t"}
+        ]
+    },
+    "resource table": {
+        "category": "object",
+        "tags": ["dawn"],
+        "methods": [
+            {
+                "name": "set label",
+                "no autolock": true,
+                "args": [
+                    {"name": "label", "type": "string view"}
+                ]
+            },
+            {
+                "name": "get size",
+                "no autolock": true,
+                "returns": "uint32_t"
+            },
+            {
+                "name": "destroy"
+            },
+            {
+                "name": "update",
+                "tags": ["dawn"],
+                "returns": "status",
+                "args": [
+                    {"name": "slot", "type": "uint32_t"},
+                    {"name": "resource", "type": "binding resource", "annotation": "const*"}
+                ]
+            },
+            {
+                "name": "insert",
+                "tags": ["dawn"],
+                "returns": "uint32_t",
+                "args": [
+                    {"name": "resource", "type": "binding resource", "annotation": "const*"}
+                ]
+            },
+            {
+                "name": "remove",
+                "tags": ["dawn"],
+                "returns": "status",
+                "args": [
+                    {"name": "slot", "type": "uint32_t"}
+                ]
+            }
+        ]
+    },
+    "binding resource": {
+        "category": "structure",
+        "extensible": "in",
+        "tags": ["dawn"],
+        "members": [
+            {"name": "buffer", "type": "buffer", "optional": true},
+            {"name": "offset", "type": "uint64_t", "default": "0"},
+            {"name": "size", "type": "uint64_t", "default": "whole size"},
+            {"name": "sampler", "type": "sampler", "optional": true},
+            {"name": "texture view", "type": "texture view", "optional": true}
+        ]
+    },
     "sampler": {
         "category": "object",
         "methods": [
             {
                 "name": "set label",
+                "no autolock": true,
                 "args": [
                     {"name": "label", "type": "string view"}
                 ]
@@ -3513,6 +3827,7 @@
             },
             {
                 "name": "set label",
+                "no autolock": true,
                 "args": [
                     {"name": "label", "type": "string view"}
                 ]
@@ -3526,11 +3841,6 @@
             {"name": "label", "type": "string view", "optional": true}
         ]
     },
-    "shader module SPIRV descriptor": {
-        "category": "typedef",
-        "type": "shader source SPIRV",
-        "tags": ["dawn"]
-    },
     "shader source SPIRV": {
         "category": "structure",
         "chained": "in",
@@ -3540,10 +3850,15 @@
             {"name": "code", "type": "uint32_t", "annotation": "const*", "length": "code size"}
         ]
     },
-    "shader module WGSL descriptor": {
-        "category": "typedef",
-        "type": "shader source WGSL",
-        "tags": ["dawn"]
+    "dawn shader source SPIRV": {
+        "category": "structure",
+        "chained": "in",
+        "chain roots": ["shader module descriptor"],
+        "tags": ["dawn"],
+        "members": [
+            {"name": "code size", "type": "size_t"},
+            {"name": "code", "type": "uint32_t", "annotation": "const*", "length": "code size"}
+        ]
     },
     "shader source WGSL": {
         "category": "structure",
@@ -3652,11 +3967,6 @@
             {"name": "label", "type": "string view", "optional": true}
         ]
     },
-    "surface descriptor from android native window": {
-        "category": "typedef",
-        "type": "surface source android native window",
-        "tags": ["art", "native", "dawn"]
-    },
     "surface source android native window": {
         "category": "structure",
         "chained": "in",
@@ -3675,11 +3985,6 @@
             {"name": "selector", "type": "string view"}
         ]
     },
-    "surface descriptor from metal layer": {
-        "category": "typedef",
-        "type": "surface source metal layer",
-        "tags": ["native", "dawn"]
-    },
     "surface source metal layer": {
         "category": "structure",
         "chained": "in",
@@ -3688,11 +3993,6 @@
         "members": [
             {"name": "layer", "type": "void", "annotation": "*"}
         ]
-    },
-    "surface descriptor from windows HWND": {
-        "category": "typedef",
-        "type": "surface source windows HWND",
-        "tags": ["native", "dawn"]
     },
     "surface source windows HWND": {
         "category": "structure",
@@ -3704,11 +4004,6 @@
             {"name": "hwnd", "type": "void", "annotation": "*"}
         ]
     },
-    "surface descriptor from xcb window": {
-        "category": "typedef",
-        "type": "surface source XCB window",
-        "tags": ["native", "dawn"]
-    },
     "surface source XCB window": {
         "category": "structure",
         "chained": "in",
@@ -3719,11 +4014,6 @@
             {"name": "window", "type": "uint32_t"}
         ]
     },
-    "surface descriptor from xlib window": {
-        "category": "typedef",
-        "type": "surface source xlib window",
-        "tags": ["native", "dawn"]
-    },
     "surface source xlib window": {
         "category": "structure",
         "chained": "in",
@@ -3733,11 +4023,6 @@
             {"name": "display", "type": "void", "annotation": "*"},
             {"name": "window", "type": "uint64_t"}
         ]
-    },
-    "surface descriptor from wayland surface": {
-        "category": "typedef",
-        "type": "surface source wayland surface",
-        "tags": ["native", "dawn"]
     },
     "surface source wayland surface": {
         "category": "structure",
@@ -3789,7 +4074,10 @@
         "category": "enum",
         "values": [
             {"value": 1, "name": "sRGB"},
-            {"value": 2, "name": "display p3"}
+            {"value": 2, "name": "display p3"},
+            {"value": 3, "name": "sRGB linear", "tags": ["dawn", "art"]},
+            {"value": 4, "name": "display p3 linear", "tags": ["dawn", "art"]},
+            {"value": 5, "name": "rec 2020 linear", "tags": ["dawn", "art"]}
         ]
     },
     "tone mapping mode": {
@@ -3822,15 +4110,15 @@
             {"value": 9, "name": "surface source XCB window"},
             {"value": 10, "name": "surface color management"},
             {"value": 11, "name": "request adapter WebXR options"},
-
-            {"value": 0, "name": "compatibility mode limits", "tags": ["compat"]},
-            {"value": 1, "name": "texture binding view dimension descriptor", "tags": ["compat"]},
+            {"value": 12, "name": "texture component swizzle descriptor"},
+            {"value": 13, "name": "external texture binding layout"},
+            {"value": 14, "name": "external texture binding entry"},
+            {"value": 15, "name": "compatibility mode limits"},
+            {"value": 16, "name": "texture binding view dimension"},
 
             {"value": 0, "name": "emscripten surface source canvas HTML selector", "tags": ["emscripten"]},
 
             {"value": 0, "name": "surface descriptor from windows core window", "tags": ["dawn"]},
-            {"value": 1, "name": "external texture binding entry", "tags": ["dawn"]},
-            {"value": 2, "name": "external texture binding layout", "tags": ["dawn"]},
             {"value": 3, "name": "surface descriptor from windows UWP swap chain panel", "tags": ["dawn"]},
             {"value": 4, "name": "dawn texture internal usage descriptor", "tags": ["dawn"]},
             {"value": 5, "name": "dawn encoder internal usage descriptor", "tags": ["dawn"]},
@@ -3838,12 +4126,12 @@
             {"value": 7, "name": "dawn cache device descriptor", "tags": ["dawn", "native"]},
             {"value": 8, "name": "dawn adapter properties power preference", "tags": ["dawn", "native"]},
             {"value": 9, "name": "dawn buffer descriptor error info from wire client", "tags": ["dawn"]},
-            {"value": 10, "name": "dawn toggles descriptor", "tags": ["dawn", "native"]},
+            {"value": 10, "name": "dawn toggles descriptor", "tags": ["dawn", "native", "art_experimental"]},
             {"value": 11, "name": "dawn shader module SPIRV options descriptor", "tags": ["dawn"]},
             {"value": 12, "name": "request adapter options LUID", "tags": ["dawn", "native"]},
             {"value": 13, "name": "request adapter options get GL proc", "tags": ["dawn", "native"]},
             {"value": 14, "name": "request adapter options D3D11 device", "tags": ["dawn", "native"]},
-            {"value": 15, "name": "dawn render pass color attachment render to single sampled", "tags": ["dawn"]},
+            {"value": 15, "name": "dawn render pass sample count", "tags": ["dawn"]},
             {"value": 16, "name": "render pass pixel local storage", "tags": ["dawn"]},
             {"value": 17, "name": "pipeline layout pixel local storage", "tags": ["dawn"]},
             {"value": 18, "name": "buffer host mapped pointer", "tags": ["dawn"]},
@@ -3851,11 +4139,11 @@
             {"value": 20, "name": "adapter properties D3D", "tags": ["dawn"]},
             {"value": 21, "name": "adapter properties vk", "tags": ["dawn"]},
             {"value": 22, "name": "dawn wire WGSL control", "tags": ["dawn"]},
-            {"value": 23, "name": "dawn WGSL blocklist", "tags": ["dawn", "native"]},
+            {"value": 23, "name": "dawn WGSL blocklist", "tags": ["dawn"]},
             {"value": 24, "name": "dawn drm format capabilities", "tags": ["dawn"]},
             {"value": 25, "name": "shader module compilation options", "tags": ["dawn"]},
             {"value": 26, "name": "color target state expand resolve texture dawn", "tags": ["dawn"]},
-            {"value": 27, "name": "render pass descriptor expand resolve rect", "tags": ["dawn"]},
+            {"value": 27, "name": "render pass render area rect", "tags": ["dawn"]},
 
             {"value": 28, "name": "shared texture memory vk dedicated allocation descriptor", "tags": ["dawn", "native"]},
             {"value": 29, "name": "shared texture memory a hardware buffer descriptor", "tags": ["dawn", "native"]},
@@ -3887,7 +4175,7 @@
             {"value": 55, "name": "shared texture memory a hardware buffer properties", "tags": ["dawn", "native"]},
             {"value": 56, "name": "a hardware buffer properties", "tags": ["dawn", "native"]},
             {"value": 58, "name": "dawn texel copy buffer row alignment limits", "tags": ["dawn"]},
-            {"value": 59, "name": "adapter properties subgroup matrix configs", "tags": ["dawn"]},
+            {"value": 59, "name": "adapter properties subgroup matrix configs", "tags": ["dawn", "emscripten"]},
             {"value": 60, "name": "shared fence EGL sync descriptor", "tags": ["dawn", "native"]},
             {"value": 61, "name": "shared fence EGL sync export info", "tags": ["dawn", "native"]},
             {"value": 62, "name": "dawn injected invalid s type", "tags": ["dawn"]},
@@ -3899,9 +4187,19 @@
             {"value": 68, "name": "render pass descriptor resolve rect", "tags": ["dawn"]},
             {"value": 69, "name": "request adapter WebGPU backend options", "tags": ["dawn", "native"]},
             {"value": 70, "name": "dawn fake device initialize error for testing", "tags": ["dawn"]},
-            {"value": 71, "name": "texture component swizzle descriptor", "tags": ["dawn"]},
-            {"value": 72, "name": "shared texture memory D3D11 begin state", "tags": ["dawn", "native"]},
-            {"value": 73, "name": "dawn consume adapter descriptor", "tags": ["dawn"]}
+            {"value": 71, "name": "shared texture memory D3D11 begin state", "tags": ["dawn", "native"]},
+            {"value": 72, "name": "dawn consume adapter descriptor", "tags": ["dawn"]},
+            {"value": 73, "name": "texel buffer binding entry", "tags": ["dawn"]},
+            {"value": 74, "name": "texel buffer binding layout", "tags": ["dawn"]},
+            {"value": 75, "name": "shared texture memory metal end access state", "tags": ["dawn", "native"]},
+            {"value": 76, "name": "adapter properties WGPU", "tags": ["dawn"]},
+            {"value": 77, "name": "shared buffer memory from windows handle descriptor", "tags": ["dawn", "native"]},
+            {"value": 78, "name": "shared texture memory D3D12 resource descriptor", "tags": ["dawn", "native"]},
+            {"value": 79, "name": "request adapter options angle virtualization group", "tags": ["dawn", "native"]},
+            {"value": 80, "name": "pipeline layout resource table", "tags": ["dawn"]},
+            {"value": 81, "name": "adapter properties drm", "tags": ["dawn", "native"]},
+            {"value": 82, "name": "render bundle encoder resource table", "tags": ["dawn"]},
+            {"value": 83, "name": "dawn shader source SPIRV", "tags": ["dawn"]}
         ]
     },
     "texture": {
@@ -3909,6 +4207,7 @@
         "methods": [
             {
                 "name": "create view",
+                "no autolock": true,
                 "returns": "texture view",
                 "args": [
                     {"name": "descriptor", "type": "texture view descriptor", "annotation": "const*", "optional": true}
@@ -3924,44 +4223,67 @@
             },
             {
                 "name": "set label",
+                "no autolock": true,
                 "args": [
                     {"name": "label", "type": "string view"}
                 ]
             },
             {
                 "name": "get width",
+                "no autolock": true,
                 "returns": "uint32_t"
             },
             {
                 "name": "get height",
+                "no autolock": true,
                 "returns": "uint32_t"
             },
             {
                 "name": "get depth or array layers",
+                "no autolock": true,
                 "returns": "uint32_t"
             },
             {
                 "name": "get mip level count",
+                "no autolock": true,
                 "returns": "uint32_t"
             },
             {
                 "name": "get sample count",
+                "no autolock": true,
                 "returns": "uint32_t"
             },
             {
                 "name": "get dimension",
+                "no autolock": true,
                 "returns": "texture dimension"
             },
             {
                 "name": "get format",
+                "no autolock": true,
                 "returns": "texture format"
             },
             {
                 "name": "get usage",
+                "no autolock": true,
                 "returns": "texture usage"
             },
             {
-                "name": "destroy"
+                "name": "get texture binding view dimension",
+                "no autolock": true,
+                "returns": "texture view dimension"
+            },
+            {
+                "name": "destroy",
+                "no autolock": true
+            },
+            {
+                "name": "set ownership for memory dump",
+                "tags": ["dawn", "native"],
+                "_comment": "Sets texture's ownership information for memory dump, resets if given owner guid is 0.",
+                "args": [
+                    {"name": "owner guid", "type": "uint64_t", "default": 0}
+                ]
             }
         ]
     },
@@ -4003,11 +4325,10 @@
             {"name": "view formats", "type": "texture format", "annotation": "const*", "length": "view format count", "default": "nullptr"}
         ]
     },
-    "texture binding view dimension descriptor": {
+    "texture binding view dimension": {
         "category": "structure",
         "chained": "in",
         "chain roots": ["texture descriptor"],
-        "tags": ["compat"],
         "members": [
             {"name": "texture binding view dimension", "type": "texture view dimension"}
         ]
@@ -4141,14 +4462,14 @@
             {"value": 100, "name": "ASTC 12x12 unorm",       "jsrepr": "'astc-12x12-unorm'"},
             {"value": 101, "name": "ASTC 12x12 unorm srgb",  "jsrepr": "'astc-12x12-unorm-srgb'"},
 
-            {"value": 6, "name": "R8 BG8 Biplanar 420 unorm", "tags": ["dawn"]},
-            {"value": 7, "name": "R10X6 BG10X6 Biplanar 420 unorm", "tags": ["dawn"]},
-            {"value": 8, "name": "R8 BG8 A8 Triplanar 420 unorm", "tags": ["dawn"]},
-            {"value": 9, "name": "R8 BG8 Biplanar 422 unorm", "tags": ["dawn"]},
-            {"value": 10, "name": "R8 BG8 Biplanar 444 unorm", "tags": ["dawn"]},
-            {"value": 11, "name": "R10X6 BG10X6 Biplanar 422 unorm", "tags": ["dawn"]},
-            {"value": 12, "name": "R10X6 BG10X6 Biplanar 444 unorm", "tags": ["dawn"]},
-            {"value": 13, "name": "External", "tags": ["dawn"]}
+            {"value": 0, "name": "R8 BG8 biplanar 420 unorm", "tags": ["dawn"]},
+            {"value": 1, "name": "R10X6 BG10X6 biplanar 420 unorm", "tags": ["dawn"]},
+            {"value": 2, "name": "R8 BG8 A8 triplanar 420 unorm", "tags": ["dawn"]},
+            {"value": 3, "name": "R8 BG8 biplanar 422 unorm", "tags": ["dawn"]},
+            {"value": 4, "name": "R8 BG8 biplanar 444 unorm", "tags": ["dawn"]},
+            {"value": 5, "name": "R10X6 BG10X6 biplanar 422 unorm", "tags": ["dawn"]},
+            {"value": 6, "name": "R10X6 BG10X6 biplanar 444 unorm", "tags": ["dawn"]},
+            {"value": 7, "name": "opaque y cb cr android", "tags": ["dawn"]}
         ]
     },
     "texture usage": {
@@ -4160,7 +4481,7 @@
             {"value": 4, "name": "texture binding"},
             {"value": 8, "name": "storage binding"},
             {"value": 16, "name": "render attachment"},
-            {"value": 32, "name": "transient attachment", "tags": ["dawn"]},
+            {"value": 32, "name": "transient attachment"},
             {"value": 64, "name": "storage attachment", "tags": ["dawn"]}
         ]
     },
@@ -4176,12 +4497,22 @@
             {"name": "base array layer", "type": "uint32_t", "default": "0"},
             {"name": "array layer count", "type": "uint32_t", "default": "array layer count undefined"},
             {"name": "aspect", "type": "texture aspect", "default": "all"},
-            {"name": "usage", "type": "texture usage"}
+            {"name": "usage", "type": "texture usage", "default": "none"}
+        ]
+    },
+    "texel buffer view descriptor": {
+        "category": "structure",
+        "tags": ["dawn"],
+        "extensible": "in",
+        "members": [
+            {"name": "label", "type": "string view", "optional": true},
+            {"name": "format", "type": "texture format"},
+            {"name": "offset", "type": "uint64_t", "default": "0"},
+            {"name": "size", "type": "uint64_t", "default": "whole size"}
         ]
     },
     "texture component swizzle descriptor": {
         "category": "structure",
-        "tags": ["dawn"],
         "chained": "in",
         "chain roots": ["texture view descriptor"],
         "members": [
@@ -4193,6 +4524,20 @@
         "methods": [
             {
                 "name": "set label",
+                "no autolock": true,
+                "args": [
+                    {"name": "label", "type": "string view"}
+                ]
+            }
+        ]
+    },
+    "texel buffer view": {
+        "category": "object",
+        "tags": ["dawn"],
+        "methods": [
+            {
+                "name": "set label",
+                "no autolock": true,
                 "args": [
                     {"name": "label", "type": "string view"}
                 ]
@@ -4213,7 +4558,6 @@
     },
     "texture component swizzle": {
         "category": "structure",
-        "tags": ["dawn"],
         "extensible": false,
         "members": [
             {"name": "r", "type": "component swizzle", "default": "r"},
@@ -4224,15 +4568,14 @@
     },
     "component swizzle": {
         "category": "enum",
-        "tags": ["dawn"],
         "values": [
             {"value": 0, "name": "undefined", "jsrepr": "undefined"},
-            {"value": 1, "name": "zero"},
-            {"value": 2, "name": "one"},
-            {"value": 3, "name": "r"},
-            {"value": 4, "name": "g"},
-            {"value": 5, "name": "b"},
-            {"value": 6, "name": "a"}
+            {"value": 1, "name": "zero", "jsrepr": "'0'"},
+            {"value": 2, "name": "one", "jsrepr": "'1'"},
+            {"value": 3, "name": "r", "jsrepr": "'r'"},
+            {"value": 4, "name": "g", "jsrepr": "'g'"},
+            {"value": 5, "name": "b", "jsrepr": "'b'"},
+            {"value": 6, "name": "a", "jsrepr": "'a'"}
         ]
     },
     "y cb cr vk descriptor": {
@@ -4298,7 +4641,8 @@
             {"value": 38, "name": "sint32x3"},
             {"value": 39, "name": "sint32x4"},
             {"value": 40, "name": "unorm 10_10_10_2", "jsrepr": "'unorm10-10-10-2'"},
-            {"value": 41, "name": "unorm8x4 BGRA", "jsrepr": "'unorm8x4-bgra'"}
+            {"value": 41, "name": "unorm8x4 BGRA", "jsrepr": "'unorm8x4-bgra'"},
+            {"value": 42, "name": "snorm 10_10_10_2", "jsrepr": "'snorm10-10-10-2'"}
         ]
     },
     "WGSL language feature name": {
@@ -4308,15 +4652,25 @@
             {"value": 2, "name": "packed 4x8 integer dot product", "jsrepr": "'packed_4x8_integer_dot_product'"},
             {"value": 3, "name": "unrestricted pointer parameters", "jsrepr": "'unrestricted_pointer_parameters'"},
             {"value": 4, "name": "pointer composite access", "jsrepr": "'pointer_composite_access'"},
-            {"value": 5, "name": "sized binding array", "jsrepr": "'sized_binding_array'", "tags": ["dawn"]},
-            {"value": 6, "name": "texel buffers", "jsrepr": "'texel_buffers'", "tags": ["dawn"]},
-            {"value": 7, "name": "chromium print", "jsrepr": "'chromium_print'", "tags": ["dawn"]},
+            {"value": 5, "name": "uniform buffer standard layout", "jsrepr": "'uniform_buffer_standard_layout'"},
+            {"value": 6, "name": "subgroup id", "jsrepr": "'subgroup_id'"},
+            {"value": 7, "name": "texture and sampler let", "jsrepr": "'texture_and_sampler_let'"},
+            {"value": 8, "name": "subgroup uniformity", "jsrepr": "'subgroup_uniformity'"},
+            {"value": 9, "name": "texture formats tier1", "jsrepr": "'texture_formats_tier1'"},
+            {"value": 10, "name": "linear indexing", "jsrepr": "'linear_indexing'"},
+            {"value": 11, "name": "immediate address space", "jsrepr": "'immediate_address_space'"},
+            {"value": 12, "name": "buffer view", "jsrepr": "'buffer_view'"},
 
             {"value": 0, "name": "chromium testing unimplemented", "jsrepr": "'chromium_testing_unimplemented'", "tags": ["dawn"]},
             {"value": 1, "name": "chromium testing unsafe experimental", "jsrepr": "'chromium_testing_unsafe_experimental'", "tags": ["dawn"]},
             {"value": 2, "name": "chromium testing experimental", "jsrepr": "'chromium_testing_experimental'", "tags": ["dawn"]},
             {"value": 3, "name": "chromium testing shipped with killswitch", "jsrepr": "'chromium_testing_shipped_with_killswitch'", "tags": ["dawn"]},
-            {"value": 4, "name": "chromium testing shipped", "jsrepr": "'chromium_testing_shipped'", "tags": ["dawn"]}
+            {"value": 4, "name": "chromium testing shipped", "jsrepr": "'chromium_testing_shipped'", "tags": ["dawn"]},
+            {"value": 5, "name": "sized binding array", "jsrepr": "'sized_binding_array'", "tags": ["dawn"]},
+            {"value": 6, "name": "texel buffers", "jsrepr": "'texel_buffers'", "tags": ["dawn"]},
+            {"value": 7, "name": "chromium print", "jsrepr": "'chromium_print'", "tags": ["dawn"]},
+            {"value": 8, "name": "fragment depth", "jsrepr": "'fragment_depth'", "tags": ["dawn"]},
+            {"value": 9, "name": "swizzle assignment", "jsrepr": "'swizzle_assignment'", "tags": ["dawn"]}
         ]
     },
     "whole size" : {
@@ -4375,6 +4729,12 @@
         "type": "size_t",
         "value": "SIZE_MAX"
     },
+    "invalid binding" : {
+        "category": "constant",
+        "tags": ["dawn"],
+        "type": "uint32_t",
+        "value": "UINT32_MAX"
+    },
     "ObjectType": {
       "_comment": "Only used for the wire",
       "category": "native"
@@ -4425,6 +4785,9 @@
         "wasm type": "j"
     },
     "uint8_t": {
+        "category": "native"
+    },
+    "std::byte": {
         "category": "native"
     },
     "dawn texture internal usage descriptor": {
@@ -4502,6 +4865,29 @@
           {"name": "driver version", "type": "uint32_t"}
       ]
     },
+    "adapter properties drm": {
+      "category": "structure",
+      "chained": "out",
+      "chain roots": ["adapter info"],
+      "tags": ["dawn", "native"],
+      "members": [
+          {"name": "has primary", "type": "bool", "default": "false"},
+          {"name": "has render", "type": "bool", "default": "false"},
+          {"name": "primary major", "type": "uint64_t", "default": "0"},
+          {"name": "primary minor", "type": "uint64_t", "default": "0"},
+          {"name": "render major", "type": "uint64_t", "default": "0"},
+          {"name": "render minor", "type": "uint64_t", "default": "0"}
+      ]
+    },
+    "adapter properties WGPU": {
+      "category": "structure",
+      "chained": "out",
+      "chain roots": ["adapter info"],
+      "tags": ["dawn"],
+      "members": [
+          {"name": "backend type", "type": "backend type"}
+      ]
+    },
     "dawn buffer descriptor error info from wire client": {
         "category": "structure",
         "chained": "in",
@@ -4513,20 +4899,19 @@
     },
     "subgroup matrix component type": {
         "category": "enum",
-        "emscripten_no_enum_table": true,
-        "tags": ["dawn"],
+        "tags": ["dawn", "emscripten"],
         "values": [
-            {"value": 1, "name": "f32"},
-            {"value": 2, "name": "f16"},
-            {"value": 3, "name": "u32"},
-            {"value": 4, "name": "i32"},
-            {"value": 5, "name": "u8"},
-            {"value": 6, "name": "i8"}
+            {"value": 1, "name": "f32", "jsrepr": "'f32'"},
+            {"value": 2, "name": "f16", "jsrepr": "'f16'"},
+            {"value": 3, "name": "u32", "jsrepr": "'u32'"},
+            {"value": 4, "name": "i32", "jsrepr": "'i32'"},
+            {"value": 5, "name": "u8", "jsrepr": "'u8'"},
+            {"value": 6, "name": "i8", "jsrepr": "'i8'"}
         ]
     },
     "subgroup matrix config": {
         "category": "structure",
-        "tags": ["dawn"],
+        "tags": ["dawn", "emscripten"],
         "members": [
             {"name": "component type", "type": "subgroup matrix component type"},
             {"name": "result component type", "type": "subgroup matrix component type"},
@@ -4539,7 +4924,7 @@
         "category": "structure",
         "chained": "out",
         "chain roots": ["adapter info"],
-        "tags": ["dawn"],
+        "tags": ["dawn", "emscripten"],
         "members": [
             {"name": "config count", "type": "size_t"},
             {"name": "configs", "type": "subgroup matrix config", "annotation": "const*", "length": "config count"}

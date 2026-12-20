@@ -683,25 +683,25 @@ sealed partial class LocalRendererBuilder : IRendererBuilder, IRendererImplProvi
 	void PushQualityConfigToView(ResourceHandle<Renderer> handle, RenderCompositionType compositionType) {
 		var rendererData = _loadedRenderers[handle];
 		var effectiveConfig = rendererData.Quality.WithCompositingConstraintsApplied(compositionType);
-		SetViewQualityConfiguration(
-			rendererData.Viewport.Handle,
-			(int) effectiveConfig.ShadowQuality,
-			(int) effectiveConfig.ScreenSpaceEffectsQuality,
-			(int) effectiveConfig.AntiAliasingMode,
-			(int) effectiveConfig.AmbientOcclusionQuality,
-			effectiveConfig.AmbientOcclusionStrength,
-			effectiveConfig.PostProcessingEnabled,
-			effectiveConfig.InternalResolutionScalar,
-			(int) effectiveConfig.HdrColorPrecision,
-			effectiveConfig.ShadowsEnabled,
-			(int) effectiveConfig.BloomQuality,
-			effectiveConfig.BloomStrength,
-			(int) effectiveConfig.DepthOfFieldQuality,
-			effectiveConfig.DepthOfFieldStrength,
-			effectiveConfig.DitheringEnabled,
-			effectiveConfig.ScreenSpaceEffectsQuality == Quality.VeryHigh,
-			(byte) (effectiveConfig.ShadowQuality == Quality.VeryHigh ? 4 : 1)
-		).ThrowIfFailure();
+		var nativeConfig = new ViewQualityConfigurationInterop {
+			ShadowFidelityLevel = (int) effectiveConfig.ShadowQuality,
+			ScreenSpaceEffectsLevel = (int) effectiveConfig.ScreenSpaceEffectsQuality,
+			AntiAliasingMode = (int) effectiveConfig.AntiAliasingMode,
+			AmbientOcclusionQuality = (int) effectiveConfig.AmbientOcclusionQuality,
+			AmbientOcclusionStrength = effectiveConfig.AmbientOcclusionStrength,
+			PostProcessingEnabled = effectiveConfig.PostProcessingEnabled,
+			InternalResolutionScalar = effectiveConfig.InternalResolutionScalar,
+			HdrColorPrecision = (int) effectiveConfig.HdrColorPrecision,
+			ShadowsEnabled = effectiveConfig.ShadowsEnabled,
+			BloomQuality = (int) effectiveConfig.BloomQuality,
+			BloomStrength = effectiveConfig.BloomStrength,
+			DepthOfFieldQuality = (int) effectiveConfig.DepthOfFieldQuality,
+			DepthOfFieldStrength = effectiveConfig.DepthOfFieldStrength,
+			Dithering = effectiveConfig.DitheringEnabled,
+			GuardBand = effectiveConfig.ScreenSpaceEffectsQuality == Quality.VeryHigh,
+			VsmMsaaSamples = (byte) (effectiveConfig.ShadowQuality == Quality.VeryHigh ? 4 : 1)
+		};
+		SetViewQualityConfiguration(rendererData.Viewport.Handle, in nativeConfig).ThrowIfFailure();
 	}
 
 	public void SetFrustumCullingEnabled(ResourceHandle<Renderer> handle, bool enabled) {
@@ -1373,25 +1373,27 @@ sealed partial class LocalRendererBuilder : IRendererBuilder, IRendererImplProvi
 		uint height
 	);
 	[DllImport(LocalNativeUtils.NativeLibName, EntryPoint = "set_view_quality_configuration")]
-	static extern InteropResult SetViewQualityConfiguration(
-		UIntPtr viewDescriptorHandle,
-		int shadowFidelityLevel,
-		int screenSpaceEffectsLevel,
-		int antiAliasingMode,
-		int ambientOcclusionQuality,
-		float ambientOcclusionStrength,
-		InteropBool postProcessingEnabled,
-		float internalResolutionScalar,
-		int hdrColorPrecision,
-		InteropBool shadowsEnabled,
-		int bloomQuality,
-		float bloomStrength,
-		int depthOfFieldQuality,
-		float depthOfFieldStrength,
-		InteropBool dithering,
-		InteropBool guardBand,
-		byte vsmMsaaSamples
-	);
+	static extern InteropResult SetViewQualityConfiguration(UIntPtr viewDescriptorHandle, in ViewQualityConfigurationInterop config);
+
+	[StructLayout(LayoutKind.Sequential, Pack = 1)]
+	struct ViewQualityConfigurationInterop {
+		public int ShadowFidelityLevel;
+		public int ScreenSpaceEffectsLevel;
+		public int AntiAliasingMode;
+		public int AmbientOcclusionQuality;
+		public float AmbientOcclusionStrength;
+		public InteropBool PostProcessingEnabled;
+		public float InternalResolutionScalar;
+		public int HdrColorPrecision;
+		public InteropBool ShadowsEnabled;
+		public int BloomQuality;
+		public float BloomStrength;
+		public int DepthOfFieldQuality;
+		public float DepthOfFieldStrength;
+		public InteropBool Dithering;
+		public InteropBool GuardBand;
+		public byte VsmMsaaSamples;
+	}
 	[DllImport(LocalNativeUtils.NativeLibName, EntryPoint = "set_view_frustum_culling_enabled")]
 	static extern InteropResult SetViewFrustumCullingEnabled(
 		UIntPtr viewDescriptorHandle,

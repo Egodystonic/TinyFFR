@@ -36,6 +36,7 @@
 #include "src/tint/lang/core/ir/transform/rename_conflicts.h"
 #include "src/tint/lang/core/type/pointer.h"
 #include "src/tint/lang/wgsl/enums.h"
+#include "src/tint/lang/wgsl/ir/atomic_vec2u_to_from_u64.h"
 #include "src/tint/lang/wgsl/ir/builtin_call.h"
 #include "src/tint/lang/wgsl/writer/raise/ptr_to_ref.h"
 #include "src/tint/lang/wgsl/writer/raise/value_to_let.h"
@@ -60,6 +61,7 @@ wgsl::BuiltinFn Convert(core::BuiltinFn fn) {
         CASE(kAtan)
         CASE(kAtan2)
         CASE(kAtanh)
+        CASE(kBitcast)
         CASE(kCeil)
         CASE(kClamp)
         CASE(kCos)
@@ -168,6 +170,8 @@ wgsl::BuiltinFn Convert(core::BuiltinFn fn) {
         CASE(kAtomicXor)
         CASE(kAtomicExchange)
         CASE(kAtomicCompareExchangeWeak)
+        CASE(kAtomicStoreMin)
+        CASE(kAtomicStoreMax)
         CASE(kSubgroupBallot)
         CASE(kSubgroupElect)
         CASE(kSubgroupBroadcast)
@@ -198,7 +202,16 @@ wgsl::BuiltinFn Convert(core::BuiltinFn fn) {
         CASE(kSubgroupMatrixStore)
         CASE(kSubgroupMatrixMultiply)
         CASE(kSubgroupMatrixMultiplyAccumulate)
+        CASE(kSubgroupMatrixScalarAdd)
+        CASE(kSubgroupMatrixScalarSubtract)
+        CASE(kSubgroupMatrixScalarMultiply)
         CASE(kPrint)
+        CASE(kHasResource)
+        CASE(kGetResource)
+        CASE(kBufferView)
+        CASE(kBufferLength)
+        CASE(kBufferArrayView)
+        case core::BuiltinFn::kAddSat:  // lowered below
         case core::BuiltinFn::kNone:
             break;
     }
@@ -210,7 +223,7 @@ void ReplaceBuiltinFnCall(core::ir::Builder& b, core::ir::CoreBuiltinCall* call)
     auto* replacement = b.CallWithResult<wgsl::ir::BuiltinCall>(
         call->DetachResult(), Convert(call->Func()), std::move(args));
     if (!call->ExplicitTemplateParams().IsEmpty()) {
-        Vector<const core::type::Type*, 4> tmpl_args;
+        Vector<core::ir::TemplateParameter, 4> tmpl_args;
         for (auto p : call->ExplicitTemplateParams()) {
             tmpl_args.Push(p);
         }
@@ -228,7 +241,7 @@ void ReplaceWorkgroupBarrier(core::ir::Builder& b, core::ir::CoreBuiltinCall* ca
     // And replace with:
     //    %value = call workgroupUniformLoad %ptr
 
-    auto* load = As<core::ir::Load>(call->next.Get());
+    auto* load = As<core::ir::Load>(call->next);
     if (!load || load->From()->Type()->As<core::type::Pointer>()->AddressSpace() !=
                      core::AddressSpace::kWorkgroup) {
         // No match
@@ -236,7 +249,7 @@ void ReplaceWorkgroupBarrier(core::ir::Builder& b, core::ir::CoreBuiltinCall* ca
         return;
     }
 
-    auto* post_load = As<core::ir::CoreBuiltinCall>(load->next.Get());
+    auto* post_load = As<core::ir::CoreBuiltinCall>(load->next);
     if (!post_load || post_load->Func() != core::BuiltinFn::kWorkgroupBarrier) {
         // No match
         ReplaceBuiltinFnCall(b, call);
@@ -254,12 +267,26 @@ void ReplaceWorkgroupBarrier(core::ir::Builder& b, core::ir::CoreBuiltinCall* ca
     load->Destroy();
 }
 
+void ReplaceAddSat(core::ir::Builder& b, core::ir::CoreBuiltinCall* call) {
+    auto* lhs = call->Args()[0];
+    auto* rhs = call->Args()[1];
+    b.InsertBefore(call, [&] {
+        auto* add = b.Add(lhs, rhs);
+        auto* lt = b.LessThan(add, lhs);
+        auto* splat = b.Splat(call->Result()->Type(), b.Constant(core::u32(0xffffffff)));
+        b.CallWithResult<wgsl::ir::BuiltinCall>(call->DetachResult(), wgsl::BuiltinFn::kSelect, add,
+                                                splat, lt);
+    });
+    call->Destroy();
+}
+
 }  // namespace
 
 Result<SuccessType> Raise(core::ir::Module& mod) {
-    if (auto result = core::ir::transform::RenameConflicts(mod); result != Success) {
-        return result.Failure();
-    }
+    TINT_CHECK_RESULT(tint::wgsl::ir::transform::AtomicVec2uToFromU64(
+        mod, tint::wgsl::ir::transform::AtomicVec2uU64Direction::kFromU64));
+
+    TINT_CHECK_RESULT(core::ir::transform::RenameConflicts(mod));
 
     core::ir::Builder b{mod};
     for (auto* inst : mod.Instructions()) {
@@ -268,18 +295,17 @@ Result<SuccessType> Raise(core::ir::Module& mod) {
                 case core::BuiltinFn::kWorkgroupBarrier:
                     ReplaceWorkgroupBarrier(b, call);
                     break;
+                case core::BuiltinFn::kAddSat:
+                    ReplaceAddSat(b, call);
+                    break;
                 default:
                     ReplaceBuiltinFnCall(b, call);
                     break;
             }
         }
     }
-    if (auto result = raise::ValueToLet(mod); result != Success) {
-        return result.Failure();
-    }
-    if (auto result = raise::PtrToRef(mod); result != Success) {
-        return result.Failure();
-    }
+    TINT_CHECK_RESULT(raise::ValueToLet(mod));
+    TINT_CHECK_RESULT(raise::PtrToRef(mod));
 
     return Success;
 }

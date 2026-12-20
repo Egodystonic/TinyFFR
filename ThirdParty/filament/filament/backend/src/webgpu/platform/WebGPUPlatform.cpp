@@ -14,15 +14,16 @@
  * limitations under the License.
  */
 
-#include <backend/platforms/WebGPUPlatform.h>
-
 #include "webgpu/WebGPUConstants.h"
 #include "webgpu/WebGPUDriver.h"
 #include "webgpu/WebGPUStrings.h"
 
 #include <backend/DriverEnums.h>
 #include <backend/Platform.h>
+#include <backend/platforms/WebGPUPlatform.h>
+
 #include <utils/Hash.h>
+#include <utils/Mutex.h>
 #include <utils/Panic.h>
 
 #include <dawn/webgpu_cpp_print.h>
@@ -32,16 +33,15 @@
 #include <array>
 #include <cstdint>
 #include <functional>
-#include <mutex>
 #include <sstream>// for one-time-ish setup string concatenation, namely error messaging
-#include <unordered_set>
-#include <utility>
-#include <vector>
-#if FWGPU_ENABLED(FWGPU_PRINT_SYSTEM)
 #include <string>
 #include <string_view>
+#include <unordered_set>
+#include <utility>
+#if FWGPU_ENABLED(FWGPU_PRINT_SYSTEM)
 #include <variant>
 #endif
+#include <vector>
 
 /**
  * WebGPU Backend implementation common across platforms or operating systems (at least for now).
@@ -57,20 +57,41 @@ namespace {
 constexpr uint32_t MAX_MIPMAP_STORAGE_TEXTURES_PER_STAGE = 12u;
 
 constexpr std::array REQUIRED_FEATURES = {
-    wgpu::FeatureName::TransientAttachments,
     // Qualcomm 500 and 600 GPUs do not support this so it is not part of core webgpu spec. To
     // support such devices, we will either need Filament to not attempt this, or find another
     // workaround. https://github.com/gpuweb/gpuweb/issues/2648
     wgpu::FeatureName::RG11B10UfloatRenderable,
-    // necessary for blit conversions of formats like RGBA32Float...
-    wgpu::FeatureName::Float32Filterable,
+
+    // Unsupported on WASM
+#if !defined(__EMSCRIPTEN__)
+    wgpu::FeatureName::TransientAttachments,
+#endif
 };
 
 constexpr std::array OPTIONAL_FEATURES = {
     wgpu::FeatureName::CoreFeaturesAndLimits,
     wgpu::FeatureName::DepthClipControl,
     wgpu::FeatureName::Depth32FloatStencil8,
+    // Linear filtering of R32Float, RG32Float, and RGBA32Float textures. This is optional in
+    // WebGPU (and Vulkan), and some GPUs (e.g. PowerVR, Adreno 5xx) do not support it. Without it,
+    // WebGPUDriver::isTextureFormatFilterable() reports fp32 formats as unfilterable, the blitter
+    // falls back to nearest filtering for fp32 sources, and fp32 mipmaps are generated with the
+    // SPD compute path instead of the (linearly filtering) render pass path.
+    wgpu::FeatureName::Float32Filterable,
+
+    // Compressed texture formats. WebGPUDriver::isTextureFormatSupported() reports a compressed
+    // format as supported only when its feature is enabled.
+    wgpu::FeatureName::TextureCompressionBC,
+    wgpu::FeatureName::TextureCompressionETC2,
+    wgpu::FeatureName::TextureCompressionASTC,
+    wgpu::FeatureName::TextureCompressionBCSliced3D,
+    wgpu::FeatureName::TextureCompressionASTCSliced3D,
+
+    // Unsupported on WASM
+#if !defined(__EMSCRIPTEN__)
     wgpu::FeatureName::TextureComponentSwizzle,
+    wgpu::FeatureName::TextureCompressionUnaligned,
+#endif
 };
 
 enum class LimitToValidate : uint8_t {
@@ -89,8 +110,10 @@ enum class LimitToValidate : uint8_t {
 // at runtime. Thus, if you add a limit here add the associated enum value in LimitToValidate!
 constexpr wgpu::Limits REQUIRED_LIMITS = {
     .maxBindGroups = filament::backend::MAX_DESCRIPTOR_SET_COUNT,
-    .maxBindingsPerBindGroup = filament::backend::MAX_DESCRIPTOR_COUNT,
-    .maxSamplersPerShaderStage = 16, // TODO should be set to filament::backend::MAX_SAMPLER_COUNT,
+    .maxBindingsPerBindGroup = 2 * filament::backend::MAX_DESCRIPTOR_COUNT,
+    // This is the minimum we require (feature levels 1 and 2). Higher limits, when supported by
+    // the adapter, should be requested at device creation instead (see the TODO there).
+    .maxSamplersPerShaderStage = 16,
     .maxStorageBuffersPerShaderStage = filament::backend::MAX_SSBO_COUNT,
     .maxVertexBuffers = 8, // TODO should be set to filament::backend::MAX_VERTEX_BUFFER_COUNT,
     .maxVertexAttributes = filament::backend::MAX_VERTEX_ATTRIBUTE_COUNT,
@@ -159,7 +182,6 @@ void assertLimitsAreExpressedInRequirementsStruct() {
     });
 }
 
-#if FWGPU_ENABLED(FWGPU_PRINT_SYSTEM)
 [[nodiscard]] std::string_view toString(LimitToValidate limit) {
     switch (limit) {
         case LimitToValidate::MAX_BIND_GROUPS:
@@ -179,7 +201,6 @@ void assertLimitsAreExpressedInRequirementsStruct() {
             return "UNKNOWN";
     }
 }
-#endif
 
 [[nodiscard]] uint64_t valueForLimit(wgpu::Limits const& limits, LimitToValidate limit) {
     switch (limit) {
@@ -203,35 +224,27 @@ void assertLimitsAreExpressedInRequirementsStruct() {
 
 [[nodiscard]] bool satisfiesLimits(wgpu::Limits const& limits) {
     size_t failedLimitCount = 0;
-#if FWGPU_ENABLED(FWGPU_PRINT_SYSTEM)
     std::stringstream failedLimitsStream;
-#endif
     forEachLimitToValidate([&](LimitToValidate const limit) {
         uint64_t supportedValue = valueForLimit(limits, limit);
         uint64_t requiredValue = valueForLimit(REQUIRED_LIMITS, limit);
         if (supportedValue < requiredValue) {
             failedLimitCount++;
-#if FWGPU_ENABLED(FWGPU_PRINT_SYSTEM)
             failedLimitsStream << toString(limit) << " required " << requiredValue << " but found "
                                << supportedValue << ". ";
-#else
-            return true;// break early if not printing anything
-#endif
         }
         return false;// don't break, keep going
     });
     if (failedLimitCount == 0) {
         return true;
     }
-#if FWGPU_ENABLED(FWGPU_PRINT_SYSTEM)
-    FWGPU_LOGI << "Failed to satisfy " << failedLimitCount
+    FWGPU_LOGW << "Failed to satisfy " << failedLimitCount
                << " limit(s): " << failedLimitsStream.str();
-#endif
     return false;
 }
 
-#if FWGPU_ENABLED(FWGPU_PRINT_SYSTEM)
 void printInstanceDetails(wgpu::Instance const& instance) {
+#if FWGPU_ENABLED(FWGPU_PRINT_SYSTEM)
     wgpu::SupportedWGSLLanguageFeatures supportedWGSLLanguageFeatures{};
     instance.GetWGSLLanguageFeatures(&supportedWGSLLanguageFeatures);
     FWGPU_LOGI << "WebGPU instance supported WGSL language features ("
@@ -244,12 +257,14 @@ void printInstanceDetails(wgpu::Instance const& instance) {
                     FWGPU_LOGI << "  " << webGPUPrintableToString(featureName);
                 });
     }
-}
 #endif
+}
 
 //either returns a valid instance or panics
 [[nodiscard]] wgpu::Instance createInstance() {
     wgpu::DawnTogglesDescriptor dawnTogglesDescriptor{};
+    // allow_unsafe_apis is required to expose the immediate_address_space and maxImmediateSize limit.
+    std::vector<const char*> toggles = {"allow_unsafe_apis"};
 #if defined(FILAMENT_WEBGPU_IMMEDIATE_ERROR_HANDLING)
 #if FWGPU_ENABLED(FWGPU_PRINT_SYSTEM)
     FWGPU_LOGI << "setting on toggle enable_immediate_error_handling";
@@ -260,26 +275,33 @@ void printInstanceDetails(wgpu::Instance const& instance) {
      * occurred when breaking into the un-captured error callback.
      * https://crbug.com/dawn/1789
      */
-    static const char* toggleName = "enable_immediate_error_handling";
-    dawnTogglesDescriptor.enabledToggleCount = 1;
-    dawnTogglesDescriptor.enabledToggles = &toggleName;
+    toggles.push_back("enable_immediate_error_handling");
 #endif
-    const wgpu::InstanceFeatureName features[] = {wgpu::InstanceFeatureName::TimedWaitAny};
+    dawnTogglesDescriptor.enabledToggleCount = toggles.size();
+    dawnTogglesDescriptor.enabledToggles = toggles.data();
+
+#if defined(__EMSCRIPTEN__)
+    constexpr std::array<wgpu::InstanceFeatureName, 0> features;
+#else
+    constexpr std::array features = {
+        wgpu::InstanceFeatureName::TimedWaitAny
+    };
+#endif
+
     wgpu::InstanceDescriptor instanceDescriptor{
         .nextInChain = &dawnTogglesDescriptor,
-        .requiredFeatures = features,
+        .requiredFeatureCount = features.size(),
+        .requiredFeatures = features.data(),
     };
-    instanceDescriptor.requiredFeatureCount = 1;
+
     wgpu::Instance instance = wgpu::CreateInstance(&instanceDescriptor);
     FILAMENT_CHECK_POSTCONDITION(instance != nullptr) << "Unable to create WebGPU instance.";
-#if FWGPU_ENABLED(FWGPU_PRINT_SYSTEM)
     printInstanceDetails(instance);
-#endif
     return instance;
 }
 
-#if FWGPU_ENABLED(FWGPU_PRINT_SYSTEM)
 void printLimit(std::string_view name, const std::variant<uint32_t, uint64_t> value) {
+#if FWGPU_ENABLED(FWGPU_PRINT_SYSTEM)
     static constexpr std::string_view indent = "  ";
     bool undefined = true;
     if (std::holds_alternative<uint32_t>(value)) {
@@ -296,10 +318,9 @@ void printLimit(std::string_view name, const std::variant<uint32_t, uint64_t> va
     if (undefined) {
         FWGPU_LOGI << indent << name.data() << ": UNDEFINED";
     }
+#endif
 }
-#endif// FWGPU_ENABLED(FWGPU_PRINT_SYSTEM)
 
-#if FWGPU_ENABLED(FWGPU_PRINT_SYSTEM)
 void printLimits(wgpu::Limits const& limits) {
     printLimit("maxTextureDimension1D", limits.maxTextureDimension1D);
     printLimit("maxTextureDimension2D", limits.maxTextureDimension2D);
@@ -335,7 +356,6 @@ void printLimits(wgpu::Limits const& limits) {
     printLimit("maxComputeWorkgroupSizeZ", limits.maxComputeWorkgroupSizeZ);
     printLimit("maxComputeWorkgroupsPerDimension", limits.maxComputeWorkgroupsPerDimension);
 }
-#endif
 
 struct AdapterDetails final {
     AdapterDetails()
@@ -349,6 +369,8 @@ struct AdapterDetails final {
         : info(std::move(info)),
           powerPreference(powerPreference),
           adapter(std::move(adapter)) {}
+    AdapterDetails(AdapterDetails&& other) noexcept = default;
+
     AdapterDetails& operator=(AdapterDetails&& other) noexcept {
         adapter = std::exchange(other.adapter, nullptr);
         info = std::exchange(other.info, {});
@@ -371,16 +393,19 @@ struct AdapterDetails final {
 
 [[nodiscard]] std::string toString(AdapterDetails const& details) {
     std::stringstream out;
-    out << adapterInfoToString(details.info)
-        << " power preference " << powerPreferenceToString(details.powerPreference);
+    out << adapterInfoToString(details.info);
+#if !defined(__EMSCRIPTEN__)
+    out << " power preference " << powerPreferenceToString(details.powerPreference);
+#endif
     return out.str();
 }
 
-#if FWGPU_ENABLED(FWGPU_PRINT_SYSTEM)
 void printAdapterDetails(AdapterDetails const& details) {
-    FWGPU_LOGI << "Selected WebGPU adapter info: " << toString(details);
+    FWGPU_LOGD << "Selected WebGPU adapter info: " << toString(details);
     wgpu::SupportedFeatures supportedFeatures{};
     details.adapter.GetFeatures(&supportedFeatures);
+
+#if FWGPU_ENABLED(FWGPU_PRINT_SYSTEM)
     FWGPU_LOGI << "WebGPU adapter supported features (" << supportedFeatures.featureCount
                << "):";
     if (supportedFeatures.featureCount > 0 && supportedFeatures.features != nullptr) {
@@ -390,15 +415,14 @@ void printAdapterDetails(AdapterDetails const& details) {
                     FWGPU_LOGI << "  " << webGPUPrintableToString(featureName);
                 });
     }
-    wgpu::Limits supportedLimits{};
-    if (!details.adapter.GetLimits(&supportedLimits)) {
-        FWGPU_LOGW << "Failed to get WebGPU adapter supported limits";
-    } else {
-        FWGPU_LOGI << "WebGPU adapter supported limits:";
-        printLimits(supportedLimits);
-    }
-}
 #endif
+    wgpu::Limits supportedLimits{};
+    if (details.adapter.GetLimits(&supportedLimits) != wgpu::Status::Success) {
+        FWGPU_LOGW << "Failed to get WebGPU adapter supported limits. Request limits:";
+    }
+    FWGPU_LOGI << "WebGPU adapter supported limits:";
+    printLimits(supportedLimits);
+}
 
 struct AdapterDetailsHash final {
     size_t operator()(AdapterDetails const& details) const {
@@ -419,26 +443,26 @@ struct AdapterDetailsHash final {
                 [&details](auto const& featureName) {
                     return details.adapter.HasFeature(featureName);
                 })) {
-#if FWGPU_ENABLED(FWGPU_PRINT_SYSTEM)
-        FWGPU_LOGI << "WebGPU adapter " << toString(details)
-                   << " does not have the minimum required features.";
-        FWGPU_LOGI << "Missing required feature(s): ";
+        // Always log the missing features (not just with FWGPU_PRINT_SYSTEM), so that an adapter
+        // rejection explains itself without requiring a rebuild.
+        std::stringstream missingFeaturesStream;
         for (wgpu::FeatureName const& requiredFeature: REQUIRED_FEATURES) {
             if (!details.adapter.HasFeature(requiredFeature)) {
-                FWGPU_LOGI << webGPUPrintableToString(requiredFeature);
+                missingFeaturesStream << requiredFeature << " ";
             }
         }
-        FWGPU_LOGI << "";
-#endif
+        FWGPU_LOGW << "WebGPU adapter " << toString(details)
+                   << " does not have the minimum required features. Missing required "
+                      "feature(s): "
+                   << missingFeaturesStream.str();
         return false;
     }
     wgpu::Limits supportedLimits {};
-    FILAMENT_CHECK_POSTCONDITION(details.adapter.GetLimits(&supportedLimits))
+    FILAMENT_CHECK_POSTCONDITION(
+            details.adapter.GetLimits(&supportedLimits) == wgpu::Status::Success)
             << "Failed to get limits for WebGPU adapter: " << toString(details);
     if (!satisfiesLimits(supportedLimits)) {
-#if FWGPU_ENABLED(FWGPU_PRINT_SYSTEM)
-        FWGPU_LOGI << " (for WebGPU adapter " << toString(details) << ")";
-#endif
+        FWGPU_LOGW << " (for WebGPU adapter " << toString(details) << ")";
         return false;
     }
     return true;
@@ -451,14 +475,14 @@ struct AdapterDetailsHash final {
     // make the series of requests asynchronously, collecting compatible adapter results...
     std::unordered_set<AdapterDetails, AdapterDetailsHash> compatibleAdapters;
     compatibleAdapters.reserve(requests.size());
-    std::mutex adaptersMutex;
+    utils::Mutex adaptersMutex;
     std::vector<wgpu::Future> futures(requests.size());
     for (size_t i = 0; i < requests.size(); i++) {
         wgpu::RequestAdapterOptions const& options = requests[i];
         futures[i] = instance.RequestAdapter(&options, wgpu::CallbackMode::WaitAnyOnly,
                 [&options, &compatibleAdapters,
-                        &adaptersMutex](wgpu::RequestAdapterStatus const status,
-                        wgpu::Adapter const& readyAdapter, wgpu::StringView const message) {
+                        &adaptersMutex](wgpu::RequestAdapterStatus status,
+                        wgpu::Adapter readyAdapter, wgpu::StringView message) {
                     FILAMENT_CHECK_POSTCONDITION(
                             status != wgpu::RequestAdapterStatus::CallbackCancelled)
                             << "Failed to request a WebGPU adapter due to the request callback "
@@ -469,10 +493,11 @@ struct AdapterDetailsHash final {
                             << adapterOptionsToString(options) << " Error: " << message.data;
                     if (status == wgpu::RequestAdapterStatus::Success) {
                         AdapterDetails details = AdapterDetails(readyAdapter);
-                        FILAMENT_CHECK_POSTCONDITION(readyAdapter.GetInfo(&details.info))
+                        FILAMENT_CHECK_POSTCONDITION(
+                                readyAdapter.GetInfo(&details.info) == wgpu::Status::Success)
                                 << "Failed to get info for adapter (options: "
                                 << adapterOptionsToString(options) << ")";
-                        const std::lock_guard<std::mutex> lock(adaptersMutex);
+                        utils::LockGuard const lock(adaptersMutex);
                         compatibleAdapters.emplace(std::move(details.info), details.powerPreference,
                                 std::move(details.adapter));
                         return;
@@ -544,8 +569,12 @@ wgpu::Adapter selectPreferredAdapter(
             selectedOptionalFeaturesCount = supportedOptionalFeaturesCount;
             continue;
         }
-        // second, prefer more optional features supported...
-        if (supportedOptionalFeaturesCount > selectedOptionalFeaturesCount) {
+        // second, among adapters with the same power preference, prefer more optional features
+        // supported. This must not override the power preference: e.g. an integrated GPU
+        // supporting ETC2/ASTC must not win over a discrete GPU that only supports BC.
+        if (details.powerPreference.powerPreference ==
+                        selectedAdapter->powerPreference.powerPreference &&
+                supportedOptionalFeaturesCount > selectedOptionalFeaturesCount) {
             selectedAdapter = &details;
             selectedOptionalFeaturesCount = supportedOptionalFeaturesCount;
             continue;
@@ -555,9 +584,7 @@ wgpu::Adapter selectPreferredAdapter(
     }
     FILAMENT_CHECK_POSTCONDITION(selectedAdapter != nullptr)
             << "Could not find a WebGPU adapter that meets the minimum requirements.";
-#if FWGPU_ENABLED(FWGPU_PRINT_SYSTEM)
     printAdapterDetails(*selectedAdapter);
-#endif
     return selectedAdapter->adapter;
 }
 
@@ -575,7 +602,7 @@ void printDeviceDetails(wgpu::Device const& device) {
                 });
     }
     wgpu::Limits supportedLimits{};
-    if (!device.GetLimits(&supportedLimits)) {
+    if (device.GetLimits(&supportedLimits) != wgpu::Status::Success) {
         FWGPU_LOGW << "Failed to get WebGPU supported device limits";
     } else {
         FWGPU_LOGI << "WebGPU device supported limits:";
@@ -614,22 +641,55 @@ wgpu::Device WebGPUPlatform::requestDevice(wgpu::Adapter const& adapter) {
     deviceDescriptor.requiredFeatureCount = enabledFeatures.size();
     deviceDescriptor.requiredFeatures = enabledFeatures.data();
 
+    // On PowerVR (Imagination) drivers, Dawn enables vulkan_disallow_npot_depth_stencil_mipmaps
+    // (crbug.com/540087398), which rejects non-power-of-two depth/stencil textures with more than
+    // one mip level. Filament creates such textures at screen-relative sizes (e.g. the SSAO
+    // structure pass), so texture creation would fail and every frame would render black. We
+    // disable the workaround on PowerVR only, leaving Dawn's defaults untouched elsewhere.
+    // Note: the underlying driver bug may still produce incorrect contents in the lower mip
+    // levels of these textures.
+    // Dawn toggles are a native-only concept. On the web, the browser owns the device and the
+    // WASM polyfill of DawnTogglesDescriptor has no disabled-toggle fields.
+#if !defined(__EMSCRIPTEN__)
+    constexpr uint32_t IMAGINATION_VENDOR_ID = 0x1010;
+    constexpr std::array<const char*, 1> POWERVR_DISABLED_TOGGLES = {
+        "vulkan_disallow_npot_depth_stencil_mipmaps",
+    };
+    wgpu::DawnTogglesDescriptor dawnTogglesDescriptor{};
+    wgpu::AdapterInfo adapterInfo{};
+    if (adapter.GetInfo(&adapterInfo) == wgpu::Status::Success &&
+            adapterInfo.vendorID == IMAGINATION_VENDOR_ID) {
+        dawnTogglesDescriptor.disabledToggleCount = POWERVR_DISABLED_TOGGLES.size();
+        dawnTogglesDescriptor.disabledToggles = POWERVR_DISABLED_TOGGLES.data();
+        deviceDescriptor.nextInChain = &dawnTogglesDescriptor;
+    }
+#endif
+
     // It is helpful to increase maxStorageTexturesPerShaderStage if the hardware supports it, but
     // not required. This allows our mipmap generation to perform as well as possible for the given
     // hardware. If we have more cases of "Nice to increase" limits like this we can generalize it
     // in the future.
     wgpu::Limits supportedLimits{};
     FILAMENT_CHECK_POSTCONDITION(
-            adapter.GetLimits(&supportedLimits).status == wgpu::Status::Success)
+            adapter.GetLimits(&supportedLimits) == wgpu::Status::Success)
             << "Failed to get limits for WebGPU adapter";
     auto limitsToRequest = REQUIRED_LIMITS;
     limitsToRequest.maxStorageTexturesPerShaderStage =
             std::min(MAX_MIPMAP_STORAGE_TEXTURES_PER_STAGE,
                     supportedLimits.maxStorageTexturesPerShaderStage);
+    limitsToRequest.maxImmediateSize = supportedLimits.maxImmediateSize;
+    // TODO: request min(adapter maximum, FEATURE_LEVEL_CAPS[FEATURE_LEVEL_3]) for both
+    //  maxSamplersPerShaderStage and maxSampledTexturesPerShaderStage. Note that
+    //  MAX_SAMPLER_COUNT is a total across stages, not a per-stage limit. When the
+    //  material.check_device_sampler_limits feature flag is set, material creation validates
+    //  sampler usage against the limits granted to the device (see
+    //  WebGPUDriver::getMaxTextureCount() and getMaxSamplerCount()), and those default to the spec
+    //  minimum (16) unless requested here. This matters in particular for external textures, each
+    //  of which counts as 4 sampled textures. getFeatureLevel() also depends on these limits.
     deviceDescriptor.requiredLimits = &limitsToRequest;
 
     deviceDescriptor.SetDeviceLostCallback(wgpu::CallbackMode::AllowSpontaneous,
-            [](wgpu::Device const&, wgpu::DeviceLostReason const& reason,
+            [](wgpu::Device const&, wgpu::DeviceLostReason reason,
                     wgpu::StringView message) {
                 if (reason == wgpu::DeviceLostReason::Destroyed) {
 #if FWGPU_ENABLED(FWGPU_DEBUG_VALIDATION)
@@ -650,8 +710,8 @@ wgpu::Device WebGPUPlatform::requestDevice(wgpu::Adapter const& adapter) {
     wgpu::Device device = nullptr;
     wgpu::WaitStatus status = mInstance.WaitAny(
             adapter.RequestDevice(&deviceDescriptor, wgpu::CallbackMode::WaitAnyOnly,
-                    [&device](wgpu::RequestDeviceStatus const status,
-                            wgpu::Device const& readyDevice, wgpu::StringView const message) {
+                    [&device](wgpu::RequestDeviceStatus status, wgpu::Device readyDevice,
+                            wgpu::StringView message) {
                         FILAMENT_CHECK_POSTCONDITION(
                                 status != wgpu::RequestDeviceStatus::CallbackCancelled)
                                 << "Failed to request a WebGPU device due to the callback being "
@@ -683,7 +743,7 @@ wgpu::Device WebGPUPlatform::requestDevice(wgpu::Adapter const& adapter) {
                             "adapter should support them: %s\n",
                 missingFeatures, featureNamesStream.str().data());
     }
-    FILAMENT_CHECK_POSTCONDITION(device.GetLimits(&supportedLimits))
+    FILAMENT_CHECK_POSTCONDITION(device.GetLimits(&supportedLimits) == wgpu::Status::Success)
             << "Failed to get limits for the device?";
     FILAMENT_CHECK_POSTCONDITION(satisfiesLimits(supportedLimits))
             << "WebGPU device failed to statify required limits.";

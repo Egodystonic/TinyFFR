@@ -5,15 +5,15 @@
 // license that can be found in the LICENSE file or at
 // https://developers.google.com/open-source/licenses/bsd
 
-#ifndef GOOGLE_PROTOBUF_COMPILER_CSHARP_MESSAGE_H__
-#define GOOGLE_PROTOBUF_COMPILER_CSHARP_MESSAGE_H__
+#ifndef GOOGLE_PROTOBUF_COMPILER_CSHARP_CSHARP_MESSAGE_H__
+#define GOOGLE_PROTOBUF_COMPILER_CSHARP_CSHARP_MESSAGE_H__
 
 #include <string>
 #include <vector>
 
 #include "google/protobuf/compiler/code_generator.h"
-#include "google/protobuf/compiler/csharp/csharp_source_generator_base.h"
 #include "google/protobuf/compiler/csharp/csharp_helpers.h"
+#include "google/protobuf/compiler/csharp/csharp_source_generator_base.h"
 
 namespace google {
 namespace protobuf {
@@ -25,7 +25,7 @@ class FieldGeneratorBase;
 class MessageGenerator : public SourceGeneratorBase {
  public:
   MessageGenerator(const Descriptor* descriptor, const Options* options);
-  ~MessageGenerator();
+  ~MessageGenerator() override;
 
   MessageGenerator(const MessageGenerator&) = delete;
   MessageGenerator& operator=(const MessageGenerator&) = delete;
@@ -67,4 +67,4 @@ class MessageGenerator : public SourceGeneratorBase {
 }  // namespace protobuf
 }  // namespace google
 
-#endif  // GOOGLE_PROTOBUF_COMPILER_CSHARP_MESSAGE_H__
+#endif  // GOOGLE_PROTOBUF_COMPILER_CSHARP_CSHARP_MESSAGE_H__

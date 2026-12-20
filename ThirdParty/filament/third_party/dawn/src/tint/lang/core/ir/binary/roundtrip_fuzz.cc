@@ -25,11 +25,10 @@
 // OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-#include "src/tint/cmd/fuzz/ir/fuzz.h"
+#include "src/tint/cmd/fuzz/common/ir_fuzzer.h"
 #include "src/tint/lang/core/ir/binary/decode.h"
 #include "src/tint/lang/core/ir/binary/encode.h"
 #include "src/tint/lang/core/ir/disassembler.h"
-#include "src/tint/lang/core/ir/validator.h"
 
 namespace tint::core::ir::binary {
 namespace {
@@ -44,30 +43,25 @@ Result<SuccessType> IRBinaryRoundtripFuzzer(core::ir::Module& module, const fuzz
         return Failure{"Failed to encode module to binary"};
     }
 
-    auto decoded = Decode(encoded->Slice());
-    if (decoded != Success) {
-        TINT_ICE() << "Decode() failed\n" << decoded.Failure();
-    }
+    auto decoded = Decode(encoded->AsSpan());
+    TINT_ASSERT(decoded == Success) << "Decode() failed\n" << decoded.Failure();
 
     auto in = Disassembler(module).Plain();
     auto out = Disassembler(decoded.Get()).Plain();
-    if (in != out) {
-        TINT_ICE() << "Roundtrip produced different disassembly\n"
-                   << "-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-\n"
-                   << "-=                     In                      =-\n"
-                   << "-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-\n"
-                   << in << "\n"
-                   << "-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-\n"
-                   << "-=                     Out                     =-\n"
-                   << "-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-\n"
-                   << out << "\n"
-                   << "-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-\n";
-    }
+    TINT_ASSERT(in == out) << "Roundtrip produced different disassembly\n"
+                           << "-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-\n"
+                           << "-=                     In                      =-\n"
+                           << "-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-\n"
+                           << in << "\n"
+                           << "-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-\n"
+                           << "-=                     Out                     =-\n"
+                           << "-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-\n"
+                           << out << "\n"
+                           << "-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-\n";
     return Success;
 }
 
 }  // namespace
 }  // namespace tint::core::ir::binary
 
-TINT_IR_MODULE_FUZZER(tint::core::ir::binary::IRBinaryRoundtripFuzzer,
-                      tint::core::ir::Capabilities{});
+TINT_IR_MODULE_FUZZER(tint::core::ir::binary::IRBinaryRoundtripFuzzer);

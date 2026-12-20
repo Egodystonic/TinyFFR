@@ -36,21 +36,22 @@
 #include <vector>
 
 #include "absl/container/flat_hash_set.h"
-#include "dawn/common/MutexProtected.h"
-#include "dawn/common/Ref.h"
-#include "dawn/common/RefCountedWithExternalCount.h"
-#include "dawn/common/ityp_array.h"
-#include "dawn/common/ityp_bitset.h"
-#include "dawn/native/Adapter.h"
-#include "dawn/native/BackendConnection.h"
-#include "dawn/native/ErrorSink.h"
-#include "dawn/native/EventManager.h"
-#include "dawn/native/Features.h"
-#include "dawn/native/Forward.h"
-#include "dawn/native/Toggles.h"
-#include "dawn/native/dawn_platform.h"
 #include "partition_alloc/pointers/raw_ptr.h"
-#include "tint/lang/wgsl/enums.h"
+#include "src/dawn/common/MutexProtected.h"
+#include "src/dawn/common/Ref.h"
+#include "src/dawn/common/RefCounted.h"
+#include "src/dawn/common/ityp_array.h"
+#include "src/dawn/common/ityp_bitset.h"
+#include "src/dawn/native/Adapter.h"
+#include "src/dawn/native/BackendConnection.h"
+#include "src/dawn/native/ErrorSink.h"
+#include "src/dawn/native/EventManager.h"
+#include "src/dawn/native/Features.h"
+#include "src/dawn/native/Forward.h"
+#include "src/dawn/native/Toggles.h"
+#include "src/dawn/native/dawn_platform.h"
+#include "src/utils/span.h"
+#include "tint/tint.h"
 
 namespace dawn::platform {
 class Platform;
@@ -74,7 +75,7 @@ InstanceBase* APICreateInstance(const InstanceDescriptor* descriptor);
 
 // This is called InstanceBase for consistency across the frontend, even if the backends don't
 // specialize this class.
-class InstanceBase final : public ErrorSink, public RefCountedWithExternalCount<RefCounted> {
+class InstanceBase final : public ErrorSink, public RefCounted {
   public:
     static ResultOrError<Ref<InstanceBase>> Create(const InstanceDescriptor* descriptor = nullptr);
 
@@ -125,13 +126,14 @@ class InstanceBase final : public ErrorSink, public RefCountedWithExternalCount<
 
     // Testing only API that is NOT thread-safe.
     uint64_t GetDeprecationWarningCountForTesting();
-    void EmitDeprecationWarning(const std::string& warning);
+    void EmitDeprecationWarning(const std::string& message);
 
     uint64_t GetDeviceCountForTesting() const;
     void AddDevice(DeviceBase* device);
     void RemoveDevice(DeviceBase* device);
 
     bool HasFeature(wgpu::InstanceFeatureName feature) const;
+    bool HasFeature(wgpu::WGSLLanguageFeatureName feature) const;
 
     const std::vector<std::string>& GetRuntimeSearchPaths() const;
 
@@ -148,9 +150,7 @@ class InstanceBase final : public ErrorSink, public RefCountedWithExternalCount<
     // Dawn API
     Surface* APICreateSurface(const SurfaceDescriptor* descriptor);
     void APIProcessEvents();
-    [[nodiscard]] wgpu::WaitStatus APIWaitAny(size_t count,
-                                              FutureWaitInfo* futures,
-                                              uint64_t timeoutNS);
+    [[nodiscard]] wgpu::WaitStatus APIWaitAny(Span<FutureWaitInfo> futures, uint64_t timeoutNS);
     bool APIHasWGSLLanguageFeature(wgpu::WGSLLanguageFeatureName feature) const;
     void APIGetWGSLLanguageFeatures(SupportedWGSLLanguageFeatures* features) const;
 
@@ -161,7 +161,6 @@ class InstanceBase final : public ErrorSink, public RefCountedWithExternalCount<
     ~InstanceBase() override;
 
     void DeleteThis() override;
-    void WillDropLastExternalRef() override;
 
     InstanceBase(const InstanceBase& other) = delete;
     InstanceBase& operator=(const InstanceBase& other) = delete;
@@ -207,6 +206,8 @@ class InstanceBase final : public ErrorSink, public RefCountedWithExternalCount<
 
     TogglesState mToggles;
     TogglesInfo mTogglesInfo;
+
+    InstanceLimits mLimits;
 
     absl::flat_hash_set<wgpu::InstanceFeatureName> mInstanceFeatures;
     absl::flat_hash_set<wgpu::WGSLLanguageFeatureName> mWGSLFeatures;

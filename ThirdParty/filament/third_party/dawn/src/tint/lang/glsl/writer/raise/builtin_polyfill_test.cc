@@ -46,7 +46,10 @@ using namespace tint::core::number_suffixes;  // NOLINT
 namespace tint::glsl::writer::raise {
 namespace {
 
-using GlslWriter_BuiltinPolyfillTest = core::ir::transform::TransformTest;
+struct GlslWriter_BuiltinPolyfillTest : public core::ir::transform::TransformTest {
+  protected:
+    void SetUp() override { mod.properties.Add(core::ir::Property::kAllow16BitFloats); }
+};
 
 TEST_F(GlslWriter_BuiltinPolyfillTest, SelectScalar) {
     auto* func = b.Function("foo", ty.f32());
@@ -77,10 +80,10 @@ TEST_F(GlslWriter_BuiltinPolyfillTest, SelectScalar) {
 }
 
 TEST_F(GlslWriter_BuiltinPolyfillTest, SelectVector) {
-    auto* func = b.Function("foo", ty.vec3<f32>());
+    auto* func = b.Function("foo", ty.vec3f());
     b.Append(func->Block(), [&] {
-        auto* false_ = b.Splat(ty.vec3<f32>(), 2_f);
-        auto* true_ = b.Splat(ty.vec3<f32>(), 1_f);
+        auto* false_ = b.Splat(ty.vec3f(), 2_f);
+        auto* true_ = b.Splat(ty.vec3f(), 1_f);
         auto* cond = b.Splat(ty.vec3<bool>(), false);
         b.Return(func, b.Call<vec3<f32>>(core::BuiltinFn::kSelect, false_, true_, cond));
     });
@@ -243,8 +246,8 @@ $B1: {  # root
 
 %foo = @compute @workgroup_size(1u, 1u, 1u) func():void {
   $B2: {
-    %3:i32 = bitcast 123i
-    %4:i32 = bitcast 345i
+    %3:i32 = bitcast<i32> 123i
+    %4:i32 = bitcast<i32> 345i
     %5:i32 = glsl.atomicCompSwap %v, %3, %4
     %6:bool = eq %5, 123i
     %7:__atomic_compare_exchange_result_i32 = construct %5, %6
@@ -492,11 +495,11 @@ TEST_F(GlslWriter_BuiltinPolyfillTest, InsertBits) {
 TEST_F(GlslWriter_BuiltinPolyfillTest, FMA_f32) {
     auto* func = b.Function("foo", ty.void_(), core::ir::Function::PipelineStage::kFragment);
     b.Append(func->Block(), [&] {
-        auto* x = b.Splat(ty.vec3<f32>(), 1_f);
-        auto* y = b.Splat(ty.vec3<f32>(), 2_f);
-        auto* z = b.Splat(ty.vec3<f32>(), 3_f);
+        auto* x = b.Splat(ty.vec3f(), 1_f);
+        auto* y = b.Splat(ty.vec3f(), 2_f);
+        auto* z = b.Splat(ty.vec3f(), 3_f);
 
-        b.Let("x", b.Call(ty.vec3<f32>(), core::BuiltinFn::kFma, x, y, z));
+        b.Let("x", b.Call(ty.vec3f(), core::BuiltinFn::kFma, x, y, z));
         b.Return(func);
     });
 
@@ -529,11 +532,11 @@ TEST_F(GlslWriter_BuiltinPolyfillTest, FMA_f32) {
 TEST_F(GlslWriter_BuiltinPolyfillTest, FMA_f16) {
     auto* func = b.Function("foo", ty.void_(), core::ir::Function::PipelineStage::kFragment);
     b.Append(func->Block(), [&] {
-        auto* x = b.Splat(ty.vec3<f16>(), 1_h);
-        auto* y = b.Splat(ty.vec3<f16>(), 2_h);
-        auto* z = b.Splat(ty.vec3<f16>(), 3_h);
+        auto* x = b.Splat(ty.vec3h(), 1_h);
+        auto* y = b.Splat(ty.vec3h(), 2_h);
+        auto* z = b.Splat(ty.vec3h(), 3_h);
 
-        b.Let("x", b.Call(ty.vec3<f16>(), core::BuiltinFn::kFma, x, y, z));
+        b.Let("x", b.Call(ty.vec3h(), core::BuiltinFn::kFma, x, y, z));
         b.Return(func);
     });
 
@@ -688,8 +691,8 @@ TEST_F(GlslWriter_BuiltinPolyfillTest, AllScalar) {
 TEST_F(GlslWriter_BuiltinPolyfillTest, DotF32) {
     auto* func = b.Function("foo", ty.void_(), core::ir::Function::PipelineStage::kFragment);
     b.Append(func->Block(), [&] {
-        auto* x = b.Let("x", b.Splat(ty.vec3<f32>(), 2_f));
-        auto* y = b.Let("y", b.Splat(ty.vec3<f32>(), 3_f));
+        auto* x = b.Let("x", b.Splat(ty.vec3f(), 2_f));
+        auto* y = b.Let("y", b.Splat(ty.vec3f(), 3_f));
         b.Let("z", b.Call(ty.f32(), core::BuiltinFn::kDot, x, y));
         b.Return(func);
     });
@@ -725,8 +728,8 @@ TEST_F(GlslWriter_BuiltinPolyfillTest, DotF32) {
 TEST_F(GlslWriter_BuiltinPolyfillTest, DotF16) {
     auto* func = b.Function("foo", ty.void_(), core::ir::Function::PipelineStage::kFragment);
     b.Append(func->Block(), [&] {
-        auto* x = b.Let("x", b.Splat(ty.vec4<f16>(), 2_h));
-        auto* y = b.Let("y", b.Splat(ty.vec4<f16>(), 3_h));
+        auto* x = b.Let("x", b.Splat(ty.vec4h(), 2_h));
+        auto* y = b.Let("y", b.Splat(ty.vec4h(), 3_h));
         b.Let("z", b.Call(ty.f16(), core::BuiltinFn::kDot, x, y));
         b.Return(func);
     });
@@ -763,8 +766,8 @@ TEST_F(GlslWriter_BuiltinPolyfillTest, DotF16) {
 TEST_F(GlslWriter_BuiltinPolyfillTest, DotI32) {
     auto* func = b.Function("foo", ty.void_(), core::ir::Function::PipelineStage::kFragment);
     b.Append(func->Block(), [&] {
-        auto* x = b.Let("x", b.Splat(ty.vec4<i32>(), 2_i));
-        auto* y = b.Let("y", b.Splat(ty.vec4<i32>(), 3_i));
+        auto* x = b.Let("x", b.Splat(ty.vec4i(), 2_i));
+        auto* y = b.Let("y", b.Splat(ty.vec4i(), 3_i));
         b.Let("z", b.Call(ty.i32(), core::BuiltinFn::kDot, x, y));
         b.Return(func);
     });
@@ -821,8 +824,8 @@ TEST_F(GlslWriter_BuiltinPolyfillTest, DotI32) {
 TEST_F(GlslWriter_BuiltinPolyfillTest, DotU32) {
     auto* func = b.Function("foo", ty.void_(), core::ir::Function::PipelineStage::kFragment);
     b.Append(func->Block(), [&] {
-        auto* x = b.Let("x", b.Splat(ty.vec2<u32>(), 2_u));
-        auto* y = b.Let("y", b.Splat(ty.vec2<u32>(), 3_u));
+        auto* x = b.Let("x", b.Splat(ty.vec2u(), 2_u));
+        auto* y = b.Let("y", b.Splat(ty.vec2u(), 3_u));
         b.Let("z", b.Call(ty.u32(), core::BuiltinFn::kDot, x, y));
         b.Return(func);
     });
@@ -877,7 +880,7 @@ TEST_F(GlslWriter_BuiltinPolyfillTest, Modf_Scalar) {
                               core::BuiltinFn::kModf, value);
         auto* fract = b.Access<f32>(result, 0_u);
         auto* whole = b.Access<f32>(result, 1_u);
-        b.Return(func, b.Add<f32>(fract, whole));
+        b.Return(func, b.Add(fract, whole));
     });
 
     auto* src = R"(
@@ -926,14 +929,14 @@ __modf_result_f32 = struct @align(4) {
 
 TEST_F(GlslWriter_BuiltinPolyfillTest, Modf_Vector) {
     auto* value = b.FunctionParam<vec4<f32>>("value");
-    auto* func = b.Function("foo", ty.vec4<f32>());
+    auto* func = b.Function("foo", ty.vec4f());
     func->SetParams({value});
     b.Append(func->Block(), [&] {
-        auto* result = b.Call(core::type::CreateModfResult(ty, mod.symbols, ty.vec4<f32>()),
+        auto* result = b.Call(core::type::CreateModfResult(ty, mod.symbols, ty.vec4f()),
                               core::BuiltinFn::kModf, value);
         auto* fract = b.Access<vec4<f32>>(result, 0_u);
         auto* whole = b.Access<vec4<f32>>(result, 1_u);
-        b.Return(func, b.Add<vec4<f32>>(fract, whole));
+        b.Return(func, b.Add(fract, whole));
     });
 
     auto* src = R"(
@@ -989,7 +992,7 @@ TEST_F(GlslWriter_BuiltinPolyfillTest, Frexp_Scalar) {
                               core::BuiltinFn::kFrexp, value);
         auto* fract = b.Access<f32>(result, 0_u);
         auto* exp = b.Access<i32>(result, 1_u);
-        b.Return(func, b.Add<f32>(fract, b.Convert<f32>(exp)));
+        b.Return(func, b.Add(fract, b.Convert<f32>(exp)));
     });
 
     auto* src = R"(
@@ -1040,14 +1043,14 @@ __frexp_result_f32 = struct @align(4) {
 
 TEST_F(GlslWriter_BuiltinPolyfillTest, Frexp_Vector) {
     auto* value = b.FunctionParam<vec4<f32>>("value");
-    auto* func = b.Function("foo", ty.vec4<f32>());
+    auto* func = b.Function("foo", ty.vec4f());
     func->SetParams({value});
     b.Append(func->Block(), [&] {
-        auto* result = b.Call(core::type::CreateFrexpResult(ty, mod.symbols, ty.vec4<f32>()),
+        auto* result = b.Call(core::type::CreateFrexpResult(ty, mod.symbols, ty.vec4f()),
                               core::BuiltinFn::kFrexp, value);
         auto* fract = b.Access<vec4<f32>>(result, 0_u);
         auto* exp = b.Access<vec4<i32>>(result, 1_u);
-        b.Return(func, b.Add<vec4<f32>>(fract, b.Convert<vec4<f32>>(exp)));
+        b.Return(func, b.Add(fract, b.Convert<vec4<f32>>(exp)));
     });
 
     auto* src = R"(
@@ -1130,7 +1133,7 @@ TEST_F(GlslWriter_BuiltinPolyfillTest, AbsScalar) {
 TEST_F(GlslWriter_BuiltinPolyfillTest, AbsVector) {
     auto* func = b.Function("foo", ty.void_(), core::ir::Function::PipelineStage::kFragment);
     b.Append(func->Block(), [&] {
-        b.Let("x", b.Call(ty.vec2<u32>(), core::BuiltinFn::kAbs, b.Splat<vec2<u32>>(2_u)));
+        b.Let("x", b.Call(ty.vec2u(), core::BuiltinFn::kAbs, b.Splat<vec2<u32>>(2_u)));
         b.Return(func);
     });
 
@@ -1161,8 +1164,8 @@ TEST_F(GlslWriter_BuiltinPolyfillTest, AbsVector) {
 TEST_F(GlslWriter_BuiltinPolyfillTest, QuantizeToF16) {
     auto* func = b.Function("foo", ty.void_(), core::ir::Function::PipelineStage::kFragment);
     b.Append(func->Block(), [&] {
-        auto* v = b.Var("x", b.Zero(ty.vec2<f32>()));
-        b.Let("a", b.Call(ty.vec2<f32>(), core::BuiltinFn::kQuantizeToF16, b.Load(v)));
+        auto* v = b.Var("x", b.Zero(ty.vec2f()));
+        b.Let("a", b.Call(ty.vec2f(), core::BuiltinFn::kQuantizeToF16, b.Load(v)));
         b.Return(func);
     });
 
@@ -1198,6 +1201,91 @@ TEST_F(GlslWriter_BuiltinPolyfillTest, QuantizeToF16) {
 }
 )";
     Run(BuiltinPolyfill);
+    EXPECT_EQ(expect, str());
+}
+
+TEST_F(GlslWriter_BuiltinPolyfillTest, AddSat_Scalar) {
+    auto* foo = b.Function("foo", ty.void_());
+    auto* lhs = b.FunctionParam("a", ty.u32());
+    auto* rhs = b.FunctionParam("b", ty.u32());
+    foo->SetParams({lhs, rhs});
+    b.Append(foo->Block(), [&] {
+        auto* call = b.Call(ty.u32(), core::BuiltinFn::kAddSat, lhs, rhs);
+        b.Let("res", call);
+        b.Return(foo);
+    });
+
+    auto* src = R"(
+%foo = func(%a:u32, %b:u32):void {
+  $B1: {
+    %4:u32 = addSat %a, %b
+    %res:u32 = let %4
+    ret
+  }
+}
+)";
+
+    EXPECT_EQ(src, str());
+
+    auto* expect = R"(
+%foo = func(%a:u32, %b:u32):void {
+  $B1: {
+    %4:ptr<function, u32, read_write> = var undef
+    %5:u32 = glsl.uaddCarry %a, %b, %4
+    %6:u32 = load %4
+    %7:bool = eq %6, 0u
+    %8:u32 = glsl.mix 4294967295u, %5, %7
+    %res:u32 = let %8
+    ret
+  }
+}
+)";
+
+    Run(BuiltinPolyfill);
+
+    EXPECT_EQ(expect, str());
+}
+
+TEST_F(GlslWriter_BuiltinPolyfillTest, AddSat_Vector) {
+    auto* vec_ty = ty.vec2u();
+    auto* foo = b.Function("foo", ty.void_());
+    auto* lhs = b.FunctionParam("a", vec_ty);
+    auto* rhs = b.FunctionParam("b", vec_ty);
+    foo->SetParams({lhs, rhs});
+    b.Append(foo->Block(), [&] {
+        auto* call = b.Call(vec_ty, core::BuiltinFn::kAddSat, lhs, rhs);
+        b.Let("res", call);
+        b.Return(foo);
+    });
+
+    auto* src = R"(
+%foo = func(%a:vec2<u32>, %b:vec2<u32>):void {
+  $B1: {
+    %4:vec2<u32> = addSat %a, %b
+    %res:vec2<u32> = let %4
+    ret
+  }
+}
+)";
+
+    EXPECT_EQ(src, str());
+
+    auto* expect = R"(
+%foo = func(%a:vec2<u32>, %b:vec2<u32>):void {
+  $B1: {
+    %4:ptr<function, vec2<u32>, read_write> = var undef
+    %5:vec2<u32> = glsl.uaddCarry %a, %b, %4
+    %6:vec2<u32> = load %4
+    %7:vec2<bool> = eq %6, vec2<u32>(0u)
+    %8:vec2<u32> = glsl.mix vec2<u32>(4294967295u), %5, %7
+    %res:vec2<u32> = let %8
+    ret
+  }
+}
+)";
+
+    Run(BuiltinPolyfill);
+
     EXPECT_EQ(expect, str());
 }
 

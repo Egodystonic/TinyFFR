@@ -27,6 +27,9 @@
 
 import("../../../scripts/dawn_overrides_with_defaults.gni")
 
+# Import ANGLE after overrides to ensure dawn_angle_dir is defined.
+import("${dawn_angle_dir}/gni/angle.gni")
+
 import("//build_overrides/build.gni")
 import("${dawn_root}/generator/dawn_generator.gni")
 import("${dawn_root}/scripts/dawn_component.gni")
@@ -54,26 +57,6 @@ if (dawn_enable_vulkan) {
       dawn_enable_vulkan_loader && dawn_vulkan_loader_dir != ""
 }
 
-group("abseil") {
-  # When building within Chromium or ANGLE we need to include "//third_party/abseil-cpp:absl" while
-  # it's beneficial to be more specific with standalone Dawn, especially when it comes to
-  # including it as a dependency in other projects (such as Skia).
-  if (build_with_chromium || build_with_angle) {
-    public_deps = [ "$dawn_abseil_dir:absl" ]
-  } else {
-    public_deps = [
-      "${dawn_root}/third_party/gn/abseil-cpp:bits",
-      "${dawn_root}/third_party/gn/abseil-cpp:flat_hash_map",
-      "${dawn_root}/third_party/gn/abseil-cpp:flat_hash_set",
-      "${dawn_root}/third_party/gn/abseil-cpp:inlined_vector",
-      "${dawn_root}/third_party/gn/abseil-cpp:span",
-      "${dawn_root}/third_party/gn/abseil-cpp:str_format",
-      "${dawn_root}/third_party/gn/abseil-cpp:string_view",
-      "${dawn_root}/third_party/gn/abseil-cpp:strings",
-    ]
-  }
-}
-
 config("internal") {
   configs = [
     "${dawn_root}/src/dawn/common:internal_config",
@@ -81,7 +64,8 @@ config("internal") {
   ]
 }
 
-# Config that adds the @executable_path rpath if needed so that Swiftshader or the Vulkan loader are found.
+# Config that adds the @executable_path rpath if needed so that Swiftshader or
+# the Vulkan loader are found.
 config("vulkan_rpath") {
   if (is_apple && dawn_enable_vulkan &&
       (use_swiftshader || enable_vulkan_loader)) {
@@ -106,6 +90,30 @@ config("vulkan_utility_libraries_include") {
 
 dawn_json_generator("utils_gen") {
   target = "native_utils"
+  inputs = [
+    "${dawn_root}/src/dawn/dawn_native.json",
+    "${dawn_template_dir}/dawn/api_structs.h.tmpl",
+    "${dawn_template_dir}/dawn/api_structs.cpp.tmpl",
+    "${dawn_template_dir}/dawn/cpp_macros.tmpl",
+    "${dawn_template_dir}/dawn/dawn_platform.h.tmpl",
+    "${dawn_template_dir}/dawn/native/api_absl_format.cpp",
+    "${dawn_template_dir}/dawn/native/api_absl_format.h",
+    "${dawn_template_dir}/dawn/native/api_StreamImpl.cpp",
+    "${dawn_template_dir}/dawn/native/api_structs.cpp",
+    "${dawn_template_dir}/dawn/native/api_structs.h",
+    "${dawn_template_dir}/dawn/native/api_structs_defaults.cpp",
+    "${dawn_template_dir}/dawn/native/api_structs_defaults.h",
+    "${dawn_template_dir}/dawn/native/ChainUtils.cpp",
+    "${dawn_template_dir}/dawn/native/ChainUtils.h",
+    "${dawn_template_dir}/dawn/native/dawn_platform.h",
+    "${dawn_template_dir}/dawn/native/Features.h",
+    "${dawn_template_dir}/dawn/native/Features.inl",
+    "${dawn_template_dir}/dawn/native/ObjectType.cpp",
+    "${dawn_template_dir}/dawn/native/ObjectType.h",
+    "${dawn_template_dir}/dawn/native/ProcTable.cpp",
+    "${dawn_template_dir}/dawn/native/ValidationUtils.cpp",
+    "${dawn_template_dir}/dawn/native/ValidationUtils.h",
+  ]
   outputs = [
     "src/dawn/native/ChainUtils_autogen.h",
     "src/dawn/native/ChainUtils_autogen.cpp",
@@ -115,6 +123,8 @@ dawn_json_generator("utils_gen") {
     "src/dawn/native/dawn_platform_autogen.h",
     "src/dawn/native/wgpu_structs_autogen.h",
     "src/dawn/native/wgpu_structs_autogen.cpp",
+    "src/dawn/native/wgpu_structs_defaults_autogen.h",
+    "src/dawn/native/wgpu_structs_defaults_autogen.cpp",
     "src/dawn/native/ValidationUtils_autogen.h",
     "src/dawn/native/ValidationUtils_autogen.cpp",
     "src/dawn/native/webgpu_absl_format_autogen.h",
@@ -133,6 +143,13 @@ if (dawn_enable_opengl) {
       rebase_path("${dawn_opengl_registry_dir}/xml/gl.xml", root_build_dir),
       "--supported-extensions",
       rebase_path("opengl/supported_extensions.json", root_build_dir),
+    ]
+    inputs = [
+      "${dawn_opengl_registry_dir}/xml/gl.xml",
+      "${dawn_template_dir}/opengl/opengl_platform.h",
+      "${dawn_template_dir}/opengl/OpenGLFunctionsBase.cpp",
+      "${dawn_template_dir}/opengl/OpenGLFunctionsBase.h",
+      "opengl/supported_extensions.json",
     ]
     outputs = [
       "src/dawn/native/opengl/OpenGLFunctionsBase_autogen.cpp",
@@ -164,6 +181,31 @@ source_set("headers") {
   ]
 }
 
+if (dawn_standalone && (dawn_enable_d3d11 || dawn_enable_d3d12)) {
+  # Use ANGLE's target as it's always available in standalone builds
+  _copy_fxc_dll_target = "//third_party/angle:copy_compiler_dll"
+}
+
+if (dawn_enable_d3d12 && dawn_use_agility_sdk) {
+  # Copy DLLs to out dir in D3D12 directory
+  if (target_cpu == "x64") {
+    _bin_dir = "$dawn_agility_sdk_dir/src/build/native/bin/x64"
+  } else if (target_cpu == "x86") {
+    _bin_dir = "$dawn_agility_sdk_dir/src/build/native/bin/win32"
+  } else if (target_cpu == "arm64") {
+    _bin_dir = "$dawn_agility_sdk_dir/src/build/native/bin/arm64"
+  }
+  assert(defined(_bin_dir), "Agility SDK not supported on $target_cpu")
+
+  copy("copy_agility_sdk_dlls") {
+    sources = [
+      "$_bin_dir/D3D12Core.dll",
+      "$_bin_dir/d3d12SDKLayers.dll",
+    ]
+    outputs = [ "$root_out_dir/D3D12/{{source_file_part}}" ]
+  }
+}
+
 # The meat of the compilation for dawn native so that we can cheaply have
 # shared_library / static_library versions of it. It compiles all the files
 # except those that define exported symbols.
@@ -172,13 +214,16 @@ source_set("sources") {
     ":headers",
     ":utils_gen",
     "${dawn_root}/src/dawn/common",
+    "${dawn_root}/src/dawn/utils:system_utils",
     "${dawn_root}/src/tint/api",
+    "${dawn_root}/src/tint/api/common",
     "${dawn_root}/src/tint/lang/wgsl",
   ]
   defines = []
   libs = []
   data_deps = []
   public_configs = []
+  include_dirs = []
   configs += [
     ":internal",
     "${dawn_root}/src/tint:tint_public_config",
@@ -194,10 +239,15 @@ source_set("sources") {
   # FooBackend.cpp need to be public deps so they are propagated to the
   # dawn native target
   public_deps = [
-    ":abseil",
+    "${dawn_abseil_dir}:absl",
     "${dawn_root}/src/dawn/partition_alloc:raw_ptr",
     "${dawn_root}/src/dawn/platform",
+    "${dawn_root}/src/dawn/platform:dawn_perfetto",
   ]
+
+  if (defined(_copy_fxc_dll_target)) {
+    deps += [ _copy_fxc_dll_target ]
+  }
 
   sources = get_target_outputs(":utils_gen")
   sources += [
@@ -304,10 +354,9 @@ source_set("sources") {
     "Format.cpp",
     "Format.h",
     "Forward.h",
-    "ImmediateConstantsLayout.cpp",
-    "ImmediateConstantsLayout.h",
-    "ImmediateConstantsTracker.cpp",
-    "ImmediateConstantsTracker.h",
+    "ImmediatesLayout.cpp",
+    "ImmediatesLayout.h",
+    "ImmediatesTracker.h",
     "IndirectDrawMetadata.cpp",
     "IndirectDrawMetadata.h",
     "IndirectDrawValidationEncoder.cpp",
@@ -324,6 +373,8 @@ source_set("sources") {
     "ObjectBase.h",
     "ObjectContentHasher.cpp",
     "ObjectContentHasher.h",
+    "ObjectLabel.h",
+    "PassResourceUsage.cpp",
     "PassResourceUsage.h",
     "PassResourceUsageTracker.cpp",
     "PassResourceUsageTracker.h",
@@ -363,6 +414,10 @@ source_set("sources") {
     "ResourceHeapAllocator.h",
     "ResourceMemoryAllocation.cpp",
     "ResourceMemoryAllocation.h",
+    "ResourceTable.cpp",
+    "ResourceTable.h",
+    "ResourceTableDefaultResources.cpp",
+    "ResourceTableDefaultResources.h",
     "RingBufferAllocator.cpp",
     "RingBufferAllocator.h",
     "Sampler.cpp",
@@ -391,8 +446,8 @@ source_set("sources") {
     "SwapChain.h",
     "SystemEvent.cpp",
     "SystemEvent.h",
-    "SystemHandle.cpp",
-    "SystemHandle.h",
+    "TexelBufferView.cpp",
+    "TexelBufferView.h",
     "Texture.cpp",
     "Texture.h",
     "TintUtils.cpp",
@@ -407,6 +462,7 @@ source_set("sources") {
     "WaitAnySystemEvent.h",
     "WaitListEvent.cpp",
     "WaitListEvent.h",
+    "dawn_platform.cpp",
     "dawn_platform.h",
     "stream/BlobSource.cpp",
     "stream/BlobSource.h",
@@ -414,7 +470,6 @@ source_set("sources") {
     "stream/ByteVectorSink.h",
     "stream/Sink.h",
     "stream/Source.h",
-    "stream/Stream.cpp",
     "stream/Stream.h",
     "utils/WGPUHelpers.cpp",
     "utils/WGPUHelpers.h",
@@ -521,10 +576,13 @@ source_set("sources") {
       "d3d11/DeviceInfoD3D11.cpp",
       "d3d11/DeviceInfoD3D11.h",
       "d3d11/Forward.h",
+      "d3d11/ImmediatesLayoutD3D11.h",
       "d3d11/PhysicalDeviceD3D11.cpp",
       "d3d11/PhysicalDeviceD3D11.h",
       "d3d11/PipelineLayoutD3D11.cpp",
       "d3d11/PipelineLayoutD3D11.h",
+      "d3d11/PipelineStateTrackerD3D11.cpp",
+      "d3d11/PipelineStateTrackerD3D11.h",
       "d3d11/PlatformFunctionsD3D11.cpp",
       "d3d11/PlatformFunctionsD3D11.h",
       "d3d11/QuerySetD3D11.cpp",
@@ -551,10 +609,15 @@ source_set("sources") {
   }
 
   if (dawn_enable_d3d12) {
+    if (dawn_use_agility_sdk) {
+      include_dirs = [ "$dawn_agility_sdk_dir/src/build/native/include" ]
+      defines += [ "DAWN_USE_AGILITY_SDK" ]
+      data_deps += [ ":copy_agility_sdk_dlls" ]
+    }
     if (dawn_use_built_dxc) {
-      deps += [ "$dawn_root/third_party/gn/dxc:dxcompiler" ]
+      deps += [ "${dawn_dxc_gn_dir}:dxcompiler" ]
       defines += [ "DAWN_USE_BUILT_DXC" ]
-      data_deps += [ "$dawn_root/third_party/gn/dxc:copy_dxil_dll" ]
+      data_deps += [ "${dawn_dxc_gn_dir}:copy_dxil_dll" ]
     }
     libs += [ "dxguid.lib" ]
     sources += [
@@ -585,6 +648,7 @@ source_set("sources") {
       "d3d12/HeapAllocatorD3D12.h",
       "d3d12/HeapD3D12.cpp",
       "d3d12/HeapD3D12.h",
+      "d3d12/ImmediatesLayoutD3D12.h",
       "d3d12/IntegerTypes.h",
       "d3d12/PageableD3D12.cpp",
       "d3d12/PageableD3D12.h",
@@ -592,6 +656,8 @@ source_set("sources") {
       "d3d12/PhysicalDeviceD3D12.h",
       "d3d12/PipelineLayoutD3D12.cpp",
       "d3d12/PipelineLayoutD3D12.h",
+      "d3d12/PipelineLayoutHandle.cpp",
+      "d3d12/PipelineLayoutHandle.h",
       "d3d12/PlatformFunctionsD3D12.cpp",
       "d3d12/PlatformFunctionsD3D12.h",
       "d3d12/QuerySetD3D12.cpp",
@@ -608,6 +674,8 @@ source_set("sources") {
       "d3d12/ResourceAllocatorManagerD3D12.h",
       "d3d12/ResourceHeapAllocationD3D12.cpp",
       "d3d12/ResourceHeapAllocationD3D12.h",
+      "d3d12/ResourceTableD3D12.cpp",
+      "d3d12/ResourceTableD3D12.h",
       "d3d12/SamplerD3D12.cpp",
       "d3d12/SamplerD3D12.h",
       "d3d12/SamplerHeapCacheD3D12.cpp",
@@ -668,6 +736,7 @@ source_set("sources") {
       "metal/DeviceMTL.h",
       "metal/DeviceMTL.mm",
       "metal/Forward.h",
+      "metal/ImmediatesLayoutMTL.h",
       "metal/MultiDrawEncoder.h",
       "metal/MultiDrawEncoder.mm",
       "metal/PhysicalDeviceMTL.h",
@@ -714,24 +783,62 @@ source_set("sources") {
     sources += [
       "webgpu/BackendWGPU.cpp",
       "webgpu/BackendWGPU.h",
+      "webgpu/BindGroupLayoutWGPU.cpp",
+      "webgpu/BindGroupLayoutWGPU.h",
+      "webgpu/BindGroupWGPU.cpp",
+      "webgpu/BindGroupWGPU.h",
       "webgpu/BufferWGPU.cpp",
       "webgpu/BufferWGPU.h",
+      "webgpu/CaptureContext.cpp",
+      "webgpu/CaptureContext.h",
+      "webgpu/CommandBufferHelpers.cpp",
+      "webgpu/CommandBufferHelpers.h",
       "webgpu/CommandBufferWGPU.cpp",
       "webgpu/CommandBufferWGPU.h",
+      "webgpu/ComputePipelineWGPU.cpp",
+      "webgpu/ComputePipelineWGPU.h",
       "webgpu/DeviceWGPU.cpp",
       "webgpu/DeviceWGPU.h",
+      "webgpu/ExternalTextureWGPU.cpp",
+      "webgpu/ExternalTextureWGPU.h",
       "webgpu/Forward.h",
       "webgpu/ObjectWGPU.h",
       "webgpu/PhysicalDeviceWGPU.cpp",
       "webgpu/PhysicalDeviceWGPU.h",
+      "webgpu/PipelineLayoutWGPU.cpp",
+      "webgpu/PipelineLayoutWGPU.h",
+      "webgpu/QuerySetWGPU.cpp",
+      "webgpu/QuerySetWGPU.h",
       "webgpu/QueueWGPU.cpp",
       "webgpu/QueueWGPU.h",
+      "webgpu/RecordableObject.cpp",
+      "webgpu/RecordableObject.h",
+      "webgpu/RenderBundleWGPU.cpp",
+      "webgpu/RenderBundleWGPU.h",
+      "webgpu/RenderPipelineWGPU.cpp",
+      "webgpu/RenderPipelineWGPU.h",
+      "webgpu/SamplerWGPU.cpp",
+      "webgpu/SamplerWGPU.h",
+      "webgpu/Serialization.cpp",
+      "webgpu/Serialization.h",
+      "webgpu/ShaderModuleWGPU.cpp",
+      "webgpu/ShaderModuleWGPU.h",
+      "webgpu/SharedFenceWGPU.cpp",
+      "webgpu/SharedFenceWGPU.h",
+      "webgpu/SharedTextureMemoryWGPU.cpp",
+      "webgpu/SharedTextureMemoryWGPU.h",
+      "webgpu/SwapChainWGPU.cpp",
+      "webgpu/SwapChainWGPU.h",
+      "webgpu/TextureWGPU.cpp",
+      "webgpu/TextureWGPU.h",
+      "webgpu/ToWGPU.cpp",
+      "webgpu/ToWGPU.h",
       "webgpu/WebGPUError.h",
     ]
+    deps += [ "${dawn_root}/src/dawn:serialization" ]
   }
 
-  if ((dawn_enable_opengl || dawn_enable_vulkan) &&
-      dawn_enable_spirv_validation) {
+  if (dawn_enable_spirv_validation) {
     sources += [
       "SpirvValidation.cpp",
       "SpirvValidation.h",
@@ -743,10 +850,11 @@ source_set("sources") {
   }
 
   if (dawn_enable_opengl) {
+    defines += [ "DAWN_ANGLE_LIBS_SUFFIX=\"${angle_libs_suffix}\"" ]
     public_deps += [
       ":opengl_loader_gen",
-      "${dawn_root}/src/tint/api/common:common",
-      "${dawn_root}/third_party/khronos:khronos_platform",
+      "${dawn_root}/src/tint/api/common",
+      "${dawn_root}/third_party/EGL-Registry:khronos_platform",
     ]
     sources += get_target_outputs(":opengl_loader_gen")
     sources += [
@@ -773,6 +881,7 @@ source_set("sources") {
       "opengl/Forward.h",
       "opengl/GLFormat.cpp",
       "opengl/GLFormat.h",
+      "opengl/ImmediatesLayoutGL.h",
       "opengl/IntegerTypes.h",
       "opengl/OpenGLFunctions.cpp",
       "opengl/OpenGLFunctions.h",
@@ -814,7 +923,7 @@ source_set("sources") {
       "opengl/UtilsGL.h",
       "opengl/opengl_platform.h",
     ]
-    include_dirs = [ "//third_party/khronos" ]
+    include_dirs += [ "${dawn_root}/third_party/EGL-Registry" ]
   }
 
   if (dawn_enable_vulkan) {
@@ -846,13 +955,17 @@ source_set("sources") {
       "vulkan/Forward.h",
       "vulkan/FramebufferCache.cpp",
       "vulkan/FramebufferCache.h",
+      "vulkan/FramebufferFetchHelper.cpp",
+      "vulkan/FramebufferFetchHelper.h",
+      "vulkan/ImmediatesLayoutVk.h",
+      "vulkan/MemoryTypeSelector.cpp",
+      "vulkan/MemoryTypeSelector.h",
       "vulkan/PhysicalDeviceVk.cpp",
       "vulkan/PhysicalDeviceVk.h",
       "vulkan/PipelineCacheVk.cpp",
       "vulkan/PipelineCacheVk.h",
       "vulkan/PipelineLayoutVk.cpp",
       "vulkan/PipelineLayoutVk.h",
-      "vulkan/PipelineVk.cpp",
       "vulkan/PipelineVk.h",
       "vulkan/QuerySetVk.cpp",
       "vulkan/QuerySetVk.h",
@@ -869,6 +982,8 @@ source_set("sources") {
       "vulkan/ResourceHeapVk.h",
       "vulkan/ResourceMemoryAllocatorVk.cpp",
       "vulkan/ResourceMemoryAllocatorVk.h",
+      "vulkan/ResourceTableVk.cpp",
+      "vulkan/ResourceTableVk.h",
       "vulkan/SamplerVk.cpp",
       "vulkan/SamplerVk.h",
       "vulkan/ShaderModuleVk.cpp",
@@ -880,6 +995,8 @@ source_set("sources") {
       "vulkan/StreamImplVk.cpp",
       "vulkan/SwapChainVk.cpp",
       "vulkan/SwapChainVk.h",
+      "vulkan/TexelBufferViewVk.cpp",
+      "vulkan/TexelBufferViewVk.h",
       "vulkan/TextureVk.cpp",
       "vulkan/TextureVk.h",
       "vulkan/UniqueVkHandle.h",
@@ -910,6 +1027,7 @@ source_set("sources") {
         "vulkan/external_semaphore/SemaphoreServiceImplementationFD.h",
       ]
       if (is_android) {
+        libs += [ "android" ]
         sources += [
           "vulkan/external_memory/MemoryServiceImplementationAHardwareBuffer.cpp",
           "vulkan/external_memory/MemoryServiceImplementationAHardwareBuffer.h",
@@ -949,6 +1067,16 @@ source_set("sources") {
     }
     if (dawn_enable_spirv_validation) {
       defines += [ "DAWN_ENABLE_SPIRV_VALIDATION" ]
+    }
+
+    # These backends can make use of RenderDoc's API
+    if (dawn_enable_d3d12 || (dawn_enable_vulkan && !is_fuchsia)) {
+      defines += [ "DAWN_ENABLE_RENDERDOC" ]
+      include_dirs += [ "$dawn_root/third_party/renderdoc" ]
+      sources += [
+        "utils/RenderDoc.cpp",
+        "utils/RenderDoc.h",
+      ]
     }
   }
 }
@@ -1007,15 +1135,8 @@ dawn_component("native") {
 
 dawn_json_generator("webgpu_dawn_native_proc_gen") {
   target = "webgpu_dawn_native_proc"
+  inputs = [ "${dawn_template_dir}/dawn/native/api_dawn_native_proc.cpp" ]
   outputs = [ "src/dawn/native/webgpu_dawn_native_proc.cpp" ]
-}
-
-source_set("webgpu_dawn_native_proc_sources") {
-  sources = get_target_outputs(":webgpu_dawn_native_proc_gen")
-  deps = [
-    ":headers",
-    ":webgpu_dawn_native_proc_gen",
-  ]
 }
 
 dawn_component("webgpu_dawn") {
@@ -1035,9 +1156,11 @@ dawn_component("webgpu_dawn") {
   #      It should be built separately.
   DEFINE_PREFIX = "WGPU"
   output_name = "webgpu_dawn"
+  sources = get_target_outputs(":webgpu_dawn_native_proc_gen")
 
   deps = [
+    ":headers",
     ":static",
-    ":webgpu_dawn_native_proc_sources",
+    ":webgpu_dawn_native_proc_gen",
   ]
 }

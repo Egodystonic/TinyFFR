@@ -25,9 +25,9 @@
 // OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-#include "dawn/tests/unittests/native/mocks/CommandBufferMock.h"
+#include "src/dawn/tests/unittests/native/mocks/CommandBufferMock.h"
 
-#include "dawn/native/CommandEncoder.h"
+#include "src/dawn/native/CommandEncoder.h"
 
 namespace dawn::native {
 
@@ -39,7 +39,9 @@ CommandBufferMock::CommandBufferMock(DeviceMock* device,
     // directly passed in.
     DAWN_ASSERT(device == encoder->GetDevice());
 
-    ON_CALL(*this, DestroyImpl).WillByDefault([this] { this->CommandBufferBase::DestroyImpl(); });
+    ON_CALL(*this, DestroyImpl).WillByDefault([this](DestroyReason reason) {
+        this->CommandBufferBase::DestroyImpl(reason);
+    });
 }
 
 CommandBufferMock::~CommandBufferMock() = default;

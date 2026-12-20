@@ -25,8 +25,22 @@ void IndexBuffer::setBuffer(Engine& engine,
     downcast(this)->setBuffer(downcast(engine), std::move(buffer), byteOffset);
 }
 
+backend::AsyncCallId IndexBuffer::setBufferAsync(Engine& engine, BufferDescriptor&& buffer,
+            uint32_t byteOffset, backend::CallbackHandler* handler,
+            AsyncCompletionCallback callback, void* user) {
+    return downcast(this)->setBufferAsync(downcast(engine), std::move(buffer), byteOffset,
+            handler, std::move(callback), user);
+}
+
 size_t IndexBuffer::getIndexCount() const noexcept {
     return downcast(this)->getIndexCount();
+}
+
+bool IndexBuffer::isCreationComplete() const noexcept {
+    // Deliberately not FIndexBuffer::isCreationSettled(), which is the internal lifetime
+    // gate and is true even for a canceled creation. Callers of this public method are
+    // asking whether the resource is usable.
+    return downcast(this)->isCreationSuccessful();
 }
 
 } // namespace filament

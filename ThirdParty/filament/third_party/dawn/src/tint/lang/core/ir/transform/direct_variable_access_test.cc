@@ -46,22 +46,28 @@ using namespace tint::core::number_suffixes;  // NOLINT
 
 namespace {
 
-static constexpr DirectVariableAccessOptions kTransformHandle = {
+static constexpr DirectVariableAccessConfig kTransformHandle = {
     /* transform_private */ false,
     /* transform_function */ false,
-    /* transform_handle */ true,
+    /* transform_handle */ HandleTransformLevel::kFull,
 };
 
-static constexpr DirectVariableAccessOptions kTransformPrivate = {
+static constexpr DirectVariableAccessConfig kTransformExternalHandle = {
+    /* transform_private */ false,
+    /* transform_function */ false,
+    /* transform_handle */ HandleTransformLevel::kExternal,
+};
+
+static constexpr DirectVariableAccessConfig kTransformPrivate = {
     /* transform_private */ true,
     /* transform_function */ false,
-    /* transform_handle */ false,
+    /* transform_handle */ HandleTransformLevel::kNone,
 };
 
-static constexpr DirectVariableAccessOptions kTransformFunction = {
+static constexpr DirectVariableAccessConfig kTransformFunction = {
     /* transform_private */ false,
     /* transform_function */ true,
-    /* transform_handle */ false,
+    /* transform_handle */ HandleTransformLevel::kNone,
 };
 
 }  // namespace
@@ -107,7 +113,7 @@ $B1: {  # root
 
 )";
 
-    Run(DirectVariableAccess, DirectVariableAccessOptions{});
+    Run(DirectVariableAccess, DirectVariableAccessConfig{});
 
     EXPECT_EQ(expect, str());
 }
@@ -146,7 +152,7 @@ $B1: {  # root
 
 )";
 
-    Run(DirectVariableAccess, DirectVariableAccessOptions{});
+    Run(DirectVariableAccess, DirectVariableAccessConfig{});
 
     EXPECT_EQ(expect, str());
 }
@@ -185,7 +191,46 @@ $B1: {  # root
 
 )";
 
-    Run(DirectVariableAccess, DirectVariableAccessOptions{});
+    Run(DirectVariableAccess, DirectVariableAccessConfig{});
+
+    EXPECT_EQ(expect, str());
+}
+
+TEST_F(IR_DirectVariableAccessTest_RemoveUncalled, PtrImmediate) {
+    b.Append(b.ir.root_block, [&] { b.Var<private_>("keep_me", 42_i); });
+
+    auto* u = b.Function("u", ty.i32());
+    auto* p = b.FunctionParam("p", ty.ptr<immediate, i32>());
+    u->SetParams({
+        b.FunctionParam("pre", ty.i32()),
+        p,
+        b.FunctionParam("post", ty.i32()),
+    });
+    b.Append(u->Block(), [&] { b.Return(u, b.Load(p)); });
+
+    auto* src = R"(
+$B1: {  # root
+  %keep_me:ptr<private, i32, read_write> = var 42i
+}
+
+%u = func(%pre:i32, %p:ptr<immediate, i32, read>, %post:i32):i32 {
+  $B2: {
+    %6:i32 = load %p
+    ret %6
+  }
+}
+)";
+
+    EXPECT_EQ(src, str());
+
+    auto* expect = R"(
+$B1: {  # root
+  %keep_me:ptr<private, i32, read_write> = var 42i
+}
+
+)";
+
+    Run(DirectVariableAccess, DirectVariableAccessConfig{});
 
     EXPECT_EQ(expect, str());
 }
@@ -219,7 +264,7 @@ $B1: {  # root
 
     auto* expect = src;
 
-    Run(DirectVariableAccess, DirectVariableAccessOptions{});
+    Run(DirectVariableAccess, DirectVariableAccessConfig{});
 
     EXPECT_EQ(expect, str());
 }
@@ -291,7 +336,7 @@ $B1: {  # root
 
     auto* expect = src;
 
-    Run(DirectVariableAccess, DirectVariableAccessOptions{});
+    Run(DirectVariableAccess, DirectVariableAccessConfig{});
 
     EXPECT_EQ(expect, str());
 }
@@ -362,7 +407,7 @@ $B1: {  # root
 
     auto* expect = src;
 
-    Run(DirectVariableAccess, DirectVariableAccessOptions{});
+    Run(DirectVariableAccess, DirectVariableAccessConfig{});
 
     EXPECT_EQ(expect, str());
 }
@@ -406,6 +451,45 @@ $B1: {  # root
     EXPECT_EQ(expect, str());
 }
 
+TEST_F(IR_DirectVariableAccessTest_RemoveUncalled, HandleExternalTexture_Enabled) {
+    b.Append(b.ir.root_block, [&] { b.Var<private_>("keep_me", 42_i); });
+
+    auto* f = b.Function("f", ty.vec2u());
+    auto* p = b.FunctionParam("p", ty.external_texture());
+    f->SetParams({
+        b.FunctionParam("pre", ty.i32()),
+        p,
+        b.FunctionParam("post", ty.i32()),
+    });
+    b.Append(f->Block(),
+             [&] { b.Return(f, b.Call(ty.vec2u(), core::BuiltinFn::kTextureDimensions, p)); });
+
+    auto* src = R"(
+$B1: {  # root
+  %keep_me:ptr<private, i32, read_write> = var 42i
+}
+
+%f = func(%pre:i32, %p:texture_external, %post:i32):vec2<u32> {
+  $B2: {
+    %6:vec2<u32> = textureDimensions %p
+    ret %6
+  }
+}
+)";
+
+    EXPECT_EQ(src, str());
+
+    auto* expect = R"(
+$B1: {  # root
+  %keep_me:ptr<private, i32, read_write> = var 42i
+}
+
+)";
+    Run(DirectVariableAccess, kTransformExternalHandle);
+
+    EXPECT_EQ(expect, str());
+}
+
 }  // namespace remove_uncalled
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -423,7 +507,7 @@ TEST_F(IR_DirectVariableAccessTest_PtrChains, ConstantIndices) {
                  U->SetBindingPoint(0, 0);
              });
 
-    auto* fn_a = b.Function("a", ty.vec4<i32>());
+    auto* fn_a = b.Function("a", ty.vec4i());
     auto* fn_a_p = b.FunctionParam("p", ty.ptr<uniform, vec4<i32>>());
     fn_a->SetParams({
         b.FunctionParam("pre", ty.i32()),
@@ -441,7 +525,7 @@ TEST_F(IR_DirectVariableAccessTest_PtrChains, ConstantIndices) {
         b.ir.SetName(p2, "p2");
         auto* p3 = b.Access(ty.ptr<uniform, vec4<i32>>(), p2, 3_i);
         b.ir.SetName(p3, "p3");
-        b.Call(ty.vec4<i32>(), fn_a, 10_i, p3, 20_i);
+        b.Call(ty.vec4i(), fn_a, 10_i, p3, 20_i);
         b.Return(fn_b);
     });
 
@@ -456,7 +540,7 @@ TEST_F(IR_DirectVariableAccessTest_PtrChains, ConstantIndices) {
         b.ir.SetName(p2, "p2");
         auto* p3 = b.Access(ty.ptr<uniform, vec4<i32>>(), p2, 3_i);
         b.ir.SetName(p3, "p3");
-        b.Call(ty.vec4<i32>(), fn_a, 10_i, p3, 20_i);
+        b.Call(ty.vec4i(), fn_a, 10_i, p3, 20_i);
         b.Return(fn_c);
     });
 
@@ -551,7 +635,7 @@ $B1: {  # root
 }
 )";
 
-    Run(DirectVariableAccess, DirectVariableAccessOptions{});
+    Run(DirectVariableAccess, DirectVariableAccessConfig{});
 
     EXPECT_EQ(expect, str());
 }
@@ -571,12 +655,12 @@ TEST_F(IR_DirectVariableAccessTest_PtrChains, DynamicIndices) {
     auto* fn_third = b.Function("third", ty.i32());
     for (auto fn : {fn_first, fn_second, fn_third}) {
         b.Append(fn->Block(), [&] {
-            b.Store(i, b.Add(ty.i32(), b.Load(i), 1_i));
+            b.Store(i, b.Add(b.Load(i), 1_i));
             b.Return(fn, b.Load(i));
         });
     }
 
-    auto* fn_a = b.Function("a", ty.vec4<i32>());
+    auto* fn_a = b.Function("a", ty.vec4i());
     auto* fn_a_p = b.FunctionParam("p", ty.ptr<uniform, vec4<i32>>());
     fn_a->SetParams({
         b.FunctionParam("pre", ty.i32()),
@@ -595,7 +679,7 @@ TEST_F(IR_DirectVariableAccessTest_PtrChains, DynamicIndices) {
         auto* third = b.Call(fn_third);
         auto* p2 = b.Access(ty.ptr<uniform, vec4<i32>>(), p1, second, third);
         b.ir.SetName(p2, "p2");
-        b.Call(ty.vec4<i32>(), fn_a, 10_i, p2, 20_i);
+        b.Call(ty.vec4i(), fn_a, 10_i, p2, 20_i);
         b.Return(fn_b);
     });
 
@@ -611,7 +695,7 @@ TEST_F(IR_DirectVariableAccessTest_PtrChains, DynamicIndices) {
         auto* third = b.Call(fn_third);
         auto* p2 = b.Access(ty.ptr<uniform, vec4<i32>>(), p1, second, third);
         b.ir.SetName(p2, "p2");
-        b.Call(ty.vec4<i32>(), fn_a, 10_i, p2, 20_i);
+        b.Call(ty.vec4i(), fn_a, 10_i, p2, 20_i);
         b.Return(fn_c);
     });
 
@@ -771,7 +855,7 @@ $B1: {  # root
 }
 )";
 
-    Run(DirectVariableAccess, DirectVariableAccessOptions{});
+    Run(DirectVariableAccess, DirectVariableAccessConfig{});
 
     EXPECT_EQ(expect, str());
 }
@@ -848,7 +932,7 @@ $B1: {  # root
 }
 )";
 
-    Run(DirectVariableAccess, DirectVariableAccessOptions{});
+    Run(DirectVariableAccess, DirectVariableAccessConfig{});
 
     EXPECT_EQ(expect, str());
 }
@@ -861,7 +945,7 @@ TEST_F(IR_DirectVariableAccessTest_UniformAS, Param_ptr_vec4i32_Via_array_Dynami
                  U->SetBindingPoint(0, 0);
              });
 
-    auto* fn_a = b.Function("a", ty.vec4<i32>());
+    auto* fn_a = b.Function("a", ty.vec4i());
     auto* fn_a_p = b.FunctionParam("p", ty.ptr<uniform, vec4<i32>>());
     fn_a->SetParams({
         b.FunctionParam("pre", ty.i32()),
@@ -925,7 +1009,7 @@ $B1: {  # root
 }
 )";
 
-    Run(DirectVariableAccess, DirectVariableAccessOptions{});
+    Run(DirectVariableAccess, DirectVariableAccessConfig{});
 
     EXPECT_EQ(expect, str());
 }
@@ -960,7 +1044,7 @@ TEST_F(IR_DirectVariableAccessTest_UniformAS, CallChaining) {
         {
             // res += f0(&(*p)[1]);
             auto* call_0 = b.Call(fn_0, b.Access(ty.ptr<uniform, vec4<f32>>(), fn_1_p, 1_i));
-            b.Store(res, b.Add(ty.f32(), b.Load(res), call_0));
+            b.Store(res, b.Add(b.Load(res), call_0));
         }
         {
             // let p_vec = &(*p)[1];
@@ -968,13 +1052,13 @@ TEST_F(IR_DirectVariableAccessTest_UniformAS, CallChaining) {
             auto* p_vec = b.Access(ty.ptr<uniform, vec4<f32>>(), fn_1_p, 1_i);
             b.ir.SetName(p_vec, "p_vec");
             auto* call_0 = b.Call(fn_0, p_vec);
-            b.Store(res, b.Add(ty.f32(), b.Load(res), call_0));
+            b.Store(res, b.Add(b.Load(res), call_0));
         }
         {
             // res += f0(&U.arr[2].mat[1]);
             auto* access = b.Access(ty.ptr<uniform, vec4<f32>>(), U, 0_u, 2_i, 0_u, 1_i);
             auto* call_0 = b.Call(fn_0, access);
-            b.Store(res, b.Add(ty.f32(), b.Load(res), call_0));
+            b.Store(res, b.Add(b.Load(res), call_0));
         }
         {
             // let p_vec = &U.arr[2].mat[1];
@@ -982,7 +1066,7 @@ TEST_F(IR_DirectVariableAccessTest_UniformAS, CallChaining) {
             auto* p_vec = b.Access(ty.ptr<uniform, vec4<f32>>(), U, 0_u, 2_i, 0_u, 1_i);
             b.ir.SetName(p_vec, "p_vec");
             auto* call_0 = b.Call(fn_0, p_vec);
-            b.Store(res, b.Add(ty.f32(), b.Load(res), call_0));
+            b.Store(res, b.Add(b.Load(res), call_0));
         }
 
         b.Return(fn_1, b.Load(res));
@@ -1006,7 +1090,7 @@ TEST_F(IR_DirectVariableAccessTest_UniformAS, CallChaining) {
         b.ir.SetName(p0_inner, "p0_inner");
         auto* call_0 = b.Call(ty.f32(), fn_2, p0_inner);
         auto* call_1 = b.Call(ty.f32(), fn_1, fn_3_p1);
-        b.Return(fn_3, b.Add(ty.f32(), call_0, call_1));
+        b.Return(fn_3, b.Add(call_0, call_1));
     });
 
     auto* fn_4 = b.Function("f4", ty.f32());
@@ -1235,13 +1319,13 @@ $B1: {  # root
 }
 )";
 
-    Run(DirectVariableAccess, DirectVariableAccessOptions{});
+    Run(DirectVariableAccess, DirectVariableAccessConfig{});
 
     EXPECT_EQ(expect, str());
 }
 
 TEST_F(IR_DirectVariableAccessTest_UniformAS, CallChaining2) {
-    auto* T3 = ty.vec4<i32>();
+    auto* T3 = ty.vec4i();
     auto* T2 = ty.array(T3, 5);
     auto* T1 = ty.array(T2, 5);
     auto* T = ty.array(T1, 5);
@@ -1357,12 +1441,594 @@ $B1: {  # root
 }
 )";
 
-    Run(DirectVariableAccess, DirectVariableAccessOptions{});
+    Run(DirectVariableAccess, DirectVariableAccessConfig{});
 
     EXPECT_EQ(expect, str());
 }
 
 }  // namespace uniform_as_tests
+
+////////////////////////////////////////////////////////////////////////////////
+// 'immediate' address space
+////////////////////////////////////////////////////////////////////////////////
+namespace immediate_as_tests {
+
+using IR_DirectVariableAccessTest_ImmediateAS = TransformTest;
+
+TEST_F(IR_DirectVariableAccessTest_ImmediateAS, Param_ptr_i32_read) {
+    Var* U = nullptr;
+    b.Append(b.ir.root_block,
+             [&] {  //
+                 U = b.Var<immediate, i32>("U");
+             });
+
+    auto* fn_a = b.Function("a", ty.i32());
+    auto* fn_a_p = b.FunctionParam("p", ty.ptr<immediate, i32>());
+    fn_a->SetParams({
+        b.FunctionParam("pre", ty.i32()),
+        fn_a_p,
+        b.FunctionParam("post", ty.i32()),
+    });
+    b.Append(fn_a->Block(), [&] { b.Return(fn_a, b.Load(fn_a_p)); });
+
+    auto* fn_b = b.Function("b", ty.void_());
+    b.Append(fn_b->Block(), [&] {
+        b.Call(fn_a, 10_i, U, 20_i);
+        b.Return(fn_b);
+    });
+
+    auto* src = R"(
+$B1: {  # root
+  %U:ptr<immediate, i32, read> = var undef
+}
+
+%a = func(%pre:i32, %p:ptr<immediate, i32, read>, %post:i32):i32 {
+  $B2: {
+    %6:i32 = load %p
+    ret %6
+  }
+}
+%b = func():void {
+  $B3: {
+    %8:i32 = call %a, 10i, %U, 20i
+    ret
+  }
+}
+)";
+
+    EXPECT_EQ(src, str());
+
+    auto* expect = R"(
+$B1: {  # root
+  %U:ptr<immediate, i32, read> = var undef
+}
+
+%a = func(%pre:i32, %post:i32):i32 {
+  $B2: {
+    %5:i32 = load %U
+    ret %5
+  }
+}
+%b = func():void {
+  $B3: {
+    %7:i32 = call %a, 10i, 20i
+    ret
+  }
+}
+)";
+
+    Run(DirectVariableAccess, DirectVariableAccessConfig{});
+
+    EXPECT_EQ(expect, str());
+}
+
+TEST_F(IR_DirectVariableAccessTest_ImmediateAS, Param_ptr_vec4i32_Via_array_DynamicRead) {
+    Var* U = nullptr;
+    b.Append(b.ir.root_block,
+             [&] {  //
+                 U = b.Var<immediate, array<vec4<i32>, 8>>("U");
+             });
+
+    auto* fn_a = b.Function("a", ty.vec4i());
+    auto* fn_a_p = b.FunctionParam("p", ty.ptr<immediate, vec4<i32>>());
+    fn_a->SetParams({
+        b.FunctionParam("pre", ty.i32()),
+        fn_a_p,
+        b.FunctionParam("post", ty.i32()),
+    });
+    b.Append(fn_a->Block(), [&] { b.Return(fn_a, b.Load(fn_a_p)); });
+
+    auto* fn_b = b.Function("b", ty.void_());
+    b.Append(fn_b->Block(), [&] {
+        auto* I = b.Let("I", 3_i);
+        auto* access = b.Access(ty.ptr<immediate, vec4<i32>>(), U, I);
+        b.Call(fn_a, 10_i, access, 20_i);
+        b.Return(fn_b);
+    });
+
+    auto* src = R"(
+$B1: {  # root
+  %U:ptr<immediate, array<vec4<i32>, 8>, read> = var undef
+}
+
+%a = func(%pre:i32, %p:ptr<immediate, vec4<i32>, read>, %post:i32):vec4<i32> {
+  $B2: {
+    %6:vec4<i32> = load %p
+    ret %6
+  }
+}
+%b = func():void {
+  $B3: {
+    %I:i32 = let 3i
+    %9:ptr<immediate, vec4<i32>, read> = access %U, %I
+    %10:vec4<i32> = call %a, 10i, %9, 20i
+    ret
+  }
+}
+)";
+
+    EXPECT_EQ(src, str());
+
+    auto* expect = R"(
+$B1: {  # root
+  %U:ptr<immediate, array<vec4<i32>, 8>, read> = var undef
+}
+
+%a = func(%pre:i32, %p_indices:array<u32, 1>, %post:i32):vec4<i32> {
+  $B2: {
+    %6:u32 = access %p_indices, 0u
+    %7:ptr<immediate, vec4<i32>, read> = access %U, %6
+    %8:vec4<i32> = load %7
+    ret %8
+  }
+}
+%b = func():void {
+  $B3: {
+    %I:i32 = let 3i
+    %11:u32 = convert %I
+    %12:array<u32, 1> = construct %11
+    %13:vec4<i32> = call %a, 10i, %12, 20i
+    ret
+  }
+}
+)";
+
+    Run(DirectVariableAccess, DirectVariableAccessConfig{});
+
+    EXPECT_EQ(expect, str());
+}
+
+TEST_F(IR_DirectVariableAccessTest_ImmediateAS, CallChaining) {
+    auto* Inner =
+        ty.Struct(mod.symbols.New("Inner"), {
+                                                {mod.symbols.Register("mat"), ty.mat3x4<f32>()},
+                                            });
+    auto* Outer =
+        ty.Struct(mod.symbols.New("Outer"), {
+                                                {mod.symbols.Register("arr"), ty.array(Inner, 4)},
+                                                {mod.symbols.Register("mat"), ty.mat3x4<f32>()},
+                                            });
+    Var* U = nullptr;
+    b.Append(b.ir.root_block,
+             [&] {  //
+                 U = b.Var("U", ty.ptr<immediate>(Outer));
+             });
+
+    auto* fn_0 = b.Function("f0", ty.f32());
+    auto* fn_0_p = b.FunctionParam("p", ty.ptr<immediate, vec4<f32>>());
+    fn_0->SetParams({fn_0_p});
+    b.Append(fn_0->Block(), [&] { b.Return(fn_0, b.LoadVectorElement(fn_0_p, 0_u)); });
+
+    auto* fn_1 = b.Function("f1", ty.f32());
+    auto* fn_1_p = b.FunctionParam("p", ty.ptr<immediate, mat3x4<f32>>());
+    fn_1->SetParams({fn_1_p});
+    b.Append(fn_1->Block(), [&] {
+        auto* res = b.Var<function, f32>("res");
+        {
+            // res += f0(&(*p)[1]);
+            auto* call_0 = b.Call(fn_0, b.Access(ty.ptr<immediate, vec4<f32>>(), fn_1_p, 1_i));
+            b.Store(res, b.Add(b.Load(res), call_0));
+        }
+        {
+            // let p_vec = &(*p)[1];
+            // res += f0(p_vec);
+            auto* p_vec = b.Access(ty.ptr<immediate, vec4<f32>>(), fn_1_p, 1_i);
+            b.ir.SetName(p_vec, "p_vec");
+            auto* call_0 = b.Call(fn_0, p_vec);
+            b.Store(res, b.Add(b.Load(res), call_0));
+        }
+        {
+            // res += f0(&U.arr[2].mat[1]);
+            auto* access = b.Access(ty.ptr<immediate, vec4<f32>>(), U, 0_u, 2_i, 0_u, 1_i);
+            auto* call_0 = b.Call(fn_0, access);
+            b.Store(res, b.Add(b.Load(res), call_0));
+        }
+        {
+            // let p_vec = &U.arr[2].mat[1];
+            // res += f0(p_vec);
+            auto* p_vec = b.Access(ty.ptr<immediate, vec4<f32>>(), U, 0_u, 2_i, 0_u, 1_i);
+            b.ir.SetName(p_vec, "p_vec");
+            auto* call_0 = b.Call(fn_0, p_vec);
+            b.Store(res, b.Add(b.Load(res), call_0));
+        }
+
+        b.Return(fn_1, b.Load(res));
+    });
+
+    auto* fn_2 = b.Function("f2", ty.f32());
+    auto* fn_2_p = b.FunctionParam("p", ty.ptr<immediate>(Inner));
+    fn_2->SetParams({fn_2_p});
+    b.Append(fn_2->Block(), [&] {
+        auto* p_mat = b.Access(ty.ptr<immediate, mat3x4<f32>>(), fn_2_p, 0_u);
+        b.ir.SetName(p_mat, "p_mat");
+        b.Return(fn_2, b.Call(fn_1, p_mat));
+    });
+
+    auto* fn_3 = b.Function("f3", ty.f32());
+    auto* fn_3_p0 = b.FunctionParam("p0", ty.ptr<immediate>(ty.array(Inner, 4)));
+    auto* fn_3_p1 = b.FunctionParam("p1", ty.ptr<immediate, mat3x4<f32>>());
+    fn_3->SetParams({fn_3_p0, fn_3_p1});
+    b.Append(fn_3->Block(), [&] {
+        auto* p0_inner = b.Access(ty.ptr<immediate>(Inner), fn_3_p0, 3_i);
+        b.ir.SetName(p0_inner, "p0_inner");
+        auto* call_0 = b.Call(ty.f32(), fn_2, p0_inner);
+        auto* call_1 = b.Call(ty.f32(), fn_1, fn_3_p1);
+        b.Return(fn_3, b.Add(call_0, call_1));
+    });
+
+    auto* fn_4 = b.Function("f4", ty.f32());
+    auto* fn_4_p = b.FunctionParam("p", ty.ptr<immediate>(Outer));
+    fn_4->SetParams({fn_4_p});
+    b.Append(fn_4->Block(), [&] {
+        auto* access_0 = b.Access(ty.ptr<immediate>(ty.array(Inner, 4)), fn_4_p, 0_u);
+        auto* access_1 = b.Access(ty.ptr<immediate, mat3x4<f32>>(), U, 1_u);
+        b.Return(fn_4, b.Call(ty.f32(), fn_3, access_0, access_1));
+    });
+
+    auto* fn_b = b.Function("b", ty.void_());
+    b.Append(fn_b->Block(), [&] {
+        b.Call(ty.f32(), fn_4, U);
+        b.Return(fn_b);
+    });
+
+    auto* src = R"(
+Inner = struct @align(16) {
+  mat:mat3x4<f32> @offset(0)
+}
+
+Outer = struct @align(16) {
+  arr:array<Inner, 4> @offset(0)
+  mat:mat3x4<f32> @offset(192)
+}
+
+$B1: {  # root
+  %U:ptr<immediate, Outer, read> = var undef
+}
+
+%f0 = func(%p:ptr<immediate, vec4<f32>, read>):f32 {
+  $B2: {
+    %4:f32 = load_vector_element %p, 0u
+    ret %4
+  }
+}
+%f1 = func(%p_1:ptr<immediate, mat3x4<f32>, read>):f32 {  # %p_1: 'p'
+  $B3: {
+    %res:ptr<function, f32, read_write> = var undef
+    %8:ptr<immediate, vec4<f32>, read> = access %p_1, 1i
+    %9:f32 = call %f0, %8
+    %10:f32 = load %res
+    %11:f32 = add %10, %9
+    store %res, %11
+    %p_vec:ptr<immediate, vec4<f32>, read> = access %p_1, 1i
+    %13:f32 = call %f0, %p_vec
+    %14:f32 = load %res
+    %15:f32 = add %14, %13
+    store %res, %15
+    %16:ptr<immediate, vec4<f32>, read> = access %U, 0u, 2i, 0u, 1i
+    %17:f32 = call %f0, %16
+    %18:f32 = load %res
+    %19:f32 = add %18, %17
+    store %res, %19
+    %p_vec_1:ptr<immediate, vec4<f32>, read> = access %U, 0u, 2i, 0u, 1i  # %p_vec_1: 'p_vec'
+    %21:f32 = call %f0, %p_vec_1
+    %22:f32 = load %res
+    %23:f32 = add %22, %21
+    store %res, %23
+    %24:f32 = load %res
+    ret %24
+  }
+}
+%f2 = func(%p_2:ptr<immediate, Inner, read>):f32 {  # %p_2: 'p'
+  $B4: {
+    %p_mat:ptr<immediate, mat3x4<f32>, read> = access %p_2, 0u
+    %28:f32 = call %f1, %p_mat
+    ret %28
+  }
+}
+%f3 = func(%p0:ptr<immediate, array<Inner, 4>, read>, %p1:ptr<immediate, mat3x4<f32>, read>):f32 {
+  $B5: {
+    %p0_inner:ptr<immediate, Inner, read> = access %p0, 3i
+    %33:f32 = call %f2, %p0_inner
+    %34:f32 = call %f1, %p1
+    %35:f32 = add %33, %34
+    ret %35
+  }
+}
+%f4 = func(%p_3:ptr<immediate, Outer, read>):f32 {  # %p_3: 'p'
+  $B6: {
+    %38:ptr<immediate, array<Inner, 4>, read> = access %p_3, 0u
+    %39:ptr<immediate, mat3x4<f32>, read> = access %U, 1u
+    %40:f32 = call %f3, %38, %39
+    ret %40
+  }
+}
+%b = func():void {
+  $B7: {
+    %42:f32 = call %f4, %U
+    ret
+  }
+}
+)";
+
+    EXPECT_EQ(src, str());
+
+    auto* expect = R"(
+Inner = struct @align(16) {
+  mat:mat3x4<f32> @offset(0)
+}
+
+Outer = struct @align(16) {
+  arr:array<Inner, 4> @offset(0)
+  mat:mat3x4<f32> @offset(192)
+}
+
+$B1: {  # root
+  %U:ptr<immediate, Outer, read> = var undef
+}
+
+%f0 = func(%p_indices:array<u32, 1>):f32 {
+  $B2: {
+    %4:u32 = access %p_indices, 0u
+    %5:ptr<immediate, vec4<f32>, read> = access %U, 1u, %4
+    %6:f32 = load_vector_element %5, 0u
+    ret %6
+  }
+}
+%f0_1 = func(%p_indices_1:array<u32, 2>):f32 {  # %f0_1: 'f0', %p_indices_1: 'p_indices'
+  $B3: {
+    %9:u32 = access %p_indices_1, 0u
+    %10:u32 = access %p_indices_1, 1u
+    %11:ptr<immediate, vec4<f32>, read> = access %U, 0u, %9, 0u, %10
+    %12:f32 = load_vector_element %11, 0u
+    ret %12
+  }
+}
+%f1 = func():f32 {
+  $B4: {
+    %res:ptr<function, f32, read_write> = var undef
+    %15:u32 = convert 1i
+    %16:array<u32, 1> = construct %15
+    %17:f32 = call %f0, %16
+    %18:f32 = load %res
+    %19:f32 = add %18, %17
+    store %res, %19
+    %20:u32 = convert 1i
+    %21:array<u32, 1> = construct %20
+    %22:f32 = call %f0, %21
+    %23:f32 = load %res
+    %24:f32 = add %23, %22
+    store %res, %24
+    %25:u32 = convert 2i
+    %26:u32 = convert 1i
+    %27:array<u32, 2> = construct %25, %26
+    %28:f32 = call %f0_1, %27
+    %29:f32 = load %res
+    %30:f32 = add %29, %28
+    store %res, %30
+    %31:u32 = convert 2i
+    %32:u32 = convert 1i
+    %33:array<u32, 2> = construct %31, %32
+    %34:f32 = call %f0_1, %33
+    %35:f32 = load %res
+    %36:f32 = add %35, %34
+    store %res, %36
+    %37:f32 = load %res
+    ret %37
+  }
+}
+%f1_1 = func(%p_indices_2:array<u32, 1>):f32 {  # %f1_1: 'f1', %p_indices_2: 'p_indices'
+  $B5: {
+    %40:u32 = access %p_indices_2, 0u
+    %res_1:ptr<function, f32, read_write> = var undef  # %res_1: 'res'
+    %42:u32 = convert 1i
+    %43:array<u32, 2> = construct %40, %42
+    %44:f32 = call %f0_1, %43
+    %45:f32 = load %res_1
+    %46:f32 = add %45, %44
+    store %res_1, %46
+    %47:u32 = convert 1i
+    %48:array<u32, 2> = construct %40, %47
+    %49:f32 = call %f0_1, %48
+    %50:f32 = load %res_1
+    %51:f32 = add %50, %49
+    store %res_1, %51
+    %52:u32 = convert 2i
+    %53:u32 = convert 1i
+    %54:array<u32, 2> = construct %52, %53
+    %55:f32 = call %f0_1, %54
+    %56:f32 = load %res_1
+    %57:f32 = add %56, %55
+    store %res_1, %57
+    %58:u32 = convert 2i
+    %59:u32 = convert 1i
+    %60:array<u32, 2> = construct %58, %59
+    %61:f32 = call %f0_1, %60
+    %62:f32 = load %res_1
+    %63:f32 = add %62, %61
+    store %res_1, %63
+    %64:f32 = load %res_1
+    ret %64
+  }
+}
+%f2 = func(%p_indices_3:array<u32, 1>):f32 {  # %p_indices_3: 'p_indices'
+  $B6: {
+    %67:u32 = access %p_indices_3, 0u
+    %68:array<u32, 1> = construct %67
+    %69:f32 = call %f1_1, %68
+    ret %69
+  }
+}
+%f3 = func():f32 {
+  $B7: {
+    %71:u32 = convert 3i
+    %72:array<u32, 1> = construct %71
+    %73:f32 = call %f2, %72
+    %74:f32 = call %f1
+    %75:f32 = add %73, %74
+    ret %75
+  }
+}
+%f4 = func():f32 {
+  $B8: {
+    %77:f32 = call %f3
+    ret %77
+  }
+}
+%b = func():void {
+  $B9: {
+    %79:f32 = call %f4
+    ret
+  }
+}
+)";
+
+    Run(DirectVariableAccess, DirectVariableAccessConfig{});
+
+    EXPECT_EQ(expect, str());
+}
+
+TEST_F(IR_DirectVariableAccessTest_ImmediateAS, CallChaining2) {
+    auto* T3 = ty.vec4i();
+    auto* T2 = ty.array(T3, 5);
+    auto* T1 = ty.array(T2, 5);
+    auto* T = ty.array(T1, 5);
+
+    Var* input = nullptr;
+    b.Append(b.ir.root_block,
+             [&] {  //
+                 input = b.Var("U", ty.ptr<immediate>(T));
+             });
+
+    auto* f2 = b.Function("f2", T3);
+    {
+        auto* p = b.FunctionParam("p", ty.ptr<immediate>(T2));
+        f2->SetParams({p});
+        b.Append(f2->Block(),
+                 [&] { b.Return(f2, b.Load(b.Access<ptr<immediate, vec4<i32>>>(p, 3_u))); });
+    }
+
+    auto* f1 = b.Function("f1", T3);
+    {
+        auto* p = b.FunctionParam("p", ty.ptr<immediate>(T1));
+        f1->SetParams({p});
+        b.Append(f1->Block(),
+                 [&] { b.Return(f1, b.Call(f2, b.Access(ty.ptr<immediate>(T2), p, 2_u))); });
+    }
+
+    auto* f0 = b.Function("f0", T3);
+    {
+        auto* p = b.FunctionParam("p", ty.ptr<immediate>(T));
+        f0->SetParams({p});
+        b.Append(f0->Block(),
+                 [&] { b.Return(f0, b.Call(f1, b.Access(ty.ptr<immediate>(T1), p, 1_u))); });
+    }
+
+    auto* main = b.Function("main", ty.void_());
+    b.Append(main->Block(), [&] {
+        b.Call(f0, input);
+        b.Return(main);
+    });
+
+    auto* src = R"(
+$B1: {  # root
+  %U:ptr<immediate, array<array<array<vec4<i32>, 5>, 5>, 5>, read> = var undef
+}
+
+%f2 = func(%p:ptr<immediate, array<vec4<i32>, 5>, read>):vec4<i32> {
+  $B2: {
+    %4:ptr<immediate, vec4<i32>, read> = access %p, 3u
+    %5:vec4<i32> = load %4
+    ret %5
+  }
+}
+%f1 = func(%p_1:ptr<immediate, array<array<vec4<i32>, 5>, 5>, read>):vec4<i32> {  # %p_1: 'p'
+  $B3: {
+    %8:ptr<immediate, array<vec4<i32>, 5>, read> = access %p_1, 2u
+    %9:vec4<i32> = call %f2, %8
+    ret %9
+  }
+}
+%f0 = func(%p_2:ptr<immediate, array<array<array<vec4<i32>, 5>, 5>, 5>, read>):vec4<i32> {  # %p_2: 'p'
+  $B4: {
+    %12:ptr<immediate, array<array<vec4<i32>, 5>, 5>, read> = access %p_2, 1u
+    %13:vec4<i32> = call %f1, %12
+    ret %13
+  }
+}
+%main = func():void {
+  $B5: {
+    %15:vec4<i32> = call %f0, %U
+    ret
+  }
+}
+)";
+
+    EXPECT_EQ(src, str());
+
+    auto* expect = R"(
+$B1: {  # root
+  %U:ptr<immediate, array<array<array<vec4<i32>, 5>, 5>, 5>, read> = var undef
+}
+
+%f2 = func(%p_indices:array<u32, 2>):vec4<i32> {
+  $B2: {
+    %4:u32 = access %p_indices, 0u
+    %5:u32 = access %p_indices, 1u
+    %6:ptr<immediate, array<vec4<i32>, 5>, read> = access %U, %4, %5
+    %7:ptr<immediate, vec4<i32>, read> = access %6, 3u
+    %8:vec4<i32> = load %7
+    ret %8
+  }
+}
+%f1 = func(%p_indices_1:array<u32, 1>):vec4<i32> {  # %p_indices_1: 'p_indices'
+  $B3: {
+    %11:u32 = access %p_indices_1, 0u
+    %12:array<u32, 2> = construct %11, 2u
+    %13:vec4<i32> = call %f2, %12
+    ret %13
+  }
+}
+%f0 = func():vec4<i32> {
+  $B4: {
+    %15:array<u32, 1> = construct 1u
+    %16:vec4<i32> = call %f1, %15
+    ret %16
+  }
+}
+%main = func():void {
+  $B5: {
+    %18:vec4<i32> = call %f0
+    ret
+  }
+}
+)";
+
+    Run(DirectVariableAccess, DirectVariableAccessConfig{});
+
+    EXPECT_EQ(expect, str());
+}
+
+}  // namespace immediate_as_tests
 
 ////////////////////////////////////////////////////////////////////////////////
 // 'storage' address space
@@ -1449,7 +2115,7 @@ $B1: {  # root
 }
 )";
 
-    Run(DirectVariableAccess, DirectVariableAccessOptions{});
+    Run(DirectVariableAccess, DirectVariableAccessConfig{});
 
     EXPECT_EQ(expect, str());
 }
@@ -1536,7 +2202,7 @@ $B1: {  # root
 }
 )";
 
-    Run(DirectVariableAccess, DirectVariableAccessOptions{});
+    Run(DirectVariableAccess, DirectVariableAccessConfig{});
 
     EXPECT_EQ(expect, str());
 }
@@ -1616,7 +2282,7 @@ $B1: {  # root
 }
 )";
 
-    Run(DirectVariableAccess, DirectVariableAccessOptions{});
+    Run(DirectVariableAccess, DirectVariableAccessConfig{});
 
     EXPECT_EQ(expect, str());
 }
@@ -1651,7 +2317,7 @@ TEST_F(IR_DirectVariableAccessTest_StorageAS, CallChaining) {
         {
             // res += f0(&(*p)[1]);
             auto* call_0 = b.Call(fn_0, b.Access(ty.ptr<storage, vec4<f32>, read>(), fn_1_p, 1_i));
-            b.Store(res, b.Add(ty.f32(), b.Load(res), call_0));
+            b.Store(res, b.Add(b.Load(res), call_0));
         }
         {
             // let p_vec = &(*p)[1];
@@ -1659,13 +2325,13 @@ TEST_F(IR_DirectVariableAccessTest_StorageAS, CallChaining) {
             auto* p_vec = b.Access(ty.ptr<storage, vec4<f32>, read>(), fn_1_p, 1_i);
             b.ir.SetName(p_vec, "p_vec");
             auto* call_0 = b.Call(fn_0, p_vec);
-            b.Store(res, b.Add(ty.f32(), b.Load(res), call_0));
+            b.Store(res, b.Add(b.Load(res), call_0));
         }
         {
             // res += f0(&U.arr[2].mat[1]);
             auto* access = b.Access(ty.ptr<storage, vec4<f32>, read>(), S, 0_u, 2_i, 0_u, 1_i);
             auto* call_0 = b.Call(fn_0, access);
-            b.Store(res, b.Add(ty.f32(), b.Load(res), call_0));
+            b.Store(res, b.Add(b.Load(res), call_0));
         }
         {
             // let p_vec = &U.arr[2].mat[1];
@@ -1673,7 +2339,7 @@ TEST_F(IR_DirectVariableAccessTest_StorageAS, CallChaining) {
             auto* p_vec = b.Access(ty.ptr<storage, vec4<f32>, read>(), S, 0_u, 2_i, 0_u, 1_i);
             b.ir.SetName(p_vec, "p_vec");
             auto* call_0 = b.Call(fn_0, p_vec);
-            b.Store(res, b.Add(ty.f32(), b.Load(res), call_0));
+            b.Store(res, b.Add(b.Load(res), call_0));
         }
 
         b.Return(fn_1, b.Load(res));
@@ -1697,7 +2363,7 @@ TEST_F(IR_DirectVariableAccessTest_StorageAS, CallChaining) {
         b.ir.SetName(p0_inner, "p0_inner");
         auto* call_0 = b.Call(ty.f32(), fn_2, p0_inner);
         auto* call_1 = b.Call(ty.f32(), fn_1, fn_3_p1);
-        b.Return(fn_3, b.Add(ty.f32(), call_0, call_1));
+        b.Return(fn_3, b.Add(call_0, call_1));
     });
 
     auto* fn_4 = b.Function("f4", ty.f32());
@@ -1926,13 +2592,13 @@ $B1: {  # root
 }
 )";
 
-    Run(DirectVariableAccess, DirectVariableAccessOptions{});
+    Run(DirectVariableAccess, DirectVariableAccessConfig{});
 
     EXPECT_EQ(expect, str());
 }
 
 TEST_F(IR_DirectVariableAccessTest_StorageAS, CallChaining2) {
-    auto* T3 = ty.vec4<i32>();
+    auto* T3 = ty.vec4i();
     auto* T2 = ty.array(T3, 5);
     auto* T1 = ty.array(T2, 5);
     auto* T = ty.array(T1, 5);
@@ -2048,7 +2714,7 @@ $B1: {  # root
 }
 )";
 
-    Run(DirectVariableAccess, DirectVariableAccessOptions{});
+    Run(DirectVariableAccess, DirectVariableAccessConfig{});
 
     EXPECT_EQ(expect, str());
 }
@@ -2069,7 +2735,7 @@ TEST_F(IR_DirectVariableAccessTest_WorkgroupAS, Param_ptr_vec4i32_Via_array_Stat
                  W = b.Var("W", ty.ptr<workgroup, array<vec4<i32>, 8>>());
              });
 
-    auto* fn_a = b.Function("a", ty.vec4<i32>());
+    auto* fn_a = b.Function("a", ty.vec4i());
     auto* fn_a_p = b.FunctionParam("p", ty.ptr<workgroup, vec4<i32>>());
     fn_a->SetParams({
         b.FunctionParam("pre", ty.i32()),
@@ -2130,7 +2796,7 @@ $B1: {  # root
 }
 )";
 
-    Run(DirectVariableAccess, DirectVariableAccessOptions{});
+    Run(DirectVariableAccess, DirectVariableAccessConfig{});
 
     EXPECT_EQ(expect, str());
 }
@@ -2206,7 +2872,7 @@ $B1: {  # root
 }
 )";
 
-    Run(DirectVariableAccess, DirectVariableAccessOptions{});
+    Run(DirectVariableAccess, DirectVariableAccessConfig{});
 
     EXPECT_EQ(expect, str());
 }
@@ -2240,7 +2906,7 @@ TEST_F(IR_DirectVariableAccessTest_WorkgroupAS, CallChaining) {
         {
             // res += f0(&(*p)[1]);
             auto* call_0 = b.Call(fn_0, b.Access(ty.ptr<workgroup, vec4<f32>>(), fn_1_p, 1_i));
-            b.Store(res, b.Add(ty.f32(), b.Load(res), call_0));
+            b.Store(res, b.Add(b.Load(res), call_0));
         }
         {
             // let p_vec = &(*p)[1];
@@ -2248,13 +2914,13 @@ TEST_F(IR_DirectVariableAccessTest_WorkgroupAS, CallChaining) {
             auto* p_vec = b.Access(ty.ptr<workgroup, vec4<f32>>(), fn_1_p, 1_i);
             b.ir.SetName(p_vec, "p_vec");
             auto* call_0 = b.Call(fn_0, p_vec);
-            b.Store(res, b.Add(ty.f32(), b.Load(res), call_0));
+            b.Store(res, b.Add(b.Load(res), call_0));
         }
         {
             // res += f0(&U.arr[2].mat[1]);
             auto* access = b.Access(ty.ptr<workgroup, vec4<f32>>(), W, 0_u, 2_i, 0_u, 1_i);
             auto* call_0 = b.Call(fn_0, access);
-            b.Store(res, b.Add(ty.f32(), b.Load(res), call_0));
+            b.Store(res, b.Add(b.Load(res), call_0));
         }
         {
             // let p_vec = &U.arr[2].mat[1];
@@ -2262,7 +2928,7 @@ TEST_F(IR_DirectVariableAccessTest_WorkgroupAS, CallChaining) {
             auto* p_vec = b.Access(ty.ptr<workgroup, vec4<f32>>(), W, 0_u, 2_i, 0_u, 1_i);
             b.ir.SetName(p_vec, "p_vec");
             auto* call_0 = b.Call(fn_0, p_vec);
-            b.Store(res, b.Add(ty.f32(), b.Load(res), call_0));
+            b.Store(res, b.Add(b.Load(res), call_0));
         }
 
         b.Return(fn_1, b.Load(res));
@@ -2286,7 +2952,7 @@ TEST_F(IR_DirectVariableAccessTest_WorkgroupAS, CallChaining) {
         b.ir.SetName(p0_inner, "p0_inner");
         auto* call_0 = b.Call(ty.f32(), fn_2, p0_inner);
         auto* call_1 = b.Call(ty.f32(), fn_1, fn_3_p1);
-        b.Return(fn_3, b.Add(ty.f32(), call_0, call_1));
+        b.Return(fn_3, b.Add(call_0, call_1));
     });
 
     auto* fn_4 = b.Function("f4", ty.f32());
@@ -2515,13 +3181,13 @@ $B1: {  # root
 }
 )";
 
-    Run(DirectVariableAccess, DirectVariableAccessOptions{});
+    Run(DirectVariableAccess, DirectVariableAccessConfig{});
 
     EXPECT_EQ(expect, str());
 }
 
 TEST_F(IR_DirectVariableAccessTest_WorkgroupAS, CallChaining2) {
-    auto* T3 = ty.vec4<i32>();
+    auto* T3 = ty.vec4i();
     auto* T2 = ty.array(T3, 5);
     auto* T1 = ty.array(T2, 5);
     auto* T = ty.array(T1, 5);
@@ -2636,7 +3302,7 @@ $B1: {  # root
 }
 )";
 
-    Run(DirectVariableAccess, DirectVariableAccessOptions{});
+    Run(DirectVariableAccess, DirectVariableAccessConfig{});
 
     EXPECT_EQ(expect, str());
 }
@@ -2924,7 +3590,7 @@ $B1: {  # root
 
     auto* expect = src;
 
-    Run(DirectVariableAccess, DirectVariableAccessOptions{});
+    Run(DirectVariableAccess, DirectVariableAccessConfig{});
 
     EXPECT_EQ(expect, str());
 }
@@ -3074,7 +3740,7 @@ $B1: {  # root
 
     auto* expect = src;
 
-    Run(DirectVariableAccess, DirectVariableAccessOptions{});
+    Run(DirectVariableAccess, DirectVariableAccessConfig{});
 
     EXPECT_EQ(expect, str());
 }
@@ -3272,7 +3938,7 @@ $B1: {  # root
 
     auto* expect = src;
 
-    Run(DirectVariableAccess, DirectVariableAccessOptions{});
+    Run(DirectVariableAccess, DirectVariableAccessConfig{});
 
     EXPECT_EQ(expect, str());
 }
@@ -3306,7 +3972,7 @@ TEST_F(IR_DirectVariableAccessTest_PrivateAS, Enabled_CallChaining) {
         {
             // res += f0(&(*p)[1]);
             auto* call_0 = b.Call(fn_0, b.Access(ty.ptr<private_, vec4<f32>>(), fn_1_p, 1_i));
-            b.Store(res, b.Add(ty.f32(), b.Load(res), call_0));
+            b.Store(res, b.Add(b.Load(res), call_0));
         }
         {
             // let p_vec = &(*p)[1];
@@ -3314,13 +3980,13 @@ TEST_F(IR_DirectVariableAccessTest_PrivateAS, Enabled_CallChaining) {
             auto* p_vec = b.Access(ty.ptr<private_, vec4<f32>>(), fn_1_p, 1_i);
             b.ir.SetName(p_vec, "p_vec");
             auto* call_0 = b.Call(fn_0, p_vec);
-            b.Store(res, b.Add(ty.f32(), b.Load(res), call_0));
+            b.Store(res, b.Add(b.Load(res), call_0));
         }
         {
             // res += f0(&U.arr[2].mat[1]);
             auto* access = b.Access(ty.ptr<private_, vec4<f32>>(), P, 0_u, 2_i, 0_u, 1_i);
             auto* call_0 = b.Call(fn_0, access);
-            b.Store(res, b.Add(ty.f32(), b.Load(res), call_0));
+            b.Store(res, b.Add(b.Load(res), call_0));
         }
         {
             // let p_vec = &U.arr[2].mat[1];
@@ -3328,7 +3994,7 @@ TEST_F(IR_DirectVariableAccessTest_PrivateAS, Enabled_CallChaining) {
             auto* p_vec = b.Access(ty.ptr<private_, vec4<f32>>(), P, 0_u, 2_i, 0_u, 1_i);
             b.ir.SetName(p_vec, "p_vec");
             auto* call_0 = b.Call(fn_0, p_vec);
-            b.Store(res, b.Add(ty.f32(), b.Load(res), call_0));
+            b.Store(res, b.Add(b.Load(res), call_0));
         }
 
         b.Return(fn_1, b.Load(res));
@@ -3352,7 +4018,7 @@ TEST_F(IR_DirectVariableAccessTest_PrivateAS, Enabled_CallChaining) {
         b.ir.SetName(p0_inner, "p0_inner");
         auto* call_0 = b.Call(ty.f32(), fn_2, p0_inner);
         auto* call_1 = b.Call(ty.f32(), fn_1, fn_3_p1);
-        b.Return(fn_3, b.Add(ty.f32(), call_0, call_1));
+        b.Return(fn_3, b.Add(call_0, call_1));
     });
 
     auto* fn_4 = b.Function("f4", ty.f32());
@@ -3615,7 +4281,7 @@ TEST_F(IR_DirectVariableAccessTest_PrivateAS, Disabled_CallChaining) {
         {
             // res += f0(&(*p)[1]);
             auto* call_0 = b.Call(fn_0, b.Access(ty.ptr<private_, vec4<f32>>(), fn_1_p, 1_i));
-            b.Store(res, b.Add(ty.f32(), b.Load(res), call_0));
+            b.Store(res, b.Add(b.Load(res), call_0));
         }
         {
             // let p_vec = &(*p)[1];
@@ -3623,13 +4289,13 @@ TEST_F(IR_DirectVariableAccessTest_PrivateAS, Disabled_CallChaining) {
             auto* p_vec = b.Access(ty.ptr<private_, vec4<f32>>(), fn_1_p, 1_i);
             b.ir.SetName(p_vec, "p_vec");
             auto* call_0 = b.Call(fn_0, p_vec);
-            b.Store(res, b.Add(ty.f32(), b.Load(res), call_0));
+            b.Store(res, b.Add(b.Load(res), call_0));
         }
         {
             // res += f0(&U.arr[2].mat[1]);
             auto* access = b.Access(ty.ptr<private_, vec4<f32>>(), P, 0_u, 2_i, 0_u, 1_i);
             auto* call_0 = b.Call(fn_0, access);
-            b.Store(res, b.Add(ty.f32(), b.Load(res), call_0));
+            b.Store(res, b.Add(b.Load(res), call_0));
         }
         {
             // let p_vec = &U.arr[2].mat[1];
@@ -3637,7 +4303,7 @@ TEST_F(IR_DirectVariableAccessTest_PrivateAS, Disabled_CallChaining) {
             auto* p_vec = b.Access(ty.ptr<private_, vec4<f32>>(), P, 0_u, 2_i, 0_u, 1_i);
             b.ir.SetName(p_vec, "p_vec");
             auto* call_0 = b.Call(fn_0, p_vec);
-            b.Store(res, b.Add(ty.f32(), b.Load(res), call_0));
+            b.Store(res, b.Add(b.Load(res), call_0));
         }
 
         b.Return(fn_1, b.Load(res));
@@ -3661,7 +4327,7 @@ TEST_F(IR_DirectVariableAccessTest_PrivateAS, Disabled_CallChaining) {
         b.ir.SetName(p0_inner, "p0_inner");
         auto* call_0 = b.Call(ty.f32(), fn_2, p0_inner);
         auto* call_1 = b.Call(ty.f32(), fn_1, fn_3_p1);
-        b.Return(fn_3, b.Add(ty.f32(), call_0, call_1));
+        b.Return(fn_3, b.Add(call_0, call_1));
     });
 
     auto* fn_4 = b.Function("f4", ty.f32());
@@ -3762,13 +4428,13 @@ $B1: {  # root
 
     auto* expect = src;
 
-    Run(DirectVariableAccess, DirectVariableAccessOptions{});
+    Run(DirectVariableAccess, DirectVariableAccessConfig{});
 
     EXPECT_EQ(expect, str());
 }
 
 TEST_F(IR_DirectVariableAccessTest_PrivateAS, Enabled_CallChaining2) {
-    auto* T3 = ty.vec4<i32>();
+    auto* T3 = ty.vec4i();
     auto* T2 = ty.array(T3, 5);
     auto* T1 = ty.array(T2, 5);
     auto* T = ty.array(T1, 5);
@@ -3890,7 +4556,7 @@ $B1: {  # root
 }
 
 TEST_F(IR_DirectVariableAccessTest_PrivateAS, Disabled_CallChaining2) {
-    auto* T3 = ty.vec4<i32>();
+    auto* T3 = ty.vec4i();
     auto* T2 = ty.array(T3, 5);
     auto* T1 = ty.array(T2, 5);
     auto* T = ty.array(T1, 5);
@@ -3970,7 +4636,7 @@ $B1: {  # root
 
     auto* expect = src;
 
-    Run(DirectVariableAccess, DirectVariableAccessOptions{});
+    Run(DirectVariableAccess, DirectVariableAccessConfig{});
 
     EXPECT_EQ(expect, str());
 }
@@ -4009,7 +4675,7 @@ TEST_F(IR_DirectVariableAccessTest_FunctionAS, Enabled_LocalPtr) {
 
     auto* expect = src;  // Nothing changes
 
-    Run(DirectVariableAccess, DirectVariableAccessOptions{});
+    Run(DirectVariableAccess, DirectVariableAccessConfig{});
 
     EXPECT_EQ(expect, str());
 }
@@ -4429,7 +5095,7 @@ str = struct @align(4) {
 
     auto* expect = src;
 
-    Run(DirectVariableAccess, DirectVariableAccessOptions{});
+    Run(DirectVariableAccess, DirectVariableAccessConfig{});
 
     EXPECT_EQ(expect, str());
 }
@@ -4485,7 +5151,7 @@ str = struct @align(4) {
 
     auto* expect = src;
 
-    Run(DirectVariableAccess, DirectVariableAccessOptions{});
+    Run(DirectVariableAccess, DirectVariableAccessConfig{});
 
     EXPECT_EQ(expect, str());
 }
@@ -4517,7 +5183,7 @@ TEST_F(IR_DirectVariableAccessTest_FunctionAS, Enabled_CallChaining) {
             {
                 // res += f0(&(*p)[1]);
                 auto* call_0 = b.Call(f0, b.Access(ty.ptr<function, vec4<f32>>(), p, 1_i));
-                b.Store(res, b.Add(ty.f32(), b.Load(res), call_0));
+                b.Store(res, b.Add(b.Load(res), call_0));
             }
             {
                 // let p_vec = &(*p)[1];
@@ -4525,7 +5191,7 @@ TEST_F(IR_DirectVariableAccessTest_FunctionAS, Enabled_CallChaining) {
                 auto* p_vec = b.Access(ty.ptr<function, vec4<f32>>(), p, 1_i);
                 b.ir.SetName(p_vec, "p_vec");
                 auto* call_0 = b.Call(f0, p_vec);
-                b.Store(res, b.Add(ty.f32(), b.Load(res), call_0));
+                b.Store(res, b.Add(b.Load(res), call_0));
             }
             b.Return(f1, b.Load(res));
         });
@@ -4737,7 +5403,7 @@ TEST_F(IR_DirectVariableAccessTest_FunctionAS, Disabled_CallChaining) {
             {
                 // res += f0(&(*p)[1]);
                 auto* call_0 = b.Call(f0, b.Access(ty.ptr<function, vec4<f32>>(), p, 1_i));
-                b.Store(res, b.Add(ty.f32(), b.Load(res), call_0));
+                b.Store(res, b.Add(b.Load(res), call_0));
             }
             {
                 // let p_vec = &(*p)[1];
@@ -4745,7 +5411,7 @@ TEST_F(IR_DirectVariableAccessTest_FunctionAS, Disabled_CallChaining) {
                 auto* p_vec = b.Access(ty.ptr<function, vec4<f32>>(), p, 1_i);
                 b.ir.SetName(p_vec, "p_vec");
                 auto* call_0 = b.Call(f0, p_vec);
-                b.Store(res, b.Add(ty.f32(), b.Load(res), call_0));
+                b.Store(res, b.Add(b.Load(res), call_0));
             }
             b.Return(f1, b.Load(res));
         });
@@ -4857,13 +5523,13 @@ Outer = struct @align(16) {
 
     auto* expect = src;
 
-    Run(DirectVariableAccess, DirectVariableAccessOptions{});
+    Run(DirectVariableAccess, DirectVariableAccessConfig{});
 
     EXPECT_EQ(expect, str());
 }
 
 TEST_F(IR_DirectVariableAccessTest_FunctionAS, Enabled_CallChaining2) {
-    auto* T3 = ty.vec4<i32>();
+    auto* T3 = ty.vec4i();
     auto* T2 = ty.array(T3, 5);
     auto* T1 = ty.array(T2, 5);
     auto* T = ty.array(T1, 5);
@@ -4974,7 +5640,7 @@ TEST_F(IR_DirectVariableAccessTest_FunctionAS, Enabled_CallChaining2) {
 }
 
 TEST_F(IR_DirectVariableAccessTest_FunctionAS, Disabled_CallChaining2) {
-    auto* T3 = ty.vec4<i32>();
+    auto* T3 = ty.vec4i();
     auto* T2 = ty.array(T3, 5);
     auto* T1 = ty.array(T2, 5);
     auto* T = ty.array(T1, 5);
@@ -5046,7 +5712,7 @@ TEST_F(IR_DirectVariableAccessTest_FunctionAS, Disabled_CallChaining2) {
 
     auto* expect = src;
 
-    Run(DirectVariableAccess, DirectVariableAccessOptions{});
+    Run(DirectVariableAccess, DirectVariableAccessConfig{});
 
     EXPECT_EQ(expect, str());
 }
@@ -5076,8 +5742,8 @@ TEST_F(IR_DirectVariableAccessTest_HandleAS, Enabled_LocalTextureSampler) {
         auto* t = b.Load(tex);
         auto* s = b.Load(samp);
 
-        b.Let("p", b.Call(ty.vec4<f32>(), core::BuiltinFn::kTextureGather, 0_u, t, s,
-                          b.Splat(ty.vec2<f32>(), 0_f)));
+        b.Let("p", b.Call(ty.vec4f(), core::BuiltinFn::kTextureGather, 0_u, t, s,
+                          b.Splat(ty.vec2f(), 0_f)));
         b.Return(fn);
     });
 
@@ -5107,6 +5773,51 @@ $B1: {  # root
     EXPECT_EQ(expect, str());
 }
 
+TEST_F(IR_DirectVariableAccessTest_HandleAS, External_LocalTextureSampler) {
+    auto* tex = b.Var("tex", handle, ty.external_texture(), core::Access::kRead);
+    tex->SetBindingPoint(0, 0);
+    b.ir.root_block->Append(tex);
+
+    auto* samp = b.Var("samp", handle, ty.sampler(), core::Access::kRead);
+    samp->SetBindingPoint(0, 1);
+    b.ir.root_block->Append(samp);
+
+    auto* fn = b.Function("f", ty.void_());
+    b.Append(fn->Block(), [&] {
+        auto* t = b.Load(tex);
+        auto* s = b.Load(samp);
+
+        b.Let("p", b.Call(ty.vec4f(), core::BuiltinFn::kTextureSampleBaseClampToEdge, t, s,
+                          b.Splat(ty.vec2f(), 0_f)));
+        b.Return(fn);
+    });
+
+    auto* src = R"(
+$B1: {  # root
+  %tex:ptr<handle, texture_external, read> = var undef @binding_point(0, 0)
+  %samp:ptr<handle, sampler, read> = var undef @binding_point(0, 1)
+}
+
+%f = func():void {
+  $B2: {
+    %4:texture_external = load %tex
+    %5:sampler = load %samp
+    %6:vec4<f32> = textureSampleBaseClampToEdge %4, %5, vec2<f32>(0.0f)
+    %p:vec4<f32> = let %6
+    ret
+  }
+}
+)";
+
+    EXPECT_EQ(src, str());
+
+    auto* expect = src;  // Nothing changes
+
+    Run(DirectVariableAccess, kTransformExternalHandle);
+
+    EXPECT_EQ(expect, str());
+}
+
 TEST_F(IR_DirectVariableAccessTest_HandleAS, Enabled_LocalTextureParamSampler) {
     auto* tex =
         b.Var("tex", handle, ty.sampled_texture(core::type::TextureDimension::k2d, ty.f32()),
@@ -5125,8 +5836,8 @@ TEST_F(IR_DirectVariableAccessTest_HandleAS, Enabled_LocalTextureParamSampler) {
     b.Append(fn->Block(), [&] {
         auto* t = b.Load(tex);
 
-        b.Let("p", b.Call(ty.vec4<f32>(), core::BuiltinFn::kTextureGather, 0_u, t, s,
-                          b.Splat(ty.vec2<f32>(), 0_f)));
+        b.Let("p", b.Call(ty.vec4f(), core::BuiltinFn::kTextureGather, 0_u, t, s,
+                          b.Splat(ty.vec2f(), 0_f)));
         b.Return(fn);
     });
 
@@ -5190,6 +5901,87 @@ $B1: {  # root
     EXPECT_EQ(expect, str());
 }
 
+TEST_F(IR_DirectVariableAccessTest_HandleAS, External_LocalTextureParamSampler) {
+    auto* tex = b.Var("tex", handle, ty.external_texture(), core::Access::kRead);
+    tex->SetBindingPoint(0, 0);
+    b.ir.root_block->Append(tex);
+
+    auto* samp = b.Var("samp", handle, ty.sampler(), core::Access::kRead);
+    samp->SetBindingPoint(0, 1);
+    b.ir.root_block->Append(samp);
+
+    auto* s = b.FunctionParam("s", ty.sampler());
+
+    auto* fn = b.Function("f", ty.void_());
+    fn->SetParams({s});
+    b.Append(fn->Block(), [&] {
+        auto* t = b.Load(tex);
+
+        b.Let("p", b.Call(ty.vec4f(), core::BuiltinFn::kTextureSampleBaseClampToEdge, t, s,
+                          b.Splat(ty.vec2f(), 0_f)));
+        b.Return(fn);
+    });
+
+    auto* fn2 = b.Function("g", ty.void_());
+    b.Append(fn2->Block(), [&] {
+        auto* s2 = b.Load(samp);
+        b.Call(ty.void_(), fn, s2);
+        b.Return(fn2);
+    });
+
+    auto* src = R"(
+$B1: {  # root
+  %tex:ptr<handle, texture_external, read> = var undef @binding_point(0, 0)
+  %samp:ptr<handle, sampler, read> = var undef @binding_point(0, 1)
+}
+
+%f = func(%s:sampler):void {
+  $B2: {
+    %5:texture_external = load %tex
+    %6:vec4<f32> = textureSampleBaseClampToEdge %5, %s, vec2<f32>(0.0f)
+    %p:vec4<f32> = let %6
+    ret
+  }
+}
+%g = func():void {
+  $B3: {
+    %9:sampler = load %samp
+    %10:void = call %f, %9
+    ret
+  }
+}
+)";
+
+    EXPECT_EQ(src, str());
+
+    auto* expect = R"(
+$B1: {  # root
+  %tex:ptr<handle, texture_external, read> = var undef @binding_point(0, 0)
+  %samp:ptr<handle, sampler, read> = var undef @binding_point(0, 1)
+}
+
+%f = func(%s:sampler):void {
+  $B2: {
+    %5:texture_external = load %tex
+    %6:vec4<f32> = textureSampleBaseClampToEdge %5, %s, vec2<f32>(0.0f)
+    %p:vec4<f32> = let %6
+    ret
+  }
+}
+%g = func():void {
+  $B3: {
+    %9:sampler = load %samp
+    %10:void = call %f, %9
+    ret
+  }
+}
+)";
+
+    Run(DirectVariableAccess, kTransformExternalHandle);
+
+    EXPECT_EQ(expect, str());
+}
+
 TEST_F(IR_DirectVariableAccessTest_HandleAS, Enabled_LocalTextureParamTextureLoad) {
     auto* tex =
         b.Var("tex", handle, ty.sampled_texture(core::type::TextureDimension::k2d, ty.f32()),
@@ -5203,8 +5995,8 @@ TEST_F(IR_DirectVariableAccessTest_HandleAS, Enabled_LocalTextureParamTextureLoa
     auto* fn = b.Function("f", ty.void_());
     fn->SetParams({t});
     b.Append(fn->Block(), [&] {
-        b.Let("p", b.Call(ty.vec4<f32>(), core::BuiltinFn::kTextureLoad, t,
-                          b.Splat(ty.vec2<u32>(), 0_u), 0_u));
+        b.Let("p",
+              b.Call(ty.vec4f(), core::BuiltinFn::kTextureLoad, t, b.Splat(ty.vec2u(), 0_u), 0_u));
         b.Return(fn);
     });
 
@@ -5264,6 +6056,76 @@ $B1: {  # root
     EXPECT_EQ(expect, str());
 }
 
+TEST_F(IR_DirectVariableAccessTest_HandleAS, External_LocalTextureParamTextureLoad) {
+    auto* tex = b.Var("tex", handle, ty.external_texture(), core::Access::kRead);
+    tex->SetBindingPoint(0, 0);
+    b.ir.root_block->Append(tex);
+
+    auto* t = b.FunctionParam("texparam", ty.external_texture());
+
+    auto* fn = b.Function("f", ty.void_());
+    fn->SetParams({t});
+    b.Append(fn->Block(), [&] {
+        b.Let("p", b.Call(ty.vec4f(), core::BuiltinFn::kTextureLoad, t, b.Splat(ty.vec2u(), 0_u)));
+        b.Return(fn);
+    });
+
+    auto* fn2 = b.Function("g", ty.void_());
+    b.Append(fn2->Block(), [&] {
+        auto* t2 = b.Load(tex);
+        b.Call(ty.void_(), fn, t2);
+        b.Return(fn2);
+    });
+
+    auto* src = R"(
+$B1: {  # root
+  %tex:ptr<handle, texture_external, read> = var undef @binding_point(0, 0)
+}
+
+%f = func(%texparam:texture_external):void {
+  $B2: {
+    %4:vec4<f32> = textureLoad %texparam, vec2<u32>(0u)
+    %p:vec4<f32> = let %4
+    ret
+  }
+}
+%g = func():void {
+  $B3: {
+    %7:texture_external = load %tex
+    %8:void = call %f, %7
+    ret
+  }
+}
+)";
+
+    EXPECT_EQ(src, str());
+
+    auto* expect = R"(
+$B1: {  # root
+  %tex:ptr<handle, texture_external, read> = var undef @binding_point(0, 0)
+}
+
+%f = func():void {
+  $B2: {
+    %3:texture_external = load %tex
+    %4:vec4<f32> = textureLoad %3, vec2<u32>(0u)
+    %p:vec4<f32> = let %4
+    ret
+  }
+}
+%g = func():void {
+  $B3: {
+    %7:void = call %f
+    ret
+  }
+}
+)";
+
+    Run(DirectVariableAccess, kTransformExternalHandle);
+
+    EXPECT_EQ(expect, str());
+}
+
 TEST_F(IR_DirectVariableAccessTest_HandleAS, Enabled_ParamTextureLocalSampler) {
     auto* tex_ty = ty.sampled_texture(core::type::TextureDimension::k2d, ty.f32());
     auto* tex = b.Var("tex", handle, tex_ty, core::Access::kRead);
@@ -5281,8 +6143,8 @@ TEST_F(IR_DirectVariableAccessTest_HandleAS, Enabled_ParamTextureLocalSampler) {
     b.Append(fn->Block(), [&] {
         auto* s = b.Load(samp);
 
-        b.Let("p", b.Call(ty.vec4<f32>(), core::BuiltinFn::kTextureGather, 0_u, t, s,
-                          b.Splat(ty.vec2<f32>(), 0_f)));
+        b.Let("p", b.Call(ty.vec4f(), core::BuiltinFn::kTextureGather, 0_u, t, s,
+                          b.Splat(ty.vec2f(), 0_f)));
         b.Return(fn);
     });
 
@@ -5346,6 +6208,88 @@ $B1: {  # root
     EXPECT_EQ(expect, str());
 }
 
+TEST_F(IR_DirectVariableAccessTest_HandleAS, External_ParamTextureLocalSampler) {
+    auto* tex_ty = ty.external_texture();
+    auto* tex = b.Var("tex", handle, tex_ty, core::Access::kRead);
+    tex->SetBindingPoint(0, 0);
+    b.ir.root_block->Append(tex);
+
+    auto* samp = b.Var("samp", handle, ty.sampler(), core::Access::kRead);
+    samp->SetBindingPoint(0, 1);
+    b.ir.root_block->Append(samp);
+
+    auto* t = b.FunctionParam("t", tex_ty);
+
+    auto* fn = b.Function("f", ty.void_());
+    fn->SetParams({t});
+    b.Append(fn->Block(), [&] {
+        auto* s = b.Load(samp);
+
+        b.Let("p", b.Call(ty.vec4f(), core::BuiltinFn::kTextureSampleBaseClampToEdge, t, s,
+                          b.Splat(ty.vec2f(), 0_f)));
+        b.Return(fn);
+    });
+
+    auto* fn2 = b.Function("g", ty.void_());
+    b.Append(fn2->Block(), [&] {
+        auto* t2 = b.Load(tex);
+        b.Call(ty.void_(), fn, t2);
+        b.Return(fn2);
+    });
+
+    auto* src = R"(
+$B1: {  # root
+  %tex:ptr<handle, texture_external, read> = var undef @binding_point(0, 0)
+  %samp:ptr<handle, sampler, read> = var undef @binding_point(0, 1)
+}
+
+%f = func(%t:texture_external):void {
+  $B2: {
+    %5:sampler = load %samp
+    %6:vec4<f32> = textureSampleBaseClampToEdge %t, %5, vec2<f32>(0.0f)
+    %p:vec4<f32> = let %6
+    ret
+  }
+}
+%g = func():void {
+  $B3: {
+    %9:texture_external = load %tex
+    %10:void = call %f, %9
+    ret
+  }
+}
+)";
+
+    EXPECT_EQ(src, str());
+
+    auto* expect = R"(
+$B1: {  # root
+  %tex:ptr<handle, texture_external, read> = var undef @binding_point(0, 0)
+  %samp:ptr<handle, sampler, read> = var undef @binding_point(0, 1)
+}
+
+%f = func():void {
+  $B2: {
+    %4:texture_external = load %tex
+    %5:sampler = load %samp
+    %6:vec4<f32> = textureSampleBaseClampToEdge %4, %5, vec2<f32>(0.0f)
+    %p:vec4<f32> = let %6
+    ret
+  }
+}
+%g = func():void {
+  $B3: {
+    %9:void = call %f
+    ret
+  }
+}
+)";
+
+    Run(DirectVariableAccess, kTransformExternalHandle);
+
+    EXPECT_EQ(expect, str());
+}
+
 TEST_F(IR_DirectVariableAccessTest_HandleAS, Enabled_ParamTextureParamSampler) {
     auto* tex_ty = ty.sampled_texture(core::type::TextureDimension::k2d, ty.f32());
     auto* tex = b.Var("tex", handle, tex_ty, core::Access::kRead);
@@ -5362,8 +6306,8 @@ TEST_F(IR_DirectVariableAccessTest_HandleAS, Enabled_ParamTextureParamSampler) {
     auto* fn = b.Function("f", ty.void_());
     fn->SetParams({t, s});
     b.Append(fn->Block(), [&] {
-        b.Let("p", b.Call(ty.vec4<f32>(), core::BuiltinFn::kTextureGather, 0_u, t, s,
-                          b.Splat(ty.vec2<f32>(), 0_f)));
+        b.Let("p", b.Call(ty.vec4f(), core::BuiltinFn::kTextureGather, 0_u, t, s,
+                          b.Splat(ty.vec2f(), 0_f)));
         b.Return(fn);
     });
 
@@ -5428,6 +6372,88 @@ $B1: {  # root
     EXPECT_EQ(expect, str());
 }
 
+TEST_F(IR_DirectVariableAccessTest_HandleAS, External_ParamTextureParamSampler) {
+    auto* tex_ty = ty.external_texture();
+    auto* tex = b.Var("tex", handle, tex_ty, core::Access::kRead);
+    tex->SetBindingPoint(0, 0);
+    b.ir.root_block->Append(tex);
+
+    auto* samp = b.Var("samp", handle, ty.sampler(), core::Access::kRead);
+    samp->SetBindingPoint(0, 1);
+    b.ir.root_block->Append(samp);
+
+    auto* t = b.FunctionParam("t", tex_ty);
+    auto* s = b.FunctionParam("s", ty.sampler());
+
+    auto* fn = b.Function("f", ty.void_());
+    fn->SetParams({t, s});
+    b.Append(fn->Block(), [&] {
+        b.Let("p", b.Call(ty.vec4f(), core::BuiltinFn::kTextureSampleBaseClampToEdge, t, s,
+                          b.Splat(ty.vec2f(), 0_f)));
+        b.Return(fn);
+    });
+
+    auto* fn2 = b.Function("g", ty.void_());
+    b.Append(fn2->Block(), [&] {
+        auto* s2 = b.Load(samp);
+        auto* t2 = b.Load(tex);
+        b.Call(ty.void_(), fn, t2, s2);
+        b.Return(fn2);
+    });
+
+    auto* src = R"(
+$B1: {  # root
+  %tex:ptr<handle, texture_external, read> = var undef @binding_point(0, 0)
+  %samp:ptr<handle, sampler, read> = var undef @binding_point(0, 1)
+}
+
+%f = func(%t:texture_external, %s:sampler):void {
+  $B2: {
+    %6:vec4<f32> = textureSampleBaseClampToEdge %t, %s, vec2<f32>(0.0f)
+    %p:vec4<f32> = let %6
+    ret
+  }
+}
+%g = func():void {
+  $B3: {
+    %9:sampler = load %samp
+    %10:texture_external = load %tex
+    %11:void = call %f, %10, %9
+    ret
+  }
+}
+)";
+
+    EXPECT_EQ(src, str());
+
+    auto* expect = R"(
+$B1: {  # root
+  %tex:ptr<handle, texture_external, read> = var undef @binding_point(0, 0)
+  %samp:ptr<handle, sampler, read> = var undef @binding_point(0, 1)
+}
+
+%f = func(%s:sampler):void {
+  $B2: {
+    %5:texture_external = load %tex
+    %6:vec4<f32> = textureSampleBaseClampToEdge %5, %s, vec2<f32>(0.0f)
+    %p:vec4<f32> = let %6
+    ret
+  }
+}
+%g = func():void {
+  $B3: {
+    %9:sampler = load %samp
+    %10:void = call %f, %9
+    ret
+  }
+}
+)";
+
+    Run(DirectVariableAccess, kTransformExternalHandle);
+
+    EXPECT_EQ(expect, str());
+}
+
 TEST_F(IR_DirectVariableAccessTest_HandleAS, Enabled_MultiFunction) {
     auto* tex_ty = ty.sampled_texture(core::type::TextureDimension::k2d, ty.f32());
     auto* tex = b.Var("tex", handle, tex_ty, core::Access::kRead);
@@ -5444,8 +6470,8 @@ TEST_F(IR_DirectVariableAccessTest_HandleAS, Enabled_MultiFunction) {
     auto* fn = b.Function("f", ty.void_());
     fn->SetParams({t, s});
     b.Append(fn->Block(), [&] {
-        b.Let("p", b.Call(ty.vec4<f32>(), core::BuiltinFn::kTextureGather, 0_u, t, s,
-                          b.Splat(ty.vec2<f32>(), 0_f)));
+        b.Let("p", b.Call(ty.vec4f(), core::BuiltinFn::kTextureGather, 0_u, t, s,
+                          b.Splat(ty.vec2f(), 0_f)));
         b.Return(fn);
     });
 
@@ -5530,6 +6556,107 @@ $B1: {  # root
     EXPECT_EQ(expect, str());
 }
 
+TEST_F(IR_DirectVariableAccessTest_HandleAS, External_MultiFunction) {
+    auto* tex_ty = ty.external_texture();
+    auto* tex = b.Var("tex", handle, tex_ty, core::Access::kRead);
+    tex->SetBindingPoint(0, 0);
+    b.ir.root_block->Append(tex);
+
+    auto* samp = b.Var("samp", handle, ty.sampler(), core::Access::kRead);
+    samp->SetBindingPoint(0, 1);
+    b.ir.root_block->Append(samp);
+
+    auto* t = b.FunctionParam("t", tex_ty);
+    auto* s = b.FunctionParam("s", ty.sampler());
+
+    auto* fn = b.Function("f", ty.void_());
+    fn->SetParams({t, s});
+    b.Append(fn->Block(), [&] {
+        b.Let("p", b.Call(ty.vec4f(), core::BuiltinFn::kTextureLoad, t, b.Splat(ty.vec2i(), 0_i)));
+        b.Return(fn);
+    });
+
+    auto* t2 = b.FunctionParam("t", tex_ty);
+    auto* fn2 = b.Function("g", ty.void_());
+    fn2->SetParams({t2});
+    b.Append(fn2->Block(), [&] {
+        auto* s2 = b.Load(samp);
+        b.Call(ty.void_(), fn, t2, s2);
+        b.Return(fn2);
+    });
+
+    auto* fn3 = b.Function("h", ty.void_());
+    b.Append(fn3->Block(), [&] {
+        auto* t3 = b.Load(tex);
+        b.Call(ty.void_(), fn2, t3);
+        b.Return(fn3);
+    });
+
+    auto* src = R"(
+$B1: {  # root
+  %tex:ptr<handle, texture_external, read> = var undef @binding_point(0, 0)
+  %samp:ptr<handle, sampler, read> = var undef @binding_point(0, 1)
+}
+
+%f = func(%t:texture_external, %s:sampler):void {
+  $B2: {
+    %6:vec4<f32> = textureLoad %t, vec2<i32>(0i)
+    %p:vec4<f32> = let %6
+    ret
+  }
+}
+%g = func(%t_1:texture_external):void {  # %t_1: 't'
+  $B3: {
+    %10:sampler = load %samp
+    %11:void = call %f, %t_1, %10
+    ret
+  }
+}
+%h = func():void {
+  $B4: {
+    %13:texture_external = load %tex
+    %14:void = call %g, %13
+    ret
+  }
+}
+)";
+
+    EXPECT_EQ(src, str());
+
+    auto* expect = R"(
+$B1: {  # root
+  %tex:ptr<handle, texture_external, read> = var undef @binding_point(0, 0)
+  %samp:ptr<handle, sampler, read> = var undef @binding_point(0, 1)
+}
+
+%f = func(%s:sampler):void {
+  $B2: {
+    %5:texture_external = load %tex
+    %6:vec4<f32> = textureLoad %5, vec2<i32>(0i)
+    %p:vec4<f32> = let %6
+    ret
+  }
+}
+%g = func():void {
+  $B3: {
+    %9:sampler = load %samp
+    %10:void = call %f, %9
+    ret
+  }
+}
+%h = func():void {
+  $B4: {
+    %12:void = call %g
+    ret
+  }
+}
+)";
+
+    Run(DirectVariableAccess, kTransformExternalHandle);
+
+    EXPECT_EQ(expect, str());
+}
+
 TEST_F(IR_DirectVariableAccessTest_HandleAS, Disabled_MultiFunction) {
     auto* tex_ty = ty.sampled_texture(core::type::TextureDimension::k2d, ty.f32());
     auto* tex = b.Var("tex", handle, tex_ty, core::Access::kRead);
@@ -5546,8 +6673,8 @@ TEST_F(IR_DirectVariableAccessTest_HandleAS, Disabled_MultiFunction) {
     auto* fn = b.Function("f", ty.void_());
     fn->SetParams({t, s});
     b.Append(fn->Block(), [&] {
-        b.Let("p", b.Call(ty.vec4<f32>(), core::BuiltinFn::kTextureGather, 0_u, t, s,
-                          b.Splat(ty.vec2<f32>(), 0_f)));
+        b.Let("p", b.Call(ty.vec4f(), core::BuiltinFn::kTextureGather, 0_u, t, s,
+                          b.Splat(ty.vec2f(), 0_f)));
         b.Return(fn);
     });
 
@@ -5600,7 +6727,7 @@ $B1: {  # root
 
     auto* expect = src;  // No change
 
-    Run(DirectVariableAccess, DirectVariableAccessOptions{});
+    Run(DirectVariableAccess, DirectVariableAccessConfig{});
 
     EXPECT_EQ(expect, str());
 }
@@ -5623,10 +6750,10 @@ TEST_F(IR_DirectVariableAccessTest_HandleAS, Enabled_DuplicateParam) {
     b.Append(fn->Block(), [&] {
         auto* s = b.Load(samp);
 
-        b.Let("p1", b.Call(ty.vec4<f32>(), core::BuiltinFn::kTextureGather, 0_u, t1, s,
-                           b.Splat(ty.vec2<f32>(), 0_f)));
-        b.Let("p2", b.Call(ty.vec4<f32>(), core::BuiltinFn::kTextureGather, 0_u, t2, s,
-                           b.Splat(ty.vec2<f32>(), 0_f)));
+        b.Let("p1", b.Call(ty.vec4f(), core::BuiltinFn::kTextureGather, 0_u, t1, s,
+                           b.Splat(ty.vec2f(), 0_f)));
+        b.Let("p2", b.Call(ty.vec4f(), core::BuiltinFn::kTextureGather, 0_u, t2, s,
+                           b.Splat(ty.vec2f(), 0_f)));
         b.Return(fn);
     });
 
@@ -5697,6 +6824,88 @@ $B1: {  # root
     EXPECT_EQ(expect, str());
 }
 
+TEST_F(IR_DirectVariableAccessTest_HandleAS, External_DuplicateParam) {
+    auto* tex_ty = ty.external_texture();
+    auto* tex = b.Var("tex", handle, tex_ty, core::Access::kRead);
+    tex->SetBindingPoint(0, 0);
+    b.ir.root_block->Append(tex);
+
+    auto* t1 = b.FunctionParam("t1", tex_ty);
+    auto* t2 = b.FunctionParam("t2", tex_ty);
+
+    auto* fn = b.Function("f", ty.void_());
+    fn->SetParams({t1, t2});
+    b.Append(fn->Block(), [&] {
+        b.Let("p1",
+              b.Call(ty.vec4f(), core::BuiltinFn::kTextureLoad, t1, b.Splat(ty.vec2i(), 0_i)));
+        b.Let("p2",
+              b.Call(ty.vec4f(), core::BuiltinFn::kTextureLoad, t2, b.Splat(ty.vec2i(), 0_i)));
+        b.Return(fn);
+    });
+
+    auto* fn2 = b.Function("g", ty.void_());
+    b.Append(fn2->Block(), [&] {
+        auto* t3 = b.Load(tex);
+        auto* t4 = b.Load(tex);
+        b.Call(ty.void_(), fn, t3, t4);
+        b.Return(fn2);
+    });
+
+    auto* src = R"(
+$B1: {  # root
+  %tex:ptr<handle, texture_external, read> = var undef @binding_point(0, 0)
+}
+
+%f = func(%t1:texture_external, %t2:texture_external):void {
+  $B2: {
+    %5:vec4<f32> = textureLoad %t1, vec2<i32>(0i)
+    %p1:vec4<f32> = let %5
+    %7:vec4<f32> = textureLoad %t2, vec2<i32>(0i)
+    %p2:vec4<f32> = let %7
+    ret
+  }
+}
+%g = func():void {
+  $B3: {
+    %10:texture_external = load %tex
+    %11:texture_external = load %tex
+    %12:void = call %f, %10, %11
+    ret
+  }
+}
+)";
+
+    EXPECT_EQ(src, str());
+
+    auto* expect = R"(
+$B1: {  # root
+  %tex:ptr<handle, texture_external, read> = var undef @binding_point(0, 0)
+}
+
+%f = func():void {
+  $B2: {
+    %3:texture_external = load %tex
+    %4:texture_external = load %tex
+    %5:vec4<f32> = textureLoad %3, vec2<i32>(0i)
+    %p1:vec4<f32> = let %5
+    %7:vec4<f32> = textureLoad %4, vec2<i32>(0i)
+    %p2:vec4<f32> = let %7
+    ret
+  }
+}
+%g = func():void {
+  $B3: {
+    %10:void = call %f
+    ret
+  }
+}
+)";
+
+    Run(DirectVariableAccess, kTransformExternalHandle);
+
+    EXPECT_EQ(expect, str());
+}
+
 TEST_F(IR_DirectVariableAccessTest_HandleAS, Enabled_Fork) {
     auto* tex_ty = ty.sampled_texture(core::type::TextureDimension::k2d, ty.f32());
     auto* tex1 = b.Var("tex1", handle, tex_ty, core::Access::kRead);
@@ -5716,8 +6925,8 @@ TEST_F(IR_DirectVariableAccessTest_HandleAS, Enabled_Fork) {
     fn->SetParams({t});
     b.Append(fn->Block(), [&] {
         auto* s = b.Load(samp);
-        b.Let("p", b.Call(ty.vec4<f32>(), core::BuiltinFn::kTextureGather, 0_u, t, s,
-                          b.Splat(ty.vec2<f32>(), 0_f)));
+        b.Let("p", b.Call(ty.vec4f(), core::BuiltinFn::kTextureGather, 0_u, t, s,
+                          b.Splat(ty.vec2f(), 0_f)));
         b.Return(fn);
     });
 
@@ -5812,6 +7021,110 @@ $B1: {  # root
     EXPECT_EQ(expect, str());
 }
 
+TEST_F(IR_DirectVariableAccessTest_HandleAS, External_Fork) {
+    auto* tex_ty = ty.external_texture();
+    auto* tex1 = b.Var("tex1", handle, tex_ty, core::Access::kRead);
+    tex1->SetBindingPoint(0, 0);
+    b.ir.root_block->Append(tex1);
+    auto* tex2 = b.Var("tex2", handle, tex_ty, core::Access::kRead);
+    tex2->SetBindingPoint(0, 1);
+    b.ir.root_block->Append(tex2);
+
+    auto* t = b.FunctionParam("t", tex_ty);
+
+    auto* fn = b.Function("f", ty.void_());
+    fn->SetParams({t});
+    b.Append(fn->Block(), [&] {
+        b.Let("p", b.Call(ty.vec4f(), core::BuiltinFn::kTextureLoad, t, b.Splat(ty.vec2i(), 0_i)));
+        b.Return(fn);
+    });
+
+    auto* fn2 = b.Function("g", ty.void_());
+    b.Append(fn2->Block(), [&] {
+        auto* t2 = b.Load(tex1);
+        b.Call(ty.void_(), fn, t2);
+        b.Return(fn2);
+    });
+
+    auto* fn3 = b.Function("h", ty.void_());
+    b.Append(fn3->Block(), [&] {
+        auto* t2 = b.Load(tex2);
+        b.Call(ty.void_(), fn, t2);
+        b.Return(fn3);
+    });
+
+    auto* src = R"(
+$B1: {  # root
+  %tex1:ptr<handle, texture_external, read> = var undef @binding_point(0, 0)
+  %tex2:ptr<handle, texture_external, read> = var undef @binding_point(0, 1)
+}
+
+%f = func(%t:texture_external):void {
+  $B2: {
+    %5:vec4<f32> = textureLoad %t, vec2<i32>(0i)
+    %p:vec4<f32> = let %5
+    ret
+  }
+}
+%g = func():void {
+  $B3: {
+    %8:texture_external = load %tex1
+    %9:void = call %f, %8
+    ret
+  }
+}
+%h = func():void {
+  $B4: {
+    %11:texture_external = load %tex2
+    %12:void = call %f, %11
+    ret
+  }
+}
+)";
+
+    EXPECT_EQ(src, str());
+
+    auto* expect = R"(
+$B1: {  # root
+  %tex1:ptr<handle, texture_external, read> = var undef @binding_point(0, 0)
+  %tex2:ptr<handle, texture_external, read> = var undef @binding_point(0, 1)
+}
+
+%f = func():void {
+  $B2: {
+    %4:texture_external = load %tex1
+    %5:vec4<f32> = textureLoad %4, vec2<i32>(0i)
+    %p:vec4<f32> = let %5
+    ret
+  }
+}
+%f_1 = func():void {  # %f_1: 'f'
+  $B3: {
+    %8:texture_external = load %tex2
+    %9:vec4<f32> = textureLoad %8, vec2<i32>(0i)
+    %p_1:vec4<f32> = let %9  # %p_1: 'p'
+    ret
+  }
+}
+%g = func():void {
+  $B4: {
+    %12:void = call %f
+    ret
+  }
+}
+%h = func():void {
+  $B5: {
+    %14:void = call %f_1
+    ret
+  }
+}
+)";
+
+    Run(DirectVariableAccess, kTransformExternalHandle);
+
+    EXPECT_EQ(expect, str());
+}
+
 TEST_F(IR_DirectVariableAccessTest_HandleAS, Enabled_TextureBindingArrayParam) {
     auto* texture_type = ty.sampled_texture(core::type::TextureDimension::k2d, ty.f32());
     auto* var_ts = b.Var("ts", ty.ptr<handle>(ty.binding_array(texture_type, 3u)));
@@ -5824,7 +7137,7 @@ TEST_F(IR_DirectVariableAccessTest_HandleAS, Enabled_TextureBindingArrayParam) {
 
     b.Append(fn->Block(), [&] {
         auto* t = b.Access(texture_type, p, 0_i);
-        b.Call(ty.vec4<f32>(), core::BuiltinFn::kTextureLoad, t, b.Splat(ty.vec2<u32>(), 0_u), 0_u);
+        b.Call(ty.vec4f(), core::BuiltinFn::kTextureLoad, t, b.Splat(ty.vec2u(), 0_u), 0_u);
         b.Return(fn);
     });
 
@@ -5895,7 +7208,7 @@ TEST_F(IR_DirectVariableAccessTest_HandleAS, Enabled_TextureFromBindingArrayPara
     fn->SetParams({p});
 
     b.Append(fn->Block(), [&] {
-        b.Call(ty.vec4<f32>(), core::BuiltinFn::kTextureLoad, p, b.Splat(ty.vec2<u32>(), 0_u), 0_u);
+        b.Call(ty.vec4f(), core::BuiltinFn::kTextureLoad, p, b.Splat(ty.vec2u(), 0_u), 0_u);
         b.Return(fn);
     });
 
@@ -6030,7 +7343,7 @@ $B1: {  # root
 }
 )";
 
-    Run(DirectVariableAccess, DirectVariableAccessOptions{});
+    Run(DirectVariableAccess, DirectVariableAccessConfig{});
 
     EXPECT_EQ(expect, str());
 }
@@ -6096,7 +7409,7 @@ $B1: {  # root
 }
 )";
 
-    Run(DirectVariableAccess, DirectVariableAccessOptions{});
+    Run(DirectVariableAccess, DirectVariableAccessConfig{});
 
     EXPECT_EQ(expect, str());
 }
@@ -6112,7 +7425,7 @@ using IR_DirectVariableAccessTest_Complex = TransformTest;
 
 TEST_F(IR_DirectVariableAccessTest_Complex, Param_ptr_mixed_vec4i32_ViaMultiple) {
     auto* str_ = ty.Struct(mod.symbols.New("str"), {
-                                                       {mod.symbols.Register("i"), ty.vec4<i32>()},
+                                                       {mod.symbols.Register("i"), ty.vec4i()},
                                                    });
 
     Var* U = nullptr;
@@ -6153,17 +7466,17 @@ TEST_F(IR_DirectVariableAccessTest_Complex, Param_ptr_mixed_vec4i32_ViaMultiple)
                  W_arr_arr = b.Var<workgroup, array<array<vec4<i32>, 8>, 4>>("W_arr_arr");
              });
 
-    auto* fn_u = b.Function("fn_u", ty.vec4<i32>());
+    auto* fn_u = b.Function("fn_u", ty.vec4i());
     auto* fn_u_p = b.FunctionParam("p", ty.ptr<uniform, vec4<i32>, read>());
     fn_u->SetParams({fn_u_p});
     b.Append(fn_u->Block(), [&] { b.Return(fn_u, b.Load(fn_u_p)); });
 
-    auto* fn_s = b.Function("fn_s", ty.vec4<i32>());
+    auto* fn_s = b.Function("fn_s", ty.vec4i());
     auto* fn_s_p = b.FunctionParam("p", ty.ptr<storage, vec4<i32>, read>());
     fn_s->SetParams({fn_s_p});
     b.Append(fn_s->Block(), [&] { b.Return(fn_s, b.Load(fn_s_p)); });
 
-    auto* fn_w = b.Function("fn_w", ty.vec4<i32>());
+    auto* fn_w = b.Function("fn_w", ty.vec4i());
     auto* fn_w_p = b.FunctionParam("p", ty.ptr<workgroup, vec4<i32>>());
     fn_w->SetParams({fn_w_p});
     b.Append(fn_w->Block(), [&] { b.Return(fn_w, b.Load(fn_w_p)); });
@@ -6541,7 +7854,7 @@ $B1: {  # root
 }
 )";
 
-    Run(DirectVariableAccess, DirectVariableAccessOptions{});
+    Run(DirectVariableAccess, DirectVariableAccessConfig{});
 
     EXPECT_EQ(expect, str());
 }
@@ -6665,7 +7978,7 @@ $B1: {  # root
 }
 )";
 
-    Run(DirectVariableAccess, DirectVariableAccessOptions{});
+    Run(DirectVariableAccess, DirectVariableAccessConfig{});
 
     EXPECT_EQ(expect, str());
 }
@@ -6802,7 +8115,7 @@ $B1: {  # root
 }
 )";
 
-    Run(DirectVariableAccess, DirectVariableAccessOptions{});
+    Run(DirectVariableAccess, DirectVariableAccessConfig{});
 
     EXPECT_EQ(expect, str());
 }
@@ -6927,12 +8240,1372 @@ $B1: {  # root
 }
 )";
 
-    Run(DirectVariableAccess, DirectVariableAccessOptions{});
+    Run(DirectVariableAccess, DirectVariableAccessConfig{});
 
     EXPECT_EQ(expect, str());
 }
 
 }  // namespace complex_tests
+
+////////////////////////////////////////////////////////////////////////////////
+// buffer_view tests
+////////////////////////////////////////////////////////////////////////////////
+namespace buffer_view_test {
+
+struct IR_DirectVariableAccessTest_BufferView : public TransformTest {
+    void SetUp() override { mod.properties.Add(Property::kAllowBufferTypes); }
+};
+
+TEST_F(IR_DirectVariableAccessTest_BufferView, Simple_BufferLength) {
+    auto* v = b.Var("v", ty.ptr(storage, ty.unsized_buffer()));
+    v->SetBindingPoint(0, 0);
+    mod.root_block->Append(v);
+
+    auto* foo = b.Function("foo", ty.void_());
+    auto* p = b.FunctionParam("p", ty.ptr(storage, ty.unsized_buffer()));
+    foo->SetParams({p});
+    b.Append(foo->Block(), [&] {
+        b.Call(ty.u32(), BuiltinFn::kBufferLength, p);
+        b.Return(foo);
+    });
+
+    auto* main = b.Function("main", ty.void_());
+    b.Append(main->Block(), [&] {
+        b.Call(ty.void_(), foo, v);
+        b.Return(main);
+    });
+
+    auto* src = R"(
+$B1: {  # root
+  %v:ptr<storage, buffer, read_write> = var undef @binding_point(0, 0)
+}
+
+%foo = func(%p:ptr<storage, buffer, read_write>):void {
+  $B2: {
+    %4:u32 = bufferLength %p
+    ret
+  }
+}
+%main = func():void {
+  $B3: {
+    %6:void = call %foo, %v
+    ret
+  }
+}
+)";
+
+    EXPECT_EQ(src, str());
+
+    auto* expect = R"(
+$B1: {  # root
+  %v:ptr<storage, buffer, read_write> = var undef @binding_point(0, 0)
+}
+
+%foo = func():void {
+  $B2: {
+    %3:u32 = bufferLength %v
+    ret
+  }
+}
+%main = func():void {
+  $B3: {
+    %5:void = call %foo
+    ret
+  }
+}
+)";
+
+    Run(DirectVariableAccess, DirectVariableAccessConfig{});
+
+    EXPECT_EQ(expect, str());
+}
+
+TEST_F(IR_DirectVariableAccessTest_BufferView, Simple_BufferView) {
+    auto* v = b.Var("v", ty.ptr(storage, ty.unsized_buffer()));
+    v->SetBindingPoint(0, 0);
+    mod.root_block->Append(v);
+
+    auto* foo = b.Function("foo", ty.void_());
+    auto* p = b.FunctionParam("p", ty.ptr(storage, ty.unsized_buffer()));
+    auto* offset = b.FunctionParam("offset", ty.u32());
+    foo->SetParams({p, offset});
+    b.Append(foo->Block(), [&] {
+        b.CallExplicit(ty.ptr(storage, ty.u32()), BuiltinFn::kBufferView,
+                       Vector<TemplateParameter, 1>{ty.u32()}, p, offset);
+        b.Return(foo);
+    });
+
+    auto* main = b.Function("main", ty.void_());
+    b.Append(main->Block(), [&] {
+        b.Call(ty.void_(), foo, v, 16_u);
+        b.Return(main);
+    });
+
+    auto* src = R"(
+$B1: {  # root
+  %v:ptr<storage, buffer, read_write> = var undef @binding_point(0, 0)
+}
+
+%foo = func(%p:ptr<storage, buffer, read_write>, %offset:u32):void {
+  $B2: {
+    %5:ptr<storage, u32, read_write> = bufferView<u32> %p, %offset
+    ret
+  }
+}
+%main = func():void {
+  $B3: {
+    %7:void = call %foo, %v, 16u
+    ret
+  }
+}
+)";
+
+    EXPECT_EQ(src, str());
+
+    auto* expect = R"(
+$B1: {  # root
+  %v:ptr<storage, buffer, read_write> = var undef @binding_point(0, 0)
+}
+
+%foo = func(%offset:u32):void {
+  $B2: {
+    %4:ptr<storage, u32, read_write> = bufferView<u32> %v, %offset
+    ret
+  }
+}
+%main = func():void {
+  $B3: {
+    %6:void = call %foo, 16u
+    ret
+  }
+}
+)";
+
+    Run(DirectVariableAccess, DirectVariableAccessConfig{});
+
+    EXPECT_EQ(expect, str());
+}
+
+TEST_F(IR_DirectVariableAccessTest_BufferView, Simple_BufferArrayView) {
+    auto* v = b.Var("v", ty.ptr(storage, ty.unsized_buffer()));
+    v->SetBindingPoint(0, 0);
+    mod.root_block->Append(v);
+
+    auto* foo = b.Function("foo", ty.void_());
+    auto* p = b.FunctionParam("p", ty.ptr(storage, ty.unsized_buffer()));
+    auto* offset = b.FunctionParam("offset", ty.u32());
+    auto* size = b.FunctionParam("size", ty.u32());
+    foo->SetParams({p, offset, size});
+    b.Append(foo->Block(), [&] {
+        b.CallExplicit(ty.ptr(storage, ty.runtime_array(ty.u32())), BuiltinFn::kBufferArrayView,
+                       Vector<TemplateParameter, 1>{ty.runtime_array(ty.u32())}, p, offset, size);
+        b.Return(foo);
+    });
+
+    auto* main = b.Function("main", ty.void_());
+    b.Append(main->Block(), [&] {
+        b.Call(ty.void_(), foo, v, 16_u, 64_u);
+        b.Return(main);
+    });
+
+    auto* src = R"(
+$B1: {  # root
+  %v:ptr<storage, buffer, read_write> = var undef @binding_point(0, 0)
+}
+
+%foo = func(%p:ptr<storage, buffer, read_write>, %offset:u32, %size:u32):void {
+  $B2: {
+    %6:ptr<storage, array<u32>, read_write> = bufferArrayView<array<u32>> %p, %offset, %size
+    ret
+  }
+}
+%main = func():void {
+  $B3: {
+    %8:void = call %foo, %v, 16u, 64u
+    ret
+  }
+}
+)";
+
+    EXPECT_EQ(src, str());
+
+    auto* expect = R"(
+$B1: {  # root
+  %v:ptr<storage, buffer, read_write> = var undef @binding_point(0, 0)
+}
+
+%foo = func(%offset:u32, %size:u32):void {
+  $B2: {
+    %5:ptr<storage, array<u32>, read_write> = bufferArrayView<array<u32>> %v, %offset, %size
+    ret
+  }
+}
+%main = func():void {
+  $B3: {
+    %7:void = call %foo, 16u, 64u
+    ret
+  }
+}
+)";
+
+    Run(DirectVariableAccess, DirectVariableAccessConfig{});
+
+    EXPECT_EQ(expect, str());
+}
+
+TEST_F(IR_DirectVariableAccessTest_BufferView, BufferView_Chain) {
+    auto* v = b.Var("v", ty.ptr(workgroup, ty.buffer(128)));
+    mod.root_block->Append(v);
+
+    auto* arr_ty = ty.array(ty.vec4(ty.u32()), 4_u);
+    auto* bar = b.Function("bar", ty.void_());
+    auto* bar_p = b.FunctionParam("p", ty.ptr(workgroup, arr_ty));
+    bar->SetParams({bar_p});
+    b.Append(bar->Block(), [&] {
+        auto* a = b.Access(ty.ptr(workgroup, ty.vec4(ty.u32())), bar_p, 3_u);
+        b.LoadVectorElement(a, 1_u);
+        b.Return(bar);
+    });
+
+    auto* foo = b.Function("foo", ty.void_());
+    auto* offset = b.FunctionParam("offset", ty.u32());
+    foo->SetParams({offset});
+    b.Append(foo->Block(), [&] {
+        auto* call = b.CallExplicit(ty.ptr(workgroup, arr_ty), BuiltinFn::kBufferView,
+                                    Vector<TemplateParameter, 1>{arr_ty}, v, offset);
+        b.Call(ty.void_(), bar, call);
+        b.Return(foo);
+    });
+
+    auto* src = R"(
+$B1: {  # root
+  %v:ptr<workgroup, buffer<128>, read_write> = var undef
+}
+
+%bar = func(%p:ptr<workgroup, array<vec4<u32>, 4>, read_write>):void {
+  $B2: {
+    %4:ptr<workgroup, vec4<u32>, read_write> = access %p, 3u
+    %5:u32 = load_vector_element %4, 1u
+    ret
+  }
+}
+%foo = func(%offset:u32):void {
+  $B3: {
+    %8:ptr<workgroup, array<vec4<u32>, 4>, read_write> = bufferView<array<vec4<u32>, 4>> %v, %offset
+    %9:void = call %bar, %8
+    ret
+  }
+}
+)";
+
+    EXPECT_EQ(src, str());
+
+    auto* expect = R"(
+$B1: {  # root
+  %v:ptr<workgroup, buffer<128>, read_write> = var undef
+}
+
+%bar = func(%p_view_args:array<u32, 1>):void {
+  $B2: {
+    %4:u32 = access %p_view_args, 0u
+    %5:ptr<workgroup, array<vec4<u32>, 4>, read_write> = bufferView<array<vec4<u32>, 4>> %v, %4
+    %6:ptr<workgroup, vec4<u32>, read_write> = access %5, 3u
+    %7:u32 = load_vector_element %6, 1u
+    ret
+  }
+}
+%foo = func(%offset:u32):void {
+  $B3: {
+    %10:array<u32, 1> = construct %offset
+    %11:void = call %bar, %10
+    ret
+  }
+}
+)";
+
+    Run(DirectVariableAccess, DirectVariableAccessConfig{});
+
+    EXPECT_EQ(expect, str());
+}
+
+TEST_F(IR_DirectVariableAccessTest_BufferView, BufferView_Chain_WithLength) {
+    auto* v = b.Var("v", ty.ptr(workgroup, ty.buffer(128)));
+    mod.root_block->Append(v);
+
+    auto* arr_ty = ty.array(ty.vec4(ty.u32()), 4_u);
+    auto* bar = b.Function("bar", ty.void_());
+    auto* bar_p = b.FunctionParam("p", ty.ptr(workgroup, arr_ty));
+    bar->SetParams({bar_p});
+    b.Append(bar->Block(), [&] {
+        auto* a = b.Access(ty.ptr(workgroup, ty.vec4(ty.u32())), bar_p, 3_u);
+        b.LoadVectorElement(a, 1_u);
+        b.Return(bar);
+    });
+
+    auto* foo = b.Function("foo", ty.void_());
+    auto* offset = b.FunctionParam("offset", ty.u32());
+    auto* length = b.FunctionParam("length", ty.u32());
+    foo->SetParams({offset, length});
+    b.Append(foo->Block(), [&] {
+        auto* call = b.CallExplicit(ty.ptr(workgroup, arr_ty), BuiltinFn::kBufferView,
+                                    Vector<TemplateParameter, 1>{arr_ty}, v, offset, length);
+        b.Call(ty.void_(), bar, call);
+        b.Return(foo);
+    });
+
+    auto* src = R"(
+$B1: {  # root
+  %v:ptr<workgroup, buffer<128>, read_write> = var undef
+}
+
+%bar = func(%p:ptr<workgroup, array<vec4<u32>, 4>, read_write>):void {
+  $B2: {
+    %4:ptr<workgroup, vec4<u32>, read_write> = access %p, 3u
+    %5:u32 = load_vector_element %4, 1u
+    ret
+  }
+}
+%foo = func(%offset:u32, %length:u32):void {
+  $B3: {
+    %9:ptr<workgroup, array<vec4<u32>, 4>, read_write> = bufferView<array<vec4<u32>, 4>> %v, %offset, %length
+    %10:void = call %bar, %9
+    ret
+  }
+}
+)";
+
+    EXPECT_EQ(src, str());
+
+    auto* expect = R"(
+$B1: {  # root
+  %v:ptr<workgroup, buffer<128>, read_write> = var undef
+}
+
+%bar = func(%p_view_args:array<u32, 2>):void {
+  $B2: {
+    %4:u32 = access %p_view_args, 0u
+    %5:u32 = access %p_view_args, 1u
+    %6:ptr<workgroup, array<vec4<u32>, 4>, read_write> = bufferView<array<vec4<u32>, 4>> %v, %4, %5
+    %7:ptr<workgroup, vec4<u32>, read_write> = access %6, 3u
+    %8:u32 = load_vector_element %7, 1u
+    ret
+  }
+}
+%foo = func(%offset:u32, %length:u32):void {
+  $B3: {
+    %12:array<u32, 2> = construct %offset, %length
+    %13:void = call %bar, %12
+    ret
+  }
+}
+)";
+
+    Run(DirectVariableAccess, DirectVariableAccessConfig{});
+
+    EXPECT_EQ(expect, str());
+}
+
+TEST_F(IR_DirectVariableAccessTest_BufferView, BufferArrayView_Chain) {
+    auto* v = b.Var("v", ty.ptr(workgroup, ty.buffer(128)));
+    mod.root_block->Append(v);
+
+    auto* arr_ty = ty.runtime_array(ty.vec4(ty.u32()));
+    auto* bar = b.Function("bar", ty.void_());
+    auto* bar_p = b.FunctionParam("p", ty.ptr(workgroup, arr_ty));
+    bar->SetParams({bar_p});
+    b.Append(bar->Block(), [&] {
+        auto* a = b.Access(ty.ptr(workgroup, ty.vec4(ty.u32())), bar_p, 3_u);
+        b.LoadVectorElement(a, 1_u);
+        b.Return(bar);
+    });
+
+    auto* foo = b.Function("foo", ty.void_());
+    auto* offset = b.FunctionParam("offset", ty.u32());
+    auto* size = b.FunctionParam("size", ty.u32());
+    foo->SetParams({offset, size});
+    b.Append(foo->Block(), [&] {
+        auto* call = b.CallExplicit(ty.ptr(workgroup, arr_ty), BuiltinFn::kBufferArrayView,
+                                    Vector<TemplateParameter, 1>{arr_ty}, v, offset, size);
+        b.Call(ty.void_(), bar, call);
+        b.Return(foo);
+    });
+
+    auto* src = R"(
+$B1: {  # root
+  %v:ptr<workgroup, buffer<128>, read_write> = var undef
+}
+
+%bar = func(%p:ptr<workgroup, array<vec4<u32>>, read_write>):void {
+  $B2: {
+    %4:ptr<workgroup, vec4<u32>, read_write> = access %p, 3u
+    %5:u32 = load_vector_element %4, 1u
+    ret
+  }
+}
+%foo = func(%offset:u32, %size:u32):void {
+  $B3: {
+    %9:ptr<workgroup, array<vec4<u32>>, read_write> = bufferArrayView<array<vec4<u32>>> %v, %offset, %size
+    %10:void = call %bar, %9
+    ret
+  }
+}
+)";
+
+    EXPECT_EQ(src, str());
+
+    auto* expect = R"(
+$B1: {  # root
+  %v:ptr<workgroup, buffer<128>, read_write> = var undef
+}
+
+%bar = func(%p_view_args:array<u32, 2>):void {
+  $B2: {
+    %4:u32 = access %p_view_args, 0u
+    %5:u32 = access %p_view_args, 1u
+    %6:ptr<workgroup, array<vec4<u32>>, read_write> = bufferArrayView<array<vec4<u32>>> %v, %4, %5
+    %7:ptr<workgroup, vec4<u32>, read_write> = access %6, 3u
+    %8:u32 = load_vector_element %7, 1u
+    ret
+  }
+}
+%foo = func(%offset:u32, %size:u32):void {
+  $B3: {
+    %12:array<u32, 2> = construct %offset, %size
+    %13:void = call %bar, %12
+    ret
+  }
+}
+)";
+
+    Run(DirectVariableAccess, DirectVariableAccessConfig{});
+
+    EXPECT_EQ(expect, str());
+}
+
+TEST_F(IR_DirectVariableAccessTest_BufferView, BufferArrayView_Chain_WithLength) {
+    auto* v = b.Var("v", ty.ptr(workgroup, ty.buffer(128)));
+    mod.root_block->Append(v);
+
+    auto* arr_ty = ty.runtime_array(ty.vec4(ty.u32()));
+    auto* bar = b.Function("bar", ty.void_());
+    auto* bar_p = b.FunctionParam("p", ty.ptr(workgroup, arr_ty));
+    bar->SetParams({bar_p});
+    b.Append(bar->Block(), [&] {
+        auto* a = b.Access(ty.ptr(workgroup, ty.vec4(ty.u32())), bar_p, 3_u);
+        b.LoadVectorElement(a, 1_u);
+        b.Return(bar);
+    });
+
+    auto* foo = b.Function("foo", ty.void_());
+    auto* offset = b.FunctionParam("offset", ty.u32());
+    auto* size = b.FunctionParam("size", ty.u32());
+    auto* length = b.FunctionParam("length", ty.u32());
+    foo->SetParams({offset, size, length});
+    b.Append(foo->Block(), [&] {
+        auto* call = b.CallExplicit(ty.ptr(workgroup, arr_ty), BuiltinFn::kBufferArrayView,
+                                    Vector<TemplateParameter, 1>{arr_ty}, v, offset, size, length);
+        b.Call(ty.void_(), bar, call);
+        b.Return(foo);
+    });
+
+    auto* src = R"(
+$B1: {  # root
+  %v:ptr<workgroup, buffer<128>, read_write> = var undef
+}
+
+%bar = func(%p:ptr<workgroup, array<vec4<u32>>, read_write>):void {
+  $B2: {
+    %4:ptr<workgroup, vec4<u32>, read_write> = access %p, 3u
+    %5:u32 = load_vector_element %4, 1u
+    ret
+  }
+}
+%foo = func(%offset:u32, %size:u32, %length:u32):void {
+  $B3: {
+    %10:ptr<workgroup, array<vec4<u32>>, read_write> = bufferArrayView<array<vec4<u32>>> %v, %offset, %size, %length
+    %11:void = call %bar, %10
+    ret
+  }
+}
+)";
+
+    EXPECT_EQ(src, str());
+
+    auto* expect = R"(
+$B1: {  # root
+  %v:ptr<workgroup, buffer<128>, read_write> = var undef
+}
+
+%bar = func(%p_view_args:array<u32, 3>):void {
+  $B2: {
+    %4:u32 = access %p_view_args, 0u
+    %5:u32 = access %p_view_args, 1u
+    %6:u32 = access %p_view_args, 2u
+    %7:ptr<workgroup, array<vec4<u32>>, read_write> = bufferArrayView<array<vec4<u32>>> %v, %4, %5, %6
+    %8:ptr<workgroup, vec4<u32>, read_write> = access %7, 3u
+    %9:u32 = load_vector_element %8, 1u
+    ret
+  }
+}
+%foo = func(%offset:u32, %size:u32, %length:u32):void {
+  $B3: {
+    %14:array<u32, 3> = construct %offset, %size, %length
+    %15:void = call %bar, %14
+    ret
+  }
+}
+)";
+
+    Run(DirectVariableAccess, DirectVariableAccessConfig{});
+
+    EXPECT_EQ(expect, str());
+}
+
+TEST_F(IR_DirectVariableAccessTest_BufferView, BufferView_MultiChain) {
+    auto* v = b.Var("v", ty.ptr(workgroup, ty.buffer(128)));
+    mod.root_block->Append(v);
+
+    auto* sub_arr_ty = ty.array(ty.vec4(ty.u32()), 4_u);
+    auto* arr_ty = ty.array(sub_arr_ty, 4_u);
+    auto* bar = b.Function("bar", ty.void_());
+    auto* bar_p = b.FunctionParam("p", ty.ptr(workgroup, sub_arr_ty));
+    bar->SetParams({bar_p});
+    b.Append(bar->Block(), [&] {
+        auto* a = b.Access(ty.ptr(workgroup, ty.vec4(ty.u32())), bar_p, 3_u);
+        b.LoadVectorElement(a, 1_u);
+        b.Return(bar);
+    });
+
+    auto* foobar = b.Function("foobar", ty.void_());
+    auto* foobar_q = b.FunctionParam("q", ty.ptr(workgroup, arr_ty));
+    foobar->SetParams({foobar_q});
+    b.Append(foobar->Block(), [&] {
+        auto* a = b.Access(ty.ptr(workgroup, sub_arr_ty), foobar_q, 3_u);
+        b.Call(ty.void_(), bar, a);
+        b.Return(foobar);
+    });
+
+    auto* foo = b.Function("foo", ty.void_());
+    auto* offset = b.FunctionParam("offset", ty.u32());
+    foo->SetParams({offset});
+    b.Append(foo->Block(), [&] {
+        auto* call = b.CallExplicit(ty.ptr(workgroup, arr_ty), BuiltinFn::kBufferView,
+                                    Vector<TemplateParameter, 1>{arr_ty}, v, offset);
+        b.Call(ty.void_(), foobar, call);
+        b.Return(foo);
+    });
+
+    auto* src = R"(
+$B1: {  # root
+  %v:ptr<workgroup, buffer<128>, read_write> = var undef
+}
+
+%bar = func(%p:ptr<workgroup, array<vec4<u32>, 4>, read_write>):void {
+  $B2: {
+    %4:ptr<workgroup, vec4<u32>, read_write> = access %p, 3u
+    %5:u32 = load_vector_element %4, 1u
+    ret
+  }
+}
+%foobar = func(%q:ptr<workgroup, array<array<vec4<u32>, 4>, 4>, read_write>):void {
+  $B3: {
+    %8:ptr<workgroup, array<vec4<u32>, 4>, read_write> = access %q, 3u
+    %9:void = call %bar, %8
+    ret
+  }
+}
+%foo = func(%offset:u32):void {
+  $B4: {
+    %12:ptr<workgroup, array<array<vec4<u32>, 4>, 4>, read_write> = bufferView<array<array<vec4<u32>, 4>, 4>> %v, %offset
+    %13:void = call %foobar, %12
+    ret
+  }
+}
+)";
+
+    EXPECT_EQ(src, str());
+
+    auto* expect = R"(
+$B1: {  # root
+  %v:ptr<workgroup, buffer<128>, read_write> = var undef
+}
+
+%bar = func(%p_view_args:array<u32, 1>, %p_indices:array<u32, 1>):void {
+  $B2: {
+    %5:u32 = access %p_view_args, 0u
+    %6:ptr<workgroup, array<array<vec4<u32>, 4>, 4>, read_write> = bufferView<array<array<vec4<u32>, 4>, 4>> %v, %5
+    %7:u32 = access %p_indices, 0u
+    %8:ptr<workgroup, array<vec4<u32>, 4>, read_write> = access %6, %7
+    %9:ptr<workgroup, vec4<u32>, read_write> = access %8, 3u
+    %10:u32 = load_vector_element %9, 1u
+    ret
+  }
+}
+%foobar = func(%q_view_args:array<u32, 1>):void {
+  $B3: {
+    %13:u32 = access %q_view_args, 0u
+    %14:array<u32, 1> = construct %13
+    %15:array<u32, 1> = construct 3u
+    %16:void = call %bar, %14, %15
+    ret
+  }
+}
+%foo = func(%offset:u32):void {
+  $B4: {
+    %19:array<u32, 1> = construct %offset
+    %20:void = call %foobar, %19
+    ret
+  }
+}
+)";
+
+    Run(DirectVariableAccess, DirectVariableAccessConfig{});
+
+    EXPECT_EQ(expect, str());
+}
+
+TEST_F(IR_DirectVariableAccessTest_BufferView, BufferArrayView_MultiChain) {
+    auto* v = b.Var("v", ty.ptr(workgroup, ty.buffer(128)));
+    mod.root_block->Append(v);
+
+    auto* sub_arr_ty = ty.array(ty.vec4(ty.u32()), 4_u);
+    auto* arr_ty = ty.runtime_array(sub_arr_ty);
+    auto* bar = b.Function("bar", ty.void_());
+    auto* bar_p = b.FunctionParam("p", ty.ptr(workgroup, sub_arr_ty));
+    bar->SetParams({bar_p});
+    b.Append(bar->Block(), [&] {
+        auto* a = b.Access(ty.ptr(workgroup, ty.vec4(ty.u32())), bar_p, 3_u);
+        b.LoadVectorElement(a, 1_u);
+        b.Return(bar);
+    });
+
+    auto* foobar = b.Function("foobar", ty.void_());
+    auto* foobar_q = b.FunctionParam("q", ty.ptr(workgroup, arr_ty));
+    foobar->SetParams({foobar_q});
+    b.Append(foobar->Block(), [&] {
+        auto* a = b.Access(ty.ptr(workgroup, sub_arr_ty), foobar_q, 3_u);
+        b.Call(ty.void_(), bar, a);
+        b.Return(foobar);
+    });
+
+    auto* foo = b.Function("foo", ty.void_());
+    auto* offset = b.FunctionParam("offset", ty.u32());
+    auto* size = b.FunctionParam("size", ty.u32());
+    foo->SetParams({offset, size});
+    b.Append(foo->Block(), [&] {
+        auto* call = b.CallExplicit(ty.ptr(workgroup, arr_ty), BuiltinFn::kBufferArrayView,
+                                    Vector<TemplateParameter, 1>{arr_ty}, v, offset, size);
+        b.Call(ty.void_(), foobar, call);
+        b.Return(foo);
+    });
+
+    auto* src = R"(
+$B1: {  # root
+  %v:ptr<workgroup, buffer<128>, read_write> = var undef
+}
+
+%bar = func(%p:ptr<workgroup, array<vec4<u32>, 4>, read_write>):void {
+  $B2: {
+    %4:ptr<workgroup, vec4<u32>, read_write> = access %p, 3u
+    %5:u32 = load_vector_element %4, 1u
+    ret
+  }
+}
+%foobar = func(%q:ptr<workgroup, array<array<vec4<u32>, 4>>, read_write>):void {
+  $B3: {
+    %8:ptr<workgroup, array<vec4<u32>, 4>, read_write> = access %q, 3u
+    %9:void = call %bar, %8
+    ret
+  }
+}
+%foo = func(%offset:u32, %size:u32):void {
+  $B4: {
+    %13:ptr<workgroup, array<array<vec4<u32>, 4>>, read_write> = bufferArrayView<array<array<vec4<u32>, 4>>> %v, %offset, %size
+    %14:void = call %foobar, %13
+    ret
+  }
+}
+)";
+
+    EXPECT_EQ(src, str());
+
+    auto* expect = R"(
+$B1: {  # root
+  %v:ptr<workgroup, buffer<128>, read_write> = var undef
+}
+
+%bar = func(%p_view_args:array<u32, 2>, %p_indices:array<u32, 1>):void {
+  $B2: {
+    %5:u32 = access %p_view_args, 0u
+    %6:u32 = access %p_view_args, 1u
+    %7:ptr<workgroup, array<array<vec4<u32>, 4>>, read_write> = bufferArrayView<array<array<vec4<u32>, 4>>> %v, %5, %6
+    %8:u32 = access %p_indices, 0u
+    %9:ptr<workgroup, array<vec4<u32>, 4>, read_write> = access %7, %8
+    %10:ptr<workgroup, vec4<u32>, read_write> = access %9, 3u
+    %11:u32 = load_vector_element %10, 1u
+    ret
+  }
+}
+%foobar = func(%q_view_args:array<u32, 2>):void {
+  $B3: {
+    %14:u32 = access %q_view_args, 0u
+    %15:u32 = access %q_view_args, 1u
+    %16:array<u32, 2> = construct %14, %15
+    %17:array<u32, 1> = construct 3u
+    %18:void = call %bar, %16, %17
+    ret
+  }
+}
+%foo = func(%offset:u32, %size:u32):void {
+  $B4: {
+    %22:array<u32, 2> = construct %offset, %size
+    %23:void = call %foobar, %22
+    ret
+  }
+}
+)";
+
+    Run(DirectVariableAccess, DirectVariableAccessConfig{});
+
+    EXPECT_EQ(expect, str());
+}
+
+TEST_F(IR_DirectVariableAccessTest_BufferView, Disambiguate_Fn) {
+    auto* v = b.Var("v", ty.ptr(storage, ty.unsized_buffer()));
+    v->SetBindingPoint(0, 0);
+    b.ir.root_block->Append(v);
+
+    auto* arr_ty = ty.array<u32>();
+
+    auto* bar = b.Function("bar", ty.void_());
+    auto* p = b.FunctionParam("p", ty.ptr(storage, arr_ty));
+    bar->SetParams({p});
+    b.Append(bar->Block(), [&] { b.Return(bar); });
+
+    auto* main = b.Function("main", ty.void_());
+    b.Append(main->Block(), [&] {
+        auto* v1 = b.CallExplicit(ty.ptr(storage, arr_ty), BuiltinFn::kBufferView,
+                                  Vector<TemplateParameter, 1>{arr_ty}, v, 0_u);
+        b.Call(ty.void_(), bar, v1);
+
+        auto* v2 = b.CallExplicit(ty.ptr(storage, arr_ty), BuiltinFn::kBufferArrayView,
+                                  Vector<TemplateParameter, 1>{arr_ty}, v, 0_u, 10_u);
+        b.Call(ty.void_(), bar, v2);
+
+        b.Return(main);
+    });
+
+    auto* src = R"(
+$B1: {  # root
+  %v:ptr<storage, buffer, read_write> = var undef @binding_point(0, 0)
+}
+
+%bar = func(%p:ptr<storage, array<u32>, read_write>):void {
+  $B2: {
+    ret
+  }
+}
+%main = func():void {
+  $B3: {
+    %5:ptr<storage, array<u32>, read_write> = bufferView<array<u32>> %v, 0u
+    %6:void = call %bar, %5
+    %7:ptr<storage, array<u32>, read_write> = bufferArrayView<array<u32>> %v, 0u, 10u
+    %8:void = call %bar, %7
+    ret
+  }
+}
+)";
+
+    EXPECT_EQ(src, str());
+
+    auto* expect = R"(
+$B1: {  # root
+  %v:ptr<storage, buffer, read_write> = var undef @binding_point(0, 0)
+}
+
+%bar = func(%p_view_args:array<u32, 1>):void {
+  $B2: {
+    %4:u32 = access %p_view_args, 0u
+    %5:ptr<storage, array<u32>, read_write> = bufferView<array<u32>> %v, %4
+    ret
+  }
+}
+%bar_1 = func(%p_view_args_1:array<u32, 2>):void {  # %bar_1: 'bar', %p_view_args_1: 'p_view_args'
+  $B3: {
+    %8:u32 = access %p_view_args_1, 0u
+    %9:u32 = access %p_view_args_1, 1u
+    %10:ptr<storage, array<u32>, read_write> = bufferArrayView<array<u32>> %v, %8, %9
+    ret
+  }
+}
+%main = func():void {
+  $B4: {
+    %12:array<u32, 1> = construct 0u
+    %13:void = call %bar, %12
+    %14:array<u32, 2> = construct 0u, 10u
+    %15:void = call %bar_1, %14
+    ret
+  }
+}
+)";
+
+    Run(DirectVariableAccess, DirectVariableAccessConfig{});
+
+    EXPECT_EQ(expect, str());
+}
+
+TEST_F(IR_DirectVariableAccessTest_BufferView, Disambiguate_Length) {
+    auto* v = b.Var("v", ty.ptr(storage, ty.unsized_buffer()));
+    v->SetBindingPoint(0, 0);
+    b.ir.root_block->Append(v);
+
+    auto* arr_ty = ty.array<u32>();
+
+    auto* bar = b.Function("bar", ty.void_());
+    auto* p = b.FunctionParam("p", ty.ptr(storage, arr_ty));
+    bar->SetParams({p});
+    b.Append(bar->Block(), [&] { b.Return(bar); });
+
+    auto* main = b.Function("main", ty.void_());
+    b.Append(main->Block(), [&] {
+        auto* v1 = b.CallExplicit(ty.ptr(storage, arr_ty), BuiltinFn::kBufferView,
+                                  Vector<TemplateParameter, 1>{arr_ty}, v, 0_u);
+        b.Call(ty.void_(), bar, v1);
+
+        auto* v2 = b.CallExplicit(ty.ptr(storage, arr_ty), BuiltinFn::kBufferView,
+                                  Vector<TemplateParameter, 1>{arr_ty}, v, 0_u, 100_u);
+        b.Call(ty.void_(), bar, v2);
+
+        b.Return(main);
+    });
+
+    auto* src = R"(
+$B1: {  # root
+  %v:ptr<storage, buffer, read_write> = var undef @binding_point(0, 0)
+}
+
+%bar = func(%p:ptr<storage, array<u32>, read_write>):void {
+  $B2: {
+    ret
+  }
+}
+%main = func():void {
+  $B3: {
+    %5:ptr<storage, array<u32>, read_write> = bufferView<array<u32>> %v, 0u
+    %6:void = call %bar, %5
+    %7:ptr<storage, array<u32>, read_write> = bufferView<array<u32>> %v, 0u, 100u
+    %8:void = call %bar, %7
+    ret
+  }
+}
+)";
+
+    EXPECT_EQ(src, str());
+
+    auto* expect = R"(
+$B1: {  # root
+  %v:ptr<storage, buffer, read_write> = var undef @binding_point(0, 0)
+}
+
+%bar = func(%p_view_args:array<u32, 1>):void {
+  $B2: {
+    %4:u32 = access %p_view_args, 0u
+    %5:ptr<storage, array<u32>, read_write> = bufferView<array<u32>> %v, %4
+    ret
+  }
+}
+%bar_1 = func(%p_view_args_1:array<u32, 2>):void {  # %bar_1: 'bar', %p_view_args_1: 'p_view_args'
+  $B3: {
+    %8:u32 = access %p_view_args_1, 0u
+    %9:u32 = access %p_view_args_1, 1u
+    %10:ptr<storage, array<u32>, read_write> = bufferView<array<u32>> %v, %8, %9
+    ret
+  }
+}
+%main = func():void {
+  $B4: {
+    %12:array<u32, 1> = construct 0u
+    %13:void = call %bar, %12
+    %14:array<u32, 2> = construct 0u, 100u
+    %15:void = call %bar_1, %14
+    ret
+  }
+}
+)";
+
+    Run(DirectVariableAccess, DirectVariableAccessConfig{});
+
+    EXPECT_EQ(expect, str());
+}
+
+TEST_F(IR_DirectVariableAccessTest_BufferView, MultiLevelPropagation) {
+    auto* v = b.Var("v", ty.ptr(storage, ty.unsized_buffer()));
+    v->SetBindingPoint(0, 0);
+    b.ir.root_block->Append(v);
+
+    auto* arr_ty = ty.array<u32>();
+
+    auto* bar = b.Function("bar", ty.void_());
+    auto* bar_p = b.FunctionParam("p", ty.ptr(storage, arr_ty));
+    bar->SetParams({bar_p});
+    b.Append(bar->Block(), [&] {
+        b.Access(ty.ptr(storage, ty.u32()), bar_p, 0_u);
+        b.Return(bar);
+    });
+
+    auto* foo = b.Function("foo", ty.void_());
+    auto* foo_p = b.FunctionParam("p", ty.ptr(storage, arr_ty));
+    foo->SetParams({foo_p});
+    b.Append(foo->Block(), [&] {
+        b.Call(ty.void_(), bar, foo_p);
+        b.Return(foo);
+    });
+
+    auto* main = b.Function("main", ty.void_());
+    b.Append(main->Block(), [&] {
+        auto* v1 = b.CallExplicit(ty.ptr(storage, arr_ty), BuiltinFn::kBufferView,
+                                  Vector<TemplateParameter, 1>{arr_ty}, v, 0_u);
+        b.Call(ty.void_(), foo, v1);
+        b.Return(main);
+    });
+
+    auto* src = R"(
+$B1: {  # root
+  %v:ptr<storage, buffer, read_write> = var undef @binding_point(0, 0)
+}
+
+%bar = func(%p:ptr<storage, array<u32>, read_write>):void {
+  $B2: {
+    %4:ptr<storage, u32, read_write> = access %p, 0u
+    ret
+  }
+}
+%foo = func(%p_1:ptr<storage, array<u32>, read_write>):void {  # %p_1: 'p'
+  $B3: {
+    %7:void = call %bar, %p_1
+    ret
+  }
+}
+%main = func():void {
+  $B4: {
+    %9:ptr<storage, array<u32>, read_write> = bufferView<array<u32>> %v, 0u
+    %10:void = call %foo, %9
+    ret
+  }
+}
+)";
+
+    EXPECT_EQ(src, str());
+
+    auto* expect = R"(
+$B1: {  # root
+  %v:ptr<storage, buffer, read_write> = var undef @binding_point(0, 0)
+}
+
+%bar = func(%p_view_args:array<u32, 1>):void {
+  $B2: {
+    %4:u32 = access %p_view_args, 0u
+    %5:ptr<storage, array<u32>, read_write> = bufferView<array<u32>> %v, %4
+    %6:ptr<storage, u32, read_write> = access %5, 0u
+    ret
+  }
+}
+%foo = func(%p_view_args_1:array<u32, 1>):void {  # %p_view_args_1: 'p_view_args'
+  $B3: {
+    %9:u32 = access %p_view_args_1, 0u
+    %10:array<u32, 1> = construct %9
+    %11:void = call %bar, %10
+    ret
+  }
+}
+%main = func():void {
+  $B4: {
+    %13:array<u32, 1> = construct 0u
+    %14:void = call %foo, %13
+    ret
+  }
+}
+)";
+
+    Run(DirectVariableAccess, DirectVariableAccessConfig{});
+
+    EXPECT_EQ(expect, str());
+}
+
+TEST_F(IR_DirectVariableAccessTest_BufferView, LetDeclaration) {
+    auto* v = b.Var("v", ty.ptr(storage, ty.unsized_buffer()));
+    v->SetBindingPoint(0, 0);
+    b.ir.root_block->Append(v);
+
+    auto* arr_ty = ty.array<u32>();
+
+    auto* foo = b.Function("foo", ty.void_());
+    auto* p = b.FunctionParam("p", ty.ptr(storage, arr_ty));
+    foo->SetParams({p});
+    b.Append(foo->Block(), [&] { b.Return(foo); });
+
+    auto* main = b.Function("main", ty.void_());
+    b.Append(main->Block(), [&] {
+        auto* v1 = b.CallExplicit(ty.ptr(storage, arr_ty), BuiltinFn::kBufferView,
+                                  Vector<TemplateParameter, 1>{arr_ty}, v, 0_u);
+        auto* l = b.Let("l", v1);
+        b.Call(ty.void_(), foo, l);
+        b.Return(main);
+    });
+
+    auto* src = R"(
+$B1: {  # root
+  %v:ptr<storage, buffer, read_write> = var undef @binding_point(0, 0)
+}
+
+%foo = func(%p:ptr<storage, array<u32>, read_write>):void {
+  $B2: {
+    ret
+  }
+}
+%main = func():void {
+  $B3: {
+    %5:ptr<storage, array<u32>, read_write> = bufferView<array<u32>> %v, 0u
+    %l:ptr<storage, array<u32>, read_write> = let %5
+    %7:void = call %foo, %l
+    ret
+  }
+}
+)";
+
+    EXPECT_EQ(src, str());
+
+    auto* expect = R"(
+$B1: {  # root
+  %v:ptr<storage, buffer, read_write> = var undef @binding_point(0, 0)
+}
+
+%foo = func(%p_view_args:array<u32, 1>):void {
+  $B2: {
+    %4:u32 = access %p_view_args, 0u
+    %5:ptr<storage, array<u32>, read_write> = bufferView<array<u32>> %v, %4
+    ret
+  }
+}
+%main = func():void {
+  $B3: {
+    %7:array<u32, 1> = construct 0u
+    %8:void = call %foo, %7
+    ret
+  }
+}
+)";
+
+    Run(DirectVariableAccess, DirectVariableAccessConfig{});
+
+    EXPECT_EQ(expect, str());
+}
+
+TEST_F(IR_DirectVariableAccessTest_BufferView, DynamicArgs) {
+    auto* v = b.Var("v", ty.ptr(storage, ty.unsized_buffer()));
+    v->SetBindingPoint(0, 0);
+    b.ir.root_block->Append(v);
+
+    auto* arr_ty = ty.array<u32>();
+
+    auto* foo = b.Function("foo", ty.void_());
+    auto* p = b.FunctionParam("p", ty.ptr(storage, arr_ty));
+    foo->SetParams({p});
+    b.Append(foo->Block(), [&] { b.Return(foo); });
+
+    auto* main = b.Function("main", ty.void_());
+    auto* offset = b.FunctionParam("offset", ty.u32());
+    main->SetParams({offset});
+    b.Append(main->Block(), [&] {
+        auto* dyn_offset = b.Add(offset, 4_u);
+        auto* v1 = b.CallExplicit(ty.ptr(storage, arr_ty), BuiltinFn::kBufferView,
+                                  Vector<TemplateParameter, 1>{arr_ty}, v, dyn_offset);
+        b.Call(ty.void_(), foo, v1);
+        b.Return(main);
+    });
+
+    auto* src = R"(
+$B1: {  # root
+  %v:ptr<storage, buffer, read_write> = var undef @binding_point(0, 0)
+}
+
+%foo = func(%p:ptr<storage, array<u32>, read_write>):void {
+  $B2: {
+    ret
+  }
+}
+%main = func(%offset:u32):void {
+  $B3: {
+    %6:u32 = add %offset, 4u
+    %7:ptr<storage, array<u32>, read_write> = bufferView<array<u32>> %v, %6
+    %8:void = call %foo, %7
+    ret
+  }
+}
+)";
+
+    EXPECT_EQ(src, str());
+
+    auto* expect = R"(
+$B1: {  # root
+  %v:ptr<storage, buffer, read_write> = var undef @binding_point(0, 0)
+}
+
+%foo = func(%p_view_args:array<u32, 1>):void {
+  $B2: {
+    %4:u32 = access %p_view_args, 0u
+    %5:ptr<storage, array<u32>, read_write> = bufferView<array<u32>> %v, %4
+    ret
+  }
+}
+%main = func(%offset:u32):void {
+  $B3: {
+    %8:u32 = add %offset, 4u
+    %9:array<u32, 1> = construct %8
+    %10:void = call %foo, %9
+    ret
+  }
+}
+)";
+
+    Run(DirectVariableAccess, DirectVariableAccessConfig{});
+
+    EXPECT_EQ(expect, str());
+}
+
+TEST_F(IR_DirectVariableAccessTest_BufferView, Uniform) {
+    auto* v = b.Var("v", ty.ptr(uniform, ty.buffer(128)));
+    v->SetBindingPoint(0, 0);
+    b.ir.root_block->Append(v);
+
+    auto* arr_ty = ty.array<u32, 4>();
+
+    auto* foo = b.Function("foo", ty.void_());
+    auto* p = b.FunctionParam("p", ty.ptr(uniform, arr_ty));
+    foo->SetParams({p});
+    b.Append(foo->Block(), [&] { b.Return(foo); });
+
+    auto* main = b.Function("main", ty.void_());
+    b.Append(main->Block(), [&] {
+        auto* v1 = b.CallExplicit(ty.ptr(uniform, arr_ty), BuiltinFn::kBufferView,
+                                  Vector<TemplateParameter, 1>{arr_ty}, v, 0_u);
+        b.Call(ty.void_(), foo, v1);
+        b.Return(main);
+    });
+
+    auto* src = R"(
+$B1: {  # root
+  %v:ptr<uniform, buffer<128>, read> = var undef @binding_point(0, 0)
+}
+
+%foo = func(%p:ptr<uniform, array<u32, 4>, read>):void {
+  $B2: {
+    ret
+  }
+}
+%main = func():void {
+  $B3: {
+    %5:ptr<uniform, array<u32, 4>, read> = bufferView<array<u32, 4>> %v, 0u
+    %6:void = call %foo, %5
+    ret
+  }
+}
+)";
+
+    EXPECT_EQ(src, str());
+
+    auto* expect = R"(
+$B1: {  # root
+  %v:ptr<uniform, buffer<128>, read> = var undef @binding_point(0, 0)
+}
+
+%foo = func(%p_view_args:array<u32, 1>):void {
+  $B2: {
+    %4:u32 = access %p_view_args, 0u
+    %5:ptr<uniform, array<u32, 4>, read> = bufferView<array<u32, 4>> %v, %4
+    ret
+  }
+}
+%main = func():void {
+  $B3: {
+    %7:array<u32, 1> = construct 0u
+    %8:void = call %foo, %7
+    ret
+  }
+}
+)";
+
+    Run(DirectVariableAccess, DirectVariableAccessConfig{});
+
+    EXPECT_EQ(expect, str());
+}
+
+TEST_F(IR_DirectVariableAccessTest_BufferView, Struct) {
+    auto* v = b.Var("v", ty.ptr(storage, ty.unsized_buffer()));
+    v->SetBindingPoint(0, 0);
+    b.ir.root_block->Append(v);
+
+    auto* str_ =
+        ty.Struct(mod.symbols.New("S"), {
+                                            {mod.symbols.Register("arr"), ty.array<u32, 4>()},
+                                        });
+
+    auto* foo = b.Function("foo", ty.void_());
+    auto* p = b.FunctionParam("p", ty.ptr(storage, str_));
+    foo->SetParams({p});
+    b.Append(foo->Block(), [&] {
+        auto* acc = b.Access(ty.ptr(storage, ty.u32()), p, 0_u, 2_u);
+        b.Load(acc);
+        b.Return(foo);
+    });
+
+    auto* main = b.Function("main", ty.void_());
+    b.Append(main->Block(), [&] {
+        auto* v1 = b.CallExplicit(ty.ptr(storage, str_), BuiltinFn::kBufferView,
+                                  Vector<TemplateParameter, 1>{str_}, v, 0_u);
+        b.Call(ty.void_(), foo, v1);
+        b.Return(main);
+    });
+
+    auto* src = R"(
+S = struct @align(4) {
+  arr:array<u32, 4> @offset(0)
+}
+
+$B1: {  # root
+  %v:ptr<storage, buffer, read_write> = var undef @binding_point(0, 0)
+}
+
+%foo = func(%p:ptr<storage, S, read_write>):void {
+  $B2: {
+    %4:ptr<storage, u32, read_write> = access %p, 0u, 2u
+    %5:u32 = load %4
+    ret
+  }
+}
+%main = func():void {
+  $B3: {
+    %7:ptr<storage, S, read_write> = bufferView<S> %v, 0u
+    %8:void = call %foo, %7
+    ret
+  }
+}
+)";
+
+    EXPECT_EQ(src, str());
+
+    auto* expect = R"(
+S = struct @align(4) {
+  arr:array<u32, 4> @offset(0)
+}
+
+$B1: {  # root
+  %v:ptr<storage, buffer, read_write> = var undef @binding_point(0, 0)
+}
+
+%foo = func(%p_view_args:array<u32, 1>):void {
+  $B2: {
+    %4:u32 = access %p_view_args, 0u
+    %5:ptr<storage, S, read_write> = bufferView<S> %v, %4
+    %6:ptr<storage, u32, read_write> = access %5, 0u, 2u
+    %7:u32 = load %6
+    ret
+  }
+}
+%main = func():void {
+  $B3: {
+    %9:array<u32, 1> = construct 0u
+    %10:void = call %foo, %9
+    ret
+  }
+}
+)";
+
+    Run(DirectVariableAccess, DirectVariableAccessConfig{});
+
+    EXPECT_EQ(expect, str());
+}
+
+TEST_F(IR_DirectVariableAccessTest_BufferView, ConvertedParameters) {
+    auto* gv1 = b.Var("gv1", ty.ptr(storage, ty.unsized_buffer()));
+    gv1->SetBindingPoint(0, 0);
+    mod.root_block->Append(gv1);
+    auto* gv2 = b.Var("gv2", ty.ptr(storage, ty.buffer(128)));
+    gv2->SetBindingPoint(0, 1);
+    mod.root_block->Append(gv2);
+
+    auto* bar = b.Function("bar", ty.void_());
+    auto* p = b.FunctionParam("p", ty.ptr(storage, ty.unsized_buffer()));
+    bar->SetParams({p});
+    b.Append(bar->Block(), [&] {
+        b.CallExplicit(ty.ptr(storage, ty.u32()), BuiltinFn::kBufferView,
+                       Vector<TemplateParameter, 1>{ty.u32()}, p, 0_u);
+        b.Return(bar);
+    });
+
+    auto* foo = b.Function("foo", ty.void_());
+    b.Append(foo->Block(), [&] {
+        b.Call(ty.void_(), bar, gv1);
+        b.Call(ty.void_(), bar, gv2);
+        b.Return(foo);
+    });
+
+    auto* src = R"(
+$B1: {  # root
+  %gv1:ptr<storage, buffer, read_write> = var undef @binding_point(0, 0)
+  %gv2:ptr<storage, buffer<128>, read_write> = var undef @binding_point(0, 1)
+}
+
+%bar = func(%p:ptr<storage, buffer, read_write>):void {
+  $B2: {
+    %5:ptr<storage, u32, read_write> = bufferView<u32> %p, 0u
+    ret
+  }
+}
+%foo = func():void {
+  $B3: {
+    %7:void = call %bar, %gv1
+    %8:void = call %bar, %gv2
+    ret
+  }
+}
+)";
+
+    EXPECT_EQ(src, str());
+
+    auto* expect = R"(
+$B1: {  # root
+  %gv1:ptr<storage, buffer, read_write> = var undef @binding_point(0, 0)
+  %gv2:ptr<storage, buffer<128>, read_write> = var undef @binding_point(0, 1)
+}
+
+%bar = func():void {
+  $B2: {
+    %4:ptr<storage, u32, read_write> = bufferView<u32> %gv1, 0u
+    ret
+  }
+}
+%bar_1 = func():void {  # %bar_1: 'bar'
+  $B3: {
+    %6:ptr<storage, u32, read_write> = bufferView<u32> %gv2, 0u
+    ret
+  }
+}
+%foo = func():void {
+  $B4: {
+    %8:void = call %bar
+    %9:void = call %bar_1
+    ret
+  }
+}
+)";
+
+    Run(DirectVariableAccess, DirectVariableAccessConfig{});
+
+    EXPECT_EQ(expect, str());
+}
+
+}  // namespace buffer_view_test
 
 }  // namespace
 }  // namespace tint::core::ir::transform

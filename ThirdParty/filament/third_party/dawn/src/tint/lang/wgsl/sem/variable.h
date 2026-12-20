@@ -29,12 +29,9 @@
 #define SRC_TINT_LANG_WGSL_SEM_VARIABLE_H_
 
 #include <optional>
-#include <utility>
-#include <vector>
-
-#include "src/tint/api/common/override_id.h"
 
 #include "src/tint/api/common/binding_point.h"
+#include "src/tint/api/common/override_id.h"
 #include "src/tint/lang/core/enums.h"
 #include "src/tint/lang/core/type/type.h"
 #include "src/tint/lang/wgsl/ast/parameter.h"
@@ -137,16 +134,8 @@ class LocalVariable final : public Castable<LocalVariable, Variable> {
     /// @returns the statement that declares this local variable
     const sem::Statement* Statement() const { return statement_; }
 
-    /// Sets the Type, Function or Variable that this local variable shadows
-    /// @param shadows the Type, Function or Variable that this variable shadows
-    void SetShadows(const CastableBase* shadows) { shadows_ = shadows; }
-
-    /// @returns the Type, Function or Variable that this local variable shadows
-    const CastableBase* Shadows() const { return shadows_; }
-
   private:
     const sem::Statement* const statement_;
-    const CastableBase* shadows_ = nullptr;
 };
 
 /// Attributes that can be applied to global variables
@@ -217,6 +206,7 @@ class Parameter final : public Castable<Parameter, Variable> {
     ~Parameter() override;
 
     /// @returns the AST declaration node
+    // NOLINTNEXTLINE(bugprone-derived-method-shadowing-base-method)
     const ast::Parameter* Declaration() const {
         return static_cast<const ast::Parameter*>(Variable::Declaration());
     }
@@ -233,13 +223,6 @@ class Parameter final : public Castable<Parameter, Variable> {
     /// @returns the CallTarget owner of this parameter
     const CallTarget* Owner() const { return owner_; }
 
-    /// Sets the Type, Function or Variable that this local variable shadows
-    /// @param shadows the Type, Function or Variable that this variable shadows
-    void SetShadows(const CastableBase* shadows) { shadows_ = shadows; }
-
-    /// @returns the Type, Function or Variable that this local variable shadows
-    const CastableBase* Shadows() const { return shadows_; }
-
     /// @return the mutable attributes for the parameter
     ParameterAttributes& Attributes() { return attributes_; }
 
@@ -250,7 +233,6 @@ class Parameter final : public Castable<Parameter, Variable> {
     const uint32_t index_ = 0;
     core::ParameterUsage usage_ = core::ParameterUsage::kNone;
     CallTarget const* owner_ = nullptr;
-    const CastableBase* shadows_ = nullptr;
     ParameterAttributes attributes_;
 };
 
@@ -272,6 +254,7 @@ class VariableUser final : public Castable<VariableUser, ValueExpression> {
     ~VariableUser() override;
 
     /// @returns the AST node
+    // NOLINTNEXTLINE(bugprone-derived-method-shadowing-base-method)
     const ast::IdentifierExpression* Declaration() const;
 
     /// @returns the variable that this expression refers to

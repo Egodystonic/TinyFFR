@@ -29,15 +29,15 @@
 #include <filament/VertexBuffer.h>
 
 #include <utils/EntityManager.h>
+#include <utils/Log.h>
 
-#include <math/vec3.h>
 #include <math/mat4.h>
+#include <math/vec3.h>
 
-#include <cstdint>
 #include <cstddef>
+#include <cstdint>
 #include <utility>
 #include <vector>
-#include <utils/Log.h>
 
 using namespace filament;
 
@@ -61,6 +61,8 @@ Grid::Grid(Engine& engine, Material const* material, float3 linearColor)
     RenderableManager::Builder(1)
             .boundingBox({ { -1.0f, -1.0f, -1.0f }, { 1.0f, 1.0f, 1.0f } })
             .material(0, mMaterialInstanceWireFrame)
+            .castShadows(false)
+            .receiveShadows(false)
             .priority(6)
             .culling(false)
             .build(engine, mWireFrameRenderable);
@@ -126,7 +128,7 @@ void Grid::update(uint32_t const width, uint32_t const height, uint32_t const de
 
     std::vector<float3> vertices;
     std::vector<uint32_t> indices;
-    size_t const verticeCount = (depth + 1) * (height + 1) * (width + 1);
+    size_t const verticeCount = (size_t(depth) + 1) * (height + 1) * (width + 1);
     vertices.reserve(verticeCount);
     indices.reserve(verticeCount * 2);
 

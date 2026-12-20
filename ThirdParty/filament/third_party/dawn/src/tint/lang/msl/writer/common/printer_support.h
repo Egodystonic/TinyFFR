@@ -40,9 +40,9 @@ namespace tint::msl::writer {
 /// A pair of byte size and alignment `uint32_t`s.
 struct SizeAndAlign {
     /// The size
-    uint32_t size;
+    uint32_t size = 0;
     /// The alignment
-    uint32_t align;
+    uint32_t align = 0;
 };
 
 /// @param ty the type to generate size and align for
@@ -51,8 +51,10 @@ SizeAndAlign MslPackedTypeSizeAndAlign(const core::type::Type* ty);
 
 /// Converts a builtin to an attribute name
 /// @param builtin the builtin to convert
+/// @param depth_mode the optional builtin depth mode to convert
 /// @returns the string name of the builtin or blank on error
-std::string BuiltinToAttribute(core::BuiltinValue builtin);
+std::string BuiltinToAttribute(core::BuiltinValue builtin,
+                               std::optional<core::BuiltinDepthMode> depth_mode = std::nullopt);
 
 /// Converts interpolation attributes to an MSL attribute
 /// @param type the interpolation type

@@ -32,10 +32,10 @@
 #include <string>
 #include <vector>
 
-#include "dawn/tests/DawnTest.h"
-#include "dawn/tests/perf_tests/DawnPerfTest.h"
-#include "dawn/tests/perf_tests/DawnPerfTestPlatform.h"
-#include "dawn/utils/WGPUHelpers.h"
+#include "src/dawn/tests/DawnTest.h"
+#include "src/dawn/tests/perf_tests/DawnPerfTest.h"
+#include "src/dawn/tests/perf_tests/DawnPerfTestPlatform.h"
+#include "src/dawn/utils/WGPUHelpers.h"
 
 // The purpose of this test to determine if dispatches in webgpu run concurrently.
 // We know that this almost certainly does not happen for metal as we are not using the 'concurrent'
@@ -93,9 +93,9 @@ class ConcurrentExecutionTest : public DawnPerfTestWithParams<ConcurrentExecutio
     ConcurrentExecutionTest() : DawnPerfTestWithParams(kNumIterations, 1) {}
     ~ConcurrentExecutionTest() override = default;
 
-    void SetUp() override;
-
   protected:
+    void SetUpPerfTest() override;
+
     std::vector<wgpu::FeatureName> GetRequiredFeatures() override {
         auto requirements =
             DawnPerfTestWithParams<ConcurrentExecutionTestParams>::GetRequiredFeatures();
@@ -110,9 +110,7 @@ class ConcurrentExecutionTest : public DawnPerfTestWithParams<ConcurrentExecutio
     wgpu::ComputePipeline mPipeline;
 };
 
-void ConcurrentExecutionTest::SetUp() {
-    DawnPerfTestWithParams<ConcurrentExecutionTestParams>::SetUp();
-
+void ConcurrentExecutionTest::SetUpPerfTest() {
     uint64_t byteDstSize = sizeof(uint32_t) * kBufferSize;
     wgpu::BufferDescriptor desc = {};
     desc.usage = wgpu::BufferUsage::Storage;

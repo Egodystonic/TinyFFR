@@ -17,13 +17,18 @@
 #ifndef TNT_FILAMENT_DRIVER_METALSTAGEPOOL_H
 #define TNT_FILAMENT_DRIVER_METALSTAGEPOOL_H
 
-#include <Metal/Metal.h>
-
 #include "MetalBuffer.h"
 
+#include <utils/Mutex.h>
+
+#include <Metal/Metal.h>
+
 #include <map>
-#include <mutex>
 #include <unordered_set>
+
+namespace test {
+struct MetalSkipFrameTestPeer;
+} // namespace test
 
 namespace filament {
 namespace backend {
@@ -55,9 +60,13 @@ public:
 
 private:
     id<MTLDevice> mDevice;
+
+    utils::Mutex mMutex;
+    // The following are protected by mMutex
     TrackedMetalBuffer mCurrentUploadBuffer = nil;
     size_t mHead = 0;
-    size_t mCapacity;
+
+    const size_t mCapacity; // Constant after construction
 };
 
 // Manages a pool of Metal buffers, periodically releasing ones that have been unused for awhile.
@@ -78,16 +87,21 @@ public:
     // Evicts old unused buffers and bumps the current frame number.
     void gc() noexcept;
 
+    // Destroys all currently unused buffers without asserting that no buffers are in flight.
+    void evictAll() noexcept;
+
     // Destroys all unused buffers.
     void reset() noexcept;
 
 private:
+    friend struct ::test::MetalSkipFrameTestPeer;
+    void clearFreeStagesLocked() noexcept;
     MetalContext& mContext;
 
     // Synchronizes access to mFreeStages, mUsedStages, and mutable data inside MetalBufferPoolEntrys.
     // acquireBuffer and releaseBuffer may be called on separate threads (the engine thread and a
     // Metal callback thread, for example).
-    std::mutex mMutex;
+    utils::Mutex mMutex;
 
     // Use an ordered multimap for quick (capacity => stage) lookups using lower_bound().
     std::multimap<size_t, MetalBufferPoolEntry const*> mFreeStages;

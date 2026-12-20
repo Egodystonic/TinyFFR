@@ -25,29 +25,34 @@
 // OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-#include "dawn/native/vulkan/SharedTextureMemoryVk.h"
+#include "src/dawn/native/vulkan/SharedTextureMemoryVk.h"
 
 #include <algorithm>
+#include <memory>
+#include <optional>
 #include <utility>
 #include <vector>
 
-#include "dawn/native/ChainUtils.h"
-#include "dawn/native/Instance.h"
-#include "dawn/native/SystemHandle.h"
-#include "dawn/native/vulkan/DeviceVk.h"
-#include "dawn/native/vulkan/FencedDeleter.h"
-#include "dawn/native/vulkan/PhysicalDeviceVk.h"
-#include "dawn/native/vulkan/ResourceMemoryAllocatorVk.h"
-#include "dawn/native/vulkan/SharedFenceVk.h"
-#include "dawn/native/vulkan/TextureVk.h"
-#include "dawn/native/vulkan/UtilsVulkan.h"
-#include "dawn/native/vulkan/VulkanError.h"
 #include "dawn/native/wgpu_structs_autogen.h"
+#include "src/dawn/common/Enumerator.h"
+#include "src/dawn/common/SystemHandle.h"
+#include "src/dawn/native/ChainUtils.h"
+#include "src/dawn/native/Instance.h"
+#include "src/dawn/native/vulkan/DeviceVk.h"
+#include "src/dawn/native/vulkan/FencedDeleter.h"
+#include "src/dawn/native/vulkan/PhysicalDeviceVk.h"
+#include "src/dawn/native/vulkan/ResourceMemoryAllocatorVk.h"
+#include "src/dawn/native/vulkan/SharedFenceVk.h"
+#include "src/dawn/native/vulkan/TextureVk.h"
+#include "src/dawn/native/vulkan/UtilsVulkan.h"
+#include "src/dawn/native/vulkan/VulkanError.h"
+#include "src/utils/compiler.h"
+#include "src/utils/numeric.h"
 
 #if DAWN_PLATFORM_IS(ANDROID)
 #include <android/hardware_buffer.h>
 
-#include "dawn/native/AHBFunctions.h"
+#include "src/dawn/native/AHBFunctions.h"
 #endif  // DAWN_PLATFORM_IS(ANDROID)
 
 namespace dawn::native::vulkan {
@@ -225,6 +230,15 @@ ResultOrError<Ref<SharedTextureMemory>> SharedTextureMemory::Create(
     const VkExternalMemoryHandleTypeFlagBits handleType =
         VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT;
 
+    const CombinedLimits& limits = device->GetLimits();
+    DAWN_INVALID_IF(
+        descriptor->size.width == 0 || descriptor->size.width > limits.v1.maxTextureDimension2D,
+        "Resource width (%u) is zero or exceeds maxTextureDimension2D (%u).",
+        descriptor->size.width, limits.v1.maxTextureDimension2D);
+    DAWN_INVALID_IF(
+        descriptor->size.height == 0 || descriptor->size.height > limits.v1.maxTextureDimension2D,
+        "Resource height (%u) is zero or exceeds maxTextureDimension2D (%u).",
+        descriptor->size.height, limits.v1.maxTextureDimension2D);
     DAWN_INVALID_IF(descriptor->size.depthOrArrayLayers != 1, "depthOrArrayLayers was not 1.");
 
     SharedTextureMemoryProperties properties;
@@ -251,8 +265,10 @@ ResultOrError<Ref<SharedTextureMemory>> SharedTextureMemory::Create(
 
     VkFormat vkFormat = VulkanImageFormat(device, properties.format);
 
-    // Usage flags to create the image with.
+    // Usage and create flags to create the image with.
     VkImageUsageFlags vkUsageFlags = VulkanImageUsage(device, properties.usage, *internalFormat);
+    VkImageCreateFlags vkCreateFlags =
+        VulkanImageCreateFlags(device, properties.usage, *internalFormat, /*sampleCount=*/1);
 
     // Number of memory planes in the image which will be queried from the DRM modifier.
     uint32_t memoryPlaneCount;
@@ -261,7 +277,7 @@ ResultOrError<Ref<SharedTextureMemory>> SharedTextureMemory::Create(
     // perform the actual VkImage creation.
     VkPhysicalDeviceImageFormatInfo2 imageFormatInfo = {};
     // List of view formats the image can be created.
-    std::array<VkFormat, 3> viewFormats;
+    std::array<VkFormat, 3> viewFormats{};
     VkImageFormatListCreateInfo imageFormatListInfo = {};
     imageFormatListInfo.sType = VK_STRUCTURE_TYPE_IMAGE_FORMAT_LIST_CREATE_INFO;
 
@@ -278,7 +294,7 @@ ResultOrError<Ref<SharedTextureMemory>> SharedTextureMemory::Create(
     // Validate that the import is valid.
     {
         // Verify plane count for the modifier.
-        // https://registry.khronos.org/vulkan/specs/1.3-extensions/man/html/VkDrmFormatModifierPropertiesEXT.html#_description
+        // https://docs.vulkan.org/refpages/latest/refpages/source/VkDrmFormatModifierPropertiesEXT.html#_description
         VkDrmFormatModifierPropertiesEXT drmModifierProps;
         DAWN_TRY_ASSIGN(drmModifierProps,
                         GetFormatModifierProps(device->fn, vkPhysicalDevice, vkFormat,
@@ -292,12 +308,12 @@ ResultOrError<Ref<SharedTextureMemory>> SharedTextureMemory::Create(
                             memoryPlaneCount, formatPlaneCount);
         }
         DAWN_INVALID_IF(
-            memoryPlaneCount != descriptor->planeCount,
+            memoryPlaneCount != descriptor->planes.size(),
             "Memory plane count (%x) for drm format (%u) and modifier (%u) specify a plane "
             "count of %u which "
             "does not match the provided plane count (%u)",
             vkFormat, descriptor->drmFormat, descriptor->drmModifier, memoryPlaneCount,
-            descriptor->planeCount);
+            descriptor->planes.size());
         DAWN_INVALID_IF(memoryPlaneCount == 0, "Memory plane count must not be 0");
         DAWN_INVALID_IF(memoryPlaneCount > kMaxPlanesPerFormat,
                         "Memory plane count (%u) must not exceed %u.", memoryPlaneCount,
@@ -310,7 +326,7 @@ ResultOrError<Ref<SharedTextureMemory>> SharedTextureMemory::Create(
         imageFormatInfo.type = VK_IMAGE_TYPE_2D;
         imageFormatInfo.tiling = VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT;
         imageFormatInfo.usage = vkUsageFlags;
-        imageFormatInfo.flags = 0;
+        imageFormatInfo.flags = vkCreateFlags;
 
         VkPhysicalDeviceImageDrmFormatModifierInfoEXT drmModifierInfo = {};
         drmModifierInfo.sType =
@@ -377,11 +393,11 @@ ResultOrError<Ref<SharedTextureMemory>> SharedTextureMemory::Create(
     // VK_IMAGE_CREATE_DISJOINT_BIT, and separately bind the image planes to memory. Dawn doesn't
     // support use of VK_IMAGE_CREATE_DISJOINT_BIT currently. See crbug.com/42240514.
     int fd = descriptor->planes[0].fd;
-    for (uint32_t i = 1; i < descriptor->planeCount; ++i) {
-        DAWN_INVALID_IF(descriptor->planes[i].fd != fd,
+    for (auto [i, plane] : Enumerate(descriptor->planes.subspan(1))) {
+        DAWN_INVALID_IF(plane.fd != fd,
                         "descriptor->planes[%u].fd (%i) does not match other plane fd (%i). All "
                         "fds must be the same.",
-                        i, descriptor->planes[i].fd, fd);
+                        i + 1, plane.fd, fd);
     }
 
     // Don't add the view format if backend validation is enabled, otherwise most image creations
@@ -395,7 +411,7 @@ ResultOrError<Ref<SharedTextureMemory>> SharedTextureMemory::Create(
 
     // Create the VkImage for the import.
     {
-        std::array<VkSubresourceLayout, kMaxPlanesPerFormat> planeLayouts;
+        std::array<VkSubresourceLayout, kMaxPlanesPerFormat> planeLayouts{};
         for (uint32_t plane = 0u; plane < memoryPlaneCount; ++plane) {
             planeLayouts[plane].offset = descriptor->planes[plane].offset;
             planeLayouts[plane].size = 0;  // VK_EXT_image_drm_format_modifier mandates size = 0.
@@ -438,12 +454,23 @@ ResultOrError<Ref<SharedTextureMemory>> SharedTextureMemory::Create(
     // Choose the best memory type that satisfies both the image's constraint and the
     // import's constraint.
     memoryRequirements.memoryTypeBits &= fdProperties.memoryTypeBits;
-    int memoryTypeIndex = device->GetResourceMemoryAllocator()->FindBestTypeIndex(
+    auto maybeMemoryTypeIndex = device->GetResourceMemoryAllocator()->FindBestTypeIndex(
         memoryRequirements, MemoryKind::DeviceLocal);
-    DAWN_INVALID_IF(memoryTypeIndex == -1, "Unable to find an appropriate memory type for import.");
 
-    SystemHandle memoryFD;
-    DAWN_TRY_ASSIGN(memoryFD, SystemHandle::Duplicate(fd));
+    // Some devices may fail to find device local memory for these FD imports (likely from
+    // camera).  When this occurs we can alternatively use host memory even though there could
+    // be performance consequences. This issue was discovered on AMD
+    // (https://www.techpowerup.com/gpu-specs/amd-mendocino.g1022).
+    // See crbug.com/422128949
+    if (!maybeMemoryTypeIndex.has_value()) {
+        maybeMemoryTypeIndex = device->GetResourceMemoryAllocator()->FindBestTypeIndex(
+            memoryRequirements, MemoryKind::HostCached);
+    }
+    DAWN_INVALID_IF(!maybeMemoryTypeIndex.has_value(),
+                    "Unable to find an appropriate memory type for import.");
+    uint32_t memoryTypeIndex = maybeMemoryTypeIndex.value();
+
+    SystemHandle memoryFD = SystemHandle::Duplicate(fd);
 
     VkMemoryAllocateInfo memoryAllocateInfo = {};
     memoryAllocateInfo.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
@@ -487,23 +514,42 @@ ResultOrError<Ref<SharedTextureMemory>> SharedTextureMemory::Create(
 
     auto* aHardwareBuffer = static_cast<struct AHardwareBuffer*>(descriptor->handle);
 
-    bool useExternalFormat = descriptor->useExternalFormat;
-
     const VkExternalMemoryHandleTypeFlagBits handleType =
         VK_EXTERNAL_MEMORY_HANDLE_TYPE_ANDROID_HARDWARE_BUFFER_BIT_ANDROID;
 
     // Reflect the properties of the AHardwareBuffer.
-    SharedTextureMemoryProperties properties =
+    AHBSharedTextureMemoryProperties ahbProperties =
         GetAHBSharedTextureMemoryProperties(ahbFunctions, aHardwareBuffer);
 
-    if (useExternalFormat) {
-        // When using the external YUV texture format, only TextureBinding usage is valid.
+    // Reject protected AHBs.
+    // Dawn doesn't enable VkPhysicalDeviceProtectedMemoryFeatures::protectedMemory and never sets
+    // VK_IMAGE_CREATE_PROTECTED_BIT, so an AHARDWAREBUFFER_USAGE_PROTECTED_CONTENT buffer would
+    // produce an invalid vkAllocateMemory (VUID-VkMemoryAllocateInfo-None-01872) and
+    // vkBindImageMemory (VUID-vkBindImageMemory-None-01902).
+    DAWN_INVALID_IF(ahbProperties.isProtected,
+                    "Unsupported AHardwareBuffer usage AHARDWAREBUFFER_USAGE_PROTECTED_CONTENT.");
+
+    SharedTextureMemoryProperties& properties = ahbProperties.properties;
+
+    const CombinedLimits& limits = device->GetLimits();
+    DAWN_INVALID_IF(properties.size.width > limits.v1.maxTextureDimension2D,
+                    "Resource width (%u) exceeds maxTextureDimension2D (%u).",
+                    properties.size.width, limits.v1.maxTextureDimension2D);
+    DAWN_INVALID_IF(properties.size.height > limits.v1.maxTextureDimension2D,
+                    "Resource weight (%u) exceeds maxTextureDimension2D (%u).",
+                    properties.size.height, limits.v1.maxTextureDimension2D);
+    DAWN_INVALID_IF(properties.size.depthOrArrayLayers > limits.v1.maxTextureArrayLayers,
+                    "Resource layers (%d) exceeds maxTextureArrayLayers (%u).",
+                    properties.size.depthOrArrayLayers, limits.v1.maxTextureArrayLayers);
+
+    bool usesExternalFormat = properties.format == wgpu::TextureFormat::OpaqueYCbCrAndroid;
+    if (usesExternalFormat) {
+        // When using the opaque YUV texture formats, only the TextureBinding usage is valid.
         properties.usage &= wgpu::TextureUsage::TextureBinding;
     }
 
     VkFormat vkFormat;
     YCbCrVkDescriptor yCbCrAHBInfo;
-    SampleTypeBit externalSampleType;
     VkAndroidHardwareBufferPropertiesANDROID bufferProperties = {
         .sType = VK_STRUCTURE_TYPE_ANDROID_HARDWARE_BUFFER_PROPERTIES_ANDROID,
     };
@@ -524,14 +570,14 @@ ResultOrError<Ref<SharedTextureMemory>> SharedTextureMemory::Create(
                                 "vkGetAndroidHardwareBufferPropertiesANDROID"));
 
         // TODO(crbug.com/dawn/2476): Validate more as per
-        // https://registry.khronos.org/vulkan/specs/1.3-extensions/man/html/VkImageCreateInfo.html
-        if (useExternalFormat) {
+        // https://docs.vulkan.org/refpages/latest/refpages/source/VkImageCreateInfo.html
+        if (usesExternalFormat) {
             DAWN_INVALID_IF(
                 bufferFormatProperties.externalFormat == 0,
                 "AHardwareBuffer with external sampler must have non-zero external format.");
             vkFormat = VK_FORMAT_UNDEFINED;
             externalFormatAndroid.externalFormat = bufferFormatProperties.externalFormat;
-            properties.format = wgpu::TextureFormat::External;
+            properties.format = wgpu::TextureFormat::OpaqueYCbCrAndroid;
         } else {
             vkFormat = bufferFormatProperties.format;
             externalFormatAndroid.externalFormat = 0;
@@ -557,10 +603,8 @@ ResultOrError<Ref<SharedTextureMemory>> SharedTextureMemory::Create(
         uint32_t formatFeatures = bufferFormatProperties.formatFeatures;
         if (formatFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_YCBCR_CONVERSION_LINEAR_FILTER_BIT) {
             yCbCrAHBInfo.vkChromaFilter = wgpu::FilterMode::Linear;
-            externalSampleType = SampleTypeBit::UnfilterableFloat | SampleTypeBit::Float;
         } else {
             yCbCrAHBInfo.vkChromaFilter = wgpu::FilterMode::Nearest;
-            externalSampleType = SampleTypeBit::UnfilterableFloat;
         }
         yCbCrAHBInfo.forceExplicitReconstruction =
             formatFeatures &
@@ -574,17 +618,16 @@ ResultOrError<Ref<SharedTextureMemory>> SharedTextureMemory::Create(
                     "Multi-planar AHardwareBuffer not supported yet.");
 
     // Create the SharedTextureMemory object.
-    Ref<SharedTextureMemory> sharedTextureMemory =
-        SharedTextureMemory::Create(device, label, properties, VK_QUEUE_FAMILY_FOREIGN_EXT);
-
-    sharedTextureMemory->mYCbCrAHBInfo = yCbCrAHBInfo;
-    sharedTextureMemory->GetContents()->SetExternalFormatSupportedSampleTypes(externalSampleType);
+    Ref<SharedTextureMemory> sharedTextureMemory = SharedTextureMemory::Create(
+        device, label, properties, VK_QUEUE_FAMILY_FOREIGN_EXT, yCbCrAHBInfo);
 
     // Reflect properties to reify them.
     sharedTextureMemory->APIGetProperties(&properties);
 
-    // Compute the Vulkan usage flags to create the image with.
+    // Compute the Vulkan usage and create flags to create the image with.
     VkImageUsageFlags vkUsageFlags = VulkanImageUsage(device, properties.usage, *internalFormat);
+    VkImageCreateFlags vkCreateFlags =
+        VulkanImageCreateFlags(device, properties.usage, *internalFormat, /*sampleCount=*/1);
 
     const auto& compatibleViewFormats = device->GetCompatibleViewFormats(*internalFormat);
 
@@ -592,7 +635,7 @@ ResultOrError<Ref<SharedTextureMemory>> SharedTextureMemory::Create(
     // perform the actual VkImage creation.
     VkPhysicalDeviceImageFormatInfo2 imageFormatInfo = {};
     // List of view formats the image can be created.
-    std::array<VkFormat, 2> viewFormats;
+    std::array<VkFormat, 2> viewFormats{};
     VkImageFormatListCreateInfo imageFormatListInfo = {};
     imageFormatListInfo.sType = VK_STRUCTURE_TYPE_IMAGE_FORMAT_LIST_CREATE_INFO;
 
@@ -605,9 +648,9 @@ ResultOrError<Ref<SharedTextureMemory>> SharedTextureMemory::Create(
         imageFormatInfo.type = VK_IMAGE_TYPE_2D;
         imageFormatInfo.tiling = VK_IMAGE_TILING_OPTIMAL;
         imageFormatInfo.usage = vkUsageFlags;
-        imageFormatInfo.flags = 0;
+        imageFormatInfo.flags = vkCreateFlags;
 
-        if (!useExternalFormat) {
+        if (!usesExternalFormat) {
             constexpr wgpu::TextureUsage kUsageRequiringView =
                 wgpu::TextureUsage::RenderAttachment | wgpu::TextureUsage::TextureBinding |
                 wgpu::TextureUsage::StorageBinding;
@@ -668,10 +711,11 @@ ResultOrError<Ref<SharedTextureMemory>> SharedTextureMemory::Create(
         // Choose the best memory type that satisfies the import's constraint.
         VkMemoryRequirements memoryRequirements;
         memoryRequirements.memoryTypeBits = bufferProperties.memoryTypeBits;
-        int memoryTypeIndex = device->GetResourceMemoryAllocator()->FindBestTypeIndex(
+        auto maybeMemoryTypeIndex = device->GetResourceMemoryAllocator()->FindBestTypeIndex(
             memoryRequirements, MemoryKind::DeviceLocal);
-        DAWN_INVALID_IF(memoryTypeIndex == -1,
+        DAWN_INVALID_IF(!maybeMemoryTypeIndex.has_value(),
                         "Unable to find an appropriate memory type for import.");
+        uint32_t memoryTypeIndex = maybeMemoryTypeIndex.value();
 
         VkMemoryAllocateInfo memoryAllocateInfo = {};
         memoryAllocateInfo.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
@@ -840,20 +884,21 @@ ResultOrError<Ref<SharedTextureMemory>> SharedTextureMemory::Create(
         "which is required for view format reinterpretation.");
 
     if (imageFormatListInfo && mayNeedViewReinterpretation) {
-        auto viewFormatsBegin = imageFormatListInfo->pViewFormats;
-        auto viewFormatsEnd =
-            imageFormatListInfo->pViewFormats + imageFormatListInfo->viewFormatCount;
+        // SAFETY: Vulkan requires that pViewFormats point at viewFormatCount valid formats and the
+        // application giving us its VkImageCreateInfo needs to conform to that.
+        Span<const VkFormat> viewFormats = DAWN_UNSAFE_BUFFERS(
+            {imageFormatListInfo->pViewFormats, imageFormatListInfo->viewFormatCount});
         VkFormat baseVkFormat = VulkanImageFormat(device, properties.format);
 
         DAWN_INVALID_IF(
-            std::find(viewFormatsBegin, viewFormatsEnd, baseVkFormat) == viewFormatsEnd,
+            std::ranges::find(viewFormats, baseVkFormat) == viewFormats.end(),
             "VkImageFormatCreateInfo did not contain VkFormat 0x%x which may be required to "
             "create a texture view with %s.",
             baseVkFormat, properties.format);
 
         for (const auto* f : compatibleViewFormats) {
             VkFormat vkFormat = VulkanImageFormat(device, f->format);
-            DAWN_INVALID_IF(std::find(viewFormatsBegin, viewFormatsEnd, vkFormat) == viewFormatsEnd,
+            DAWN_INVALID_IF(std::ranges::find(viewFormats, vkFormat) == viewFormats.end(),
                             "VkImageFormatCreateInfo did not contain VkFormat 0x%x which may be "
                             "required to create a texture view with %s.",
                             vkFormat, f->format);
@@ -903,8 +948,7 @@ ResultOrError<Ref<SharedTextureMemory>> SharedTextureMemory::Create(
                         "allocation size (%u).",
                         requirements.size, descriptor->allocationSize);
 
-        SystemHandle memoryFD;
-        DAWN_TRY_ASSIGN(memoryFD, SystemHandle::Duplicate(descriptor->memoryFD));
+        SystemHandle memoryFD = SystemHandle::Duplicate(descriptor->memoryFD);
 
         VkMemoryDedicatedAllocateInfo dedicatedAllocateInfo{};
         dedicatedAllocateInfo.sType = VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO;
@@ -952,9 +996,10 @@ Ref<SharedTextureMemory> SharedTextureMemory::Create(
     Device* device,
     StringView label,
     const SharedTextureMemoryProperties& properties,
-    uint32_t queueFamilyIndex) {
-    Ref<SharedTextureMemory> sharedTextureMemory =
-        AcquireRef(new SharedTextureMemory(device, label, properties, queueFamilyIndex));
+    uint32_t queueFamilyIndex,
+    const YCbCrVkDescriptor& yCbCrVkDesc) {
+    Ref<SharedTextureMemory> sharedTextureMemory = AcquireRef(
+        new SharedTextureMemory(device, label, properties, queueFamilyIndex, yCbCrVkDesc));
     sharedTextureMemory->Initialize();
     return sharedTextureMemory;
 }
@@ -962,8 +1007,11 @@ Ref<SharedTextureMemory> SharedTextureMemory::Create(
 SharedTextureMemory::SharedTextureMemory(Device* device,
                                          StringView label,
                                          const SharedTextureMemoryProperties& properties,
-                                         uint32_t queueFamilyIndex)
-    : SharedTextureMemoryBase(device, label, properties), mQueueFamilyIndex(queueFamilyIndex) {}
+                                         uint32_t queueFamilyIndex,
+                                         const YCbCrVkDescriptor& yCbCrVkDesc)
+    : SharedTextureMemoryBase(device, label, properties),
+      mQueueFamilyIndex(queueFamilyIndex),
+      mYCbCrVkDesc(yCbCrVkDesc) {}
 
 RefCountedVkHandle<VkDeviceMemory>* SharedTextureMemory::GetVkDeviceMemory() const {
     return mVkDeviceMemory.Get();
@@ -977,9 +1025,13 @@ uint32_t SharedTextureMemory::GetQueueFamilyIndex() const {
     return mQueueFamilyIndex;
 }
 
-void SharedTextureMemory::DestroyImpl() {
+void SharedTextureMemory::DestroyImpl(DestroyReason reason) {
     mVkImage = nullptr;
     mVkDeviceMemory = nullptr;
+}
+
+Ref<SharedResourceMemoryContents> SharedTextureMemory::CreateContents() {
+    return AcquireRef(new SharedTextureMemoryContentsVk(GetWeakRef(this), mYCbCrVkDesc));
 }
 
 ResultOrError<Ref<TextureBase>> SharedTextureMemory::CreateTextureImpl(
@@ -992,9 +1044,10 @@ MaybeError SharedTextureMemory::BeginAccessImpl(
     const UnpackedPtr<BeginAccessDescriptor>& descriptor) {
     // TODO(dawn/2276): support concurrent read access.
     DAWN_INVALID_IF(descriptor->concurrentRead, "Vulkan backend doesn't support concurrent read.");
-    DAWN_INVALID_IF(
-        texture->GetFormat().format == wgpu::TextureFormat::External && !descriptor->initialized,
-        "BeginAccess with Texture format (%s) must be initialized", texture->GetFormat().format);
+    DAWN_INVALID_IF(texture->GetFormat().format == wgpu::TextureFormat::OpaqueYCbCrAndroid &&
+                        !descriptor->initialized,
+                    "BeginAccess with Texture format (%s) must be initialized",
+                    texture->GetFormat().format);
 
     wgpu::SType type;
     DAWN_TRY_ASSIGN(
@@ -1004,14 +1057,18 @@ MaybeError SharedTextureMemory::BeginAccessImpl(
     auto vkLayoutBeginState = descriptor.Get<SharedTextureMemoryVkImageLayoutBeginState>();
     DAWN_ASSERT(vkLayoutBeginState != nullptr);
 
-    for (size_t i = 0; i < descriptor->fenceCount; ++i) {
+    for (auto [i, fence] : Enumerate(descriptor->fences)) {
         // All fences are backed by binary semaphores.
         DAWN_INVALID_IF(descriptor->signaledValues[i] != 1, "%s signaled value (%u) was not 1.",
-                        descriptor->fences[i], descriptor->signaledValues[i]);
+                        fence, descriptor->signaledValues[i]);
     }
     static_cast<SharedTexture*>(texture)->SetPendingAcquire(
         static_cast<VkImageLayout>(vkLayoutBeginState->oldLayout),
         static_cast<VkImageLayout>(vkLayoutBeginState->newLayout));
+
+    // TODO(crbug.com/449708316): Better identify textures used as a swapchain.
+    ToBackend(texture)->SetIsExternalSwapchainTexture(true);
+
     return {};
 }
 
@@ -1081,6 +1138,8 @@ ResultOrError<FenceAndSignalValue> SharedTextureMemory::EndAccessImpl(
                         SharedFence::Create(ToBackend(GetDevice()), "Internal VkSemaphore", &desc));
     }
 #endif
+    ToBackend(texture)->NotifySwapChainPresent();
+
     // All semaphores are binary semaphores.
     return FenceAndSignalValue{std::move(fence), 1};
 }
@@ -1110,9 +1169,24 @@ MaybeError SharedTextureMemory::GetChainedProperties(
             "struct.");
     }
 
-    ahbProperties->yCbCrInfo = mYCbCrAHBInfo;
+    ahbProperties->yCbCrInfo = mYCbCrVkDesc;
 
     return {};
+}
+
+// SharedTextureMemoryContentsVk
+
+SharedTextureMemoryContentsVk::SharedTextureMemoryContentsVk(
+    WeakRef<SharedTextureMemoryBase> sharedTextureMemory,
+    YCbCrVkDescriptor ycbcrVkDesc)
+    : SharedTextureMemoryContents(std::move(sharedTextureMemory)), mYCbCrVkDesc(ycbcrVkDesc) {}
+
+bool SharedTextureMemoryContentsVk::IsYCbCrFilterable() const {
+    return mYCbCrVkDesc.vkChromaFilter != wgpu::FilterMode::Nearest;
+}
+
+const YCbCrVkDescriptor& SharedTextureMemoryContentsVk::GetYCbCrVkDesc() const {
+    return mYCbCrVkDesc;
 }
 
 }  // namespace dawn::native::vulkan

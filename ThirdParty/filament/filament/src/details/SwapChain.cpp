@@ -21,6 +21,7 @@
 #include <filament/SwapChain.h>
 
 #include <backend/CallbackHandler.h>
+#include <backend/Platform.h>
 
 #include <utils/CString.h>
 #include <utils/Invocable.h>
@@ -53,12 +54,17 @@ utils::CString getRemovedFlags(uint64_t originalFlags, uint64_t modifiedFlags) {
 } // anonymous namespace
 
 FSwapChain::FSwapChain(FEngine& engine, void* nativeWindow, uint64_t const flags)
-        : mEngine(engine), mNativeWindow(nativeWindow), mConfigFlags(initFlags(engine, flags)) {
+        : mEngine(engine),
+          mNativeWindow(nativeWindow),
+          mConfigFlags(initFlags(engine, flags)) {
     mHwSwapChain = engine.getDriverApi().createSwapChain(nativeWindow, mConfigFlags);
 }
 
 FSwapChain::FSwapChain(FEngine& engine, uint32_t const width, uint32_t const height, uint64_t const flags)
-        : mEngine(engine), mWidth(width), mHeight(height), mConfigFlags(initFlags(engine, flags)) {
+        : mEngine(engine),
+          mFrameRateSupportState(utils::tribool::kFalse),
+          mWidth(width), mHeight(height),
+          mConfigFlags(initFlags(engine, flags)) {
     mHwSwapChain = engine.getDriverApi().createSwapChainHeadless(width, height, mConfigFlags);
 }
 
@@ -116,16 +122,35 @@ void FSwapChain::setFrameCompletedCallback(
     mEngine.getDriverApi().setFrameCompletedCallback(mHwSwapChain, handler, std::move(boundCallback));
 }
 
-bool FSwapChain::isSRGBSwapChainSupported(FEngine& engine) noexcept {
-    return engine.getDriverApi().isSRGBSwapChainSupported();
+// The capability queries below don't modify the engine, but the synchronous DriverApi calls
+// aren't const.
+
+bool FSwapChain::isSRGBSwapChainSupported(FEngine const& engine) noexcept {
+    return const_cast<FEngine&>(engine).getDriverApi().isSRGBSwapChainSupported();
 }
 
-bool FSwapChain::isMSAASwapChainSupported(FEngine& engine, uint32_t samples) noexcept {
-    return engine.getDriverApi().isMSAASwapChainSupported(samples);
+bool FSwapChain::isMSAASwapChainSupported(FEngine const& engine, uint32_t samples) noexcept {
+    return const_cast<FEngine&>(engine).getDriverApi().isMSAASwapChainSupported(samples);
 }
 
-bool FSwapChain::isProtectedContentSupported(FEngine& engine) noexcept {
-    return engine.getDriverApi().isProtectedContentSupported();
+bool FSwapChain::isProtectedContentSupported(FEngine const& engine) noexcept {
+    return const_cast<FEngine&>(engine).getDriverApi().isProtectedContentSupported();
+}
+
+utils::tribool FSwapChain::isFrameRateChangeSupported() const noexcept {
+    utils::tribool state = mFrameRateSupportState.load(std::memory_order_relaxed);
+    if (state.is_indeterminate() && mNativeWindow) {
+        state = mEngine.getPlatform()->isFrameRateChangeSupported(mNativeWindow);
+        mFrameRateSupportState.store(state, std::memory_order_relaxed);
+    }
+    return state;
+}
+
+void FSwapChain::setFrameRate(float const frameRate, FrameRateCompatibility const compatibility,
+        ChangeFrameRateStrategy const strategy) noexcept {
+    mEngine.getDriverApi().setFrameRate(mHwSwapChain, frameRate,
+            compatibility, strategy);
 }
 
 } // namespace filament
+

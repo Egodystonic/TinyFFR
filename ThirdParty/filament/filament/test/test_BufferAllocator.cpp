@@ -14,10 +14,9 @@
  * limitations under the License.
  */
 
-#include <gtest/gtest.h>
-
 #include "../src/details/BufferAllocator.h"
-#include "utils/Panic.h"
+
+#include <gtest/gtest.h>
 
 #include <utility>
 #include <vector>
@@ -60,7 +59,6 @@ TEST_F(BufferAllocatorTest, SimpleAllocation) {
     EXPECT_EQ(id, 1);
     EXPECT_EQ(offset, 0);
     EXPECT_EQ(mAllocator.getAllocationOffset(id), offset);
-    EXPECT_FALSE(mAllocator.isLockedByGpu(id));
     EXPECT_EQ(mAllocator.getAllocationSize(id), 128);
 
     // Try to allocate again. The next allocation should start after the first one.
@@ -68,7 +66,6 @@ TEST_F(BufferAllocatorTest, SimpleAllocation) {
     EXPECT_EQ(id2, 3); // ID is (128 / 64) + 1 = 3
     EXPECT_EQ(offset2, 128);
     EXPECT_EQ(mAllocator.getAllocationOffset(id2), offset2);
-    EXPECT_FALSE(mAllocator.isLockedByGpu(id2));
     EXPECT_EQ(mAllocator.getAllocationSize(id2), 64);
 }
 
@@ -110,14 +107,21 @@ TEST_F(BufferAllocatorTest, AllocateAll) {
 }
 
 TEST_F(BufferAllocatorTest, AllocationFailure) {
-    auto [id1, offset1] = mAllocator.allocate(TOTAL_SIZE - 1); // Allocate most of the buffer.
+    // Allocate all but one 64-byte slot so a non-empty free slot (64 bytes) remains.
+    auto [id1, offset1] = mAllocator.allocate(TOTAL_SIZE - SLOT_SIZE);
     EXPECT_EQ(id1, 1);
     EXPECT_EQ(offset1, 0);
+    EXPECT_EQ(mAllocator.getAllocationSize(id1), TOTAL_SIZE - SLOT_SIZE);
 
-    // Try to allocate more than the remaining space.
+    // Try to allocate more than the remaining 64-byte slot.
     auto [id2, offset2] = mAllocator.allocate(100);
     EXPECT_EQ(id2, BufferAllocator::REALLOCATION_REQUIRED);
     EXPECT_EQ(offset2, 0);
+
+    // An allocation that fits in the remaining 64-byte slot must still succeed.
+    auto [id3, offset3] = mAllocator.allocate(SLOT_SIZE);
+    EXPECT_TRUE(BufferAllocator::isValid(id3));
+    EXPECT_EQ(offset3, TOTAL_SIZE - SLOT_SIZE);
 }
 
 TEST_F(BufferAllocatorTest, AllocationLifecycle) {
@@ -126,120 +130,15 @@ TEST_F(BufferAllocatorTest, AllocationLifecycle) {
     EXPECT_EQ(id, 1);
     EXPECT_EQ(mAllocator.getAllocationSize(id), 128);
 
-    // 2. Retire from CPU side
+    // 2. Retire
     mAllocator.retire(id);
 
-    // 3. The slot is not free yet because the GPU might still be using it.
-    // Let's simulate the GPU acquiring and releasing it.
-    mAllocator.acquireGpu(id);
-    EXPECT_TRUE(mAllocator.isLockedByGpu(id));
-    mAllocator.releaseGpu(id);
-    EXPECT_FALSE(mAllocator.isLockedByGpu(id));
-
-    // Now the slot should be considered free, but it's not merged yet.
-    // Let's try to allocate something else to see where it goes.
-    auto [id2, offset2] = mAllocator.allocate(200); // Aligns to 256
-    EXPECT_EQ(id2, 3); // It should use the space after the first retired slot.
-    EXPECT_EQ(offset2, 128);
-    EXPECT_EQ(mAllocator.getAllocationSize(id2), 256);
-
-    // Now, let's release the free slots.
-    mAllocator.releaseFreeSlots();
-
-    // The first slot (128 bytes) should now be available again.
+    // 3. The first slot (128 bytes) should now be available again.
     // Let's try to allocate something that fits in it.
     auto [id3, offset3] = mAllocator.allocate(100); // Aligns to 128
     EXPECT_EQ(id3, 1); // It should reuse the first slot.
     EXPECT_EQ(offset3, 0);
     EXPECT_EQ(mAllocator.getAllocationSize(id3), 128);
-}
-
-TEST_F(BufferAllocatorTest, RetireThenReleaseGpu) {
-    // 1. Allocate a block and a dummy block next to it.
-    auto [id1, offset1] = mAllocator.allocate(128);
-    auto [id2, offset2] = mAllocator.allocate(128);
-    EXPECT_EQ(id1, 1);
-    EXPECT_EQ(id2, 3);
-    EXPECT_EQ(offset1, 0);
-    EXPECT_EQ(offset2, 128);
-
-    // 2. Retire the first block (CPU is done), then acquire it for the GPU.
-    mAllocator.retire(id1);
-    mAllocator.acquireGpu(id1); // gpuUseCount = 1
-
-    // 3. The slot is now free from CPU but locked by GPU. releaseFreeSlots should do nothing to it.
-    mAllocator.releaseFreeSlots();
-
-    // 4. Try to allocate the same space. It should fail, and the allocation should go
-    //    to the next available free space.
-    auto [id3, offset3] = mAllocator.allocate(64);
-    EXPECT_EQ(id3, 5);
-    EXPECT_EQ(offset3, 256); // It should be allocated after id2.
-
-    // 5. Now, release the GPU lock.
-    mAllocator.releaseGpu(id1); // gpuUseCount = 0
-
-    // 6. Call releaseFreeSlots again. This time it should be freed.
-    mAllocator.releaseFreeSlots();
-
-    // 7. The original slot should now be available for allocation.
-    auto [id4, offset4] = mAllocator.allocate(64);
-    EXPECT_EQ(id4, 1);
-    EXPECT_EQ(offset4, 0); // Success! It reuses the first slot.
-}
-
-TEST_F(BufferAllocatorTest, MultipleGpuAcquires) {
-    // 1. Allocate a block.
-    auto [id, offset] = mAllocator.allocate(128);
-    EXPECT_EQ(id, 1);
-    EXPECT_EQ(offset, 0);
-
-    // 2. Retire from CPU, then acquire multiple times for GPU (e.g., used in 3 command buffers).
-    mAllocator.retire(id);
-    mAllocator.acquireGpu(id); // gpuUseCount = 1
-    EXPECT_TRUE(mAllocator.isLockedByGpu(id));
-    mAllocator.acquireGpu(id); // gpuUseCount = 2
-    EXPECT_TRUE(mAllocator.isLockedByGpu(id));
-    mAllocator.acquireGpu(id); // gpuUseCount = 3
-    EXPECT_TRUE(mAllocator.isLockedByGpu(id));
-
-    // 3. Release GPU lock once. The slot should still be locked.
-    mAllocator.releaseGpu(id); // gpuUseCount = 2
-    EXPECT_TRUE(mAllocator.isLockedByGpu(id));
-    mAllocator.releaseFreeSlots();
-    auto [failId1, failOffset1] = mAllocator.allocate(64);
-    EXPECT_NE(failOffset1, 0); // Should not be able to allocate at offset 0.
-    EXPECT_NE(failId1, 1);
-
-    // 4. Release GPU lock again. The slot should still be locked.
-    mAllocator.releaseGpu(id); // gpuUseCount = 1
-    mAllocator.releaseFreeSlots();
-    EXPECT_TRUE(mAllocator.isLockedByGpu(id));
-    auto [failId2, failOffset2] = mAllocator.allocate(64);
-    EXPECT_NE(failOffset2, 0); // Still cannot allocate at offset 0.
-    EXPECT_NE(failId2, 1);
-
-    // 5. Final release. The lock count is now 0.
-    mAllocator.releaseGpu(id); // gpuUseCount = 0
-    EXPECT_FALSE(mAllocator.isLockedByGpu(id));
-
-    // 6. Now it should be freed and available.
-    mAllocator.releaseFreeSlots();
-    auto [successId, successOffset] = mAllocator.allocate(64);
-    EXPECT_EQ(successOffset, 0);
-    EXPECT_EQ(successId, 1);
-}
-
-TEST_F(BufferAllocatorTest, GpuPanicOnUnderflow) {
-    // 1. Allocate a block and acquire it.
-    auto [id, _] = mAllocator.allocate(128);
-    mAllocator.acquireGpu(id);
-
-    // 2. Release it once, which is fine.
-    mAllocator.releaseGpu(id);
-
-    // 3. Releasing it again when the count is 0 should trigger a failed assertion.
-    EXPECT_DEATH(mAllocator.releaseGpu(id), "failed assertion");
 }
 
 TEST_F(BufferAllocatorTest, MergeFreeSlots) {
@@ -260,14 +159,9 @@ TEST_F(BufferAllocatorTest, MergeFreeSlots) {
     mAllocator.retire(id1);
     mAllocator.retire(id3);
 
-    // At this point, we have: [Free, Allocated, Free, Free (remaining)]
-    // releaseFreeSlots should not merge slot 1 and 3 because they are not adjacent.
-    // It should merge slot 3 and slot 4 instead.
-    mAllocator.releaseFreeSlots();
-
     // At this point, we have: [Free, Allocated, Free (remaining)]
     // Let's verify by trying to allocate 200. It should go into the merged slot.
-    auto [id4, offset4] = mAllocator.allocate(200); // Aligns to 256
+    auto [id4, offset4] = mAllocator.allocate(200); // 256 bytes
     EXPECT_EQ(id4, 5);
     EXPECT_EQ(offset4, 256);
 
@@ -276,9 +170,6 @@ TEST_F(BufferAllocatorTest, MergeFreeSlots) {
 
     // Now we have: [Free, Free, Allocated, Free (remaining)]
     // The first two blocks are now adjacent and free.
-    mAllocator.releaseFreeSlots();
-
-    // After merging, the first 256 bytes should be one large free block.
     // Let's try to allocate something that requires this merged space.
     auto [id5, offset5] = mAllocator.allocate(200); // Aligns to 256
     EXPECT_EQ(id5, 1);
@@ -301,13 +192,10 @@ TEST_F(BufferAllocatorTest, MergeAllSlots) {
     EXPECT_EQ(failId, BufferAllocator::REALLOCATION_REQUIRED);
     EXPECT_EQ(failOffset, 0);
 
-    // Retire all chunks.
+    // Retire + free all chunks.
     for (auto id : ids) {
         mAllocator.retire(id);
     }
-
-    // Release and merge.
-    mAllocator.releaseFreeSlots();
 
     // Now, the allocator should be back to its initial state with one large free block.
     // We should be able to allocate the entire buffer again.
@@ -336,13 +224,13 @@ TEST_F(BufferAllocatorTest, NoMergePossible) {
     mAllocator.retire(id3);
 
     // At this point, we have: [Free, Allocated, Free, Allocated, Free (remaining)]
-    mAllocator.releaseFreeSlots();
-
-    // Now, let's try to re-allocate the two 128-byte slots.
     auto [id5, offset5] = mAllocator.allocate(128);
     auto [id6, offset6] = mAllocator.allocate(128);
-    EXPECT_EQ(offset5, 0);
-    EXPECT_EQ(offset6, 256);
+
+    bool filledSlot0 = (offset5 == 0 || offset6 == 0);
+    bool filledSlot256 = (offset5 == 256 || offset6 == 256);
+    EXPECT_TRUE(filledSlot0);
+    EXPECT_TRUE(filledSlot256);
 }
 
 TEST_F(BufferAllocatorTest, Reset) {
@@ -365,41 +253,17 @@ TEST_F(BufferAllocatorTest, Reset) {
 }
 
 TEST_F(BufferAllocatorTest, ResetWithInvalidSize) {
-    // Reset to a size which is not a power of two.
+    // Sizes must be a non-zero multiple of the slot size. A size of zero used to cause
+    // out-of-bounds writes to mNodes[0] and mNodes[0xFFFFFFFF].
     EXPECT_DEATH(mAllocator.reset(123), "failed assertion");
-}
-
-
-TEST_F(BufferAllocatorTest, ResetWithGpuLock) {
-    // 1. Allocate a block and acquire a GPU lock on it.
-    auto [id1, offset1] = mAllocator.allocate(128);
-    EXPECT_EQ(id1, 1);
-    mAllocator.acquireGpu(id1); // gpuUseCount = 1
-
-    // 2. Call reset. This should disregard the GPU lock and clear everything.
-    constexpr BufferAllocator::allocation_size_t NEW_TOTAL_SIZE = 4096;
-    mAllocator.reset(NEW_TOTAL_SIZE);
-
-    // 3. Verify the allocator is in a pristine state with the new size.
-    EXPECT_EQ(mAllocator.getTotalSize(), NEW_TOTAL_SIZE);
-
-    // 4. The strongest verification is to allocate the entire new size, which should
-    //    succeed, proving that the old GPU-locked block is gone.
-    auto [id2, offset2] = mAllocator.allocate(NEW_TOTAL_SIZE);
-    EXPECT_EQ(id2, 1);
-    EXPECT_EQ(offset2, 0);
+    EXPECT_DEATH(mAllocator.reset(0), "failed assertion");
+    EXPECT_DEATH(mAllocator.reset(SLOT_SIZE / 2), "failed assertion");
 }
 
 TEST_F(BufferAllocatorTest, InvalidOperations) {
-    // These operations on invalid IDs should not crash and should be handled gracefully.
+    // Retiring or querying invalid IDs must trigger an assertion failure.
     EXPECT_DEATH(mAllocator.retire(BufferAllocator::UNALLOCATED), "failed assertion");
     EXPECT_DEATH(mAllocator.retire(999), "failed assertion"); // Non-existent ID
-
-    EXPECT_DEATH(mAllocator.acquireGpu(BufferAllocator::UNALLOCATED), "failed assertion");
-    EXPECT_DEATH(mAllocator.acquireGpu(999), "failed assertion");
-
-    EXPECT_DEATH(mAllocator.releaseGpu(BufferAllocator::UNALLOCATED), "failed assertion");
-    EXPECT_DEATH(mAllocator.releaseGpu(999), "failed assertion");
 
     // Check that an invalid offset query panics in debug/testing builds.
     EXPECT_DEATH(auto result = mAllocator.getAllocationOffset(BufferAllocator::UNALLOCATED),
@@ -427,7 +291,6 @@ TEST_F(BufferAllocatorTest, ComplexScenario) {
     mAllocator.retire(ids[2]);
 
     // 3. Release free slots. This should merge the two retired blocks.
-    mAllocator.releaseFreeSlots();
 
     // We now have a free block of 512 bytes at offset 256.
     // Let's allocate 512 bytes. It should fit perfectly.

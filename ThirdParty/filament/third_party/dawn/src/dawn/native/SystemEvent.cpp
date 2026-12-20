@@ -25,12 +25,15 @@
 // OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-#include "dawn/native/SystemEvent.h"
+#include "src/dawn/native/SystemEvent.h"
+
 #include <limits>
-#include "dawn/common/Assert.h"
+
+#include "src/dawn/common/SystemHandle.h"
+#include "src/utils/assert.h"
 
 #if DAWN_PLATFORM_IS(WINDOWS)
-#include "dawn/common/windows_with_undefs.h"
+#include "src/utils/windows_with_undefs.h"
 #elif DAWN_PLATFORM_IS(FUCHSIA)
 #include <poll.h>
 #include <unistd.h>
@@ -43,7 +46,7 @@
 #include <utility>
 #include <vector>
 
-#include "dawn/native/EventManager.h"
+#include "src/dawn/native/EventManager.h"
 
 namespace dawn::native {
 
@@ -80,15 +83,20 @@ bool SystemEventPipeSender::IsValid() const {
 void SystemEventPipeSender::Signal() && {
     DAWN_ASSERT(mPrimitive.IsValid());
 #if DAWN_PLATFORM_IS(WINDOWS)
-    DAWN_CHECK(SetEvent(mPrimitive.Get()));
+    {
+        bool success = SetEvent(mPrimitive.Get());
+        DAWN_CHECK(success);
+    }
 #elif DAWN_PLATFORM_IS(POSIX)
-    // Send one byte to signal the receiver
-    char zero[1] = {0};
-    int status = write(mPrimitive.Get(), zero, 1);
-    DAWN_CHECK(status >= 0);
+    {
+        // Send one byte to signal the receiver
+        char zero[1] = {0};
+        ssize_t status = write(mPrimitive.Get(), zero, 1);
+        DAWN_CHECK(status >= 0);
+    }
 #else
     // Not implemented for this platform.
-    DAWN_CHECK(false);
+    DAWN_UNREACHABLE();
 #endif
 
     mPrimitive.Close();
@@ -96,19 +104,17 @@ void SystemEventPipeSender::Signal() && {
 
 std::pair<SystemEventPipeSender, SystemEventReceiver> CreateSystemEventPipe() {
 #if DAWN_PLATFORM_IS(WINDOWS)
-    HANDLE eventDup;
-    HANDLE event = CreateEvent(nullptr, /*bManualReset=*/true, /*bInitialState=*/false, nullptr);
+    SystemHandle event = SystemHandle::Acquire(
+        CreateEvent(nullptr, /*bManualReset=*/true, /*bInitialState=*/false, nullptr));
+    DAWN_CHECK(event.IsValid());
 
-    DAWN_CHECK(event != nullptr);
-    DAWN_CHECK(DuplicateHandle(GetCurrentProcess(), event, GetCurrentProcess(), &eventDup, 0, FALSE,
-                               DUPLICATE_SAME_ACCESS));
-    DAWN_CHECK(eventDup != nullptr);
+    SystemHandle eventDup = event.Duplicate();
 
     SystemEventReceiver receiver;
-    receiver.mPrimitive = SystemHandle::Acquire(event);
+    receiver.mPrimitive = std::move(event);
 
     SystemEventPipeSender sender;
-    sender.mPrimitive = SystemHandle::Acquire(eventDup);
+    sender.mPrimitive = std::move(eventDup);
 
     return std::make_pair(std::move(sender), std::move(receiver));
 #elif DAWN_PLATFORM_IS(POSIX)
@@ -125,7 +131,7 @@ std::pair<SystemEventPipeSender, SystemEventReceiver> CreateSystemEventPipe() {
     return std::make_pair(std::move(sender), std::move(receiver));
 #else
     // Not implemented for this platform.
-    DAWN_CHECK(false);
+    DAWN_UNREACHABLE();
 #endif
 }
 

@@ -33,7 +33,35 @@ class JNIContext;
 
 struct UserData {
     jobject callback;
+    jobject executor;
     JavaVM *jvm;
+
+    ~UserData() {
+        if (!jvm) return;
+        JNIEnv *env = nullptr;
+        jint envStat = jvm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6);
+        bool didAttach = false;
+
+        if (envStat == JNI_EDETACHED) {
+            //* Deal with difference in signatures between Oracle's jni.h and Android's.
+            #ifdef _JAVASOFT_JNI_H_  //* Oracle's jni.h violates the JNI spec.
+                if (jvm->AttachCurrentThread(reinterpret_cast<void**>(&env), NULL) == JNI_OK) {
+            #else
+                if (jvm->AttachCurrentThread(&env, NULL) == JNI_OK) {
+            #endif
+                didAttach = true;
+            }
+        }
+
+        if (env) {
+            if (callback) env->DeleteGlobalRef(callback);
+            if (executor) env->DeleteGlobalRef(executor);
+        }
+
+        if (didAttach) {
+            jvm->DetachCurrentThread();
+        }
+    }
 };
 
 // Converts Kotlin objects representing Dawn structures into native structures that can be passed
@@ -41,9 +69,13 @@ struct UserData {
 jobject ToKotlin(JNIEnv* env, const WGPUStringView* s);
 void ToNative(JNIContext* c, JNIEnv* env, jstring obj, WGPUStringView* s);
 
-{% for structure in by_category['structure']  + by_category['callback info'] if include_structure(structure) %}
-    jobject ToKotlin(JNIEnv *env, const {{ as_cType(structure.name) }}* input);
-    void ToNative(JNIContext* c, JNIEnv* env, jobject obj, {{ as_cType(structure.name) }}* converted);
+{% for structure in by_category['structure'] if include_structure(structure) %}
+    {% if structure.needs_n2k %}
+        jobject ToKotlin(JNIEnv *env, const {{ as_cType(structure.name) }}* input);
+    {% endif %}
+    {% if structure.needs_k2n %}
+        void ToNative(JNIContext* c, JNIEnv* env, jobject obj, {{ as_cType(structure.name) }}* converted);
+    {% endif %}
 {% endfor %}
 
 }  // namespace dawn::kotlin_api

@@ -28,12 +28,12 @@
 #include <tuple>
 #include <vector>
 
-#include "dawn/common/Assert.h"
-#include "dawn/common/Constants.h"
-#include "dawn/common/Math.h"
-#include "dawn/tests/DawnTest.h"
-#include "dawn/utils/ComboRenderPipelineDescriptor.h"
-#include "dawn/utils/WGPUHelpers.h"
+#include "src/dawn/common/Constants.h"
+#include "src/dawn/common/Math.h"
+#include "src/dawn/tests/DawnTest.h"
+#include "src/dawn/utils/ComboRenderPipelineDescriptor.h"
+#include "src/dawn/utils/WGPUHelpers.h"
+#include "src/utils/assert.h"
 
 namespace dawn {
 namespace {
@@ -254,7 +254,8 @@ DAWN_INSTANTIATE_TEST(
     OpenGLBackend(),
     OpenGLESBackend(),
     VulkanBackend(),
-    VulkanBackend({"vulkan_split_command_buffer_on_compute_pass_after_render_pass"}));
+    VulkanBackend({"vulkan_split_command_buffer_on_compute_pass_after_render_pass"}),
+    WebGPUBackend());
 
 class StorageToUniformSyncTests : public DawnTest {
   protected:
@@ -425,7 +426,8 @@ DAWN_INSTANTIATE_TEST(StorageToUniformSyncTests,
                       MetalBackend(),
                       OpenGLBackend(),
                       OpenGLESBackend(),
-                      VulkanBackend());
+                      VulkanBackend(),
+                      WebGPUBackend());
 
 constexpr int kRTSize = 8;
 constexpr int kVertexBufferStride = 4 * sizeof(float);
@@ -497,7 +499,7 @@ TEST_P(MultipleWriteThenMultipleReadTests, SeparateBuffers) {
     cpDesc.compute.module = csModule;
     wgpu::ComputePipeline cp = device.CreateComputePipeline(&cpDesc);
     wgpu::Buffer vertexBuffer = CreateZeroedBuffer(
-        kVertexBufferStride * 4,
+        kVertexBufferStride * 4ULL,
         wgpu::BufferUsage::Vertex | wgpu::BufferUsage::Storage | wgpu::BufferUsage::CopyDst);
     wgpu::Buffer indexBuffer = CreateZeroedBuffer(
         sizeof(int) * 4 * 2,
@@ -693,7 +695,8 @@ DAWN_INSTANTIATE_TEST(MultipleWriteThenMultipleReadTests,
                       MetalBackend(),
                       OpenGLBackend(),
                       OpenGLESBackend(),
-                      VulkanBackend());
+                      VulkanBackend(),
+                      WebGPUBackend());
 
 }  // anonymous namespace
 }  // namespace dawn

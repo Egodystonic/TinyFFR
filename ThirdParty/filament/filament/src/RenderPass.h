@@ -18,34 +18,35 @@
 #define TNT_FILAMENT_RENDERPASS_H
 
 #include "Allocators.h"
-
+#include "DynamicSpecConstKey.h"
 #include "SharedHandle.h"
 
 #include "details/Camera.h"
 #include "details/Scene.h"
 
-#include "private/filament/Variant.h"
-#include "private/filament/EngineEnums.h"
+#include <private/filament/EngineEnums.h>
+#include <private/filament/Variant.h>
 
+#include <backend/BufferDescriptor.h>
 #include <backend/DriverApiForward.h>
 #include <backend/DriverEnums.h>
 #include <backend/Handle.h>
 
 #include <utils/Allocator.h>
+#include <utils/architecture.h>
 #include <utils/BitmaskEnum.h>
+#include <utils/debug.h>
 #include <utils/FixedCapacityVector.h>
 #include <utils/Range.h>
 #include <utils/Slice.h>
-#include <utils/architecture.h>
-#include <utils/debug.h>
 
 #include <math/mathfwd.h>
 
 #include <functional>
 #include <limits>
 #include <optional>
-#include <type_traits>
 #include <tuple>
+#include <type_traits>
 #include <vector>
 
 #include <stddef.h>
@@ -71,6 +72,7 @@ public:
      *   CCC   = Channel
      *   PP    = Pass
      *   a     = alpha masking
+     *   m     = moving (motion vectors pass only)
      *   ppp   = priority
      *   t     = two-pass transparency ordering
      *   0     = reserved, must be zero
@@ -82,9 +84,14 @@ public:
      *   DEPTH command (b00)
      *   |  3|1| 2| 2| 2|1| 3 | 2|  6   |   10     |               32               |
      *   +---+-+--+--+--+-+---+--+------+----------+--------------------------------+
-     *   |CCC|0|00|01|00|0|ppp|00|000000| Z-bucket |          material-id           |
+     *   |CCC|0|00|01|00|m|ppp|00|000000| Z-bucket |          material-id           |
      *   +---+-+--+--+--+-+---+--+------+----------+--------------------------------+
      *   | correctness        |      optimizations (truncation allowed)             |
+     *
+     *   In the motion vectors pass, moving draws (m = 1) also force CCC = 111 (unless a channel
+     *   clears the depth buffer), so that they're drawn after all the static (depth-only) draws of
+     *   all channels: a static occluder drawn after a moving draw couldn't overwrite its motion
+     *   vectors, since it doesn't write color. m is 0 in all other depth passes.
      *
      *
      *   COLOR (b01) and REFRACT (b10) commands
@@ -139,8 +146,14 @@ public:
     static constexpr uint64_t MATERIAL_INSTANCE_ID_MASK     = 0x00000FFFllu;
     static constexpr unsigned MATERIAL_INSTANCE_ID_SHIFT    = 0;
 
-    static constexpr uint64_t MATERIAL_VARIANT_KEY_MASK     = 0x000FF000llu;
+    static constexpr uint64_t MATERIAL_VARIANT_KEY_MASK     = 0x0003F000llu;
     static constexpr unsigned MATERIAL_VARIANT_KEY_SHIFT    = 12;
+
+    static constexpr uint64_t MATERIAL_SHADOW_RECEIVER_MASK = 0x00040000llu;
+    static constexpr unsigned MATERIAL_SHADOW_RECEIVER_SHIFT = 18;
+
+    static constexpr uint64_t MATERIAL_FOG_MASK             = 0x00080000llu;
+    static constexpr unsigned MATERIAL_FOG_SHIFT            = 19;
 
     static constexpr uint64_t MATERIAL_ID_MASK              = 0xFFF00000llu;
     static constexpr unsigned MATERIAL_ID_SHIFT             = 20;
@@ -176,8 +189,9 @@ public:
     static constexpr uint64_t CUSTOM_INDEX_MASK             = 0x00000000FFFFFFFFllu;
     static constexpr unsigned CUSTOM_INDEX_SHIFT            = 0;
 
-    // we assume Variant fits in 8-bits.
+    // we assume Variant fits in 6-bits (leaving 1 bit for shadow receiver and 1 bit for fog).
     static_assert(sizeof(Variant::type_t) == 1);
+    static_assert(VARIANT_BITS <= 6, "VARIANT_BITS exceeds MATERIAL_VARIANT_KEY_MASK");
 
     enum class Pass : uint64_t {    // 6-bits max
         DEPTH    = uint64_t(0x00) << PASS_SHIFT,
@@ -205,23 +219,36 @@ public:
         // alpha-blended objects are not rendered in the depth buffer
         FILTER_TRANSLUCENT_OBJECTS = 0x10,
 
+        // depth pass that also writes object motion vectors for renderables that moved
+        // (must be combined with DEPTH, see OBJECT_MOTION_VECTORS)
+        MOTION_VECTORS = 0x20,
+        // the motion vectors pass reuses the color pass's depth buffer read-only, so static
+        // occluders are skipped and depth writes are disabled
+        MOTION_VECTORS_REUSE_DEPTH = 0x40,
+        // a channel clears the depth buffer in the motion vectors pass, so channels must be drawn
+        // in order and static renderables with a MOT variant also write zero motion vectors
+        MOTION_VECTORS_CHANNEL_DEPTH_CLEAR = 0x80,
+
         // generate commands for shadow map
         SHADOW = DEPTH | DEPTH_CONTAINS_SHADOW_CASTERS,
         // generate commands for SSAO
         SSAO = DEPTH | FILTER_TRANSLUCENT_OBJECTS,
         // generate commands for screen-space reflections
-        SCREEN_SPACE_REFLECTIONS = COLOR | FILTER_TRANSLUCENT_OBJECTS
+        SCREEN_SPACE_REFLECTIONS = COLOR | FILTER_TRANSLUCENT_OBJECTS,
+        // generate commands for the object motion vectors pass
+        OBJECT_MOTION_VECTORS = DEPTH | MOTION_VECTORS
     };
 
     /*
      * The sorting material key is 32 bits and encoded as:
      *
-     * |     12     |   8    |     12     |
-     * +------------+--------+------------+
-     * |  material  |variant |  instance  |
-     * +------------+--------+------------+
+     * |     12     | 1 | 1 |   6    |     12     |
+     * +------------+---+---+--------+------------+
+     * |  material  |fog|sre|variant |  instance  |
+     * +------------+---+---+--------+------------+
      *
-     * The variant is inserted while building the commands, because we don't know it before that
+     * The variant, shadow receiver (sre) and fog bits are inserted while building the commands,
+     * because we don't know them before that.
      */
     static CommandKey makeMaterialSortingKey(uint32_t const materialId, uint32_t const instanceId) noexcept {
         CommandKey const key = ((materialId << MATERIAL_ID_SHIFT) & MATERIAL_ID_MASK) |
@@ -250,25 +277,29 @@ public:
             FMaterialInstance const* mi;
             uint64_t padding; // make this field 64 bits on all platforms
         };
-        backend::RenderPrimitiveHandle rph;                 // 4 bytes
-        backend::VertexBufferInfoHandle vbih;               // 4 bytes
-        backend::DescriptorSetHandle dsh;                   // 4 bytes
-        uint32_t indexOffset;                               // 4 bytes
-        uint32_t indexCount;                                // 4 bytes
-        uint32_t index = 0;                                 // 4 bytes
-        uint32_t skinningOffset = 0;                        // 4 bytes
-        uint32_t morphingOffset = 0;                        // 4 bytes
+        backend::RenderPrimitiveHandle rph;    // 4 bytes
+        backend::VertexBufferInfoHandle vbih;  // 4 bytes
+        backend::DescriptorSetHandle dsh;      // 4 bytes
+        uint32_t offset;                       // 4 bytes, isIndexed ? index offset : vertex offset
+        uint32_t count;                        // 4 bytes, isIndexed ? index count : vertex count
+        uint32_t index = 0;                    // 4 bytes
+        uint32_t skinningOffset = 0;           // 4 bytes
+        uint32_t morphingOffset = 0;           // 4 bytes
 
-        backend::RasterState rasterState;                   // 4 bytes
+        backend::RasterState rasterState;      // 4 bytes
 
-        uint16_t instanceCount;                             // 2 bytes [MSb: user]
-        Variant materialVariant;                            // 1 byte
-        backend::PrimitiveType type : 3;                    // 1 byte       3 bits
-        bool hasSkinning : 1;                               //              1 bit
-        bool hasMorphing : 1;                               //              1 bit
-        bool hasHybridInstancing : 1;                       //              1 bit
+        uint16_t instanceCount;                // 2 bytes [MSb: user]
+        Variant materialVariant;               // 1 byte
+        backend::PrimitiveType type : 3;       // 1 byte       3 bits
+        bool hasSkinning : 1;                  //              1 bit
+        bool hasMorphing : 1;                  //              1 bit
+        bool hasHybridInstancing : 1;          //              1 bit
+        bool isIndexed : 1;                    //              1 bit
+        bool hasInstancedMaterial : 1;         //              1 bit
 
-        uint32_t rfu[2];                                    // 8 bytes
+        DynamicSpecConstKey dynamicSpecConstKey;            // 2 bytes
+        uint16_t rfu_padding;                               // 2 bytes
+        uint32_t rfu[1];                                    // 4 bytes
     };
     static_assert(sizeof(PrimitiveInfo) == 56);
 
@@ -291,6 +322,7 @@ public:
     static constexpr RenderFlags HAS_INVERSE_FRONT_FACES   = 0x02;
     static constexpr RenderFlags IS_INSTANCED_STEREOSCOPIC = 0x04;
     static constexpr RenderFlags HAS_DEPTH_CLAMP           = 0x08;
+    static constexpr RenderFlags HAS_FOG_AS_POSTPROCESS    = 0x10;
 
     // Arena used for commands
     using Arena = utils::Arena<
@@ -310,6 +342,10 @@ public:
     // allocated commands ARE NOT freed, they're owned by the Arena
     ~RenderPass() noexcept;
 
+    // this must be called before calling getExecutor(), but can't be called from within
+    // a render pass
+    void finalize(FEngine const& engine, backend::DriverApi& driver);
+
     // Specifies the viewport for the scissor rectangle, that is, the final scissor rect is
     // offset by the viewport's left-top and clipped to the viewport's width/height.
     void setScissorViewport(backend::Viewport const viewport) noexcept {
@@ -324,14 +360,14 @@ public:
         std::reference_wrapper<backend::DriverApi> driver;
     public:
         explicit BufferObjectHandleDeleter(backend::DriverApi& driver) noexcept : driver(driver) { }
-        void operator()(backend::BufferObjectHandle handle) noexcept;
+        void operator()(backend::BufferObjectHandle handle) const noexcept;
     };
 
     class DescriptorSetHandleDeleter {
         std::reference_wrapper<backend::DriverApi> driver;
     public:
         explicit DescriptorSetHandleDeleter(backend::DriverApi& driver) noexcept : driver(driver) { }
-        void operator()(backend::DescriptorSetHandle handle) noexcept;
+        void operator()(backend::DescriptorSetHandle handle) const noexcept;
     };
 
     using BufferObjectSharedHandle = SharedHandle<
@@ -339,6 +375,8 @@ public:
 
     using DescriptorSetSharedHandle = SharedHandle<
             backend::HwDescriptorSet, DescriptorSetHandleDeleter>;
+
+    bool isFinalized() const noexcept { return mFinalized; }
 
     /*
      * Executor holds the range of commands to execute for a given pass
@@ -409,25 +447,26 @@ public:
 private:
     friend class FRenderer;
     friend class RenderPassBuilder;
-    RenderPass(FEngine const& engine, backend::DriverApi& driver,
-            RenderPassBuilder const& builder) noexcept;
+    friend class RenderPassBuilder;
+    RenderPass(FEngine const& engine, backend::DriverApi& driver, RenderPassBuilder const& builder) noexcept;
 
     // This is the main function of this class, this appends commands to the pass using
     // the current camera, geometry and flags set. This can be called multiple times if needed.
-    void appendCommands(FEngine const& engine,
+    void appendCommands(FEngine const& engine, backend::DriverApi& driver,
             utils::Slice<Command> commands,
             utils::Range<uint32_t> visibleRenderables,
             CommandTypeFlags commandTypeFlags,
             RenderFlags renderFlags,
             FScene::VisibleMaskType visibilityMask,
             Variant variant,
+            DynamicSpecConstKey specKey,
             math::float3 cameraPosition,
             math::float3 cameraForwardVector) const noexcept;
 
     // Appends a custom command.
     void appendCustomCommand(Command* commands,
             uint8_t channel, Pass pass, CustomCommand custom, uint32_t order,
-            Executor::CustomCommandFn command);
+            Executor::CustomCommandFn command) const;
 
     static Command* resize(Arena& arena, Command* last) noexcept;
 
@@ -436,10 +475,7 @@ private:
             Command* begin, Command* end) noexcept;
 
     // instanceify commands then trims sentinels
-    Command* instanceify(backend::DriverApi& driver,
-            backend::DescriptorSetLayoutHandle perRenderableDescriptorSetLayoutHandle,
-            Command* begin, Command* end,
-            int32_t eyeCount) const noexcept;
+    Command* instanceify(Command* begin, Command* end, int32_t eyeCount) const noexcept;
 
     // We choose the command count per job to minimize JobSystem overhead.
     static constexpr size_t JOBS_PARALLEL_FOR_COMMANDS_COUNT = 128;
@@ -450,21 +486,21 @@ private:
             "Size of Commands jobs must be multiple of a cache-line size");
 
     static inline void generateCommands(CommandTypeFlags commandTypeFlags, Command* commands,
-            FScene::RenderableSoa const& soa, utils::Range<uint32_t> range,
-            Variant variant, RenderFlags renderFlags,
-            FScene::VisibleMaskType visibilityMask,
-            math::float3 cameraPosition, math::float3 cameraForward,
-            uint8_t instancedStereoEyeCount) noexcept;
+            FScene::RenderableSoa const& soa, utils::Range<uint32_t> range, Variant variant,
+            DynamicSpecConstKey specKey, RenderFlags renderFlags,
+            FScene::VisibleMaskType visibilityMask, math::float3 cameraPosition,
+            math::float3 cameraForward, uint8_t instancedStereoEyeCount) noexcept;
 
     template<CommandTypeFlags commandTypeFlags>
-    static Command* generateCommandsImpl(CommandTypeFlags extraFlags,
-            Command* curr, FScene::RenderableSoa const& soa, utils::Range<uint32_t> range,
-            Variant variant, RenderFlags renderFlags, FScene::VisibleMaskType visibilityMask,
-            math::float3 cameraPosition, math::float3 cameraForward,
-            uint8_t instancedStereoEyeCount) noexcept;
+    static Command* generateCommandsImpl(CommandTypeFlags extraFlags, Command* curr,
+            FScene::RenderableSoa const& soa, utils::Range<uint32_t> range, Variant variant,
+            DynamicSpecConstKey specKey, RenderFlags renderFlags,
+            FScene::VisibleMaskType visibilityMask, math::float3 cameraPosition,
+            math::float3 cameraForward, uint8_t instancedStereoEyeCount) noexcept;
 
-    static void setupColorCommand(Command& cmdDraw, Variant variant,
-            FMaterialInstance const* mi, bool inverseFrontFaces, bool hasDepthClamp) noexcept;
+    static void setupColorCommand(Command& cmdDraw, Variant variant, DynamicSpecConstKey specKey,
+            FMaterialInstance const* mi, bool inverseFrontFaces, bool hasDepthClamp,
+            bool hasFogAsPostProcess) noexcept;
 
     static void updateSummedPrimitiveCounts(
             FScene::RenderableSoa& renderableData, utils::Range<uint32_t> vr) noexcept;
@@ -474,8 +510,12 @@ private:
     backend::Viewport mScissorViewport{ 0, 0, INT32_MAX, INT32_MAX };
     Command const* /* const */ mCommandBegin = nullptr;   // Pointer to the first command
     Command const* /* const */ mCommandEnd = nullptr;     // Pointer to one past the last command
-    mutable BufferObjectSharedHandle mInstancedUboHandle; // ubo for instanced primitives
-    mutable DescriptorSetSharedHandle mInstancedDescriptorSetHandle; // a descriptor-set to hold the ubo
+    mutable backend::BufferDescriptor mInstancingStagingBuffer;
+    mutable std::vector<Command*> mInstancingDescriptorSetPatch;
+    BufferObjectSharedHandle mInstancedUboHandle; // ubo for instanced primitives
+    DescriptorSetSharedHandle mInstancedDescriptorSetHandle; // a descriptor-set to hold the ubo
+    bool mFinalized = false;
+
     // a vector for our custom commands
     using CustomCommandVector = utils::FixedCapacityVector<Executor::CustomCommandFn>;
     mutable CustomCommandVector mCustomCommands;
@@ -492,6 +532,7 @@ class RenderPassBuilder {
     math::float3 mCameraForwardVector{};
     RenderPass::RenderFlags mFlags{};
     Variant mVariant{};
+    DynamicSpecConstKey mDynamicSpecConstKey{};
     ColorPassDescriptorSet const* mColorPassDescriptorSet = nullptr;
     FScene::VisibleMaskType mVisibilityMask = std::numeric_limits<FScene::VisibleMaskType>::max();
 
@@ -514,6 +555,10 @@ public:
     RenderPassBuilder& commandTypeFlags(RenderPass::CommandTypeFlags const commandTypeFlags) noexcept {
         mCommandTypeFlags = commandTypeFlags;
         return *this;
+    }
+
+    RenderPass::CommandTypeFlags getCommandTypeFlags() const noexcept {
+        return mCommandTypeFlags;
     }
 
     // specifies the geometry to generate commands for
@@ -552,7 +597,12 @@ public:
         return *this;
     }
 
-    // variant to use
+    RenderPassBuilder& dynamicSpecConstKey(DynamicSpecConstKey const key) noexcept {
+        mDynamicSpecConstKey = key;
+        return *this;
+    }
+
+    // colorPassDescriptorSet to use
     RenderPassBuilder& colorPassDescriptorSet(ColorPassDescriptorSet const* colorPassDescriptorSet) noexcept {
         mColorPassDescriptorSet = colorPassDescriptorSet;
         return *this;

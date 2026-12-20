@@ -31,6 +31,7 @@ from collections import namedtuple, defaultdict
 from copy import deepcopy
 
 from generator_lib import Generator, run_generator, FileRender, GeneratorOutput
+from webgpu_docs_utility import build_doc_map, load_json_data
 
 ############################################################
 # OBJECT MODEL
@@ -38,6 +39,7 @@ from generator_lib import Generator, run_generator, FileRender, GeneratorOutput
 
 
 class Metadata:
+
     def __init__(self, metadata):
         self.api = metadata['api']
         self.namespace = metadata['namespace']
@@ -47,7 +49,9 @@ class Metadata:
         self.native_namespace = metadata['native_namespace']
         self.copyright_year = metadata.get('copyright_year', None)
 
+
 class Name:
+
     def __init__(self, name, native=False):
         self.native = native
         self.name = name
@@ -98,6 +102,7 @@ class Name:
             result += chunk.lower()
         return result
 
+
 def concat_names(*names):
     return ' '.join([name.canonical_case() for name in names])
 
@@ -107,9 +112,9 @@ def validate_and_get_tags(json_data):
         'dawn',
         'emscripten',
         'native',
-        'compat',
         'deprecated',
         'art',
+        'art_experimental',
     }
 
     tags = json_data.get('tags')
@@ -120,6 +125,7 @@ def validate_and_get_tags(json_data):
 
 
 class Type:
+
     def __init__(self, name, json_data, native=False):
         self.json_data = json_data
         self.dict_name = name
@@ -132,11 +138,15 @@ class Type:
     def __lt__(self, other):
         return self.name < other.name
 
+    def get_child_map(self):
+        return {}
+
 
 EnumValue = namedtuple('EnumValue', ['name', 'value', 'valid', 'json_data'])
 
 
 class EnumType(Type):
+
     def __init__(self, is_enabled, name, json_data):
         Type.__init__(self, name, json_data)
 
@@ -144,6 +154,7 @@ class EnumType(Type):
         self.hasUndefined = False
         self.contiguous = True
         self.startValue = None
+        self.allowConflict = False
         lastValue = None
         for m in self.json_data['values']:
             if not is_enabled(m):
@@ -155,9 +166,6 @@ class EnumType(Type):
                 tags = []
 
             prefix = 0
-            if 'compat' in tags:
-                assert prefix == 0
-                prefix = 0x0002_0000
 
             if 'dawn' in tags:
                 # Dawn-only or Dawn+Emscripten
@@ -190,12 +198,12 @@ class EnumType(Type):
             lastValue = value
             self.values.append(
                 EnumValue(Name(value_name), value, m.get('valid', True), m))
+            self.allowConflict |= m.get('enum_value_conflict', False)
 
         # Assert that all values except those with "enum_value_conflict": true are unique in enums
         all_values = set()
         for value in self.values:
             if value.value in all_values:
-                #TODO(42241174) remove this condition once wgpu refactoring is complete.
                 if not value.json_data.get('enum_value_conflict', False):
                     raise Exception(
                         "Duplicate value {} for '{}' in enum '{}'".format(
@@ -208,6 +216,7 @@ BitmaskValue = namedtuple('BitmaskValue', ['name', 'value', 'json_data'])
 
 
 class BitmaskType(Type):
+
     def __init__(self, is_enabled, name, json_data):
         Type.__init__(self, name, json_data)
         self.values = [
@@ -229,6 +238,7 @@ class CallbackFunctionType(Type):
 
 
 class FunctionPointerType(Type):
+
     def __init__(self, is_enabled, name, json_data):
         Type.__init__(self, name, json_data)
         self.returns = None
@@ -236,12 +246,14 @@ class FunctionPointerType(Type):
 
 
 class TypedefType(Type):
+
     def __init__(self, is_enabled, name, json_data):
         Type.__init__(self, name, json_data)
         self.type = None
 
 
 class NativeType(Type):
+
     def __init__(self, is_enabled, name, json_data):
         Type.__init__(self, name, json_data, native=True)
         self.is_wire_transparent = json_data.get('wire transparent', True)
@@ -255,6 +267,12 @@ class AnnotatedTypedMember:
         self.annotation = annotation
         self.optional = optional
         self.json_data = json_data
+        self.length = None
+        self.constant_length = None
+        self.is_length = False
+
+    def get_child_map(self):
+        return {}
 
 
 # Methods and structures are both "records", so record members correspond to
@@ -273,8 +291,6 @@ class RecordMember(AnnotatedTypedMember):
                  skip_serialize=False):
         super().__init__(typ, annotation, optional, json_data)
         self.name = name
-        self.length = None
-        self.optional = optional
         self.array_element_optional = array_element_optional
         if array_element_optional:
             assert annotation == 'const*', 'array_element_optional can only be used on array types'
@@ -315,8 +331,12 @@ class Method():
         self.autolock = autolock
         self.json_data = json_data
 
+    def get_child_map(self):
+        return {arg.name.get(): arg for arg in self.arguments}
+
 
 class ObjectType(Type):
+
     def __init__(self, is_enabled, name, json_data):
         json_data_override = {'methods': []}
         if 'methods' in json_data:
@@ -325,14 +345,19 @@ class ObjectType(Type):
             ]
         Type.__init__(self, name, dict(json_data, **json_data_override))
 
+    def get_child_map(self):
+        return {method.name.get(): method for method in self.methods}
+
 
 class Record:
+
     def __init__(self, name):
         self.name = Name(name)
         self.members = []
         self.may_have_dawn_object = False
 
     def update_metadata(self):
+
         def may_have_dawn_object(member):
             if isinstance(member.type, ObjectType):
                 return True
@@ -352,6 +377,7 @@ class Record:
 
 
 class StructureType(Record, Type):
+
     def __init__(self, is_enabled, name, json_data):
         tags = validate_and_get_tags(json_data)
         if tags == ['emscripten']:
@@ -397,6 +423,9 @@ class StructureType(Record, Type):
         self.is_wire_transparent = all(
             get_is_wire_transparent(m) for m in self.members)
 
+    def get_child_map(self):
+        return {member.name.get(): member for member in self.members}
+
     @property
     def output(self):
         # self.out is a temporary way to express that this is an output structure
@@ -419,21 +448,16 @@ class StructureType(Record, Type):
         return any(member.requires_struct_defaulting
                    for member in self.members)
 
-    @property
-    # Returns True if the structure can be created with no parameters, e.g. all of its members have
-    # defaults or are optional,
-    def has_basic_constructor(self):
-        return all((member.optional or member.default_value
-                    or member.type.hasUndefined) for member in self.members)
-
 
 class CallbackInfoType(StructureType):
+
     def __init__(self, is_enabled, name, json_data):
         StructureType.__init__(self, is_enabled, name, json_data)
         self.extensible = 'in'
 
 
 class ConstantDefinition():
+
     def __init__(self, is_enabled, name, json_data):
         self.type = None
         self.value = json_data['value']
@@ -441,8 +465,12 @@ class ConstantDefinition():
         self.json_data = json_data
         self.name = Name(name)
 
+    def get_child_map(self):
+        return {}
+
 
 class FunctionDeclaration():
+
     def __init__(self, is_enabled, name, json_data, no_cpp=False):
         self.returns = None
         self.arguments = []
@@ -450,8 +478,12 @@ class FunctionDeclaration():
         self.name = Name(name)
         self.no_cpp = no_cpp
 
+    def get_child_map(self):
+        return {arg.name.get(): arg for arg in self.arguments}
+
 
 class Command(Record):
+
     def __init__(self, name, members=None):
         Record.__init__(self, name)
         self.members = members or []
@@ -459,10 +491,11 @@ class Command(Record):
         self.derived_method = None
 
 
-def linked_record_members(json_data, types):
+def linked_record_members(json_data, types, check_span_regularity=False):
     members = []
     members_by_name = {}
-    for m in json_data:
+    index_of_member = {}
+    for (i, m) in enumerate(json_data):
         member = RecordMember(Name(m['name']),
                               types[m['type']],
                               m.get('annotation', 'value'),
@@ -481,6 +514,7 @@ def linked_record_members(json_data, types):
             member.set_id_type(types[id_type])
         members.append(member)
         members_by_name[member.name.canonical_case()] = member
+        index_of_member[member.name.canonical_case()] = i
 
     for (member, m) in zip(members, json_data):
         if member.annotation != 'value':
@@ -495,7 +529,15 @@ def linked_record_members(json_data, types):
                 member.length = "constant"
                 member.constant_length = m['length']
             else:
+                # Check that the length member comes just before the `member`
+                if check_span_regularity:
+                    length_index = index_of_member[m['length']]
+                    member_index = index_of_member[
+                        member.name.canonical_case()]
+                    assert length_index == member_index - 1
+
                 member.length = members_by_name[m['length']]
+                member.length.is_length = True
 
     return members
 
@@ -521,12 +563,17 @@ def link_object(obj, types):
     obj.methods = [make_method(m) for m in obj.json_data.get('methods', [])]
     obj.methods.sort(key=lambda method: method.name)
 
+
 def link_structure(struct, types):
-    struct.members = linked_record_members(struct.json_data['members'], types)
+    struct.members = linked_record_members(struct.json_data['members'],
+                                           types,
+                                           check_span_regularity=True)
     for root in struct.json_data.get('chain roots', []):
         struct.chain_roots.append(types[root])
         types[root].extensions.append(struct)
-    struct.chain_roots = [types[root] for root in struct.json_data.get('chain roots', [])]
+    struct.chain_roots = [
+        types[root] for root in struct.json_data.get('chain roots', [])
+    ]
     assert all((root.category == 'structure' for root in struct.chain_roots))
 
 
@@ -556,6 +603,7 @@ def link_function(function, types):
 
     function.arguments = linked_record_members(
         function.json_data.get('args', []), types)
+
 
 # Sort structures so that if struct A has struct B as a member, then B is
 # listed before A.
@@ -607,7 +655,68 @@ def topo_sort_structure(structs):
     return result
 
 
-def parse_json(json, enabled_tags, disabled_tags=None):
+# Sort objects so that if object A has a member function with an optional
+# argument of type object B, then B is listed before A. We do this because
+# optional object arguments are emitted as 'Func(B const& arg = nullptr)`, and
+# this requires that B's definition be known so that the compiler can generate
+# the call to B's implicit std::nullptr constructor.
+#
+# See the comment for topo_sort_structure for how this sorts topologically.
+def topo_sort_object(objects):
+    for object in objects:
+        object.visited = False
+        object.subdag_depth = 0
+
+    def compute_depth(object):
+        if object.visited:
+            return object.subdag_depth
+
+        max_dependent_depth = 0
+        for method in object.methods:
+            for arg in method.arguments:
+                if arg.type.category == 'object':
+                    if arg.optional:
+                        max_dependent_depth = max(max_dependent_depth,
+                                                  compute_depth(arg.type) + 1)
+
+        object.subdag_depth = max_dependent_depth
+        object.visited = True
+        return object.subdag_depth
+
+    for object in objects:
+        compute_depth(object)
+
+    result = sorted(objects, key=lambda object: object.subdag_depth)
+
+    for object in objects:
+        del object.visited
+        del object.subdag_depth
+
+    return result
+
+
+def apply_addins(types, addins):
+
+    def get_addin_target(search_map, path):
+        while path:
+            part = path.pop(0)
+            if part not in search_map:
+                return None
+            target = search_map[part]
+            if not path:
+                return target
+            search_map = target.get_child_map()
+        return None
+
+    for key, prop_dict in addins.items():
+        path = key.split('::')
+        target = get_addin_target(types, path)
+        assert target is not None, f'Addin instance "{key}" not found in dawn.json'
+        for prop, val in prop_dict.items():
+            setattr(target, prop, val)
+
+
+def parse_json(json, enabled_tags, disabled_tags=None, metadata=None):
     is_enabled = lambda json_data: item_is_enabled(
         enabled_tags, json_data) and not item_is_disabled(
             disabled_tags, json_data)
@@ -672,9 +781,13 @@ def parse_json(json, enabled_tags, disabled_tags=None):
         key=lambda f: f.name.get() == 'get proc address')
 
     by_category['structure'] = topo_sort_structure(by_category['structure'])
+    by_category['object'] = topo_sort_object(by_category['object'])
 
     for struct in by_category['structure']:
         struct.update_metadata()
+
+    addins = metadata.get('addins', {}) if metadata else {}
+    apply_addins(types, addins)
 
     api_params = {
         'types': types,
@@ -692,6 +805,7 @@ def parse_json(json, enabled_tags, disabled_tags=None):
         'c_methods_sorted_by_parent':
         get_c_methods_sorted_by_parent(api_params),
         'c_methods_sorted_by_name': get_c_methods_sorted_by_name(api_params),
+        'cpp_methods': lambda typ: cpp_methods(api_params, typ),
     }
 
 
@@ -707,6 +821,7 @@ def compute_wire_params(api_params, wire_json):
 
     commands = []
     return_commands = []
+    special_commands = []
 
     wire_json['special items']['client_handwritten_commands'] += wire_json[
         'special items']['client_side_commands']
@@ -723,11 +838,20 @@ def compute_wire_params(api_params, wire_json):
             command_name = concat_names(api_object.name, method.name)
             command_suffix = Name(command_name).CamelCase()
 
-            # Only object return values or void are supported.
+            # Only object return values, status or void are supported:
+            #
+            #- "void" is not a return value so commands can just be pushed to the server.
+            # - objects use the wire's "promise pipelining" and will be sent associated with the
+            #   WireHandle provided by the client.
+            # - "status" is used to synchronously return validation errors so the server checks that
+            #   they are always a success.
+            #
             # Other methods must be handwritten.
             is_object = method.returns and method.returns.type.category == 'object'
+            is_status = method.returns and method.returns.type.name.canonical_case(
+            ) == 'status'
             is_void = method.returns == None
-            if not (is_object or is_void):
+            if not (is_object or is_status or is_void):
                 assert command_suffix in (
                     wire_json['special items']['client_handwritten_commands']
                 ), command_suffix
@@ -772,9 +896,14 @@ def compute_wire_params(api_params, wire_json):
         return_commands.append(
             Command(name, linked_record_members(json_data, types)))
 
+    for (name, json_data) in wire_json['special commands'].items():
+        special_commands.append(
+            Command(name, linked_record_members(json_data, types)))
+
     wire_params['cmd_records'] = {
         'command': commands,
-        'return command': return_commands
+        'return command': return_commands,
+        'special command': special_commands
     }
 
     for commands in wire_params['cmd_records'].values():
@@ -792,14 +921,117 @@ def compute_wire_params(api_params, wire_json):
 ############################################################
 
 
-def compute_kotlin_params(loaded_json, kotlin_json):
-    params_kotlin = parse_json(loaded_json, enabled_tags=['art'])
+# Color the structures to determine which converters
+# (Kotlin -> Native and Native -> Kotlin) are required.
+def analyze_converter_usage(params_kotlin):
+    # Initialize flags for both standard structures and callback info structures.
+    for struct in params_kotlin['by_category']['structure'] + params_kotlin[
+            'by_category']['callback info']:
+        struct.needs_n2k = False
+        struct.needs_k2n = False
+
+    # Get the map of chained structs.
+    chain_children = params_kotlin.get('chain_children', {})
+
+    def mark_n2k(typ):
+        # Only proceed if it's a structure and hasn't been marked yet to avoid infinite recursion.
+        if isinstance(typ, StructureType) and not typ.needs_n2k:
+            typ.needs_n2k = True
+            # Recursively mark all members of this structure.
+            for member in typ.members:
+                mark_n2k(member.type)
+            # Recursively mark all potential chained children.
+            for child in chain_children.get(typ.name.get(), []):
+                mark_n2k(child)
+
+    def mark_k2n(typ):
+        # Only proceed if it's a structure and hasn't been marked yet to avoid infinite recursion.
+        if isinstance(typ, StructureType) and not typ.needs_k2n:
+            typ.needs_k2n = True
+            # Recursively mark all members of this structure.
+            for member in typ.members:
+                mark_k2n(member.type)
+            # Recursively mark all potential chained children.
+            for child in chain_children.get(typ.name.get(), []):
+                mark_k2n(child)
+
+    # Scan Objects and Methods for roots.
+    for obj in params_kotlin['by_category']['object']:
+        for method in obj.methods:
+            if not params_kotlin['include_method'](obj, method):
+                continue
+
+            # Root A: Return values are always Native -> Kotlin.
+            if method.returns:
+                mark_n2k(method.returns.type)
+
+            # Root B: Output parameters (mutable pointers '*') are Native -> Kotlin.
+            for arg in method.arguments:
+                if arg.annotation == '*':
+                    mark_n2k(arg.type)
+                else:
+                    mark_k2n(arg.type)
+
+    # Scan Callback Functions for roots.
+    for cb in params_kotlin['by_category']['callback function']:
+        for arg in cb.arguments:
+            mark_n2k(arg.type)
+
+    # Scan global functions if API exposes them.
+    for func in params_kotlin['by_category']['function']:
+        if func.returns:
+            mark_n2k(func.returns.type)
+        for arg in func.arguments:
+            if arg.annotation == '*':
+                mark_n2k(arg.type)
+            else:
+                mark_k2n(arg.type)
+
+
+def compute_kotlin_params(loaded_json,
+                          kotlin_json,
+                          webgpu_kt_docs_data=None,
+                          doc_warn_log_file_path=None):
+
+    params_kotlin = parse_json(loaded_json,
+                               enabled_tags=['art', 'art_experimental'])
     params_kotlin['kotlin_package'] = kotlin_json['kotlin_package']
     params_kotlin['jni_primitives'] = kotlin_json['jni_primitives']
     params_kotlin['jni_signatures'] = kotlin_json['jni_signatures']
     kt_file_path = params_kotlin['kotlin_package'].replace('.', '/')
+    customize_api = kotlin_json["customize_api"]
+    customize_objects = customize_api["objects"]
+    customize_structures = customize_api["structures"]
+    customize_enums = customize_api["enums"]
+    customize_callback = customize_api["function pointer"]
 
-    def kotlin_record_members(members):
+    def kotlin_record_members(members, structure_name=None):
+        # Members are sorted in the following order.
+        # 1. members with no default value (except callbacks).
+        # 2. members with default values.
+        # 3. callbacks.
+        for member in sorted(kotlin_record_members_unsorted(
+                members, structure_name),
+                             key=lambda arg: kotlin_default(arg) is not None):
+            yield member
+
+        # Callbacks always go at the end.
+        for member in members:
+            if member.type.category == 'callback info':
+                for callback_info_member in member.type.members:
+                    if callback_info_member.type.category == 'callback function':
+                        # We give the callback function a new name based on the callback info.
+                        name = member.name.get().removesuffix(' info')
+                        function_member = deepcopy(callback_info_member)
+                        function_member.name = Name(name)
+                        yield function_member
+                    continue
+
+    def kotlin_record_members_unsorted(members, structure_name=None):
+        struct_config = customize_structures.get(structure_name,
+                                                 {}) if structure_name else {}
+        exclude_members = struct_config.get('exclude_members', [])
+
         for member in members:
             # length parameters are omitted because Kotlin containers have 'length'.
             if member in [m.length for m in members]:
@@ -814,23 +1046,144 @@ def compute_kotlin_params(loaded_json, kotlin_json):
             if member.annotation == '*' and member.length == 'constant':
                 continue
 
+            # We replace the callback info with an executor here.
+            if member.type.category == 'callback info':
+                name = member.name.get().removesuffix(' info')
+                yield RecordMember(
+                    Name(name + ' executor'),
+                    Type('java.util.concurrent.Executor',
+                         {'category': 'kotlin type'}), None, {})
+                continue
+
+            if member.name.get() in exclude_members or member.name.camelCase(
+            ) in exclude_members:
+                continue
+
             yield member
+
+        for added_member in struct_config.get('additional_members', []):
+            name = Name(added_member['name'])
+            # Default to native for simple types if not specified
+            category = added_member.get('category', 'native')
+            type_name = added_member['type']
+            if type_name in params_kotlin['types']:
+                typ = params_kotlin['types'][type_name]
+            else:
+                typ = Type(type_name, {'category': category})
+            yield RecordMember(name,
+                               typ,
+                               added_member.get('annotation', 'value'), {},
+                               optional=added_member.get('optional', False),
+                               default_value=added_member.get(
+                                   'default_value', None),
+                               skip_serialize=True)
+
+    # Calculate if we should, and can, provide a Kotlin default value for a given argument.
+    # This will affect its order in the method parameter and structure field lists.
+    def kotlin_default(arg):
+        # Optional and non-optional container parameters are defaulted to empty containers to match
+        # the behavior of the JavaScript API.
+        if arg.length and arg.length != 'constant' and arg.type.name.get(
+        ) != 'void':
+            if arg.type.category in [
+                    'callback function', 'callback info', 'function pointer',
+                    'object', 'structure'
+            ] or arg.type.name.get() == 'char':
+                return 'arrayOf()'
+            if arg.type.name.get() == 'float':
+                return 'floatArrayOf()'
+            return 'intArrayOf()'
+
+        # All other optional types default to 'null'.
+        if arg.optional:
+            return 'null'
+
+        # Non-optional structures are defaulted to a defaulted structure if we can construct one.
+        # This is to match the behavior of the JavaScript API which lets clients pass undefined
+        # structure values even for non-optional fields.
+        if arg.type.category in [
+                'structure', 'callback info'
+        ] and arg.type.name.get() != 'string view' and all(
+                kotlin_default(member) is not None
+                for member in arg.type.members):
+            constructor_args = []
+            # default_value = zero is a special defaulting variation from C we have to emulate.
+            if arg.default_value == 'zero':
+                constructor_args = [
+                    f"{member.name.camelCase()} = {member.type.name.CamelCase()}.{as_ktName(value.name.CamelCase())}"
+                    for member in kotlin_record_members(arg.type.members)
+                    if member.type.category in ['bitmask', 'enum']
+                    for value in member.type.values if value.value == 0
+                ]
+            return f"{kotlin_name(arg.type)}({', '.join(constructor_args)})"
+
+        # For bitmasks/enums we insert the full type of the default. No default value doesn't mean
+        # no default in the bindings, because it should match the bitmask/enum labeled 'undefined'.
+        if arg.type.category in ['bitmask', 'enum']:
+            for value in arg.type.values:
+                if value.name.name == (arg.default_value or 'undefined'):
+                    return f"{arg.type.name.CamelCase()}.{as_ktName(value.name.CamelCase())}"
+            return arg.default_value
+
+        # Everything remaining requires a default value in the dawn.json.
+        if arg.default_value in [None, 'nullptr']:
+            return None
+
+        if arg.type.category == 'native':
+            # Is this a Dawn named constant that can be matched with the global definition?
+            constant = find_by_name(by_category["constant"], arg.default_value)
+            if constant:
+                return 'Constants.' + as_ktName(constant.name.SNAKE_CASE())
+
+            # Convert double/floats to the Kotlin format.
+            if arg.type.name.get() in ['double', 'float']:
+                return "%.1ff" % float(arg.default_value.rstrip('fF'))
+
+            # Java doesn't have unsigned 32 bit / 64 bit variables so the cleanest workaround is
+            # to insert the bitwise equivalent of a signed number.
+            if arg.type.name.get() in ['int', 'int32_t', 'uint32_t'
+                                       ] and arg.default_value == '0xFFFFFFFF':
+                return '-1'
+            if arg.type.name.get() in [
+                    'int64_t', 'uint64_t', 'size_t'
+            ] and arg.default_value == '0xFFFFFFFFFFFFFFFF':
+                return '-1'
+
+            # In all remaining cases the default as specified in dawn.json will work verbatim in
+            # Kotlin.
+            return arg.default_value
+
+        unreachable_code(
+            f"no logic to default '{arg.type.name.get()}' in category '{arg.type.category}'"
+        )
+        return None
+
+    def kotlin_name(type):
+        return f"{'GPU' if type.category in ('object', 'structure') else ''}{type.name.CamelCase()}"
 
     def kotlin_return(method):
         for argument in method.arguments:
             if argument.annotation == '*':
-                # TODO(b/352048981): Use handwritten methods for container returns to avoid the need
-                # for special casing logic.
                 if method.returns and method.returns.type.name.get(
                 ) == 'size_t':
-                    # Convert the output parameter to a Kotlin return container.
-                    container_type = deepcopy(argument)
-                    container_type.length = 'size_t'
-                    return container_type
+                    unreachable_code("Returning containers is not supported")
                 if ((method.returns == None
                      or method.returns.type.name.get() == 'status')
                         and argument.type.category == 'structure'):
                     return argument
+
+        # Check for "status-only" return.
+        if (method.returns
+                and method.returns.type.name.canonical_case() == 'status'):
+            # This is a function like GPUBuffer.readMappedRange(). Its C return is a status,
+            # but it has no "out" parameters. The idiomatic Kotlin function
+            # should return Unit and throw an exception on failure.
+            return None
+
+        # If the function should return an omitted structure, we return nothing instead.
+        if method.returns and method.returns.type.category == 'structure' and not include_structure(
+                method.returns.type):
+            return None
 
         # Return values are not treated as optional to keep the Kotlin API simple.
         # Methods are expected to return an object if declared. If they can't, dawn may raise an
@@ -840,21 +1193,57 @@ def compute_kotlin_params(loaded_json, kotlin_json):
             method.returns.type, method.returns.annotation, False,
             method.json_data) if method.returns else None
 
-    # TODO(b/352047733): Replace methods that require special handling with an exceptions list.
-    def include_method(method):
+    def include_method(obj, method):
         if method.returns and method.returns.type.category == 'function pointer':
             # Kotlin doesn't support returning functions.
             return False
-        return True
 
-    # Whether to create structure converters (or use handwritten converters).
+        if obj is None:
+            return True
+
+        # Is the method marked omitted in dawn_kotlin.json?
+        return customize_objects.get(obj.name.get(),
+                                     {}).get("methods", {}).get(
+                                         method.name.get(),
+                                         {}).get('omitted') is not True
+
     def include_structure(structure):
         if structure.name.canonical_case() == "string view":
             return False
-        return True
+        # Is the structure marked omitted in dawn_kotlin.json?
+        return customize_structures.get(structure.name.get(),
+                                        {}).get('omitted') is not True
 
-    def jni_name(type):
-        return kt_file_path + '/' + type.name.CamelCase()
+    def include_enum(enum):
+        return customize_enums.get(enum.name.get(),
+                                   {}).get('omitted') is not True
+
+    def include_callback(function):
+        is_omitted = bool(
+            customize_callback.get(function.name.get(), {}).get('omitted'))
+        if is_omitted:
+            return False
+
+        structures = params_kotlin['by_category']['structure']
+        function_pointers = params_kotlin['by_category']['function pointer']
+        if any(member.name.get() == function.name.get()
+               for member in function_pointers):
+            return True
+
+        included_callbacks = list()
+        for struct in structures:
+            if include_structure(struct):
+                for member in kotlin_record_members(struct.members):
+                    if member.type.category == 'callback function':
+                        included_callbacks.append(member.name.get())
+
+        return function.name.get() in included_callbacks
+
+    def jni_name(type, category=None):
+        if type.category == 'kotlin type':
+            # Standard library Kotlin class (with namespace) just needs converting.
+            return type.name.get().replace('.', '/')
+        return f"{kt_file_path}/{kotlin_name(type)}"
 
     # A structure may need to know which other structures listed it as a chain root, e.g.
     # to know whether to mark the generated class 'open'.
@@ -863,19 +1252,53 @@ def compute_kotlin_params(loaded_json, kotlin_json):
     for structure in by_category['structure']:
         for chain_root in structure.chain_roots:
             chain_children[chain_root.name.get()].append(structure)
+
+    kdocs_params = {
+        'language': 'kotlin',
+        'kdocs_blocklist': kotlin_json['kdocs_blocklist'],
+        'kdocs_replacements': kotlin_json['kdocs_replacements'],
+        'doc_warn_log_filepath': doc_warn_log_file_path,
+    }
+    params_kotlin['kdocs'] = build_doc_map(by_category=by_category,
+                                           json_data=webgpu_kt_docs_data,
+                                           params=kdocs_params)
     params_kotlin['chain_children'] = chain_children
+    params_kotlin['kotlin_default'] = kotlin_default
     params_kotlin['kotlin_return'] = kotlin_return
+    params_kotlin['kotlin_name'] = kotlin_name
+    params_kotlin['customize_structures'] = customize_structures
     params_kotlin['include_method'] = include_method
     params_kotlin['include_structure'] = include_structure
+    params_kotlin['include_enum'] = include_enum
     params_kotlin['kotlin_record_members'] = kotlin_record_members
     params_kotlin['jni_name'] = jni_name
+    params_kotlin['include_callback'] = include_callback
+
+    def check_jvm_overload_usage(functions):
+        """Checks functions to see if they have default parameters.
+
+        Sets a `has_default` flag on each function, which is used to add @JvmOverloads.
+        """
+        for func in functions:
+            func.has_default = False
+            for arg in func.arguments:
+                if kotlin_default(arg) is not None:
+                    func.has_default = True
+                    break
+
+    check_jvm_overload_usage(params_kotlin['by_category']['function'])
+
     params_kotlin['has_kotlin_classes'] = (
-        by_category['callback function'] + by_category['callback info'] +
-        by_category['enum'] + by_category['function pointer'] +
+        [
+            callback for callback in by_category['callback function'] +
+            by_category['function pointer'] if include_callback(callback)
+        ] + [enum for enum in by_category['enum'] if include_enum(enum)] +
         by_category['object'] + [
             structure for structure in by_category['structure']
             if include_structure(structure)
         ])
+
+    analyze_converter_usage(params_kotlin)
 
     return params_kotlin
 
@@ -890,12 +1313,15 @@ def as_varName(*names):
         [name.CamelCase() for name in names[1:]])
 
 
-def as_cType(c_prefix, name):
+def as_cType(c_prefix, name, spanify=False):
     # Special case for 'bool' because it has a typedef for compatibility.
-    if name.native and name.get() != 'bool':
+    if name.get() == 'void' and spanify:
+        return 'std::byte'
+    elif name.native and name.get() != 'bool':
         return name.concatcase()
     else:
         return c_prefix + name.CamelCase()
+
 
 def as_cppType(name):
     # Special case for 'bool' because it has a typedef for compatibility.
@@ -1000,6 +1426,19 @@ def annotate(typ, arg, *, make_const_member=False, with_nullability=False):
 def item_is_enabled(enabled_tags, json_data):
     tags = validate_and_get_tags(json_data)
     if tags is None: return True
+
+    # Strip 'art_experimental' for non-Art targets so it doesn't cause
+    # the item to be excluded from C++/Emscripten builds.
+    if not ('art_experimental' in enabled_tags):
+        original_tags_empty = not tags
+        tags = [tag for tag in tags if tag not in ('art_experimental')]
+        # NOTE: If an item is tagged ONLY with 'art_experimental', it is disabled
+        # for non-Art targets.
+        if not tags and not original_tags_empty:
+            return False
+        if not tags:
+            return True
+
     return any(tag in enabled_tags for tag in tags)
 
 
@@ -1065,6 +1504,18 @@ def c_methods(params, typ):
         assert False, "c_methods only valid on objects and structure"
 
 
+def cpp_methods(params, typ):
+    if typ.category == 'structure':
+        methods = []
+        for member in typ.members:
+            if member.type.category == 'callback info':
+                methods.append(
+                    Method(Name(" ".join(["set"] + member.name.chunks[:-1])),
+                           None, [member], False, {}))
+        return methods
+    else:
+        assert False, "cpp_methods only valid on structures"
+
 def get_c_methods_sorted_by_parent(api_params):
     return sorted([(typ, c_methods(api_params, typ))
                    for typ in (api_params['by_category']['object'] +
@@ -1087,19 +1538,12 @@ def find_by_name(members, name):
 
 
 def has_callback_arguments(method):
-    return any(arg.type.category == 'function pointer' for arg in method.arguments)
-
-
-# TODO: crbug.com/dawn/2509 - Remove this helper when once we deprecate older APIs.
-def has_callback_info(method):
-    return method.returns.type.name.get() == 'future' and any(
-        arg.name.get() == 'callback info'
-        and arg.type.category != 'callback info' for arg in method.arguments)
-
-
-def has_callbackInfoStruct(method):
-    return any(arg.type.category == 'callback info'
+    return any(arg.type.category == 'function pointer'
                for arg in method.arguments)
+
+
+def has_callbackInfoStruct(args):
+    return any(arg.type.category == 'callback info' for arg in args)
 
 
 def is_wire_serializable(type):
@@ -1112,8 +1556,10 @@ def is_wire_serializable(type):
 
 
 def is_enum_value_proxy(value):
-    return ('deprecated' in value.json_data.get('tags', [])
-            and value.json_data.get('enum_value_conflict', False))
+    conflicts = value.json_data.get('enum_value_conflict', False)
+    is_proxy = 'deprecated' in value.json_data.get(
+        'tags', []) or value.json_data.get('is_proxy', False)
+    return conflicts and is_proxy
 
 
 def unreachable_code(msg="unreachable_code"):
@@ -1168,7 +1614,7 @@ def make_base_render_params(metadata):
             'as_MethodSuffix': as_MethodSuffix,
             'as_CppMethodSuffix': as_CppMethodSuffix,
             'as_cProc': as_cProc,
-            'as_cType': lambda name: as_cType(c_prefix, name),
+            'as_cType': lambda name, spanify=False: as_cType(c_prefix, name, spanify),
             'as_cppType': as_cppType,
             'as_jsEnumValue': as_jsEnumValue,
             'has_wasmType': has_wasmType,
@@ -1186,6 +1632,7 @@ def make_base_render_params(metadata):
 
 
 class MultiGeneratorFromDawnJSON(Generator):
+
     def get_description(self):
         return 'Generates code for various target from Dawn.json.'
 
@@ -1203,10 +1650,18 @@ class MultiGeneratorFromDawnJSON(Generator):
                             default=None,
                             type=str,
                             help='The DAWN WIRE JSON definition to use.')
+        parser.add_argument('--native-json',
+                            default=None,
+                            type=str,
+                            help='The DAWN NATIVE JSON definition to use.')
         parser.add_argument('--kotlin-json',
                             default=None,
                             type=str,
                             help='The KOTLIN JSON definition to use.')
+        parser.add_argument('--webgpu-kt-docs',
+                            default=None,
+                            type=str,
+                            help='The WebGPU Kotlin API documentation to use.')
         parser.add_argument(
             '--targets',
             required=True,
@@ -1214,6 +1669,14 @@ class MultiGeneratorFromDawnJSON(Generator):
             help=
             'Comma-separated subset of targets to output. Available targets: '
             + ', '.join(allowed_targets))
+
+        parser.add_argument(
+            '--doc-warn-log-file',
+            default=None,
+            type=str,
+            help=
+            'Path to output file for documentation warnings; ignored if not set.',
+        )
 
     def get_outputs(self, args):
         with open(args.dawn_json) as f:
@@ -1226,23 +1689,31 @@ class MultiGeneratorFromDawnJSON(Generator):
             with open(args.wire_json) as f:
                 wire_json = json.loads(f.read())
 
+        native_json = None
+        if args.native_json:
+            with open(args.native_json) as f:
+                native_json = json.loads(f.read())
+
         kotlin_json = None
         if args.kotlin_json:
             with open(args.kotlin_json) as f:
                 kotlin_json = json.loads(f.read())
 
+        webgpu_kt_docs_data = None
+        if args.webgpu_kt_docs:
+            webgpu_kt_docs_data = load_json_data(args.webgpu_kt_docs)
+
+        doc_warn_log_file_path = args.doc_warn_log_file
+
         renders = []
         imported_templates = []
 
-        params_dawn = parse_json(
-            loaded_json,
-            enabled_tags=['compat', 'dawn', 'native', 'deprecated'])
+        params_dawn = parse_json(loaded_json,
+                                 enabled_tags=['dawn', 'native', 'deprecated'])
 
-        params_all = parse_json(loaded_json,
-                                enabled_tags=[
-                                    'compat', 'dawn', 'emscripten', 'native',
-                                    'deprecated'
-                                ])
+        params_all = parse_json(
+            loaded_json,
+            enabled_tags=['dawn', 'emscripten', 'native', 'deprecated'])
 
         metadata = params_dawn['metadata']
         RENDER_PARAMS_BASE = make_base_render_params(metadata)
@@ -1288,13 +1759,35 @@ class MultiGeneratorFromDawnJSON(Generator):
 
             renders.append(
                 FileRender('api_cpp_print.h',
-                           'include/dawn/' + api + '_cpp_print.h',
-                           [RENDER_PARAMS_BASE, params_dawn]))
+                           'include/dawn/' + api + '_cpp_print.h', [
+                               RENDER_PARAMS_BASE, params_dawn, {
+                                   'cpp_header': api + '/' + api + '_cpp.h',
+                                   'c_namespace': None,
+                               }
+                           ]))
+
+            renders.append(
+                FileRender(
+                    'api_cpp_print.h',
+                    'include/dawn/wire/client/' + api + '_cpp_print.h', [
+                        RENDER_PARAMS_BASE, params_dawn, {
+                            'cpp_header': 'dawn/wire/client/' + api + '_cpp.h',
+                            'c_namespace': Name('dawn wire client'),
+                        }
+                    ]))
 
             renders.append(
                 FileRender('api_cpp_chained_struct.h',
                            'include/webgpu/' + api + '_cpp_chained_struct.h',
                            [RENDER_PARAMS_BASE, params_dawn]))
+
+        if 'cpp_modules' in targets:
+            renders.append(
+                FileRender('api_cpp.ixx', 'include/dawn/' + api + '.ixx', [
+                    RENDER_PARAMS_BASE, params_dawn, {
+                        'cpp_header': api + '/' + api + '_cpp.h',
+                    }
+                ]))
 
         if 'proc' in targets:
             renders.append(
@@ -1326,8 +1819,8 @@ class MultiGeneratorFromDawnJSON(Generator):
             ]
 
             assert api == 'webgpu'
-            params_emscripten = parse_json(
-                loaded_json, enabled_tags=['compat', 'emscripten'])
+            params_emscripten = parse_json(loaded_json,
+                                           enabled_tags=['emscripten'])
             # system/include/webgpu
             imported_templates.append('BSD_LICENSE')
             renders.append(
@@ -1349,12 +1842,28 @@ class MultiGeneratorFromDawnJSON(Generator):
             renders.append(
                 FileRender('api_cpp_print.h',
                            'src/emdawnwebgpu/include/dawn/webgpu_cpp_print.h',
-                           [RENDER_PARAMS_BASE, params_emscripten]))
+                           [
+                               RENDER_PARAMS_BASE, params_emscripten, {
+                                   'cpp_header': api + '/' + api + '_cpp.h',
+                                   'c_namespace': None,
+                               }
+                           ]))
+
+        if 'emdawnwebgpu_modules' in targets:
+            assert api == 'webgpu'
+            params_emscripten = parse_json(loaded_json,
+                                           enabled_tags=['emscripten'])
+            renders.append(
+                FileRender('api_cpp.ixx', 'include/dawn/' + api + '.ixx', [
+                    RENDER_PARAMS_BASE, params_emscripten, {
+                        'cpp_header': api + '/' + api + '_cpp.h',
+                    }
+                ]))
 
         if 'emdawnwebgpu_js' in targets:
             assert api == 'webgpu'
-            params_emscripten = parse_json(
-                loaded_json, enabled_tags=['compat', 'emscripten'])
+            params_emscripten = parse_json(loaded_json,
+                                           enabled_tags=['emscripten'])
             renders.append(
                 FileRender('emdawnwebgpu/struct_info_webgpu.json',
                            'src/emdawnwebgpu/struct_info_webgpu.json',
@@ -1371,8 +1880,8 @@ class MultiGeneratorFromDawnJSON(Generator):
 
         if 'emdawnwebgpu_link_test_cpp' in targets:
             assert api == 'webgpu'
-            params_emscripten = parse_json(
-                loaded_json, enabled_tags=['compat', 'emscripten'])
+            params_emscripten = parse_json(loaded_json,
+                                           enabled_tags=['emscripten'])
             renders.append(
                 FileRender('emdawnwebgpu/LinkTest.cpp',
                            'src/emdawnwebgpu/LinkTest.cpp',
@@ -1382,7 +1891,6 @@ class MultiGeneratorFromDawnJSON(Generator):
             mock_params = [
                 RENDER_PARAMS_BASE, params_dawn, {
                     'has_callback_arguments': has_callback_arguments,
-                    "has_callback_info": has_callback_info
                 }
             ]
             renders.append(
@@ -1393,19 +1901,25 @@ class MultiGeneratorFromDawnJSON(Generator):
                            mock_params))
 
         if 'native_utils' in targets:
+            params_dawn_native = parse_json(
+                loaded_json,
+                enabled_tags=['dawn', 'native', 'deprecated'],
+                metadata=native_json['metadata'])
             frontend_params = [
                 RENDER_PARAMS_BASE,
-                params_dawn,
+                params_dawn_native,
                 {
                     # TODO: as_frontendType and co. take a Type, not a Name :(
-                    'as_frontendType': lambda typ: as_frontendType(metadata, typ),
-                    'as_annotated_frontendType': \
-                        lambda arg: annotate(as_frontendType(metadata, arg.type), arg),
-                }
+                    'as_frontendType':
+                    lambda typ: as_frontendType(metadata, typ),
+                },
             ]
 
             imported_templates += [
+                "dawn/api_structs.h.tmpl",
+                "dawn/api_structs.cpp.tmpl",
                 "dawn/cpp_macros.tmpl",
+                "dawn/dawn_platform.h.tmpl",
             ]
 
             impl_dir = metadata.impl_dir + '/' if metadata.impl_dir else ''
@@ -1413,69 +1927,80 @@ class MultiGeneratorFromDawnJSON(Generator):
             namespace = metadata.namespace
             renders.append(
                 FileRender('dawn/native/ValidationUtils.h',
-                           'src/' + native_dir + '/ValidationUtils_autogen.h',
+                           native_dir + '/ValidationUtils_autogen.h',
                            frontend_params))
             renders.append(
                 FileRender('dawn/native/ValidationUtils.cpp',
-                           'src/' + native_dir + '/ValidationUtils_autogen.cpp',
+                           native_dir + '/ValidationUtils_autogen.cpp',
                            frontend_params))
             renders.append(
                 FileRender('dawn/native/dawn_platform.h',
-                           'src/' + native_dir + '/' + prefix + '_platform_autogen.h',
+                           native_dir + '/' + prefix + '_platform_autogen.h',
                            frontend_params))
             renders.append(
                 FileRender('dawn/native/api_structs.h',
-                           'src/' + native_dir + '/' + namespace + '_structs_autogen.h',
-                           frontend_params))
-            renders.append(
-                FileRender('dawn/native/api_structs.cpp',
-                           'src/' + native_dir + '/' + namespace + '_structs_autogen.cpp',
-                           frontend_params))
-            renders.append(
-                FileRender('dawn/native/ProcTable.cpp',
-                           'src/' + native_dir + '/ProcTable.cpp', frontend_params))
-            renders.append(
-                FileRender('dawn/native/ChainUtils.h',
-                           'src/' + native_dir + '/ChainUtils_autogen.h',
-                           frontend_params))
-            renders.append(
-                FileRender('dawn/native/ChainUtils.cpp',
-                           'src/' + native_dir + '/ChainUtils_autogen.cpp',
-                           frontend_params))
-            renders.append(
-                FileRender('dawn/native/Features.h',
-                           'src/' + native_dir + '/Features_autogen.h',
-                           frontend_params))
-            renders.append(
-                FileRender('dawn/native/Features.inl',
-                           'src/' + native_dir + '/Features_autogen.inl',
-                           frontend_params))
-            renders.append(
-                FileRender('dawn/native/api_absl_format.h',
-                           'src/' + native_dir + '/' + api + '_absl_format_autogen.h',
-                           frontend_params))
-            renders.append(
-                FileRender('dawn/native/api_absl_format.cpp',
-                           'src/' + native_dir + '/' + api + '_absl_format_autogen.cpp',
+                           native_dir + '/' + namespace + '_structs_autogen.h',
                            frontend_params))
             renders.append(
                 FileRender(
-                    'dawn/native/api_StreamImpl.cpp', 'src/' + native_dir +
-                    '/' + api + '_StreamImpl_autogen.cpp', frontend_params))
+                    'dawn/native/api_structs.cpp',
+                    native_dir + '/' + namespace + '_structs_autogen.cpp',
+                    frontend_params))
+            renders.append(
+                FileRender(
+                    'dawn/native/api_structs_defaults.h', native_dir + '/' +
+                    namespace + '_structs_defaults_autogen.h',
+                    frontend_params))
+            renders.append(
+                FileRender(
+                    'dawn/native/api_structs_defaults.cpp', native_dir + '/' +
+                    namespace + '_structs_defaults_autogen.cpp',
+                    frontend_params))
+            renders.append(
+                FileRender('dawn/native/ProcTable.cpp',
+                           native_dir + '/ProcTable.cpp', frontend_params))
+            renders.append(
+                FileRender('dawn/native/ChainUtils.h',
+                           native_dir + '/ChainUtils_autogen.h',
+                           frontend_params))
+            renders.append(
+                FileRender('dawn/native/ChainUtils.cpp',
+                           native_dir + '/ChainUtils_autogen.cpp',
+                           frontend_params))
+            renders.append(
+                FileRender('dawn/native/Features.h',
+                           native_dir + '/Features_autogen.h',
+                           frontend_params))
+            renders.append(
+                FileRender('dawn/native/Features.inl',
+                           native_dir + '/Features_autogen.inl',
+                           frontend_params))
+            renders.append(
+                FileRender('dawn/native/api_absl_format.h',
+                           native_dir + '/' + api + '_absl_format_autogen.h',
+                           frontend_params))
+            renders.append(
+                FileRender('dawn/native/api_absl_format.cpp',
+                           native_dir + '/' + api + '_absl_format_autogen.cpp',
+                           frontend_params))
+            renders.append(
+                FileRender('dawn/native/api_StreamImpl.cpp',
+                           native_dir + '/' + api + '_StreamImpl_autogen.cpp',
+                           frontend_params))
             renders.append(
                 FileRender('dawn/native/ObjectType.h',
-                           'src/' + native_dir + '/ObjectType_autogen.h',
+                           native_dir + '/ObjectType_autogen.h',
                            frontend_params))
             renders.append(
                 FileRender('dawn/native/ObjectType.cpp',
-                           'src/' + native_dir + '/ObjectType_autogen.cpp',
+                           native_dir + '/ObjectType_autogen.cpp',
                            frontend_params))
 
         if 'dawn_utils' in targets:
             # Generate ComboLimits without any extensions so it works on
             # all targets (and doesn't chain any experimental stuff like
             # extensions that are output only and produce warnings on input).
-            params = parse_json(loaded_json, enabled_tags=['compat'])
+            params = parse_json(loaded_json, enabled_tags=[])
             renders.append(
                 FileRender('dawn/utils/ComboLimits.h',
                            'src/dawn/utils/ComboLimits.h',
@@ -1486,12 +2011,19 @@ class MultiGeneratorFromDawnJSON(Generator):
                            [RENDER_PARAMS_BASE, params]))
 
         if 'wire' in targets:
-            params_dawn_wire = parse_json(
-                loaded_json,
-                enabled_tags=['compat', 'dawn', 'deprecated'],
-                disabled_tags=['native'])
+            params_dawn_wire = parse_json(loaded_json,
+                                          enabled_tags=['dawn', 'deprecated'],
+                                          disabled_tags=['native'],
+                                          metadata=wire_json['metadata'])
             additional_params = compute_wire_params(params_dawn_wire,
                                                     wire_json)
+
+            imported_templates += [
+                "dawn/api_structs.h.tmpl",
+                "dawn/api_structs.cpp.tmpl",
+                "dawn/cpp_macros.tmpl",
+                "dawn/dawn_platform.h.tmpl",
+            ]
 
             wire_params = [
                 RENDER_PARAMS_BASE, params_dawn_wire, {
@@ -1499,6 +2031,9 @@ class MultiGeneratorFromDawnJSON(Generator):
                     'as_annotated_wireType': \
                         lambda arg: annotate(as_wireType(metadata, arg.type), arg),
                     'is_wire_serializable': lambda type : is_wire_serializable(type),
+                    'is_wire_data_only': \
+                        lambda member: member.type.name.get() in ['void', 'std::byte'] and \
+                                       not member.skip_serialize,
                 }, additional_params
             ]
             renders.append(
@@ -1516,7 +2051,7 @@ class MultiGeneratorFromDawnJSON(Generator):
                            wire_params))
             renders.append(
                 FileRender('dawn/wire/client/ApiProcs.cpp',
-                           'src/dawn/wire/client/ApiProcs_autogen.cpp',
+                           'src/dawn/wire/client/ApiProcs_autogen.cpp.inc',
                            wire_params))
             renders.append(
                 FileRender('dawn/wire/client/ClientBase.h',
@@ -1531,6 +2066,19 @@ class MultiGeneratorFromDawnJSON(Generator):
                     'dawn/wire/client/ClientPrototypes.inc',
                     'src/dawn/wire/client/ClientPrototypes_autogen.inc',
                     wire_params))
+            renders.append(
+                FileRender(
+                    'dawn/wire/client/api_structs.h', 'src/dawn/wire/client/' +
+                    metadata.namespace + '_structs_autogen.h', wire_params))
+            renders.append(
+                FileRender(
+                    'dawn/wire/client/api_structs.cpp',
+                    'src/dawn/wire/client/' + metadata.namespace +
+                    '_structs_autogen.cpp', wire_params))
+            renders.append(
+                FileRender('dawn/wire/client/dawn_platform.h',
+                           'src/dawn/wire/client/' + prefix + '_platform.h',
+                           wire_params))
             renders.append(
                 FileRender('dawn/wire/server/ServerBase.h',
                            'src/dawn/wire/server/ServerBase_autogen.h',
@@ -1553,61 +2101,81 @@ class MultiGeneratorFromDawnJSON(Generator):
                            'src/dawn/wire/server/WGPUTraits_autogen.h',
                            wire_params))
 
+
         if 'kotlin' in targets:
-            params_kotlin = compute_kotlin_params(loaded_json, kotlin_json)
+            params_kotlin = compute_kotlin_params(loaded_json, kotlin_json,
+                                                  webgpu_kt_docs_data,
+                                                  doc_warn_log_file_path)
             kt_file_path = params_kotlin['kotlin_package'].replace('.', '/')
             jni_name = params_kotlin['jni_name']
 
             imported_templates += [
+                "art/api_kotlin_async_helpers.kt",
                 "art/api_kotlin_types.kt",
             ]
 
             by_category = params_kotlin['by_category']
-            for structure in by_category['structure'] + by_category[
-                    'callback info']:
-                if structure.name.get() != "string view":
+            include_callback = params_kotlin['include_callback']
+
+            for structure in by_category['structure']:
+                if params_kotlin['include_structure'](structure):
                     renders.append(
-                        FileRender('art/api_kotlin_structure.kt',
-                                   'java/' + jni_name(structure) + '.kt', [
-                                       RENDER_PARAMS_BASE, params_kotlin, {
-                                           'structure': structure
-                                       }
-                                   ]))
+                        FileRender(
+                            'art/api_kotlin_structure.kt', 'java/' +
+                            jni_name(structure, category='structure') + '.kt',
+                            [
+                                RENDER_PARAMS_BASE, params_kotlin, {
+                                    'structure': structure
+                                }
+                            ]))
             for obj in by_category['object']:
                 renders.append(
                     FileRender(
                         'art/api_kotlin_object.kt',
-                        'java/' + jni_name(obj) + '.kt',
+                        'java/' + jni_name(obj, category='object') + '.kt',
                         [RENDER_PARAMS_BASE, params_kotlin, {
                             'obj': obj
                         }]))
             for function_pointer in (by_category['function pointer'] +
                                      by_category['callback function']):
-                renders.append(
-                    FileRender('art/api_kotlin_function_pointer.kt',
-                               'java/' + jni_name(function_pointer) + '.kt', [
-                                   RENDER_PARAMS_BASE, params_kotlin, {
-                                       'function_pointer': function_pointer
-                                   }
-                               ]))
+                if include_callback(function_pointer):
+                    renders.append(
+                        FileRender(
+                            'art/api_kotlin_function_pointer.kt', 'java/' +
+                            jni_name(function_pointer,
+                                     category='function pointer') + '.kt',
+                            [
+                                RENDER_PARAMS_BASE, params_kotlin, {
+                                    'function_pointer': function_pointer
+                                }
+                            ]))
+
+            renders.append(
+                FileRender('art/api_kotlin_exceptions.kt',
+                           'java/' + kt_file_path + '/Exceptions.kt',
+                           [RENDER_PARAMS_BASE, params_kotlin]))
+
             renders.append(
                 FileRender('art/api_kotlin_functions.kt',
                            'java/' + kt_file_path + '/Functions.kt',
                            [RENDER_PARAMS_BASE, params_kotlin]))
             renders.append(
-                FileRender('art/api_kotlin_async_helpers.kt',
-                           'java/' + kt_file_path + '/AsyncHelpers.kt',
+                FileRender('art/api_kotlin_callback.kt',
+                           'java/' + kt_file_path + '/GPURequestCallback.kt',
                            [RENDER_PARAMS_BASE, params_kotlin]))
 
             for enum in (params_kotlin['by_category']['bitmask'] +
                          params_kotlin['by_category']['enum']):
-                renders.append(
-                    FileRender(
-                        'art/api_kotlin_enum.kt',
-                        'java/' + jni_name(enum) + '.kt',
-                        [RENDER_PARAMS_BASE, params_kotlin, {
-                            'enum': enum
-                        }]))
+                if params_kotlin['include_enum'](enum):
+                    renders.append(
+                        FileRender(
+                            'art/api_kotlin_enum.kt',
+                            'java/' + jni_name(enum, category='enum') + '.kt',
+                            [
+                                RENDER_PARAMS_BASE, params_kotlin, {
+                                    'enum': enum
+                                }
+                            ]))
 
             renders.append(
                 FileRender('art/api_kotlin_constants.kt',
@@ -1615,7 +2183,9 @@ class MultiGeneratorFromDawnJSON(Generator):
                            [RENDER_PARAMS_BASE, params_kotlin]))
 
         if "jni" in targets:
-            params_kotlin = compute_kotlin_params(loaded_json, kotlin_json)
+            params_kotlin = compute_kotlin_params(loaded_json, kotlin_json,
+                                                  webgpu_kt_docs_data,
+                                                  doc_warn_log_file_path)
 
             imported_templates += [
                 "art/api_jni_types.cpp",
@@ -1644,8 +2214,12 @@ class MultiGeneratorFromDawnJSON(Generator):
         deps = [os.path.abspath(args.dawn_json)]
         if args.wire_json != None:
             deps += [os.path.abspath(args.wire_json)]
+        if args.native_json != None:
+            deps += [os.path.abspath(args.native_json)]
         if args.kotlin_json != None:
             deps += [os.path.abspath(args.kotlin_json)]
+        if args.webgpu_kt_docs != None:
+            deps += [os.path.abspath(args.webgpu_kt_docs)]
         return deps
 
 

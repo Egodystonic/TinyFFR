@@ -25,17 +25,18 @@
 // OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-#include "dawn/native/metal/SharedTextureMemoryMTL.h"
+#include "src/dawn/native/metal/SharedTextureMemoryMTL.h"
 
 #include <CoreVideo/CVPixelBuffer.h>
 
-#include "dawn/native/ChainUtils.h"
-#include "dawn/native/metal/CommandRecordingContext.h"
-#include "dawn/native/metal/DeviceMTL.h"
-#include "dawn/native/metal/QueueMTL.h"
-#include "dawn/native/metal/SharedFenceMTL.h"
-#include "dawn/native/metal/TextureMTL.h"
-#include "dawn/native/metal/UtilsMetal.h"
+#include "src/dawn/native/ChainUtils.h"
+#include "src/dawn/native/metal/CommandRecordingContext.h"
+#include "src/dawn/native/metal/DeviceMTL.h"
+#include "src/dawn/native/metal/QueueMTL.h"
+#include "src/dawn/native/metal/SharedFenceMTL.h"
+#include "src/dawn/native/metal/TextureMTL.h"
+#include "src/dawn/native/metal/UtilsMetal.h"
+#include "src/utils/compiler.h"
 
 namespace dawn::native::metal {
 
@@ -63,19 +64,30 @@ ResultOrError<wgpu::TextureFormat> GetFormatEquivalentToIOSurfaceFormat(uint32_t
         case kCVPixelFormatType_OneComponent16:
             return wgpu::TextureFormat::R16Unorm;
         case kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange:
+        case kCVPixelFormatType_Lossless_420YpCbCr8BiPlanarVideoRange:
             return wgpu::TextureFormat::R8BG8Biplanar420Unorm;
         case kCVPixelFormatType_422YpCbCr8BiPlanarVideoRange:
             return wgpu::TextureFormat::R8BG8Biplanar422Unorm;
         case kCVPixelFormatType_444YpCbCr8BiPlanarVideoRange:
             return wgpu::TextureFormat::R8BG8Biplanar444Unorm;
         case kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange:
+        case kCVPixelFormatType_Lossless_420YpCbCr10PackedBiPlanarVideoRange:
             return wgpu::TextureFormat::R10X6BG10X6Biplanar420Unorm;
         case kCVPixelFormatType_422YpCbCr10BiPlanarVideoRange:
             return wgpu::TextureFormat::R10X6BG10X6Biplanar422Unorm;
         case kCVPixelFormatType_444YpCbCr10BiPlanarVideoRange:
+        case kCVPixelFormatType_Lossless_422YpCbCr10PackedBiPlanarVideoRange:
             return wgpu::TextureFormat::R10X6BG10X6Biplanar444Unorm;
         case kCVPixelFormatType_420YpCbCr8VideoRange_8A_TriPlanar:
             return wgpu::TextureFormat::R8BG8A8Triplanar420Unorm;
+        case kCVPixelFormatType_DepthFloat16:
+            return wgpu::TextureFormat::R16Float;
+        case kCVPixelFormatType_DepthFloat32:
+            return wgpu::TextureFormat::R32Float;
+        case kCVPixelFormatType_DisparityFloat16:
+            return wgpu::TextureFormat::R16Float;
+        case kCVPixelFormatType_DisparityFloat32:
+            return wgpu::TextureFormat::R32Float;
         default:
             return DAWN_VALIDATION_ERROR("Unsupported IOSurface format (%x).", format);
     }
@@ -155,8 +167,8 @@ SharedTextureMemory::SharedTextureMemory(Device* device,
       mMtlFormat(mtlFormat),
       mMtlUsage(mtlUsage) {}
 
-void SharedTextureMemory::DestroyImpl() {
-    SharedTextureMemoryBase::DestroyImpl();
+void SharedTextureMemory::DestroyImpl(DestroyReason reason) {
+    SharedTextureMemoryBase::DestroyImpl(reason);
     mIOSurface = nullptr;
 }
 
@@ -193,9 +205,7 @@ MaybeError SharedTextureMemory::BeginAccessImpl(
     TextureBase* texture,
     const UnpackedPtr<BeginAccessDescriptor>& descriptor) {
     DAWN_TRY(descriptor.ValidateSubset<>());
-    for (size_t i = 0; i < descriptor->fenceCount; ++i) {
-        SharedFenceBase* fence = descriptor->fences[i];
-
+    for (SharedFenceBase* fence : descriptor->fences) {
         SharedFenceExportInfo exportInfo;
         DAWN_TRY(fence->ExportInfo(&exportInfo));
         switch (exportInfo.type) {
@@ -216,10 +226,19 @@ ResultOrError<FenceAndSignalValue> SharedTextureMemory::EndAccessImpl(
     TextureBase* texture,
     ExecutionSerial lastUsageSerial,
     UnpackedPtr<EndAccessState>& state) {
-    DAWN_TRY(state.ValidateSubset<>());
+    DAWN_TRY(state.ValidateSubset<SharedTextureMemoryMetalEndAccessState>());
     DAWN_INVALID_IF(!GetDevice()->HasFeature(Feature::SharedFenceMTLSharedEvent),
                     "Required feature (%s) is missing.",
                     wgpu::FeatureName::SharedFenceMTLSharedEvent);
+
+    auto* metalEndAccessState = state.Get<SharedTextureMemoryMetalEndAccessState>();
+    if (metalEndAccessState) {
+        DAWN_INVALID_IF(metalEndAccessState->commandsScheduledFuture.id != kNullFutureID,
+                        "Commands scheduled future has already been set.");
+        metalEndAccessState->commandsScheduledFuture.id =
+            ToBackend(GetDevice()->GetQueue())->GetCommandsScheduledFuture();
+    }
+
     Ref<SharedFence> fence;
     DAWN_TRY_ASSIGN(fence, ToBackend(GetDevice()->GetQueue())->GetOrCreateSharedFence());
     return FenceAndSignalValue{std::move(fence), static_cast<uint64_t>(lastUsageSerial)};

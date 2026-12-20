@@ -54,7 +54,6 @@ struct State {
 
     /// Process the module.
     void Process() {
-        Vector<core::ir::Switch*, 4> worklist;
         for (auto* inst : ir.Instructions()) {
             if (auto* swtch = inst->As<core::ir::Switch>()) {
                 if (swtch->Cases().Length() == 1 && swtch->Cases()[0].selectors.Length() == 1 &&
@@ -85,7 +84,7 @@ struct State {
         auto swtch_default_block = swtch->Cases()[0].block;
         for (auto* inst = *swtch_default_block->begin(); inst;) {
             // Remember next instruction as we're about to remove the current one from its block
-            auto* next = inst->next.Get();
+            auto* next = inst->next;
             TINT_DEFER(inst = next);
             inst->Remove();
             loop->Body()->Append(inst);
@@ -98,12 +97,7 @@ struct State {
 }  // namespace
 
 Result<SuccessType> ReplaceDefaultOnlySwitch(core::ir::Module& ir) {
-    auto result = ValidateAndDumpIfNeeded(
-        ir, "hlsl.ReplaceDefaultOnlySwitch",
-        core::ir::Capabilities{core::ir::Capability::kAllowDuplicateBindings});
-    if (result != Success) {
-        return result.Failure();
-    }
+    AssertValid(ir, "before hlsl.ReplaceDefaultOnlySwitch");
 
     State{ir}.Process();
 

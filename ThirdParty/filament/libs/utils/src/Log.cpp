@@ -15,6 +15,7 @@
  */
 
 #include <utils/Log.h>
+#include <utils/Mutex.h>
 
 #include "ostream_.h"
 
@@ -52,7 +53,7 @@ private:
 };
 
 ostream& LogStream::flush() noexcept {
-    std::lock_guard const lock(mImpl->mLock);
+    LockGuard const lock(mImpl->mLock);
     Buffer& buf = getBuffer();
     char const* const str = buf.get();
     if (UTILS_UNLIKELY(!str)) {
@@ -75,14 +76,14 @@ ostream& LogStream::flush() noexcept {
         case LOG_DEBUG:
         case LOG_WARNING:
         case LOG_INFO:
-            _emscripten_out(str);
+            emscripten_out(str);
             break;
         case LOG_ERROR:
-            _emscripten_err(str);
+            emscripten_err(str);
             break;
         case LOG_VERBOSE:
 #ifndef NFIL_DEBUG
-            _emscripten_out(str);
+            emscripten_out(str);
 #endif
             break;
     }

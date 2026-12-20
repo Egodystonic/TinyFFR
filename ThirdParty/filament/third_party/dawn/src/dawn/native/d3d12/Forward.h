@@ -28,7 +28,7 @@
 #ifndef SRC_DAWN_NATIVE_D3D12_FORWARD_H_
 #define SRC_DAWN_NATIVE_D3D12_FORWARD_H_
 
-#include "dawn/native/ToBackend.h"
+#include "src/dawn/native/ToBackend.h"
 
 namespace dawn::native::d3d12 {
 
@@ -45,6 +45,7 @@ class PipelineLayout;
 class QuerySet;
 class Queue;
 class RenderPipeline;
+class ResourceTable;
 class Sampler;
 class ShaderModule;
 class SharedFence;
@@ -67,6 +68,7 @@ struct D3D12BackendTraits {
     using QueueType = Queue;
     using RenderPipelineType = RenderPipeline;
     using ResourceHeapType = Heap;
+    using ResourceTableType = ResourceTable;
     using SamplerType = Sampler;
     using ShaderModuleType = ShaderModule;
     using SharedFenceType = SharedFence;

@@ -17,18 +17,18 @@
 #ifndef TNT_FILAMAT_MATERIAL_TEXT_CHUNK_H
 #define TNT_FILAMAT_MATERIAL_TEXT_CHUNK_H
 
-#include <vector>
-
 #include "Chunk.h"
 #include "LineDictionary.h"
 #include "ShaderEntry.h"
+
+#include <vector>
 
 namespace filamat {
 
 class MaterialTextChunk final : public Chunk {
 public:
-    MaterialTextChunk(const std::vector<TextEntry>&& entries, const LineDictionary& dictionary,
-            ChunkType type) : Chunk(type), mEntries(entries), mDictionary(dictionary) {
+    MaterialTextChunk(std::vector<TextEntry>&& entries, const LineDictionary& dictionary,
+            ChunkType type) : Chunk(type), mEntries(std::move(entries)), mDictionary(dictionary) {
     }
     ~MaterialTextChunk() override = default;
 

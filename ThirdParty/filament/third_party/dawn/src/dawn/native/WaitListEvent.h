@@ -36,16 +36,17 @@
 #include <utility>
 #include <vector>
 
-#include "dawn/common/RefCounted.h"
-#include "dawn/native/IntegerTypes.h"
-#include "dawn/native/SystemEvent.h"
 #include "partition_alloc/pointers/raw_ptr.h"
+#include "src/dawn/common/RefCounted.h"
+#include "src/dawn/common/Time.h"
+#include "src/dawn/native/SystemEvent.h"
+#include "src/utils/numeric.h"
 
 namespace dawn::native {
 
 class WaitListEvent : public RefCounted {
   public:
-    WaitListEvent();
+    explicit WaitListEvent(uint64_t requiredSignalCount = 1);
 
     bool IsSignaled() const;
     void Signal();
@@ -65,7 +66,7 @@ class WaitListEvent : public RefCounted {
     };
 
     mutable std::mutex mMutex;
-    std::atomic_bool mSignaled{false};
+    std::atomic<uint64_t> mRemainingSignalCount;
     std::vector<raw_ptr<SyncWaiter>> mSyncWaiters;
     std::vector<SystemEventPipeSender> mAsyncWaiters;
 };
@@ -73,26 +74,30 @@ class WaitListEvent : public RefCounted {
 template <typename It>
 bool WaitListEvent::WaitAny(It eventAndReadyStateBegin,
                             It eventAndReadyStateEnd,
-                            Nanoseconds timeout) {
+                            Nanoseconds timeout)
+    // This method conditionally locks a set of events, and then unlocks them.
+    // The thread-safety analysis does not handle conditional locking, so
+    // we turn off the analysis to avoid spurious warnings.
+    DAWN_NO_THREAD_SAFETY_ANALYSIS {
     static_assert(std::is_base_of_v<std::random_access_iterator_tag,
                                     typename std::iterator_traits<It>::iterator_category>);
     static_assert(std::is_same_v<typename std::iterator_traits<It>::value_type,
                                  std::pair<Ref<WaitListEvent>, bool*>>);
 
-    const size_t count = std::distance(eventAndReadyStateBegin, eventAndReadyStateEnd);
+    const size_t count = sign_cast(std::distance(eventAndReadyStateBegin, eventAndReadyStateEnd));
     if (count == 0) {
         return false;
     }
 
     struct EventState {
-        WaitListEvent* event = nullptr;
-        size_t origIndex;
+        raw_ptr<WaitListEvent> event = nullptr;
+        size_t origIndex = 0;
         bool isReady = false;
     };
     std::vector<EventState> events(count);
 
     for (size_t i = 0; i < count; i++) {
-        const auto& event = (*(eventAndReadyStateBegin + i)).first;
+        const auto& event = (*(eventAndReadyStateBegin + sign_cast(i))).first;
         events[i].event = event.Get();
         events[i].origIndex = i;
     }
@@ -130,7 +135,8 @@ bool WaitListEvent::WaitAny(It eventAndReadyStateBegin,
             // and can cause different values of isReady for multiple waits on the same event.
             if (events[count - 1 - i].isReady) {
                 bool* isReady =
-                    (*(eventAndReadyStateBegin + events[count - 1 - i].origIndex)).second;
+                    (*(eventAndReadyStateBegin + sign_cast(events[count - 1 - i].origIndex)))
+                        .second;
                 *isReady = true;
             }
             // Skip over multiple waits on the same event.
@@ -159,9 +165,8 @@ bool WaitListEvent::WaitAny(It eventAndReadyStateBegin,
 
     // Any values larger than those representatable by std::chrono::nanoseconds will be treated as
     // infinite waits - in particular this covers values greater than INT64_MAX.
-    static constexpr uint64_t kMaxDurationNanos = std::chrono::nanoseconds::max().count();
     [[maybe_unused]] bool waitDone = false;
-    if (timeout > Nanoseconds(kMaxDurationNanos)) {
+    if (timeout > kMaxDurationNanos) {
         waiter.cv.wait(waiterLock, [&waiter]() { return waiter.waitDone; });
         DAWN_ASSERT(waiter.waitDone);
         waitDone = true;
@@ -192,7 +197,7 @@ bool WaitListEvent::WaitAny(It eventAndReadyStateBegin,
             std::erase(event->mSyncWaiters, &waiter);
         }
         if (events[i].isReady) {
-            bool* isReady = (*(eventAndReadyStateBegin + events[i].origIndex)).second;
+            bool* isReady = (*(eventAndReadyStateBegin + sign_cast(events[i].origIndex))).second;
             *isReady = true;
             foundSignaled = true;
         }

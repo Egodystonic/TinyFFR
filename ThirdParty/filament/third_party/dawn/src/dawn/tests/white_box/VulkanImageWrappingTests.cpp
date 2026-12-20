@@ -25,18 +25,20 @@
 // OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
+#include "src/dawn/tests/white_box/VulkanImageWrappingTests.h"
+
 #include <utility>
 
-#include "dawn/common/Math.h"
-#include "dawn/native/Adapter.h"
-#include "dawn/native/vulkan/DeviceVk.h"
-#include "dawn/tests/DawnTest.h"
-#include "dawn/tests/white_box/VulkanImageWrappingTests.h"
-#include "dawn/tests/white_box/VulkanImageWrappingTests_DmaBuf.h"
-#include "dawn/tests/white_box/VulkanImageWrappingTests_OpaqueFD.h"
-#include "dawn/utils/ComboRenderPipelineDescriptor.h"
-#include "dawn/utils/WGPUHelpers.h"
 #include "partition_alloc/pointers/raw_ptr.h"
+#include "src/dawn/common/Math.h"
+#include "src/dawn/native/Adapter.h"
+#include "src/dawn/native/vulkan/DeviceVk.h"
+#include "src/dawn/tests/DawnTest.h"
+#include "src/dawn/tests/white_box/VulkanImageWrappingTests_DmaBuf.h"
+#include "src/dawn/tests/white_box/VulkanImageWrappingTests_OpaqueFD.h"
+#include "src/dawn/utils/ComboRenderPipelineDescriptor.h"
+#include "src/dawn/utils/WGPUHelpers.h"
+#include "src/utils/compiler.h"
 
 namespace dawn::native::vulkan {
 
@@ -79,6 +81,10 @@ class VulkanImageWrappingTestBase : public DawnTestWithParams<ImageWrappingParam
         // dedicated allocation.
         DAWN_SUPPRESS_TEST_IF(IsLinux() && IsNvidia() && GetParam().mUseDedicatedAllocation &&
                               GetParam().mDetectDedicatedAllocation);
+
+        // TODO(crbug.com/438257193): Nvidia is crashing for all tests that use DMA buffers.
+        DAWN_SUPPRESS_TEST_IF(IsLinux() && IsNvidia() &&
+                              GetParam().mExternalImageType == ExternalImageType::DmaBuf);
 
         // TODO(crbug.com/342213634): Crashes on ChromeOS volteer devices.
         DAWN_SUPPRESS_TEST_IF(IsChromeOS() && IsIntel() && IsBackendValidationEnabled());
@@ -167,10 +173,10 @@ class VulkanImageWrappingTestBase : public DawnTestWithParams<ImageWrappingParam
             mBackend->WrapImage(dawnDevice, externalTexture, descriptor, std::move(semaphores));
 
         if (expectValid) {
-            EXPECT_NE(texture, nullptr) << "Failed to wrap image, are external memory / "
-                                           "semaphore extensions supported?";
+            EXPECT_NE(texture.Get(), nullptr) << "Failed to wrap image, are external memory / "
+                                                 "semaphore extensions supported?";
         } else {
-            EXPECT_EQ(texture, nullptr);
+            EXPECT_EQ(texture.Get(), nullptr);
         }
 
         return texture;
@@ -302,10 +308,8 @@ class VulkanImageWrappingUsageTests : public VulkanImageWrappingTestBase {
         // Create another device based on the original
         adapterBase = native::FromAPI(device.Get())->GetAdapter();
         deviceDescriptor.nextInChain = &deviceTogglesDesc;
-        deviceTogglesDesc.enabledToggles = GetParam().forceEnabledWorkarounds.data();
-        deviceTogglesDesc.enabledToggleCount = GetParam().forceEnabledWorkarounds.size();
-        deviceTogglesDesc.disabledToggles = GetParam().forceDisabledWorkarounds.data();
-        deviceTogglesDesc.disabledToggleCount = GetParam().forceDisabledWorkarounds.size();
+        deviceTogglesDesc.enabledToggles = GetParam().forceEnabledWorkarounds;
+        deviceTogglesDesc.disabledToggles = GetParam().forceDisabledWorkarounds;
 
         secondDeviceVk = native::vulkan::ToBackend(adapterBase->APICreateDevice(&deviceDescriptor));
         secondDevice = wgpu::Device::Acquire(native::ToAPI(secondDeviceVk));
@@ -390,6 +394,7 @@ TEST_P(VulkanImageWrappingUsageTests, ClearImageAcrossDevices) {
     wgpu::Texture wrappedTexture =
         WrapVulkanImage(secondDevice, &defaultDescriptor, defaultTexture, {},
                         VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+    ASSERT_NE(wrappedTexture.Get(), nullptr);
 
     // Clear |wrappedTexture| on |secondDevice|
     ClearImage(secondDevice, wrappedTexture, {1 / 255.0f, 2 / 255.0f, 3 / 255.0f, 4 / 255.0f});
@@ -401,6 +406,7 @@ TEST_P(VulkanImageWrappingUsageTests, ClearImageAcrossDevices) {
     wgpu::Texture nextWrappedTexture = WrapVulkanImage(
         device, &defaultDescriptor, defaultTexture, std::move(exportInfo.semaphores),
         exportInfo.releasedOldLayout, exportInfo.releasedNewLayout);
+    ASSERT_NE(nextWrappedTexture.Get(), nullptr);
 
     // Verify |device| sees the changes from |secondDevice|
     EXPECT_PIXEL_RGBA8_EQ(utils::RGBA8(1, 2, 3, 4), nextWrappedTexture, 0, 0);
@@ -424,9 +430,11 @@ TEST_P(VulkanImageWrappingUsageTests, ClearTwoImagesAcrossDevices) {
     std::vector<wgpu::Texture> wrappedTextures;
     for (int i = 0; i < 2; ++i) {
         // Import the images on |secondDevice|
-        wrappedTextures.push_back(
+        wgpu::Texture wrappedTexture =
             WrapVulkanImage(secondDevice, &defaultDescriptor, testTextures[i].get(), {},
-                            VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL));
+                            VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+        ASSERT_NE(wrappedTexture.Get(), nullptr);
+        wrappedTextures.push_back(wrappedTexture);
     }
 
     // Clear |wrappedTextures| on |secondDevice|
@@ -440,6 +448,7 @@ TEST_P(VulkanImageWrappingUsageTests, ClearTwoImagesAcrossDevices) {
         wgpu::Texture nextWrappedTexture = WrapVulkanImage(
             device, &defaultDescriptor, testTextures[i].get(), std::move(exportInfo.semaphores),
             exportInfo.releasedOldLayout, exportInfo.releasedNewLayout);
+        ASSERT_NE(nextWrappedTexture.Get(), nullptr);
 
         // Verify |device| sees the changes from |secondDevice|
         EXPECT_PIXEL_RGBA8_EQ(utils::RGBA8(1, 2, 3, 4), nextWrappedTexture, 0, 0);
@@ -455,6 +464,7 @@ TEST_P(VulkanImageWrappingUsageTests, UninitializedTextureIsCleared) {
     wgpu::Texture wrappedTexture =
         WrapVulkanImage(secondDevice, &defaultDescriptor, defaultTexture, {},
                         VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+    ASSERT_NE(wrappedTexture.Get(), nullptr);
 
     // Clear |wrappedTexture| on |secondDevice|
     ClearImage(secondDevice, wrappedTexture, {1 / 255.0f, 2 / 255.0f, 3 / 255.0f, 4 / 255.0f});
@@ -466,6 +476,7 @@ TEST_P(VulkanImageWrappingUsageTests, UninitializedTextureIsCleared) {
     wgpu::Texture nextWrappedTexture = WrapVulkanImage(
         device, &defaultDescriptor, defaultTexture, std::move(exportInfo.semaphores),
         exportInfo.releasedOldLayout, exportInfo.releasedNewLayout, false);
+    ASSERT_NE(nextWrappedTexture.Get(), nullptr);
 
     // Verify |device| doesn't see the changes from |secondDevice|
     EXPECT_PIXEL_RGBA8_EQ(utils::RGBA8(0, 0, 0, 0), nextWrappedTexture, 0, 0);
@@ -482,6 +493,7 @@ TEST_P(VulkanImageWrappingUsageTests, CopyTextureToTextureSrcSync) {
     wgpu::Texture wrappedTexture =
         WrapVulkanImage(secondDevice, &defaultDescriptor, defaultTexture, {},
                         VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+    ASSERT_NE(wrappedTexture.Get(), nullptr);
 
     // Clear |wrappedTexture| on |secondDevice|
     ClearImage(secondDevice, wrappedTexture, {1 / 255.0f, 2 / 255.0f, 3 / 255.0f, 4 / 255.0f});
@@ -493,6 +505,7 @@ TEST_P(VulkanImageWrappingUsageTests, CopyTextureToTextureSrcSync) {
     wgpu::Texture deviceWrappedTexture = WrapVulkanImage(
         device, &defaultDescriptor, defaultTexture, std::move(exportInfo.semaphores),
         exportInfo.releasedOldLayout, exportInfo.releasedNewLayout);
+    ASSERT_NE(deviceWrappedTexture.Get(), nullptr);
 
     // Create a second texture on |device|
     wgpu::Texture copyDstTexture = device.CreateTexture(&defaultDescriptor);
@@ -520,6 +533,7 @@ TEST_P(VulkanImageWrappingUsageTests, CopyTextureToTextureDstSync) {
     wgpu::Texture wrappedTexture =
         WrapVulkanImage(device, &defaultDescriptor, defaultTexture, {}, VK_IMAGE_LAYOUT_UNDEFINED,
                         VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+    ASSERT_NE(wrappedTexture.Get(), nullptr);
 
     // Clear |wrappedTexture| on |device|
     ClearImage(device, wrappedTexture, {5 / 255.0f, 6 / 255.0f, 7 / 255.0f, 8 / 255.0f});
@@ -531,6 +545,7 @@ TEST_P(VulkanImageWrappingUsageTests, CopyTextureToTextureDstSync) {
     wgpu::Texture secondDeviceWrappedTexture = WrapVulkanImage(
         secondDevice, &defaultDescriptor, defaultTexture, std::move(exportInfo.semaphores),
         exportInfo.releasedOldLayout, exportInfo.releasedNewLayout);
+    ASSERT_NE(secondDeviceWrappedTexture.Get(), nullptr);
 
     // Create a texture with color B on |secondDevice|
     wgpu::Texture copySrcTexture = secondDevice.CreateTexture(&defaultDescriptor);
@@ -548,6 +563,7 @@ TEST_P(VulkanImageWrappingUsageTests, CopyTextureToTextureDstSync) {
     wgpu::Texture nextWrappedTexture = WrapVulkanImage(
         device, &defaultDescriptor, defaultTexture, std::move(secondExportInfo.semaphores),
         secondExportInfo.releasedOldLayout, secondExportInfo.releasedNewLayout);
+    ASSERT_NE(nextWrappedTexture.Get(), nullptr);
 
     // Verify |nextWrappedTexture| contains the color from our copy
     EXPECT_PIXEL_RGBA8_EQ(utils::RGBA8(1, 2, 3, 4), nextWrappedTexture, 0, 0);
@@ -564,6 +580,7 @@ TEST_P(VulkanImageWrappingUsageTests, CopyTextureToBufferSrcSync) {
     wgpu::Texture wrappedTexture =
         WrapVulkanImage(secondDevice, &defaultDescriptor, defaultTexture, {},
                         VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+    ASSERT_NE(wrappedTexture.Get(), nullptr);
 
     // Clear |wrappedTexture| on |secondDevice|
     ClearImage(secondDevice, wrappedTexture, {1 / 255.0f, 2 / 255.0f, 3 / 255.0f, 4 / 255.0f});
@@ -575,6 +592,7 @@ TEST_P(VulkanImageWrappingUsageTests, CopyTextureToBufferSrcSync) {
     wgpu::Texture deviceWrappedTexture = WrapVulkanImage(
         device, &defaultDescriptor, defaultTexture, std::move(exportInfo.semaphores),
         exportInfo.releasedOldLayout, exportInfo.releasedNewLayout);
+    ASSERT_NE(deviceWrappedTexture.Get(), nullptr);
 
     // Create a destination buffer on |device|
     wgpu::BufferDescriptor bufferDesc;
@@ -614,6 +632,7 @@ TEST_P(VulkanImageWrappingUsageTests, CopyBufferToTextureDstSync) {
     wgpu::Texture wrappedTexture =
         WrapVulkanImage(device, &defaultDescriptor, defaultTexture, {}, VK_IMAGE_LAYOUT_UNDEFINED,
                         VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+    ASSERT_NE(wrappedTexture.Get(), nullptr);
 
     // Clear |wrappedTexture| on |device|
     ClearImage(device, wrappedTexture, {5 / 255.0f, 6 / 255.0f, 7 / 255.0f, 8 / 255.0f});
@@ -625,6 +644,7 @@ TEST_P(VulkanImageWrappingUsageTests, CopyBufferToTextureDstSync) {
     wgpu::Texture secondDeviceWrappedTexture = WrapVulkanImage(
         secondDevice, &defaultDescriptor, defaultTexture, std::move(exportInfo.semaphores),
         exportInfo.releasedOldLayout, exportInfo.releasedNewLayout);
+    ASSERT_NE(secondDeviceWrappedTexture.Get(), nullptr);
 
     // Copy color B on |secondDevice|
     wgpu::Queue secondDeviceQueue = secondDevice.GetQueue();
@@ -652,6 +672,7 @@ TEST_P(VulkanImageWrappingUsageTests, CopyBufferToTextureDstSync) {
     wgpu::Texture nextWrappedTexture = WrapVulkanImage(
         device, &defaultDescriptor, defaultTexture, std::move(secondExportInfo.semaphores),
         secondExportInfo.releasedOldLayout, secondExportInfo.releasedNewLayout);
+    ASSERT_NE(nextWrappedTexture.Get(), nullptr);
 
     // Verify |nextWrappedTexture| contains the color from our copy
     EXPECT_PIXEL_RGBA8_EQ(utils::RGBA8(1, 2, 3, 4), nextWrappedTexture, 0, 0);
@@ -669,6 +690,7 @@ TEST_P(VulkanImageWrappingUsageTests, DoubleTextureUsage) {
     wgpu::Texture wrappedTexture =
         WrapVulkanImage(secondDevice, &defaultDescriptor, defaultTexture, {},
                         VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+    ASSERT_NE(wrappedTexture.Get(), nullptr);
 
     // Clear |wrappedTexture| on |secondDevice|
     ClearImage(secondDevice, wrappedTexture, {1 / 255.0f, 2 / 255.0f, 3 / 255.0f, 4 / 255.0f});
@@ -680,6 +702,7 @@ TEST_P(VulkanImageWrappingUsageTests, DoubleTextureUsage) {
     wgpu::Texture deviceWrappedTexture = WrapVulkanImage(
         device, &defaultDescriptor, defaultTexture, std::move(exportInfo.semaphores),
         exportInfo.releasedOldLayout, exportInfo.releasedNewLayout);
+    ASSERT_NE(deviceWrappedTexture.Get(), nullptr);
 
     // Create a second texture on |device|
     wgpu::Texture copyDstTexture = device.CreateTexture(&defaultDescriptor);
@@ -734,10 +757,12 @@ TEST_P(VulkanImageWrappingUsageTests, ChainTextureCopy) {
     wgpu::Texture wrappedTexADevice3 =
         WrapVulkanImage(thirdDevice, &defaultDescriptor, textureA.get(), {},
                         VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+    ASSERT_NE(wrappedTexADevice3.Get(), nullptr);
 
     wgpu::Texture wrappedTexBDevice3 =
         WrapVulkanImage(thirdDevice, &defaultDescriptor, textureB.get(), {},
                         VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    ASSERT_NE(wrappedTexBDevice3.Get(), nullptr);
 
     // Clear TexA
     ClearImage(thirdDevice, wrappedTexADevice3, {1 / 255.0f, 2 / 255.0f, 3 / 255.0f, 4 / 255.0f});
@@ -755,10 +780,12 @@ TEST_P(VulkanImageWrappingUsageTests, ChainTextureCopy) {
         secondDevice, &defaultDescriptor, textureB.get(),
         std::move(exportInfoTexBDevice3.semaphores), exportInfoTexBDevice3.releasedOldLayout,
         exportInfoTexBDevice3.releasedNewLayout);
+    ASSERT_NE(wrappedTexBDevice2.Get(), nullptr);
 
     wgpu::Texture wrappedTexCDevice2 =
         WrapVulkanImage(secondDevice, &defaultDescriptor, textureC.get(), {},
                         VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    ASSERT_NE(wrappedTexCDevice2.Get(), nullptr);
 
     // Copy B->C on device 2
     SimpleCopyTextureToTexture(secondDevice, secondDeviceQueue, wrappedTexBDevice2,
@@ -772,6 +799,7 @@ TEST_P(VulkanImageWrappingUsageTests, ChainTextureCopy) {
     wgpu::Texture wrappedTexCDevice1 = WrapVulkanImage(
         device, &defaultDescriptor, textureC.get(), std::move(exportInfoTexCDevice2.semaphores),
         exportInfoTexCDevice2.releasedOldLayout, exportInfoTexCDevice2.releasedNewLayout);
+    ASSERT_NE(wrappedTexCDevice1.Get(), nullptr);
 
     // Create TexD on device 1
     wgpu::Texture texD = device.CreateTexture(&defaultDescriptor);
@@ -813,6 +841,7 @@ TEST_P(VulkanImageWrappingUsageTests, LargerImage) {
     wgpu::Texture wrappedTexture =
         WrapVulkanImage(secondDevice, &descriptor, texture.get(), {}, VK_IMAGE_LAYOUT_UNDEFINED,
                         VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    ASSERT_NE(wrappedTexture.Get(), nullptr);
 
     // Draw a non-trivial picture
     uint32_t width = 640, height = 480, pixelSize = 4;
@@ -825,10 +854,13 @@ TEST_P(VulkanImageWrappingUsageTests, LargerImage) {
             float normCol = static_cast<float>(col) / width;
             float dist = sqrt(normRow * normRow + normCol * normCol) * 3;
             dist = dist - static_cast<int>(dist);
-            data[4 * (row * width + col)] = static_cast<unsigned char>(dist * 255);
-            data[4 * (row * width + col) + 1] = static_cast<unsigned char>(dist * 255);
-            data[4 * (row * width + col) + 2] = static_cast<unsigned char>(dist * 255);
-            data[4 * (row * width + col) + 3] = 255;
+            data[static_cast<size_t>(4) * (row * width + col)] =
+                static_cast<unsigned char>(dist * 255);
+            data[static_cast<size_t>(4) * (row * width + col) + 1] =
+                static_cast<unsigned char>(dist * 255);
+            data[static_cast<size_t>(4) * (row * width + col) + 2] =
+                static_cast<unsigned char>(dist * 255);
+            data[static_cast<size_t>(4) * (row * width + col) + 3] = 255;
         }
     }
 
@@ -854,6 +886,7 @@ TEST_P(VulkanImageWrappingUsageTests, LargerImage) {
     wgpu::Texture nextWrappedTexture =
         WrapVulkanImage(device, &descriptor, texture.get(), std::move(exportInfo.semaphores),
                         exportInfo.releasedOldLayout, exportInfo.releasedNewLayout);
+    ASSERT_NE(nextWrappedTexture.Get(), nullptr);
 
     // Copy the image into a buffer for comparison
     wgpu::BufferDescriptor copyDesc;
@@ -875,8 +908,8 @@ TEST_P(VulkanImageWrappingUsageTests, LargerImage) {
     }
 
     // Check the image is not corrupted on |device|
-    EXPECT_BUFFER_U32_RANGE_EQ(reinterpret_cast<uint32_t*>(data.data()), copyDstBuffer, 0,
-                               data.size() / 4);
+    DAWN_UNSAFE_TODO(EXPECT_BUFFER_U32_RANGE_EQ(reinterpret_cast<uint32_t*>(data.data()),
+                                                copyDstBuffer, 0, data.size() / 4));
 
     IgnoreSignalSemaphore(nextWrappedTexture);
 }
@@ -1018,6 +1051,7 @@ TEST_P(VulkanImageWrappingMultithreadTests, WrapAndClear_OnMultipleThreads) {
         wgpu::Texture wrappedTexture =
             WrapVulkanImage(writeDevice, &defaultDescriptor, testTextures[idx].get(), {},
                             VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+        ASSERT_NE(wrappedTexture.Get(), nullptr);
 
         // Clear |wrappedTexture| on |writeDevice|
         ClearImage(writeDevice, wrappedTexture, {1 / 255.0f, 2 / 255.0f, 3 / 255.0f, 4 / 255.0f});
@@ -1029,6 +1063,7 @@ TEST_P(VulkanImageWrappingMultithreadTests, WrapAndClear_OnMultipleThreads) {
         wgpu::Texture nextWrappedTexture = WrapVulkanImage(
             device, &defaultDescriptor, testTextures[idx].get(), std::move(exportInfo.semaphores),
             exportInfo.releasedOldLayout, exportInfo.releasedNewLayout);
+        ASSERT_NE(nextWrappedTexture.Get(), nullptr);
 
         // Verify |device| sees the changes from |secondDevice|
         EXPECT_PIXEL_RGBA8_EQ(utils::RGBA8(1, 2, 3, 4), nextWrappedTexture, 0, 0);

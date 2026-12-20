@@ -18,10 +18,9 @@
 #define TNT_FILAMENT_SHADOWMAPDESCRIPTORSET_H
 
 #include "DescriptorSet.h"
-
 #include "DescriptorSetLayout.h"
 
-#include "private/filament/UibStructs.h"
+#include <private/filament/UibStructs.h>
 
 #include <backend/DriverApiForward.h>
 #include <backend/DriverEnums.h>
@@ -66,7 +65,7 @@ public:
             float bias) noexcept;
 
     static void prepareViewport(Transaction const& transaction,
-            backend::Viewport const& viewport) noexcept;
+            backend::Viewport const& physicalViewport, backend::Viewport const& logicalViewport) noexcept;
 
     static void prepareTime(Transaction const& transaction,
             FEngine const& engine, math::float4 const& userTime) noexcept;
@@ -75,12 +74,12 @@ public:
             std::array<math::float4, 4> const& materialGlobals) noexcept;
 
     static void prepareShadowMapping(Transaction const& transaction,
-            bool highPrecision) noexcept;
+            float vsmExponent, float vsmMaxMoment) noexcept;
 
     static Transaction open(backend::DriverApi& driver) noexcept;
 
     // update local data into GPU UBO
-    void commit(Transaction& transaction, FEngine& engine, backend::DriverApi& driver) noexcept;
+    void commit(Transaction& transaction, FEngine const& engine, backend::DriverApi& driver) noexcept;
 
     // bind this UBO
     void bind(backend::DriverApi& driver) noexcept;

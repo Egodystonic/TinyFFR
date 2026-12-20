@@ -14,7 +14,11 @@
  * limitations under the License.
  */
 
-#include <backend/platforms/WebGPUPlatform.h>
+#include "AndroidNativeWindow.h"
+
+#include "webgpu/WebGPUSwapChain.h"
+
+#include <backend/platforms/WebGPUPlatformAndroid.h>
 
 #include <utils/Panic.h>
 
@@ -25,13 +29,22 @@
 #include <cstdint>
 #include <vector>
 
+#include <errno.h>
+
+
 /**
  * Android OS specific implementation aspects of the WebGPU backend
  */
 
 namespace filament::backend {
 
-std::vector<wgpu::RequestAdapterOptions> WebGPUPlatform::getAdapterOptions() {
+WebGPUPlatformAndroid::WebGPUPlatformAndroid() noexcept {
+}
+
+WebGPUPlatformAndroid::~WebGPUPlatformAndroid() noexcept {
+}
+
+std::vector<wgpu::RequestAdapterOptions> WebGPUPlatformAndroid::getAdapterOptions() {
     constexpr std::array powerPreferences = {
         wgpu::PowerPreference::HighPerformance,
         wgpu::PowerPreference::LowPower };
@@ -55,7 +68,7 @@ std::vector<wgpu::RequestAdapterOptions> WebGPUPlatform::getAdapterOptions() {
     return requests;
 }
 
-wgpu::Extent2D WebGPUPlatform::getSurfaceExtent(void* nativeWindow) const {
+wgpu::Extent2D WebGPUPlatformAndroid::getSurfaceExtent(void* nativeWindow) const {
     ANativeWindow* window = static_cast<ANativeWindow*>(nativeWindow);
     return wgpu::Extent2D{
         .width = static_cast<uint32_t>(ANativeWindow_getWidth(window)),
@@ -63,7 +76,7 @@ wgpu::Extent2D WebGPUPlatform::getSurfaceExtent(void* nativeWindow) const {
     };
 }
 
-wgpu::Surface WebGPUPlatform::createSurface(void* nativeWindow, uint64_t /*flags*/) {
+wgpu::Surface WebGPUPlatformAndroid::createSurface(void* nativeWindow, uint64_t /*flags*/) {
     wgpu::SurfaceSourceAndroidNativeWindow surfaceSourceAndroidWindow{};
     surfaceSourceAndroidWindow.window = nativeWindow;
     wgpu::SurfaceDescriptor surfaceDescriptor{
@@ -74,5 +87,19 @@ wgpu::Surface WebGPUPlatform::createSurface(void* nativeWindow, uint64_t /*flags
     FILAMENT_CHECK_POSTCONDITION(surface != nullptr) << "Unable to create Android-backed surface.";
     return surface;
 }
+utils::tribool WebGPUPlatformAndroid::isFrameRateChangeSupported(void* const nativeWindow) const noexcept {
+    return NativeWindow::isFrameRateChangeSupported(static_cast<ANativeWindow*>(nativeWindow));
+}
+
+int WebGPUPlatformAndroid::setFrameRate(SwapChain const* swapchain, float frameRate,
+        FrameRateCompatibility compatibility, ChangeFrameRateStrategy strategy) noexcept {
+    auto const* const wgpuSc = static_cast<WebGPUSwapChain const*>(swapchain);
+    if (wgpuSc && wgpuSc->getNativeWindow()) {
+        return NativeWindow::setFrameRate(
+                static_cast<ANativeWindow*>(wgpuSc->getNativeWindow()), frameRate, compatibility, strategy);
+    }
+    return -ENOSYS;
+}
+
 
 }// namespace filament::backend

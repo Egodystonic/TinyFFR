@@ -114,6 +114,8 @@ void native_impl_render::allocate_swap_chain(WindowHandle window, SwapChainHandl
 	}
 #elif defined(TFFR_MACOS)
 	*outSwapChain = filament_engine->createSwapChain(native_impl_window::get_window_metal_layer(window), 0UL);
+#elif defined(TFFR_WEB)
+	*outSwapChain = filament_engine->createSwapChain(const_cast<char*>("#canvas"), 0UL);
 #else
 	Throw("TinyFFR was built with no platform identification directive.")
 #endif
@@ -417,44 +419,26 @@ void native_impl_render::set_view_quality_configuration(
 
 	viewDescriptor->setPostProcessingEnabled(postProcessingEnabled);
 }
-StartExportedFunc(
-	set_view_quality_configuration,
-	ViewDescriptorHandle viewDescriptor,
-	int32_t shadowFidelityLevel,
-	int32_t screenSpaceEffectsLevel,
-	int32_t antiAliasingMode,
-	int32_t ambientOcclusionQuality,
-	float_t ambientOcclusionStrength,
-	interop_bool postProcessingEnabled,
-	float_t internalResolutionScalar,
-	int32_t hdrColorPrecision,
-	interop_bool shadowsEnabled,
-	int32_t bloomQuality,
-	float_t bloomStrength,
-	int32_t depthOfFieldQuality,
-	float_t depthOfFieldStrength,
-	interop_bool dithering,
-	interop_bool guardBand,
-	uint8_t vsmMsaaSamples
-) {
+StartExportedFunc(set_view_quality_configuration, ViewDescriptorHandle viewDescriptor, ViewQualityConfiguration const* config) {
+	ThrowIfNull(config, "Quality configuration was null.");
 	native_impl_render::set_view_quality_configuration(
 		viewDescriptor,
-		shadowFidelityLevel,
-		screenSpaceEffectsLevel,
-		antiAliasingMode,
-		ambientOcclusionQuality,
-		ambientOcclusionStrength,
-		postProcessingEnabled,
-		internalResolutionScalar,
-		hdrColorPrecision,
-		shadowsEnabled,
-		bloomQuality,
-		bloomStrength,
-		depthOfFieldQuality,
-		depthOfFieldStrength,
-		dithering,
-		guardBand,
-		vsmMsaaSamples
+		config->ShadowFidelityLevel,
+		config->ScreenSpaceEffectsLevel,
+		config->AntiAliasingMode,
+		config->AmbientOcclusionQuality,
+		config->AmbientOcclusionStrength,
+		config->PostProcessingEnabled,
+		config->InternalResolutionScalar,
+		config->HdrColorPrecision,
+		config->ShadowsEnabled,
+		config->BloomQuality,
+		config->BloomStrength,
+		config->DepthOfFieldQuality,
+		config->DepthOfFieldStrength,
+		config->Dithering,
+		config->GuardBand,
+		config->VsmMsaaSamples
 	);
 	EndExportedFunc
 }

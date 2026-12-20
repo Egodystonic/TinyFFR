@@ -15,6 +15,82 @@
  */
 
 // ---------------
+// WebGPU Initialization
+// ---------------
+
+/// initWebGPU ::function:: Asynchronously initializes the WebGPU adapter and device.
+/// This must be awaited before initializing the Filament Engine with the WebGPU backend.
+///
+/// WebGPU initialization is performed here in JS because the browser APIs (requestAdapter, requestDevice)
+/// are asynchronous and return Promises, which are difficult to handle synchronously within WASM.
+/// ::retval:: Promise that resolves when WebGPU is ready.
+Filament.initWebGPU = async function() {
+    if (!navigator.gpu) {
+        throw new Error("WebGPU is not supported by this browser.");
+    }
+    const adapter = await navigator.gpu.requestAdapter({ requestAdapterInfo: true });
+    if (!adapter) {
+        throw new Error("No appropriate WebGPU adapter found.");
+    }
+
+    // Print adapter information (equivalent to printAdapterDetails in C++)
+    if (adapter.info) {
+        console.log("WebGPU adapter info:", {
+            vendor: adapter.info.vendor,
+            architecture: adapter.info.architecture,
+            device: adapter.info.device,
+            description: adapter.info.description
+        });
+    }
+
+    // These lists mirror REQUIRED_FEATURES and OPTIONAL_FEATURES in the native backend
+    // (filament/backend/src/webgpu/platform/WebGPUPlatform.cpp). On WASM, the backend uses this
+    // device as-is and does not perform its own adapter validation, so it happens here instead.
+    const filamentRequiredFeatures = [
+        'rg11b10ufloat-renderable',
+    ];
+    const optionalFeatures = [
+        'immediates',
+        'chromium-experimental-immediate-data',
+        // Linear filtering of r32float, rg32float, and rgba32float textures. Not all GPUs support
+        // it, so it is optional. Without it, the backend reports fp32 formats as unfilterable
+        // (e.g. high-precision VSM is disabled) and falls back to nearest filtering for fp32 blits.
+        'float32-filterable',
+        'float32-blendable',
+        'depth-clip-control',
+        'depth32float-stencil8',
+        'texture-compression-bc',
+        'texture-compression-bc-sliced-3d',
+        'texture-compression-etc2',
+        'texture-compression-astc',
+        'texture-compression-astc-sliced-3d'
+    ];
+    const missingFeatures = filamentRequiredFeatures.filter((f) => !adapter.features.has(f));
+    if (missingFeatures.length > 0) {
+        console.warn("WebGPU adapter is missing feature(s) required by Filament: " +
+                missingFeatures.join(", ") + ". Rendering may fail.");
+    }
+    const requiredFeatures = filamentRequiredFeatures.filter((f) => adapter.features.has(f));
+    for (const feature of optionalFeatures) {
+        if (adapter.features.has(feature)) {
+            requiredFeatures.push(feature);
+        }
+    }
+    const requiredLimits = {};
+    for (const key in adapter.limits) {
+        requiredLimits[key] = adapter.limits[key];
+    }
+    if (adapter.limits.maxImmediateSize !== undefined) {
+        requiredLimits.maxImmediateSize = adapter.limits.maxImmediateSize;
+    } else if (requiredFeatures.includes('chromium-experimental-immediate-data')) {
+        requiredLimits.maxImmediateSize = 64;
+    }
+
+    const device = await adapter.requestDevice({ requiredFeatures, requiredLimits });
+    Filament.preinitializedWebGPUDevice = device;
+};
+
+// ---------------
 // Buffer Wrappers
 // ---------------
 
@@ -290,13 +366,18 @@ Filament._createTextureFromImageFile = function(fileContents, engine, options) {
         pbtype = Filament.PixelDataType.UBYTE;
     }
 
-    const tex = Filament.Texture.Builder()
+    let tex = Filament.Texture.Builder()
         .width(decodedImage.width)
         .height(decodedImage.height)
         .levels(nomips ? 1 : 0xff)
         .sampler(Sampler.SAMPLER_2D)
-        .format(texformat)
-        .build(engine);
+        .format(texformat);
+
+    if (options['usage'] !== undefined) {
+        tex.usage(options['usage']);
+    }
+
+    tex = tex.build(engine);
 
     const pixelbuffer = Filament.PixelBuffer(decodedImage.data.getBytes(), pbformat, pbtype);
     tex.setImage(engine, 0, pixelbuffer);

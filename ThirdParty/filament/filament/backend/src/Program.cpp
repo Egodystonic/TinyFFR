@@ -14,13 +14,14 @@
  * limitations under the License.
  */
 
-#include <backend/Program.h>
 #include <backend/DriverEnums.h>
+#include <backend/Program.h>
 
-#include <utils/debug.h>
 #include <utils/CString.h>
-#include <utils/ostream.h>
+#include <utils/debug.h>
 #include <utils/Invocable.h>
+#include <utils/ostream.h>
+#include <utils/Panic.h>
 
 #include <utility>
 
@@ -60,6 +61,11 @@ Program& Program::shader(ShaderStage shader, void const* data, size_t const size
     return *this;
 }
 
+Program& Program::shader(ShaderStage const shader, ShaderBlob&& blob) noexcept {
+    mShadersSource[size_t(shader)] = std::move(blob);
+    return *this;
+}
+
 Program& Program::shaderLanguage(ShaderLanguage const shaderLanguage) {
     mShaderLanguage = shaderLanguage;
     return *this;
@@ -93,11 +99,6 @@ Program& Program::pushConstants(ShaderStage stage,
     return *this;
 }
 
-Program& Program::cacheId(uint64_t const cacheId) noexcept {
-    mCacheId = cacheId;
-    return *this;
-}
-
 Program& Program::multiview(bool const multiview) noexcept {
     mMultiview = multiview;
     return *this;
@@ -105,7 +106,11 @@ Program& Program::multiview(bool const multiview) noexcept {
 
 io::ostream& operator<<(io::ostream& out, const Program& builder) {
     out << "Program{";
-    builder.mLogger(builder.mName, out);
+    if (builder.mLogger) {
+        builder.mLogger(builder.mName, out);
+    } else {
+        out << builder.mName.c_str_safe();
+    }
     out << "}";
     return out;
 }

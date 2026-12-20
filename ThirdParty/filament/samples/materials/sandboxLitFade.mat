@@ -2,6 +2,7 @@ material {
     name : LitFade,
     shadingModel : lit,
     blending : fade,
+    apiLevel : 2,
     parameters : [
         {
             type : float,
@@ -24,12 +25,44 @@ material {
             name : reflectance
         },
         {
+            type : float,
+            name : secondRoughness
+        },
+        {
+            type : float,
+            name : secondRoughnessWeight
+        },
+        {
             type : float3,
             name : sheenColor
         },
         {
             type : float,
             name : sheenRoughness
+        },
+        {
+            type : float,
+            name : iridescence
+        },
+        {
+            type : float,
+            name : iridescenceIor
+        },
+        {
+            type : float,
+            name : iridescenceThickness
+        },
+        {
+            type : float,
+            name : retroreflection
+        },
+        {
+            type : float,
+            name : diffuseTransmission
+        },
+        {
+            type : float3,
+            name : diffuseTransmissionColor
         },
         {
             type : float,
@@ -59,8 +92,16 @@ fragment {
         material.roughness = materialParams.roughness;
         material.metallic = materialParams.metallic;
         material.reflectance = materialParams.reflectance;
+        material.secondRoughness = materialParams.secondRoughness;
+        material.secondRoughnessWeight = materialParams.secondRoughnessWeight;
         material.sheenColor = materialParams.sheenColor;
         material.sheenRoughness = materialParams.sheenRoughness;
+        material.iridescence = materialParams.iridescence;
+        material.iridescenceIor = materialParams.iridescenceIor;
+        material.iridescenceThickness = materialParams.iridescenceThickness;
+        material.retroreflection = materialParams.retroreflection;
+        material.diffuseTransmission = materialParams.diffuseTransmission;
+        material.diffuseTransmissionColor = materialParams.diffuseTransmissionColor;
         material.clearCoat = materialParams.clearCoat;
         material.clearCoatRoughness = materialParams.clearCoatRoughness;
         material.anisotropy = materialParams.anisotropy;

@@ -25,26 +25,27 @@
 // OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-#include "dawn/native/d3d11/BindGroupD3D11.h"
+#include "src/dawn/native/d3d11/BindGroupD3D11.h"
 
 #include <memory>
 
-#include "dawn/native/Texture.h"
-#include "dawn/native/d3d11/BindGroupLayoutD3D11.h"
-#include "dawn/native/d3d11/DeviceD3D11.h"
+#include "src/dawn/native/Texture.h"
+#include "src/dawn/native/d3d11/BindGroupLayoutD3D11.h"
+#include "src/dawn/native/d3d11/DeviceD3D11.h"
 
 namespace dawn::native::d3d11 {
 
 // static
-ResultOrError<Ref<BindGroup>> BindGroup::Create(Device* device,
-                                                const BindGroupDescriptor* descriptor) {
+ResultOrError<Ref<BindGroup>> BindGroup::Create(
+    Device* device,
+    const UnpackedPtr<BindGroupDescriptor>& descriptor) {
     Ref<BindGroup> bindGroup = ToBackend(descriptor->layout->GetInternalBindGroupLayout())
                                    ->AllocateBindGroup(device, descriptor);
     DAWN_TRY(bindGroup->Initialize(descriptor));
     return bindGroup;
 }
 
-BindGroup::BindGroup(Device* device, const BindGroupDescriptor* descriptor)
+BindGroup::BindGroup(Device* device, const UnpackedPtr<BindGroupDescriptor>& descriptor)
     : BindGroupBase(this, device, descriptor) {}
 
 BindGroup::~BindGroup() = default;

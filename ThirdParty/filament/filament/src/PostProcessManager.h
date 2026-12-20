@@ -17,39 +17,42 @@
 #ifndef TNT_FILAMENT_POSTPROCESSMANAGER_H
 #define TNT_FILAMENT_POSTPROCESSMANAGER_H
 
-#include "backend/DriverApiForward.h"
-
 #include "FrameHistory.h"
 #include "MaterialInstanceManager.h"
 
+#include "ds/MotionVectorsDescriptorSet.h"
 #include "ds/PostProcessDescriptorSet.h"
 #include "ds/SsrPassDescriptorSet.h"
 #include "ds/StructureDescriptorSet.h"
 #include "ds/TypedUniformBuffer.h"
 
+#include "fg/FrameGraphId.h"
+#include "fg/FrameGraphResources.h"
+#include "fg/FrameGraphTexture.h"
+
 #include "materials/StaticMaterialInfo.h"
 
-#include <fg/FrameGraphId.h>
-#include <fg/FrameGraphResources.h>
-#include <fg/FrameGraphTexture.h>
+#include <private/filament/EngineEnums.h>
+#include <private/filament/Variant.h>
 
 #include <filament/Options.h>
 #include <filament/Viewport.h>
 
-#include <private/filament/EngineEnums.h>
-
+#include <backend/DriverApiForward.h>
 #include <backend/DriverEnums.h>
 #include <backend/Handle.h>
 #include <backend/PipelineState.h>
 
+#include <utils/Slice.h>
+
 #include <math/vec2.h>
 #include <math/vec4.h>
-
-#include <utils/Slice.h>
 
 #include <tsl/robin_map.h>
 
 #include <array>
+#include <memory>
+#include <optional>
 #include <random>
 #include <string_view>
 
@@ -58,6 +61,7 @@
 
 namespace filament {
 
+class ColorPassDescriptorSet;
 class FColorGrading;
 class FEngine;
 class FMaterial;
@@ -65,6 +69,7 @@ class FMaterialInstance;
 class FrameGraph;
 class RenderPass;
 class RenderPassBuilder;
+class ShadowMapManager;
 class UboManager;
 struct CameraInfo;
 
@@ -93,8 +98,11 @@ public:
     void init() noexcept;
     void terminate(backend::DriverApi& driver) noexcept;
 
-    void configureTemporalAntiAliasingMaterial(
-            TemporalAntiAliasingOptions const& taaOptions) noexcept;
+    // hasMotionVectors must be the View's latched motion vectors state (see
+    // FView::isMotionVectorsActive()). It's a specialization constant, so it must not change
+    // for frame-to-frame validity; frames without valid motion vectors bind a zero texture.
+    void configureTemporalAntiAliasingMaterial(backend::DriverApi& driver,
+            TemporalAntiAliasingOptions const& taaOptions, bool hasMotionVectors) noexcept;
 
     // methods below are ordered relative to their position in the pipeline (as much as possible)
 
@@ -111,10 +119,33 @@ public:
             RenderPassBuilder const& passBuilder, uint8_t structureRenderFlags,
             uint32_t width, uint32_t height, float scale) noexcept;
 
+    // Object motion vectors pass. Returns the "objectMotionVectors" texture (v_obj):
+    //  - RG16F, svp-sized, with the same layout as the color pass's depth buffer, so it's sampled
+    //    at the same coordinates (with NEAREST filtering).
+    //  - v = uvCurr - uvPrev, in the previous frame's render-target UV space; both positions are
+    //    projected with the previous frame's unjittered projection (C_{t-1}). Only renderables
+    //    that moved write it, other pixels are 0.
+    //  - |v| >= 1 (on either component) means there is no valid previous position.
+    // The caller substitutes a 1x1 zero texture when no renderable moved or when there's no
+    // previous frame (fast path).
+    FrameGraphId<FrameGraphTexture> motionVectors(FrameGraph& fg,
+            RenderPassBuilder const& passBuilder, uint8_t renderFlags,
+            FrameGraphId<FrameGraphTexture> depth,
+            Viewport const& svp, Viewport const& xvp) noexcept;
+
+    // For testing only (see FView::setMotionVectorsReadback()). Copies the xvp region of `input`,
+    // a RG16F motion vectors texture, to the origin of `output`, an external RG16F texture of
+    // size `outputSize` (the copy is cropped to it). When `hasData` is false, `input` is the
+    // zero-texture substitute (fast path, or no history), and `output` is cleared to zero instead.
+    void readbackMotionVectors(FrameGraph& fg, FrameGraphId<FrameGraphTexture> input,
+            bool hasData, Viewport const& xvp, backend::Handle<backend::HwTexture> output,
+            math::uint2 outputSize) noexcept;
+
     // reflections pass
     FrameGraphId<FrameGraphTexture> ssr(FrameGraph& fg,
             RenderPassBuilder const& passBuilder,
             FrameHistory const& frameHistory,
+            TypedUniformBuffer<PerViewUib>& frameUniforms,
             FrameGraphId<FrameGraphTexture> structure,
             FrameGraphTexture::Descriptor const& desc) noexcept;
 
@@ -215,9 +246,19 @@ public:
             FrameGraphId<FrameGraphTexture> inout) noexcept;
 
     // clear depth buffer pass
-    void clearAncillaryBuffersPrepare(backend::DriverApi& driver) noexcept;
+    void clearAncillaryBuffersPrepare(backend::DriverApi& driver,
+            Variant::type_t variant) noexcept;
+    // === Begin TinyFFR Alteration ===
     void clearAncillaryBuffers(backend::DriverApi& driver,
-            backend::TargetBufferFlags attachments) const noexcept;
+            backend::TargetBufferFlags attachments,
+            Variant::type_t variant, bool useVsmDescriptorSetLayout = false) const noexcept;
+    // === End TinyFFR Alteration ===
+
+    // postfx fog
+    void fogPrepare(backend::DriverApi& driver) noexcept;
+    // === Begin TinyFFR Alteration ===
+    void fog(backend::DriverApi& driver, bool useVsmDescriptorSetLayout = false) noexcept;
+    // === End TinyFFR Alteration ===
 
     // Anti-aliasing
     FrameGraphId<FrameGraphTexture> fxaa(FrameGraph& fg,
@@ -232,9 +273,14 @@ public:
             FrameHistoryEntry::TemporalAA FrameHistoryEntry::*pTaa,
             CameraInfo* inoutCameraInfo) const noexcept;
 
+    // objectMotionVectors is the output of motionVectors() (or its zero-texture substitute), and
+    // must be null when TAA wasn't configured with hasMotionVectors.
     FrameGraphId<FrameGraphTexture> taa(FrameGraph& fg,
             FrameGraphId<FrameGraphTexture> input,
             FrameGraphId<FrameGraphTexture> depth,
+            FrameGraphId<FrameGraphTexture> objectMotionVectors,
+            Viewport const& xvp,
+            Viewport const& vp,
             FrameHistory& frameHistory,
             FrameHistoryEntry::TemporalAA FrameHistoryEntry::*pTaa,
             TemporalAntiAliasingOptions const& taaOptions,
@@ -285,33 +331,43 @@ public:
             backend::SamplerMagFilter filterMag,
             backend::SamplerMinFilter filterMin) noexcept;
 
+#ifdef FILAMENT_ENABLE_MULTIVIEW
+    // Multiview color blitter. Copies each layer of `input` into the same layer of a layered
+    // output, so the result can be forwarded to a multiview render target.
+    FrameGraphId<FrameGraphTexture> blitMultiview(FrameGraph& fg, bool translucent,
+            FrameGraphId<FrameGraphTexture> input,
+            FrameGraphTexture::Descriptor const& outDesc,
+            ColorPassDescriptorSet const& colorPassDescriptorSet) noexcept;
+#endif
+
     // depth blitter using shaders
     FrameGraphId<FrameGraphTexture> blitDepth(FrameGraph& fg,
             FrameGraphId<FrameGraphTexture> input) noexcept;
 
     // Resolves base level of input and outputs a texture from outDesc.
     // outDesc with, height, format and samples will be overridden.
-    FrameGraphId<FrameGraphTexture> resolve(FrameGraph& fg,
-            utils::StaticString outputBufferName, FrameGraphId<FrameGraphTexture> input,
-            FrameGraphTexture::Descriptor outDesc) noexcept;
+    // customPassName is an optional parameter to override the default "resolve" pass name.
+    FrameGraphId<FrameGraphTexture> resolve(FrameGraph& fg, utils::StaticString outputBufferName,
+            FrameGraphId<FrameGraphTexture> input, FrameGraphTexture::Descriptor outDesc,
+            utils::CString customPassName = {}) noexcept;
 
-    // Resolves base level of input and outputs a texture from outDesc.
+    // Resolves base level of input and outputs a texture from outDesc using a shader instead of
+    // driver-implemented API.
     // outDesc with, height, format and samples will be overridden.
-    FrameGraphId<FrameGraphTexture> resolveDepth(FrameGraph& fg,
+    // customPassName is an optional parameter to override the default "resolveDepthWithShader" pass
+    // name.
+    FrameGraphId<FrameGraphTexture> resolveDepthWithShader(FrameGraph& fg,
             utils::StaticString outputBufferName, FrameGraphId<FrameGraphTexture> input,
-            FrameGraphTexture::Descriptor outDesc) noexcept;
-
-    // VSM shadow mipmap pass
-    FrameGraphId<FrameGraphTexture> vsmMipmapPass(FrameGraph& fg,
-            FrameGraphId<FrameGraphTexture> input, uint8_t layer, size_t level,
-            math::float4 clearColor) noexcept;
+            FrameGraphTexture::Descriptor outDesc, utils::CString customPassName = {}) noexcept;
 
     FrameGraphId<FrameGraphTexture> gaussianBlurPass(FrameGraph& fg,
             FrameGraphId<FrameGraphTexture> input,
             FrameGraphId<FrameGraphTexture> output,
-            bool reinhard, size_t kernelWidth, float sigma) noexcept;
+            bool reinhard, size_t kernelWidth, float sigma,
+            std::optional<backend::Viewport> scissor = {}) noexcept;
 
     FrameGraphId<FrameGraphTexture> debugShadowCascades(FrameGraph& fg,
+            ShadowMapManager const& smm,
             FrameGraphId<FrameGraphTexture> input,
             FrameGraphId<FrameGraphTexture> depth) noexcept;
 
@@ -319,6 +375,18 @@ public:
             FrameGraphId<FrameGraphTexture> input,
             FrameGraphId<FrameGraphTexture> shadowmap, float scale,
             uint8_t layer, uint8_t level, uint8_t channel, float power) noexcept;
+
+    // Draws the full motion vectors (reconstructed from `depth` and `objectMotionVectors`), or
+    // only `objectMotionVectors` when `objectOnly` is true, over `input`, which must cover the
+    // viewport, as described with the d.renderer.display_motion_vectors debug property. `svp` and
+    // `xvp` are the depth and motion vectors' viewports, i.e. the color pass's (before TAA
+    // upscaling). Returns `input` when `objectMotionVectors` is null.
+    FrameGraphId<FrameGraphTexture> debugDisplayMotionVectors(FrameGraph& fg,
+            FrameGraphId<FrameGraphTexture> input,
+            FrameGraphId<FrameGraphTexture> depth,
+            FrameGraphId<FrameGraphTexture> objectMotionVectors,
+            Viewport const& svp, Viewport const& xvp,
+            FrameHistory const& frameHistory, bool objectOnly, float scale) noexcept;
 
     // Combine an array texture pointed to by `input` into a single image, then return it.
     // This is only useful to check the multiview rendered scene as a debugging purpose, thus this
@@ -329,10 +397,10 @@ public:
         backend::SamplerMagFilter filterMag,
         backend::SamplerMinFilter filterMin) noexcept;
 
-    backend::Handle<backend::HwTexture> getOneTexture() const;
-    backend::Handle<backend::HwTexture> getZeroTexture() const;
-    backend::Handle<backend::HwTexture> getOneTextureArray() const;
-    backend::Handle<backend::HwTexture> getZeroTextureArray() const;
+    backend::Handle<backend::HwTexture> getOneTexture() const noexcept;
+    backend::Handle<backend::HwTexture> getZeroTexture() const noexcept;
+    backend::Handle<backend::HwTexture> getOneTextureArray() const noexcept;
+    backend::Handle<backend::HwTexture> getZeroTextureArray() const noexcept;
 
     class PostProcessMaterial {
     public:
@@ -348,8 +416,7 @@ public:
 
         void terminate(FEngine& engine) noexcept;
 
-        FMaterial* getMaterial(FEngine& engine,
-                PostProcessVariant variant = PostProcessVariant::OPAQUE) const noexcept;
+        FMaterial* getMaterial(FEngine& engine) const noexcept;
 
     private:
         void loadMaterial(FEngine& engine) const noexcept;
@@ -374,9 +441,15 @@ public:
 
     void bindPostProcessDescriptorSet(backend::DriverApi& driver) const noexcept;
 
-    backend::PipelineState getPipelineState(
-            FMaterial const* ma,
-            PostProcessVariant variant = PostProcessVariant::OPAQUE) const noexcept;
+    void bindPerRenderableDescriptorSet(backend::DriverApi& driver) const noexcept;
+
+    backend::PipelineState getPipelineState(FMaterialInstance const* mi,
+            Variant::type_t variant) const noexcept;
+
+    backend::PipelineState getPipelineState(FMaterialInstance const* mi,
+            PostProcessVariant variant = PostProcessVariant::OPAQUE) const noexcept {
+        return getPipelineState(mi, Variant::type_t(variant));
+    }
 
     void renderFullScreenQuad(FrameGraphResources::RenderPassInfo const& out,
             backend::PipelineState const& pipeline,
@@ -396,34 +469,56 @@ public:
 
     // Sets the necessary spec constants and uniforms common to both colorGrading.mat and
     // colorGradingAsSubpass.mat.
-    FMaterialInstance* configureColorGradingMaterial(
+    FMaterialInstance* configureColorGradingMaterial(backend::DriverApi& driver,
             PostProcessMaterial const& material, FColorGrading const* colorGrading,
             ColorGradingConfig const& colorGradingConfig, VignetteOptions const& vignetteOptions,
             uint32_t width, uint32_t height) noexcept;
 
     StructureDescriptorSet& getStructureDescriptorSet() const noexcept { return mStructureDescriptorSet; }
 
-    void resetForRender();
+    MotionVectorsDescriptorSet& getMotionVectorsDescriptorSet() const noexcept;
 
-private:
+    void resetForRender() noexcept;
+
     static void unbindAllDescriptorSets(backend::DriverApi& driver) noexcept;
 
-    void bindPerRenderableDescriptorSet(backend::DriverApi& driver) const noexcept;
+    // Helpers to get MaterialInstances.
+    //
+    // These functions additionally ensure that the necessary shader programs are compiled via
+    // prepareProgram().
 
-    // Helper to get a MaterialInstance from a FMaterial
-    // This currently just call FMaterial::getDefaultInstance().
-    FMaterialInstance* getMaterialInstance(FMaterial const* ma) {
-        return mMaterialInstanceManager.getMaterialInstance(ma);
+    FMaterialInstance* getMaterialInstance(backend::DriverApi& driver, FMaterial const* ma,
+            Variant::type_t variant) const;
+
+    FMaterialInstance* getMaterialInstance(backend::DriverApi& driver, FMaterial const* ma,
+            PostProcessVariant variant = PostProcessVariant::OPAQUE) const {
+        return getMaterialInstance(driver, ma, Variant::type_t(variant));
     }
 
-    // Helper to get a MaterialInstance from a PostProcessMaterial.
-    FMaterialInstance* getMaterialInstance(FEngine& engine, PostProcessMaterial const& material,
-            PostProcessVariant variant = PostProcessVariant::OPAQUE) {
-        FMaterial const* ma = material.getMaterial(engine, variant);
-        return getMaterialInstance(ma);
+    FMaterialInstance* getMaterialInstance(FEngine& engine, backend::DriverApi& driver,
+            PostProcessMaterial const& material,
+            PostProcessVariant variant = PostProcessVariant::OPAQUE) const {
+        return getMaterialInstance(driver, material.getMaterial(engine), Variant::type_t(variant));
     }
 
+    FMaterialInstance* getMaterialInstanceWithTag(backend::DriverApi& driver, FMaterial const* ma,
+            uint32_t tag, Variant::type_t variant) const;
+
+    FMaterialInstance* getMaterialInstanceWithTag(backend::DriverApi& driver, FMaterial const* ma,
+            uint32_t const tag, PostProcessVariant variant = PostProcessVariant::OPAQUE) const {
+        return getMaterialInstanceWithTag(driver, ma, tag, Variant::type_t(variant));
+    }
+
+    FMaterialInstance* getMaterialInstanceWithTag(FEngine& engine, backend::DriverApi& driver,
+            PostProcessMaterial const& material, uint32_t const tag,
+            PostProcessVariant variant = PostProcessVariant::OPAQUE) const {
+        return getMaterialInstanceWithTag(driver, material.getMaterial(engine), tag, Variant::type_t(variant));
+    }
+
+private:
     UboManager* getUboManager() const noexcept;
+    SsrPassDescriptorSet& getSsrPassDescriptorSet() const noexcept;
+    backend::Handle<backend::HwTexture> getStarburstTexture() noexcept;
 
     backend::RenderPrimitiveHandle mFullScreenQuadRph;
     backend::VertexBufferInfoHandle mFullScreenQuadVbih;
@@ -436,9 +531,13 @@ private:
 
     FEngine& mEngine;
 
-    mutable SsrPassDescriptorSet mSsrPassDescriptorSet;
+    backend::FeatureLevel mFeatureLevel;
+    bool mDepthStencilResolveSupported;
+    bool mDepthStencilBlitSupported;
+    mutable std::unique_ptr<SsrPassDescriptorSet> mSsrPassDescriptorSet;
     mutable PostProcessDescriptorSet mPostProcessDescriptorSet;
     mutable StructureDescriptorSet mStructureDescriptorSet;
+    mutable std::unique_ptr<MotionVectorsDescriptorSet> mMotionVectorsDescriptorSet;
 
     struct BilateralPassConfig {
         uint8_t kernelSize = 11;
@@ -466,13 +565,6 @@ private:
 
     MaterialInstanceManager mMaterialInstanceManager;
 
-    struct {
-        int32_t colorGradingTranslucent = MaterialInstanceManager::INVALID_FIXED_INDEX;
-        int32_t colorGradingOpaque = MaterialInstanceManager::INVALID_FIXED_INDEX;
-        int32_t customResolve = MaterialInstanceManager::INVALID_FIXED_INDEX;
-        int32_t clearDepth = MaterialInstanceManager::INVALID_FIXED_INDEX;
-    } mFixedMaterialInstanceIndex;
-
     backend::Handle<backend::HwTexture> mStarburstTexture;
 
     std::uniform_real_distribution<float> mUniformDistribution{0.0f, 1.0f};
@@ -485,7 +577,7 @@ private:
 
     static const JitterSequence<4> sRGSS4;
     static const JitterSequence<4> sUniformHelix4;
-    static const JitterSequence<32> sHaltonSamples;
+    static const JitterSequence<128> sHaltonSamples;
 
     bool mWorkaroundSplitEasu : 1;
     bool mWorkaroundAllowReadOnlyAncillaryFeedbackLoop : 1;

@@ -3,16 +3,16 @@
 // Redistribution and use in source and binary forms, with or without
 // modification, are permitted provided that the following conditions are met:
 //
-// 1. Redistributions of source code must retain the above copyright notice, this
-//    list of conditions and the following disclaimer.
+//  1. Redistributions of source code must retain the above copyright notice, this
+//     list of conditions and the following disclaimer.
 //
-// 2. Redistributions in binary form must reproduce the above copyright notice,
-//    this list of conditions and the following disclaimer in the documentation
-//    and/or other materials provided with the distribution.
+//  2. Redistributions in binary form must reproduce the above copyright notice,
+//     this list of conditions and the following disclaimer in the documentation
+//     and/or other materials provided with the distribution.
 //
-// 3. Neither the name of the copyright holder nor the names of its
-//    contributors may be used to endorse or promote products derived from
-//    this software without specific prior written permission.
+//  3. Neither the name of the copyright holder nor the names of its
+//     contributors may be used to endorse or promote products derived from
+//     this software without specific prior written permission.
 //
 // THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
 // AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
@@ -28,12 +28,13 @@
 package common
 
 import (
-	"dawn.googlesource.com/dawn/tools/src/oswrapper"
 	"encoding/json"
 	"fmt"
 	"os/exec"
 	"path/filepath"
 	"time"
+
+	"dawn.googlesource.com/dawn/tools/src/oswrapper"
 
 	"dawn.googlesource.com/dawn/tools/src/fileutils"
 )
@@ -63,7 +64,7 @@ func (b *Builder) BuildIfRequired(verbose bool, osWrapper oswrapper.OSWrapper) e
 	cachePath := ""
 	if home, err := osWrapper.UserHomeDir(); err == nil {
 		cacheDir := filepath.Join(home, ".cache/webgpu")
-		cachePath = filepath.Join(cacheDir, "run-cts.json")
+		cachePath = filepath.Join(cacheDir, "run-cts.cjson")
 		osWrapper.MkdirAll(cacheDir, 0777)
 	}
 

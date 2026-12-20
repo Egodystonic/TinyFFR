@@ -31,12 +31,12 @@
 #include <optional>
 #include <utility>
 
-#include "dawn/common/MutexProtected.h"
-#include "dawn/common/NonCopyable.h"
-#include "dawn/common/Platform.h"
-#include "dawn/common/RefCounted.h"
-#include "dawn/native/IntegerTypes.h"
-#include "dawn/native/SystemHandle.h"
+#include "src/dawn/common/MutexProtected.h"
+#include "src/dawn/common/RefCounted.h"
+#include "src/dawn/common/SystemHandle.h"
+#include "src/dawn/common/Time.h"
+#include "src/utils/non_copyable.h"
+#include "src/utils/platform.h"
 
 namespace dawn::native {
 

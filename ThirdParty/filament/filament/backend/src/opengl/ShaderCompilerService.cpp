@@ -21,31 +21,36 @@
 #include "CompilerThreadPool.h"
 #include "OpenGLBlobCache.h"
 #include "OpenGLDriver.h"
+#include "ThreadPriorityOverride.h"
 
-#include <atomic>
-#include <iterator>
-#include <optional>
 #include <private/backend/BackendUtils.h>
 
 #include <backend/DriverEnums.h>
 #include <backend/Program.h>
 
+#include <private/utils/FeatureFlagManager.h>
 #include <private/utils/Tracing.h>
 
+#include <utils/compiler.h>
+#include <utils/Condition.h>
 #include <utils/CString.h>
+#include <utils/debug.h>
 #include <utils/FixedCapacityVector.h>
 #include <utils/JobSystem.h>
 #include <utils/Logger.h>
-#include <utils/Panic.h>
-#include <utils/compiler.h>
-#include <utils/debug.h>
+#include <utils/Mutex.h>
 #include <utils/ostream.h>
+#include <utils/Panic.h>
+#include <utils/sstream.h>
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cctype>
-#include <mutex>
+#include <iterator>
 #include <memory>
+#include <mutex>
+#include <optional>
 #include <string_view>
 #include <thread>
 #include <utility>
@@ -79,6 +84,7 @@ static void process_GOOGLE_cpp_style_line_directive(OpenGLContext const& context
 static void process_OVR_multiview2(OpenGLContext const& context, int32_t eyeCount, char* source,
         size_t len) noexcept;
 static std::string_view process_ARB_shading_language_packing(OpenGLContext& context) noexcept;
+static std::string_view process_countBits(OpenGLContext& context) noexcept;
 static std::array<std::string_view, 3> splitShaderSource(std::string_view source);
 
 // ------------------------------------------------------------------------------------------------
@@ -86,12 +92,15 @@ static std::array<std::string_view, 3> splitShaderSource(std::string_view source
 struct ShaderCompilerService::OpenGLProgramToken : ProgramToken {
     ~OpenGLProgramToken() override;
 
-    OpenGLProgramToken(ShaderCompilerService& compiler, CString const& name) noexcept
-            : compiler(compiler), name(name), handle(compiler.issueCallbackHandle()) {
+    OpenGLProgramToken(ShaderCompilerService& compiler, CString const& name, bool const priorityOverrideEnabled) noexcept
+            : compiler(compiler), name(name), handle(compiler.issueCallbackHandle()),
+              priorityOverride(priorityOverrideEnabled) {
     }
 
     ShaderCompilerService& compiler;
-    CString const& name;
+    // The token can outlive its OpenGLProgram on the compiler thread, so it keeps its own copy.
+    CString name;
+    CString programString;
     FixedCapacityVector<std::pair<CString, uint8_t>> attributes;
     Program::ShaderSource shaderSourceCode;
     void* user = nullptr;
@@ -104,7 +113,7 @@ struct ShaderCompilerService::OpenGLProgramToken : ProgramToken {
     // be used. It sends a signal to the engine thread being blocked upon the `wait` call, so that
     // the engine thread resumes its processing with the token.
     void signal() noexcept {
-        std::unique_lock const l(lock);
+        LockGuard const l(lock);
         signaled = true;
         cond.notify_one();
     }
@@ -112,8 +121,21 @@ struct ShaderCompilerService::OpenGLProgramToken : ProgramToken {
     // Used in THREAD_POOL mode. The engine thread should call this before accessing token's fields.
     // This may block until the token is ready to be used.
     void wait() const noexcept {
-        std::unique_lock l(lock);
-        cond.wait(l, [this] { return signaled; });
+        UniqueLock l(lock);
+        if (!signaled) {
+            priorityOverride.startOverride();
+            while (!signaled) {
+                cond.wait(l);
+            }
+            priorityOverride.endOverride();
+        }
+    }
+
+    // Used in THREAD_POOL mode. Returns true if the token is signaled, meaning it's ready to be
+    // used.
+    bool isReady() const noexcept {
+        LockGuard const l(lock);
+        return signaled;
     }
 
     // This is invoked upon token completion, which occurs after a successful `gl.program`
@@ -135,7 +157,8 @@ struct ShaderCompilerService::OpenGLProgramToken : ProgramToken {
     // Used for the `THREAD_POOL` mode.
     mutable Mutex lock;
     mutable Condition cond;
-    bool signaled = false;
+    bool signaled UTILS_GUARDED_BY(lock) = false;
+    mutable ThreadPriorityOverride priorityOverride;
 
     // Indicate this program was created from the cache blob.
     bool retrievedFromBlobCache = false;
@@ -177,8 +200,17 @@ ShaderCompilerService::OpenGLProgramToken::~OpenGLProgramToken() {
 ShaderCompilerService::ShaderCompilerService(OpenGLDriver& driver)
         : mDriver(driver),
           mBlobCache(driver.getContext()),
-          mCallbackManager(driver) {
-}
+          mCallbackManager(driver),
+          mParallelShaderCompileDisabled(driver.getDriverConfig().featureFlagManager
+                                                 ? driver.getDriverConfig()
+                                                           .featureFlagManager->features.backend
+                                                           .disable_parallel_shader_compile
+                                                 : false),
+          mAmortizedShaderCompileDisabled(driver.getDriverConfig().featureFlagManager
+                                                  ? driver.getDriverConfig()
+                                                            .featureFlagManager->features.backend
+                                                            .disable_amortized_shader_compile
+                                                 : false) {}
 
 ShaderCompilerService::~ShaderCompilerService() noexcept = default;
 
@@ -188,7 +220,13 @@ bool ShaderCompilerService::isParallelShaderCompileSupported() const noexcept {
 }
 
 void ShaderCompilerService::init() noexcept {
-    if (UTILS_UNLIKELY(mDriver.getDriverConfig().disableParallelShaderCompile)) {
+    auto const* featureFlagManager = mDriver.getDriverConfig().featureFlagManager;
+    if (featureFlagManager) {
+        mPriorityOverrideEnabled = featureFlagManager->getFeatureFlag(
+                "backend.enable_priority_override_mitigation").value_or(true);
+    }
+
+    if (UTILS_UNLIKELY(mParallelShaderCompileDisabled)) {
         // user disabled parallel shader compile
         mMode = Mode::SYNCHRONOUS;
         return;
@@ -227,9 +265,10 @@ void ShaderCompilerService::init() noexcept {
         // By default, we use one thread at the same priority as the gl thread. This is the
         // safest choice that avoids priority inversions.
         uint32_t poolSize = 1;
-        JobSystem::Priority priority = JobSystem::Priority::DISPLAY;
+        JobSystem::Priority priority = mPriorityOverrideEnabled ?
+                JobSystem::Priority::BACKGROUND : JobSystem::Priority::DISPLAY;
 
-        auto const& renderer = mDriver.getContext().state.renderer;
+        auto const& renderer = mDriver.getContext().renderer;
         // Some drivers support parallel shader compilation well, so we use N
         // threads, we can use lower priority threads here because urgent compilations
         // will most likely happen on the main gl thread. Using too many thread can
@@ -282,7 +321,11 @@ ShaderCompilerService::program_token_t ShaderCompilerService::createProgram(
     CompilerPriorityQueue const priorityQueue = program.getPriorityQueue();
 
     // Create a token. A callback condition (handle) is internally created upon token creation.
-    auto token = std::make_shared<OpenGLProgramToken>(*this, name);
+    auto token = std::make_shared<OpenGLProgramToken>(*this, name, mPriorityOverrideEnabled);
+    utils::io::sstream ss;
+    ss << program;
+    token->programString = utils::CString(ss.c_str());
+
     if (UTILS_UNLIKELY(gl.isES2())) {
         token->attributes = std::move(program.getAttributes());
     }
@@ -314,11 +357,15 @@ ShaderCompilerService::program_token_t ShaderCompilerService::createProgram(
 void ShaderCompilerService::compileProgram(
         program_token_t const& token, Program&& program) {
     auto& gl = mDriver.getContext();
-    CompilerPriorityQueue const priorityQueue = program.getPriorityQueue();
+    CompilerPriorityQueue const priority = program.getPriorityQueue();
     switch (mMode) {
         case Mode::THREAD_POOL: {
-            mCompilerThreadPool.queue(priorityQueue, token,
+            mCompilerThreadPool.queue(priority, token,
                     [this, &gl, program = std::move(program), token]() mutable {
+                        FILAMENT_TRACING_EVENT(FILAMENT_TRACING_CATEGORY_FILAMENT,
+                                "compileProgram", "name", token->name.c_str_safe(),
+                                "program", token->programString.c_str_safe(),
+                                "priority", static_cast<uint32_t>(program.getPriorityQueue()));
                         // The compilation job has just begun. At this point, the token's state must
                         // be either WAITING or CANCELED.
                         assert_invariant(token->state == OpenGLProgramToken::State::WAITING ||
@@ -336,6 +383,7 @@ void ShaderCompilerService::compileProgram(
                             assert_invariant(tokenState == OpenGLProgramToken::State::CANCELED);
                             return;
                         }
+                        token->priorityOverride.registerCurrentThread();
                         // Try retrieving the program from the cache first. If no program found,
                         // a normal compilation/linking process is performed.
                         if (!tryRetrievingProgram(mBlobCache, mDriver.mPlatform, program, token)) {
@@ -359,14 +407,16 @@ void ShaderCompilerService::compileProgram(
                                     << " failed to link or compile";
 #endif
                         }
+                        // The program blob is cached prior to signaling to ensure data integrity.
+                        // Since the receiving thread may immediately modify gl.program (e.g., via
+                        // glUniformBlockBinding) upon receipt of the signal, caching must be
+                        // finalized first.
+                        tryCachingProgram(mBlobCache, mDriver.mPlatform, token);
                         // Now `token->gl.program` must be populated, so we signal the completion
                         // of the linking. We don't need to check the result of the program here
                         // because it'll be done in the engine thread.
                         token->signal();
-                        // We try caching the program blob after sending the signal. This allows us
-                        // to unblock the engine thread as soon as the token is ready while
-                        // performing an expensive caching operation still in the pool.
-                        tryCachingProgram(mBlobCache, mDriver.mPlatform, token);
+                        token->priorityOverride.restorePriority();
                         // Updates the token's state. If the token is canceled while this function
                         // executes, this update notifies `tick` that GL resource loading is
                         // complete, allowing `tick` to proceed with resource destruction.
@@ -386,7 +436,7 @@ void ShaderCompilerService::compileProgram(
                 compileShaders(gl, std::move(program.getShadersSource()),
                         program.getSpecializationConstants(), program.isMultiview(), token);
 
-                runAtNextTick(priorityQueue, token, [this, token](Job const&) {
+                runAtNextTick(priority, token, [this, token](Job const&) {
                     assert_invariant(mMode != Mode::THREAD_POOL);
                     if (mMode == Mode::ASYNCHRONOUS) {
                         // Check link completion if link was initiated.
@@ -523,14 +573,24 @@ GLuint ShaderCompilerService::initialize(program_token_t& token) {
 }
 
 void ShaderCompilerService::ensureTokenIsReady(program_token_t const& token) {
-    if (token->gl.program) {
-        return;// It's ready.
+    if (mMode == Mode::THREAD_POOL) {
+        // Check if `token->gl.program` is populated
+        if (token->isReady()) {
+            return;
+        }
+    } else {
+        if (token->gl.program) {
+            return;
+        }
     }
 
     switch (mMode) {
         case Mode::THREAD_POOL: {
             // We need this program right now, make sure the job is finished.
             if (auto job = mCompilerThreadPool.dequeue(token)) {
+                FILAMENT_TRACING_EVENT(FILAMENT_TRACING_CATEGORY_FILAMENT,
+                        "compile(Waiting)", "name", token->name.c_str_safe(),
+                        "program", token->programString.c_str_safe());
                 job();// The job hasn't started yet, so execute it now.
             }
 
@@ -542,16 +602,10 @@ void ShaderCompilerService::ensureTokenIsReady(program_token_t const& token) {
         }
 
         case Mode::ASYNCHRONOUS: {
-            // Technically the shader compilation may not have finished yet. To deal with the case,
-            // ideally, we should wait here until the compilation is finished. However, for now, we
-            // just log warnings here instead of repeatedly checking compile status. If this turns
-            // out to be a real issue later, we would need to consider doing the canonical way.
-            if (!isCompileCompleted(token)) {
-                LOG(INFO)
-                        << "Shader compilation for OpenGL program " << token->name.c_str_safe()
-                        << " is not completed yet. The following program link may be slow.";
-            }
-
+            // Technically the shader compilation may not have finished yet. In that case, the
+            // `linkProgram` call below will block until the shader compilation is completed as
+            // the internal call `glGetShaderiv(shader, GL_COMPILE_STATUS, &status);` should
+            // guarantee it.
             linkProgram(mDriver.getContext(), token);
             break;
         }
@@ -655,13 +709,13 @@ void ShaderCompilerService::executeTickOps() {
 }
 
 bool ShaderCompilerService::shouldCompileSynchronousProgramThisTick() const noexcept {
-    return mDriver.getDriverConfig().disableAmortizedShaderCompile ||
-            (mNumProgramsCreatedSynchronouslyThisTick < MAX_NUM_SYNCHRONOUS_PROGRAMS_PER_FRAME &&
-                    mNumTicksUntilNextSynchronousProgram == 0);
+    return mAmortizedShaderCompileDisabled ||
+           (mNumProgramsCreatedSynchronouslyThisTick < MAX_NUM_SYNCHRONOUS_PROGRAMS_PER_FRAME &&
+                   mNumTicksUntilNextSynchronousProgram == 0);
 }
 
 void ShaderCompilerService::compilePendingSynchronousPrograms() {
-    if (mDriver.getDriverConfig().disableAmortizedShaderCompile) {
+    if (mAmortizedShaderCompileDisabled) {
         return;
     }
 
@@ -680,7 +734,7 @@ void ShaderCompilerService::compilePendingSynchronousPrograms() {
 
 void ShaderCompilerService::compilePendingSynchronousProgramNow(
         program_token_t const& token) {
-    if (mDriver.getDriverConfig().disableAmortizedShaderCompile) {
+    if (mAmortizedShaderCompileDisabled) {
         return;
     }
 
@@ -695,7 +749,7 @@ void ShaderCompilerService::compilePendingSynchronousProgramNow(
 }
 
 void ShaderCompilerService::cancelPendingSynchronousProgram(program_token_t const& token) noexcept {
-    if (mDriver.getDriverConfig().disableAmortizedShaderCompile) {
+    if (mAmortizedShaderCompileDisabled) {
         return;
     }
 
@@ -779,6 +833,7 @@ void ShaderCompilerService::cancelPendingSynchronousProgram(program_token_t cons
 
             // add support for ARB_shading_language_packing if needed
             auto const packingFunctions = process_ARB_shading_language_packing(context);
+            auto const countBitsFunctions = process_countBits(context);
 
             // split shader source, so we can insert the specialization constants and the packing
             // functions
@@ -789,10 +844,10 @@ void ShaderCompilerService::cancelPendingSynchronousProgram(program_token_t cons
                 version = "#version 310 es\n";
             }
 
-            std::array<std::string_view, 5> sources = {
+            std::array<std::string_view, 6> sources = {
                 version, prolog,
                 { specializationConstantString.data(), specializationConstantString.size() },
-                packingFunctions,
+                packingFunctions, countBitsFunctions,
                 { body.data(), body.size() - 1 } // null-terminated
             };
 
@@ -803,8 +858,8 @@ void ShaderCompilerService::cancelPendingSynchronousProgram(program_token_t cons
                     [](std::string_view s) { return !s.empty(); });
             size_t const count = std::distance(sources.begin(), partitionPoint);
 
-            std::array<const char*, 5> shaderStrings;
-            std::array<GLint, 5> lengths;
+            std::array<const char*, 6> shaderStrings;
+            std::array<GLint, 6> lengths;
             for (size_t j = 0; j < count; j++) {
                 shaderStrings[j] = sources[j].data();
                 lengths[j] = GLint(sources[j].size());
@@ -933,6 +988,11 @@ void ShaderCompilerService::cancelPendingSynchronousProgram(program_token_t cons
         return false;
     }
     token->retrievedFromBlobCache = true;
+    token->signal(); // notify that `token->gl.program` is ready to use
+    // The program is ready, so the callback handle must be submitted. The compilation path does
+    // this in `linkProgram`, which a cache hit skips. Must follow `signal()` so that a caller woken
+    // by the callback doesn't block in `wait()`.
+    token->trySubmittingCallback();
     return true;
 }
 
@@ -1085,6 +1145,29 @@ UTILS_NOINLINE
     }
 }
 
+/* static */ std::string_view process_countBits(OpenGLContext& context) noexcept {
+    using namespace std::literals;
+    // bitCount is available in GL 4.0 and GLES 3.1.
+    if (context.isAtLeastGL<4, 0>() || context.isAtLeastGLES<3, 1>()) {
+        return ""sv;
+    }
+
+    // GLES 2.0 does not support bitwise operations or unsigned integers.
+    if (context.isES2()) {
+        return ""sv;
+    }
+
+    return R"(
+// https://graphics.stanford.edu/%7Eseander/bithacks.html
+int bitCount(highp uint value) {
+    value = value - ((value >> 1u) & 0x55555555u);
+    value = (value & 0x33333333u) + ((value >> 2u) & 0x33333333u);
+    return int(((value + (value >> 4u) & 0xF0F0F0Fu) * 0x1010101u) >> 24u);
+}
+)"sv;
+}
+
+
 // Tragically, OpenGL 4.1 doesn't support unpackHalf2x16 (appeared in 4.2) and
 // macOS doesn't support GL_ARB_shading_language_packing
 // Also GLES3.0 didn't have the full set of packing/unpacking functions
@@ -1131,18 +1214,18 @@ highp uint packHalf2x16(vec2 v) {
 highp uint packUnorm4x8(mediump vec4 v) {
     v = round(clamp(v, 0.0, 1.0) * 255.0);
     highp uint a = uint(v.x);
-    highp uint b = uint(v.y) <<  8;
-    highp uint c = uint(v.z) << 16;
-    highp uint d = uint(v.w) << 24;
-    return (a|b|c|d);
+    highp uint b = uint(v.y);
+    highp uint c = uint(v.z);
+    highp uint d = uint(v.w);
+    return (a | (b << 8u) | (c << 16u) | (d << 24u));
 }
 highp uint packSnorm4x8(mediump vec4 v) {
     v = round(clamp(v, -1.0, 1.0) * 127.0);
-    highp uint a = uint((int(v.x) & 0xff));
-    highp uint b = uint((int(v.y) & 0xff)) <<  8;
-    highp uint c = uint((int(v.z) & 0xff)) << 16;
-    highp uint d = uint((int(v.w) & 0xff)) << 24;
-    return (a|b|c|d);
+    highp uint a = uint(int(v.x) & 0xff);
+    highp uint b = uint(int(v.y) & 0xff);
+    highp uint c = uint(int(v.z) & 0xff);
+    highp uint d = uint(int(v.w) & 0xff);
+    return (a | (b << 8u) | (c << 16u) | (d << 24u));
 }
 mediump vec4 unpackUnorm4x8(highp uint v) {
     return vec4(float((v & 0x000000ffu)      ),
@@ -1151,10 +1234,10 @@ mediump vec4 unpackUnorm4x8(highp uint v) {
                 float((v & 0xff000000u) >> 24)) / 255.0;
 }
 mediump vec4 unpackSnorm4x8(highp uint v) {
-    int a = int(((v       ) & 0xffu) << 24u) >> 24 ;
-    int b = int(((v >>  8u) & 0xffu) << 24u) >> 24 ;
-    int c = int(((v >> 16u) & 0xffu) << 24u) >> 24 ;
-    int d = int(((v >> 24u) & 0xffu) << 24u) >> 24 ;
+    highp int a = int(((v       ) & 0xffu) << 24u) >> 24 ;
+    highp int b = int(((v >>  8u) & 0xffu) << 24u) >> 24 ;
+    highp int c = int(((v >> 16u) & 0xffu) << 24u) >> 24 ;
+    highp int d = int(((v >> 24u) & 0xffu) << 24u) >> 24 ;
     return clamp(vec4(float(a), float(b), float(c), float(d)) / 127.0, -1.0, 1.0);
 }
 )"sv;
@@ -1168,18 +1251,18 @@ mediump vec4 unpackSnorm4x8(highp uint v) {
 highp uint packUnorm4x8(mediump vec4 v) {
     v = round(clamp(v, 0.0, 1.0) * 255.0);
     highp uint a = uint(v.x);
-    highp uint b = uint(v.y) <<  8;
-    highp uint c = uint(v.z) << 16;
-    highp uint d = uint(v.w) << 24;
-    return (a|b|c|d);
+    highp uint b = uint(v.y);
+    highp uint c = uint(v.z);
+    highp uint d = uint(v.w);
+    return (a | (b << 8u) | (c << 16u) | (d << 24u));
 }
 highp uint packSnorm4x8(mediump vec4 v) {
     v = round(clamp(v, -1.0, 1.0) * 127.0);
-    highp uint a = uint((int(v.x) & 0xff));
-    highp uint b = uint((int(v.y) & 0xff)) <<  8;
-    highp uint c = uint((int(v.z) & 0xff)) << 16;
-    highp uint d = uint((int(v.w) & 0xff)) << 24;
-    return (a|b|c|d);
+    highp uint a = uint(int(v.x) & 0xff);
+    highp uint b = uint(int(v.y) & 0xff);
+    highp uint c = uint(int(v.z) & 0xff);
+    highp uint d = uint(int(v.w) & 0xff);
+    return (a | (b << 8u) | (c << 16u) | (d << 24u));
 }
 mediump vec4 unpackUnorm4x8(highp uint v) {
     return vec4(float((v & 0x000000ffu)      ),
@@ -1188,10 +1271,10 @@ mediump vec4 unpackUnorm4x8(highp uint v) {
                 float((v & 0xff000000u) >> 24)) / 255.0;
 }
 mediump vec4 unpackSnorm4x8(highp uint v) {
-    int a = int(((v       ) & 0xffu) << 24u) >> 24 ;
-    int b = int(((v >>  8u) & 0xffu) << 24u) >> 24 ;
-    int c = int(((v >> 16u) & 0xffu) << 24u) >> 24 ;
-    int d = int(((v >> 24u) & 0xffu) << 24u) >> 24 ;
+    highp int a = int(((v       ) & 0xffu) << 24u) >> 24 ;
+    highp int b = int(((v >>  8u) & 0xffu) << 24u) >> 24 ;
+    highp int c = int(((v >> 16u) & 0xffu) << 24u) >> 24 ;
+    highp int d = int(((v >> 24u) & 0xffu) << 24u) >> 24 ;
     return clamp(vec4(float(a), float(b), float(c), float(d)) / 127.0, -1.0, 1.0);
 }
 )"sv;

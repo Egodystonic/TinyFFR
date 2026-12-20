@@ -25,16 +25,17 @@
 // OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-#include "dawn/native/vulkan/PipelineCacheVk.h"
+#include "src/dawn/native/vulkan/PipelineCacheVk.h"
 
 #include <memory>
+#include <utility>
 
-#include "dawn/native/Device.h"
-#include "dawn/native/Error.h"
-#include "dawn/native/Toggles.h"
-#include "dawn/native/vulkan/DeviceVk.h"
-#include "dawn/native/vulkan/FencedDeleter.h"
-#include "dawn/native/vulkan/VulkanError.h"
+#include "src/dawn/native/Device.h"
+#include "src/dawn/native/Error.h"
+#include "src/dawn/native/Toggles.h"
+#include "src/dawn/native/vulkan/DeviceVk.h"
+#include "src/dawn/native/vulkan/FencedDeleter.h"
+#include "src/dawn/native/vulkan/VulkanError.h"
 
 namespace dawn::native::vulkan {
 
@@ -55,7 +56,10 @@ Ref<PipelineCache> PipelineCache::CreateMonolithic(Device* device, const CacheKe
 }
 
 PipelineCache::PipelineCache(Device* device, const CacheKey& key, bool isMonolithicCache)
-    : PipelineCacheBase(device->GetBlobCache(), key, isMonolithicCache), mDevice(device) {}
+    : PipelineCacheBase(device->GetBlobCache(), key, isMonolithicCache),
+      mDevice(device),
+      mInvalidResultWorkaround(
+          device->IsToggleEnabled(Toggle::VulkanIncompletePipelineCacheWorkaround)) {}
 
 PipelineCache::~PipelineCache() {
     if (mHandle == VK_NULL_HANDLE) {
@@ -75,6 +79,10 @@ MaybeError PipelineCache::SerializeToBlobImpl(Blob* blob) {
         return {};
     }
 
+    if (mSkipSerialize) {
+        return {};
+    }
+
     size_t bufferSize;
     DAWN_TRY(CheckVkSuccess(
         mDevice->fn.GetPipelineCacheData(mDevice->GetVkDevice(), mHandle, &bufferSize, nullptr),
@@ -85,10 +93,28 @@ MaybeError PipelineCache::SerializeToBlobImpl(Blob* blob) {
         // changed vs what is stored in the BlobCache.
         return {};
     }
-    *blob = CreateBlob(bufferSize);
-    DAWN_TRY(CheckVkSuccess(mDevice->fn.GetPipelineCacheData(mDevice->GetVkDevice(), mHandle,
-                                                             &bufferSize, blob->Data()),
-                            "GetPipelineCacheData"));
+    *blob = Blob::Create(bufferSize);
+    auto result = mDevice->fn.GetPipelineCacheData(mDevice->GetVkDevice(), mHandle, &bufferSize,
+                                                   blob->DataPtr());
+
+    if (result == VK_INCOMPLETE && mInvalidResultWorkaround) {
+        // Most of the time VK_INCOMPLETE is returned on Pixel 10 is due to a driver bug. The
+        // serialized data both returned here and cached in the driver is likely corrupted. Don't
+        // store it to the blob cache and don't call vkGetPipelineCacheData() since it will return
+        // corrupted data in future calls.
+        mSkipSerialize = true;
+        *blob = {};
+        return {};
+    }
+
+    DAWN_TRY(CheckVkSuccess(result, "GetPipelineCacheData"));
+
+    if (bufferSize < blob->Size()) {
+        // vkGetPipelineCacheData() returned less data than expected. Shrink the blob so
+        // uninitialized data isn't stored in cache.
+        *blob = Blob::Create(std::move(*blob), 0, bufferSize);
+    }
+
     mStoredDataSize = bufferSize;
 
     return {};
@@ -102,7 +128,7 @@ void PipelineCache::Initialize() {
     createInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO;
     createInfo.pNext = nullptr;
     createInfo.initialDataSize = blob.Size();
-    createInfo.pInitialData = blob.Data();
+    createInfo.pInitialData = blob.DataPtr();
 
     mHandle = VK_NULL_HANDLE;
 

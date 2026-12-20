@@ -17,12 +17,6 @@
 #ifndef TNT_FILAMENT_DRIVER_METALHANDLES_H
 #define TNT_FILAMENT_DRIVER_METALHANDLES_H
 
-#include "metal/MetalDriver.h"
-
-#include <CoreVideo/CVPixelBuffer.h>
-#include <Metal/Metal.h>
-#include <QuartzCore/QuartzCore.h> // for CAMetalLayer
-
 #include "MetalBuffer.h"
 #include "MetalContext.h"
 #include "MetalEnums.h"
@@ -30,18 +24,24 @@
 #include "MetalFlags.h"
 #include "MetalState.h" // for MetalState::VertexDescription
 
+#include "metal/MetalDriver.h"
+
 #include <backend/DriverEnums.h>
 #include <backend/platforms/PlatformMetal.h>
 
 #include <utils/bitset.h>
 #include <utils/CString.h>
 #include <utils/FixedCapacityVector.h>
+#include <utils/Mutex.h>
 #include <utils/Panic.h>
 
 #include <math/vec2.h>
 
+#include <CoreVideo/CVPixelBuffer.h>
+#include <Metal/Metal.h>
+#include <QuartzCore/QuartzCore.h> // for CAMetalLayer
+
 #include <atomic>
-#include <condition_variable>
 #include <memory>
 #include <type_traits>
 #include <vector>
@@ -187,7 +187,7 @@ private:
     NSUInteger headlessWidth = 0;
     NSUInteger headlessHeight = 0;
     CAMetalLayer* layer = nullptr;
-    std::shared_ptr<std::mutex> layerDrawableMutex;
+    std::shared_ptr<utils::Mutex> layerDrawableMutex;
     MetalExternalImage externalImage;
     SwapChainType type;
     uint64_t flags;
@@ -222,7 +222,7 @@ public:
     using TagResolver = MetalBuffer::TagResolver;
 
     MetalBufferObject(MetalContext& context, BufferObjectBinding bindingType, BufferUsage usage,
-         uint32_t byteCount);
+            uint32_t byteCount, bool async = false);
 
     void updateBuffer(void* data, size_t size, uint32_t byteOffset, TagResolver&& getHandleTag);
     void updateBufferUnsynchronized(
@@ -256,7 +256,8 @@ struct MetalVertexBufferInfo : public HwVertexBufferInfo {
 
 struct MetalVertexBuffer : public HwVertexBuffer {
     MetalVertexBuffer(MetalContext& context,
-            uint32_t vertexCount, uint32_t bufferCount, Handle<HwVertexBufferInfo> vbih);
+            uint32_t vertexCount, uint32_t bufferCount, Handle<HwVertexBufferInfo> vbih,
+            bool async = false);
 
     Handle<HwVertexBufferInfo> vbih;
     utils::FixedCapacityVector<MetalBuffer*> buffers;
@@ -264,7 +265,7 @@ struct MetalVertexBuffer : public HwVertexBuffer {
 
 struct MetalIndexBuffer : public HwIndexBuffer {
     MetalIndexBuffer(MetalContext& context, BufferUsage usage, uint8_t elementSize,
-            uint32_t indexCount);
+            uint32_t indexCount, bool async = false);
 
     MetalBuffer buffer;
 };
@@ -300,6 +301,9 @@ struct PixelBufferShape {
     // Offset into the buffer where the pixel data begins.
     uint32_t sourceOffset;
 
+    // totalBytes minus the last row's trailing padding.
+    uint32_t sourceBytes;
+
     static PixelBufferShape compute(const PixelBufferDescriptor& data, TextureFormat format,
             MTLSize size, uint32_t byteOffset);
 };
@@ -307,14 +311,14 @@ struct PixelBufferShape {
 class MetalTexture : public HwTexture {
 public:
     MetalTexture(MetalContext& context, SamplerType target, uint8_t levels, TextureFormat format,
-            uint8_t samples, uint32_t width, uint32_t height, uint32_t depth,
-            TextureUsage usage) noexcept;
+            uint8_t samples, uint32_t width, uint32_t height, uint32_t depth, TextureUsage usage,
+            bool async = false) noexcept;
 
     // constructors for creating texture views
     MetalTexture(MetalContext& context, MetalTexture const* src, uint8_t baseLevel,
             uint8_t levelCount) noexcept;
     MetalTexture(MetalContext& context, MetalTexture const* src, TextureSwizzle r, TextureSwizzle g,
-            TextureSwizzle b, TextureSwizzle a) noexcept;
+            TextureSwizzle b, TextureSwizzle a, bool async = false) noexcept;
 
     // Constructor for importing an id<MTLTexture> outside of Filament.
     MetalTexture(MetalContext& context, SamplerType target, uint8_t levels, TextureFormat format,
@@ -337,7 +341,8 @@ public:
 
     std::shared_ptr<MetalExternalImage> getExternalImage() const noexcept { return externalImage; }
 
-    void loadImage(uint32_t level, MTLRegion region, PixelBufferDescriptor& p) noexcept;
+    void loadImage(id<MTLCommandBuffer> cmdBuffer, uint32_t level, MTLRegion region,
+            PixelBufferDescriptor& p) noexcept;
     void generateMipmaps() noexcept;
 
     static MTLPixelFormat decidePixelFormat(MetalContext* context, TextureFormat format);
@@ -362,12 +367,12 @@ public:
     MTLPixelFormat devicePixelFormat;
 
 private:
-    void loadSlice(uint32_t level, MTLRegion region, uint32_t byteOffset, uint32_t slice,
-            PixelBufferDescriptor const& data) noexcept;
-    void loadWithCopyBuffer(uint32_t level, uint32_t slice, MTLRegion region, PixelBufferDescriptor const& data,
-            const PixelBufferShape& shape);
-    void loadWithBlit(uint32_t level, uint32_t slice, MTLRegion region, PixelBufferDescriptor const& data,
-            const PixelBufferShape& shape);
+    void loadSlice(id<MTLCommandBuffer> cmdBuffer, uint32_t level, MTLRegion region,
+            uint32_t byteOffset, uint32_t slice, PixelBufferDescriptor const& data) noexcept;
+    void loadWithCopyBuffer(id<MTLCommandBuffer> cmdBuffer, uint32_t level, uint32_t slice,
+            MTLRegion region, PixelBufferDescriptor const& data, const PixelBufferShape& shape);
+    void loadWithBlit(id<MTLCommandBuffer> cmdBuffer, uint32_t level, uint32_t slice,
+            MTLRegion region, PixelBufferDescriptor const& data, const PixelBufferShape& shape);
 
     id<MTLTexture> texture = nil;
 
@@ -478,8 +483,6 @@ private:
 
     struct State {
         FenceStatus status { FenceStatus::TIMEOUT_EXPIRED };
-        std::condition_variable cv;
-        std::mutex mutex;
     };
     std::shared_ptr<State> state { std::make_shared<State>() };
 
@@ -500,7 +503,8 @@ struct MetalTimerQuery : public HwTimerQuery {
 
     struct Status {
         std::atomic<bool> available {false};
-        std::atomic<uint64_t> elapsed {0};   // only valid if available is true
+        std::atomic<uint64_t> startNs {0};     // GPUStartTime of the begin command buffer
+        std::atomic<uint64_t> elapsedNs {0};   // only valid if available is true
     };
 
     std::shared_ptr<Status> status;
@@ -510,7 +514,7 @@ class MetalDescriptorSetLayout : public HwDescriptorSetLayout {
 public:
     MetalDescriptorSetLayout(DescriptorSetLayout&& layout) noexcept;
 
-    const auto& getBindings() const noexcept { return mLayout.bindings; }
+    const auto& getBindings() const noexcept { return mLayout.descriptors; }
 
     size_t getDynamicOffsetCount() const noexcept { return mDynamicOffsetCount; }
 

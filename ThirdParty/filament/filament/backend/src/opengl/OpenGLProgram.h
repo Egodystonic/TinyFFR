@@ -17,10 +17,9 @@
 #ifndef TNT_FILAMENT_BACKEND_OPENGL_OPENGLPROGRAM_H
 #define TNT_FILAMENT_BACKEND_OPENGL_OPENGLPROGRAM_H
 
-#include "DriverBase.h"
-
 #include "BindingMap.h"
-#include "OpenGLContext.h"
+#include "DriverBase.h"
+#include "OpenGLState.h"
 #include "ShaderCompilerService.h"
 
 #include <private/backend/Driver.h>
@@ -56,7 +55,7 @@ public:
 
     bool isValid() const noexcept { return mToken || gl.program != 0; }
 
-    bool use(OpenGLDriver* const gld, OpenGLContext& context) noexcept {
+    bool use(OpenGLDriver* const gld, OpenGLState& gls) noexcept {
         // both non-null is impossible by construction
         assert_invariant(!mToken || !gl.program);
 
@@ -71,7 +70,7 @@ public:
             return false;
         }
 
-        context.useProgram(gl.program);
+        gls.useProgram(gl.program);
         return true;
     }
 
@@ -83,12 +82,18 @@ public:
         return mBindingMap.get(set, binding);
     }
 
+    bool isSampler(descriptor_set_t set, descriptor_binding_t binding) const noexcept {
+        return mBindingMap.isSampler(set, binding);
+    }
+
     utils::bitset64 getActiveDescriptors(descriptor_set_t set) const noexcept {
         return mBindingMap.getActiveDescriptors(set);
     }
 
-    // For ES2 only
-    void updateUniforms(uint32_t index, GLuint id, void const* buffer, uint16_t age, uint32_t offset) const noexcept;
+    // For ES2 only. `size` is the number of bytes readable at `buffer`, it is used to validate
+    // the (untrusted) offsets and sizes declared by the material.
+    void updateUniforms(uint32_t index, GLuint id, void const* buffer, uint32_t size,
+            uint16_t age, uint32_t offset) const noexcept;
     void setRec709ColorSpace(bool rec709) const noexcept;
 
     PushConstantBundle getPushConstants() {
@@ -105,7 +110,7 @@ private:
 
     void initialize(OpenGLDriver& gld);
 
-    void initializeProgramState(OpenGLContext& context, GLuint program,
+    void initializeProgramState(OpenGLState& gls, GLuint program,
             LazyInitializationData& lazyInitializationData);
 
     BindingMap mBindingMap;     // 8 bytes + out-of-line 256 bytes

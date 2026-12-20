@@ -20,12 +20,12 @@ static unsafe class LocalInputManager {
 		if (_liveInstance != null) return _liveInstance;
 
 		SetEventPollDelegates(
-			&FilterAndTranslateKeycode,
-			&ResizeCurrentPollInstanceKbmEventBuffer,
-			&ResizeCurrentPollInstanceControllerEventBuffer,
-			&ResizeCurrentPollInstanceClickEventBuffer,
-			&ResizeCurrentPollInstanceTextInputBuffer,
-			&HandlePotentialNewController
+			(void*) (delegate* unmanaged<int*, InteropBool>) &FilterAndTranslateKeycode,
+			(void*) (delegate* unmanaged<KeyboardOrMouseKeyEvent*>) &ResizeCurrentPollInstanceKbmEventBuffer,
+			(void*) (delegate* unmanaged<RawLocalGameControllerButtonEvent*>) &ResizeCurrentPollInstanceControllerEventBuffer,
+			(void*) (delegate* unmanaged<MouseClickEvent*>) &ResizeCurrentPollInstanceClickEventBuffer,
+			(void*) (delegate* unmanaged<byte*>) &ResizeCurrentPollInstanceTextInputBuffer,
+			(void*) (delegate* unmanaged<UIntPtr, byte*, int, void>) &HandlePotentialNewController
 		).ThrowIfFailure();
 
 		_liveInstance = new LocalLatestInputRetriever();
@@ -52,7 +52,7 @@ static unsafe class LocalInputManager {
 		);
 
 		_liveInstance.GetWindowEventBufferPointer(out var windowEventBufferPtr, out var windowEventBufferLen);
-		SetWindowEventPollBuffer(windowEventBufferPtr, windowEventBufferLen, &ResizeCurrentPollInstanceWindowEventBuffer).ThrowIfFailure();
+		SetWindowEventPollBuffer(windowEventBufferPtr, windowEventBufferLen, (void*) (delegate* unmanaged<RawLocalWindowEvent*>) &ResizeCurrentPollInstanceWindowEventBuffer).ThrowIfFailure();
 
 		_liveInstance.Initialize();
 		return _liveInstance;
@@ -70,12 +70,12 @@ static unsafe class LocalInputManager {
 	#region Native Methods
 	[DllImport(LocalNativeUtils.NativeLibName, EntryPoint = "set_event_poll_delegates")]
 	static extern InteropResult SetEventPollDelegates(
-		delegate* unmanaged<int*, InteropBool> filterTranslateKeycapValueDelegate,
-		delegate* unmanaged<KeyboardOrMouseKeyEvent*> doubleKbmEventBufferDelegate,
-		delegate* unmanaged<RawLocalGameControllerButtonEvent*> doubleControllerEventBufferDelegate,
-		delegate* unmanaged<MouseClickEvent*> doubleClickEventBufferDelegate,
-		delegate* unmanaged<byte*> doubleTextInputBufferDelegate,
-		delegate* unmanaged<UIntPtr, byte*, int, void> handleNewControllerDelegate
+		void* filterTranslateKeycapValueDelegate,
+		void* doubleKbmEventBufferDelegate,
+		void* doubleControllerEventBufferDelegate,
+		void* doubleClickEventBufferDelegate,
+		void* doubleTextInputBufferDelegate,
+		void* handleNewControllerDelegate
 	);
 	[DllImport(LocalNativeUtils.NativeLibName, EntryPoint = "set_event_poll_buffer_pointers")]
 	static extern InteropResult SetEventPollBufferPointers(
@@ -93,7 +93,7 @@ static unsafe class LocalInputManager {
 	static extern InteropResult SetWindowEventPollBuffer(
 		RawLocalWindowEvent* windowEventBufferPtr,
 		int windowEventBufferLen,
-		delegate* unmanaged<RawLocalWindowEvent*> doubleWindowEventBufferDelegate
+		void* doubleWindowEventBufferDelegate
 	);
 
 	[UnmanagedCallersOnly]

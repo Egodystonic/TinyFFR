@@ -1,18 +1,18 @@
-#if defined(VARIANT_HAS_SHADOWING)
+#if defined(MATERIAL_HAS_SHADOWING)
 // Adreno drivers seem to ignore precision qualifiers in structs, unless they're used in
 // UBOs, which is the case here.
 struct ShadowData {
     highp mat4 lightFromWorldMatrix;
     highp vec4 lightFromWorldZ;
     highp vec4 scissorNormalized;
-    mediump float texelSizeAtOneMeter;
-    mediump float bulbRadiusLs;
-    mediump float nearOverFarMinusNear;
-    mediump float normalBias;
-    bool elvsm;
-    mediump uint layer;
-    mediump uint reserved1;
-    mediump uint reserved2;
+    highp float normalBias;
+    highp float projectionParam;
+    highp float wsOneOverTexelSizeAtOneMeter;
+    highp uint maxMipLevel_maxSearchRadius;
+    highp uint bulbRadius_vsmExponent;
+    highp uint maxPenumbraRatio_penumbraRatioScale;
+    highp uint evsm4_layer;
+    mediump uint reserved;
 };
 #endif
 
@@ -31,11 +31,16 @@ struct PerRenderableData {
     highp int flagsChannels;                   // see packFlags() below (0x00000fll)
     highp int objectId;                        // used for picking
     highp float userData;   // TODO: We need a better solution, this currently holds the average local scale for the renderable
-    highp vec4 reserved[8];
+#if MATERIAL_FEATURE_LEVEL > 0
+    highp mat4 prevWorldFromWorldMatrix;       // motion vectors [variant: MOT]
+    highp vec4 reserved[4];
+#endif
 };
 
 // Bits for flagsChannels
 #define FILAMENT_OBJECT_SKINNING_ENABLED_BIT   0x100
-#define FILAMENT_OBJECT_MORPHING_ENABLED_BIT   0x200
-#define FILAMENT_OBJECT_CONTACT_SHADOWS_BIT    0x400
-#define FILAMENT_OBJECT_INSTANCE_BUFFER_BIT    0x800
+#define FILAMENT_OBJECT_MORPHING_POSITION_BIT  0x200
+#define FILAMENT_OBJECT_MORPHING_TANGENT_BIT   0x400
+#define FILAMENT_OBJECT_MORPHING_CUSTOM_BIT    0x800
+#define FILAMENT_OBJECT_CONTACT_SHADOWS_BIT    0x1000
+#define FILAMENT_OBJECT_INSTANCE_BUFFER_BIT    0x2000

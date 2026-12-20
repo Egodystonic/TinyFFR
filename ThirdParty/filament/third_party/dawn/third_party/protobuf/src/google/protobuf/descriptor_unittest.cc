@@ -60,11 +60,15 @@
 #include "google/protobuf/cpp_features.pb.h"
 #include "google/protobuf/descriptor_database.h"
 #include "google/protobuf/descriptor_legacy.h"
+#include "google/protobuf/descriptor_test_utils.h"
 #include "google/protobuf/dynamic_message.h"
 #include "google/protobuf/feature_resolver.h"
+#include "google/protobuf/internal_feature_helper.h"
 #include "google/protobuf/io/coded_stream.h"
 #include "google/protobuf/io/tokenizer.h"
 #include "google/protobuf/io/zero_copy_stream_impl_lite.h"
+#include "google/protobuf/message.h"
+#include "google/protobuf/port.h"
 #include "google/protobuf/test_textproto.h"
 #include "google/protobuf/text_format.h"
 #include "google/protobuf/unittest.pb.h"
@@ -82,10 +86,10 @@
 // Must be included last.
 #include "google/protobuf/port_def.inc"
 
-using ::google::protobuf::internal::cpp::GetFieldHasbitMode;
+using ::google::protobuf::internal::cpp::GetFieldHasbitModeWithoutProfile;
 using ::google::protobuf::internal::cpp::GetUtf8CheckMode;
 using ::google::protobuf::internal::cpp::HasbitMode;
-using ::google::protobuf::internal::cpp::HasHasbit;
+using ::google::protobuf::internal::cpp::HasHasbitWithoutProfile;
 using ::google::protobuf::internal::cpp::HasPreservingUnknownEnumSemantics;
 using ::google::protobuf::internal::cpp::Utf8CheckMode;
 using ::testing::AnyOf;
@@ -239,33 +243,6 @@ void AddEmptyEnum(FileDescriptorProto* file, absl::string_view name) {
   AddEnumValue(AddEnum(file, name), absl::StrCat(name, "_DUMMY"), 1);
 }
 
-class MockErrorCollector : public DescriptorPool::ErrorCollector {
- public:
-  MockErrorCollector() = default;
-  ~MockErrorCollector() override = default;
-
-  std::string text_;
-  std::string warning_text_;
-
-  // implements ErrorCollector ---------------------------------------
-  void RecordError(absl::string_view filename, absl::string_view element_name,
-                   const Message* descriptor, ErrorLocation location,
-                   absl::string_view message) override {
-    absl::SubstituteAndAppend(&text_, "$0: $1: $2: $3\n", filename,
-                              element_name, ErrorLocationName(location),
-                              message);
-  }
-
-  // implements ErrorCollector ---------------------------------------
-  void RecordWarning(absl::string_view filename, absl::string_view element_name,
-                     const Message* descriptor, ErrorLocation location,
-                     absl::string_view message) override {
-    absl::SubstituteAndAppend(&warning_text_, "$0: $1: $2: $3\n", filename,
-                              element_name, ErrorLocationName(location),
-                              message);
-  }
-};
-
 // ===================================================================
 
 // Test simple files.
@@ -273,6 +250,9 @@ class FileDescriptorTest : public testing::Test {
  protected:
   void SetUp() override {
     // Build descriptors for the following definitions:
+    //   // in "custom_option.proto"
+    //   import "google/protobuf/descriptor.proto";
+    //   extend google.protobuf.FileOptions { optional int32 file_opt = 5000; }
     //
     //   // in "foo.proto"
     //   message FooMessage { extensions 1; }
@@ -281,6 +261,9 @@ class FileDescriptorTest : public testing::Test {
     //   extend FooMessage { optional int32 foo_extension = 1; }
     //
     //   // in "bar.proto"
+    //   import "foo.proto";
+    //   import option "custom_option.proto";
+    //   edition = "2024";
     //   package bar_package;
     //   message BarMessage { extensions 1; }
     //   enum BarEnum {BAR_ENUM_VALUE = 1;}
@@ -290,6 +273,13 @@ class FileDescriptorTest : public testing::Test {
     // Also, we have an empty file "baz.proto".  This file's purpose is to
     // make sure that even though it has the same package as foo.proto,
     // searching it for members of foo.proto won't work.
+
+    FileDescriptorProto custom_option_file;
+    custom_option_file.set_name("custom_option.proto");
+    custom_option_file.add_dependency("google/protobuf/descriptor.proto");
+    AddExtension(&custom_option_file, "google.protobuf.FileOptions", "file_opt", 5000,
+                 FieldDescriptorProto::LABEL_OPTIONAL,
+                 FieldDescriptorProto::TYPE_INT32);
 
     FileDescriptorProto foo_file;
     foo_file.set_name("foo.proto");
@@ -303,9 +293,13 @@ class FileDescriptorTest : public testing::Test {
     FileDescriptorProto bar_file;
     bar_file.set_name("bar.proto");
     bar_file.set_package("bar_package");
+    bar_file.set_edition(google::protobuf::Edition::EDITION_2024);
     bar_file.add_dependency("foo.proto");
+    bar_file.add_option_dependency("custom_option.proto");
     AddExtensionRange(AddMessage(&bar_file, "BarMessage"), 1, 2);
-    AddEnumValue(AddEnum(&bar_file, "BarEnum"), "BAR_ENUM_VALUE", 1);
+    EnumDescriptorProto* bar_enum = AddEnum(&bar_file, "BarEnum");
+    AddEnumValue(bar_enum, "BAR_ENUM_UNKNOWN", 0);
+    AddEnumValue(bar_enum, "BAR_ENUM_VALUE", 1);
     AddService(&bar_file, "BarService");
     AddExtension(&bar_file, "bar_package.BarMessage", "bar_extension", 1,
                  FieldDescriptorProto::LABEL_OPTIONAL,
@@ -315,6 +309,13 @@ class FileDescriptorTest : public testing::Test {
     baz_file.set_name("baz.proto");
 
     // Build the descriptors and get the pointers.
+    FileDescriptorProto descriptor_proto;
+    google::protobuf::DescriptorProto::descriptor()->file()->CopyTo(&descriptor_proto);
+    pool_.BuildFile(descriptor_proto);
+
+    custom_option_file_ = pool_.BuildFile(custom_option_file);
+    ASSERT_TRUE(custom_option_file_ != nullptr);
+
     foo_file_ = pool_.BuildFile(foo_file);
     ASSERT_TRUE(foo_file_ != nullptr);
 
@@ -339,8 +340,8 @@ class FileDescriptorTest : public testing::Test {
     bar_message_ = bar_file_->message_type(0);
     ASSERT_EQ(1, bar_file_->enum_type_count());
     bar_enum_ = bar_file_->enum_type(0);
-    ASSERT_EQ(1, bar_enum_->value_count());
-    bar_enum_value_ = bar_enum_->value(0);
+    ASSERT_EQ(2, bar_enum_->value_count());
+    bar_enum_value_ = bar_enum_->value(1);
     ASSERT_EQ(1, bar_file_->service_count());
     bar_service_ = bar_file_->service(0);
     ASSERT_EQ(1, bar_file_->extension_count());
@@ -349,6 +350,7 @@ class FileDescriptorTest : public testing::Test {
 
   DescriptorPool pool_;
 
+  const FileDescriptor* custom_option_file_;
   const FileDescriptor* foo_file_;
   const FileDescriptor* bar_file_;
   const FileDescriptor* baz_file_;
@@ -381,6 +383,12 @@ TEST_F(FileDescriptorTest, Dependencies) {
   EXPECT_EQ(0, foo_file_->dependency_count());
   EXPECT_EQ(1, bar_file_->dependency_count());
   EXPECT_EQ(foo_file_, bar_file_->dependency(0));
+}
+
+TEST_F(FileDescriptorTest, OptionDependencies) {
+  EXPECT_EQ(0, foo_file_->option_dependency_count());
+  EXPECT_EQ(1, bar_file_->option_dependency_count());
+  EXPECT_EQ(custom_option_file_->name(), bar_file_->option_dependency_name(0));
 }
 
 TEST_F(FileDescriptorTest, FindMessageTypeByName) {
@@ -587,18 +595,6 @@ void ExtractDebugString(
   debug_strings->push_back({file->name(), file->DebugString()});
 }
 
-class SimpleErrorCollector : public io::ErrorCollector {
- public:
-  // implements ErrorCollector ---------------------------------------
-  void RecordError(int line, int column, absl::string_view message) override {
-    last_error_ = absl::StrFormat("%d:%d:%s", line, column, message);
-  }
-
-  const std::string& last_error() { return last_error_; }
-
- private:
-  std::string last_error_;
-};
 // Test that the result of FileDescriptor::DebugString() can be used to create
 // the original descriptors.
 TEST_F(FileDescriptorTest, DebugStringRoundTrip) {
@@ -632,6 +628,104 @@ TEST_F(FileDescriptorTest, DebugStringRoundTrip) {
     ASSERT_TRUE(descriptor != nullptr) << error_collector.last_error();
     EXPECT_EQ(content, descriptor->DebugString());
   }
+}
+
+TEST_F(FileDescriptorTest, DebugStringRoundTripVisibility) {
+  DescriptorPool pool;
+
+  // warning load-bearing whitespace below.  This tests the round-trip of
+  // content string -> Parse -> Descriptor -> DebugString and asserts the input
+  // content is identical to the output debugstring (white-space included).
+  absl::string_view content = R"schema(edition = "2024";
+
+package ed2024.visibility.unittest;
+
+local message VisibilityLocalMessage {
+  local message NestedLocalMessage {
+    local message InnerNestedLocalMessage {
+    }
+  }
+  export message NestedExportMessage {
+    export message InnerNestedExportMessage {
+    }
+  }
+  local enum NestedLocalEnum {
+    YES = 0;
+  }
+  export enum NestedExportEnum {
+    NO = 0;
+  }
+}
+
+export message VisibilityExportMessage {
+  local message NestedLocalMessage {
+    local message InnerNestedLocalMessage {
+    }
+  }
+  export message NestedExportMessage {
+    export message InnerNestedExportMessage {
+    }
+  }
+  local enum NestedLocalEnum {
+    UP = 0;
+  }
+  export enum NestedExportEnum {
+    DOWN = 0;
+  }
+}
+
+)schema";
+
+  io::ArrayInputStream input_stream(content.data(), content.size());
+  SimpleErrorCollector error_collector;
+  io::Tokenizer tokenizer(&input_stream, &error_collector);
+  compiler::Parser parser;
+  parser.RecordErrorsTo(&error_collector);
+  FileDescriptorProto proto;
+  ASSERT_TRUE(parser.Parse(&tokenizer, &proto))
+      << error_collector.last_error() << "\n"
+      << content;
+  ASSERT_EQ("", error_collector.last_error());
+  proto.set_name("google/protobuf/unittest_visibility_edition_2024.proto");
+  const FileDescriptor* descriptor = pool.BuildFile(proto);
+  ASSERT_TRUE(descriptor != nullptr) << error_collector.last_error();
+  EXPECT_EQ(content, descriptor->DebugString());
+}
+
+TEST_F(FileDescriptorTest, CopyToRoundTripVisibility) {
+  DescriptorPool pool;
+
+  std::string content = R"pb(
+    name: "foo.proto"
+    syntax: "editions"
+    edition: EDITION_2024
+    message_type {
+      name: "ExportMessage"
+      visibility: VISIBILITY_EXPORT
+
+      nested_type { name: "LocalMessage" visibility: VISIBILITY_EXPORT }
+      enum_type {
+        name: "LocalEnum"
+        value { name: "DEFAULT" number: 0 }
+        visibility: VISIBILITY_LOCAL
+      }
+    }
+    enum_type {
+      name: "ExportEnum"
+      value { name: "DEFAULT" number: 0 }
+      visibility: VISIBILITY_EXPORT
+    }
+  )pb";
+
+  FileDescriptorProto proto;
+  ASSERT_TRUE(TextFormat::ParseFromString(content, &proto));
+  const FileDescriptor* descriptor = pool.BuildFile(proto);
+  ASSERT_NE(descriptor, nullptr);
+
+  FileDescriptorProto other;
+  descriptor->CopyTo(&other);
+
+  EXPECT_THAT(other, EqualsProto(content));
 }
 
 TEST_F(FileDescriptorTest, AbslStringifyWorks) {
@@ -854,14 +948,14 @@ TEST_F(DescriptorTest, ContainingType) {
   EXPECT_TRUE(message2_->containing_type() == nullptr);
 }
 
-TEST_F(DescriptorTest, FieldNamesDedup) {
+TEST_F(DescriptorTest, FieldNamesDedupOnOptimizedCases) {
   const auto collect_unique_names = [](const FieldDescriptor* field) {
     absl::btree_set<absl::string_view> names{
         field->name(), field->lowercase_name(), field->camelcase_name(),
         field->json_name()};
-    // Verify that we have the same number of string objects as we have string
-    // values. That is, duplicate names use the same std::string object.
-    // This is for memory efficiency.
+    // For names following the style guide, verify that we have the same number
+    // of string objects as we have string values. That is, duplicate names use
+    // the same std::string object. This is for memory efficiency.
     EXPECT_EQ(names.size(),
               (absl::flat_hash_set<const void*>{
                   field->name().data(), field->lowercase_name().data(),
@@ -874,25 +968,74 @@ TEST_F(DescriptorTest, FieldNamesDedup) {
   // field_name1
   EXPECT_THAT(collect_unique_names(message4_->field(0)),
               ElementsAre("fieldName1", "field_name1"));
-  // fieldName2
-  EXPECT_THAT(collect_unique_names(message4_->field(1)),
-              ElementsAre("fieldName2", "fieldname2"));
-  // FieldName3
-  EXPECT_THAT(collect_unique_names(message4_->field(2)),
-              ElementsAre("FieldName3", "fieldName3", "fieldname3"));
-  // _field_name4
-  EXPECT_THAT(collect_unique_names(message4_->field(3)),
-              ElementsAre("FieldName4", "_field_name4", "fieldName4"));
-  // FIELD_NAME5
-  EXPECT_THAT(
-      collect_unique_names(message4_->field(4)),
-      ElementsAre("FIELDNAME5", "FIELD_NAME5", "fIELDNAME5", "field_name5"));
-  // field_name6, with json name @type
-  EXPECT_THAT(collect_unique_names(message4_->field(5)),
-              ElementsAre("@type", "fieldName6", "field_name6"));
   // fieldname7
   EXPECT_THAT(collect_unique_names(message4_->field(6)),
               ElementsAre("fieldname7"));
+}
+
+TEST_F(DescriptorTest, RegressionNamesAreNullTerminated) {
+  // Name accessors where migrated from std::string to absl::string_view.
+  // Some callers were taking the C-String out of the std::string via `.data()`
+  // and that code kept working when the type was changed.
+  // We want to keep that working for now to prevent breaking these users
+  // dynamically.
+  const auto check_nul_terminated = [](absl::string_view view) {
+    EXPECT_EQ(view.data()[view.size()], '\0');
+  };
+  const auto check_nul_names = [&](auto* entity) {
+    check_nul_terminated(entity->name());
+    check_nul_terminated(entity->full_name());
+  };
+
+  const auto check_nul_field_names = [&](auto* field) {
+    check_nul_terminated(field->name());
+    check_nul_terminated(field->full_name());
+    check_nul_terminated(field->lowercase_name());
+    check_nul_terminated(field->camelcase_name());
+    check_nul_terminated(field->json_name());
+  };
+
+  check_nul_names(message4_);
+  check_nul_names(enum_);
+  for (int i = 0; i < message4_->field_count(); ++i) {
+    check_nul_field_names(message4_->field(i));
+  }
+}
+
+TEST_F(DescriptorTest, FieldNamesMatchOnCornerCases) {
+  const auto names = [&](auto* field) {
+    return std::vector<absl::string_view>{
+        field->name(), field->lowercase_name(), field->camelcase_name(),
+        field->json_name()};
+  };
+
+  // field_name1
+  EXPECT_THAT(
+      names(message4_->field(0)),
+      ElementsAre("field_name1", "field_name1", "fieldName1", "fieldName1"));
+  // fieldName2
+  EXPECT_THAT(
+      names(message4_->field(1)),
+      ElementsAre("fieldName2", "fieldname2", "fieldName2", "fieldName2"));
+  // FieldName3
+  EXPECT_THAT(
+      names(message4_->field(2)),
+      ElementsAre("FieldName3", "fieldname3", "fieldName3", "FieldName3"));
+  // _field_name4
+  EXPECT_THAT(
+      names(message4_->field(3)),
+      ElementsAre("_field_name4", "_field_name4", "fieldName4", "FieldName4"));
+  // FIELD_NAME5
+  EXPECT_THAT(
+      names(message4_->field(4)),
+      ElementsAre("FIELD_NAME5", "field_name5", "fIELDNAME5", "FIELDNAME5"));
+  // field_name6, with json name @type
+  EXPECT_THAT(names(message4_->field(5)),
+              ElementsAre("field_name6", "field_name6", "fieldName6", "@type"));
+  // fieldname7
+  EXPECT_THAT(
+      names(message4_->field(6)),
+      ElementsAre("fieldname7", "fieldname7", "fieldname7", "fieldname7"));
 }
 
 TEST_F(DescriptorTest, FieldNameDedupJsonEqFull) {
@@ -1075,21 +1218,16 @@ TEST_F(DescriptorTest, FieldType) {
 }
 
 TEST_F(DescriptorTest, FieldLabel) {
-  EXPECT_EQ(FieldDescriptor::LABEL_REQUIRED, foo_->label());
-  EXPECT_EQ(FieldDescriptor::LABEL_OPTIONAL, bar_->label());
-  EXPECT_EQ(FieldDescriptor::LABEL_REPEATED, baz_->label());
-  EXPECT_EQ(FieldDescriptor::LABEL_OPTIONAL, moo_->label());
-
   EXPECT_TRUE(foo_->is_required());
-  EXPECT_FALSE(foo_->is_optional());
+  EXPECT_FALSE((!foo_->is_repeated() && !foo_->is_required()));
   EXPECT_FALSE(foo_->is_repeated());
 
   EXPECT_FALSE(bar_->is_required());
-  EXPECT_TRUE(bar_->is_optional());
+  EXPECT_TRUE(!bar_->is_repeated() && !bar_->is_required());
   EXPECT_FALSE(bar_->is_repeated());
 
   EXPECT_FALSE(baz_->is_required());
-  EXPECT_FALSE(baz_->is_optional());
+  EXPECT_FALSE((!baz_->is_repeated() && !baz_->is_required()));
   EXPECT_TRUE(baz_->is_repeated());
 }
 
@@ -1243,6 +1381,217 @@ TEST_F(DescriptorTest, AbslStringifyWorks) {
   EXPECT_THAT(absl::StrFormat("%v", *foo_), HasSubstr(foo_->name()));
 }
 
+
+static void ExtendStringTo(std::string* str, int size) {
+  ABSL_CHECK_LE(str->size(), size);
+  str->replace(0, 0, size - str->size(), 'x');
+  ABSL_CHECK_EQ(str->size(), size);
+}
+
+static void TestBuildFileOnNameLimits(const FileDescriptorProto& proto,
+                                      std::string* str, int limit,
+                                      absl::string_view error) {
+  // Builds correctly.
+  {
+    ExtendStringTo(str, limit);
+    DescriptorPool pool;
+    MockErrorCollector error_collector;
+    EXPECT_NE(pool.BuildFileCollectingErrors(proto, &error_collector), nullptr);
+    EXPECT_EQ(error_collector.text_, "");
+  }
+
+  ExtendStringTo(str, limit + 1);
+  DescriptorPool pool;
+  MockErrorCollector error_collector;
+  EXPECT_EQ(pool.BuildFileCollectingErrors(proto, &error_collector), nullptr);
+  // Fails with the expected error.
+  EXPECT_THAT(error_collector.text_, HasSubstr(error));
+}
+
+static FileDescriptorProto MakeFile(absl::string_view in) {
+  FileDescriptorProto proto;
+  ABSL_CHECK(TextFormat::ParseFromString(in, &proto));
+  return proto;
+}
+
+TEST_F(DescriptorTest, AllSymbolNamesHaveLengthLimits) {
+  auto limits = internal::NameLimits();
+  FileDescriptorProto proto;
+
+  // This limit comes from how AllocateNames is implemented and the math for
+  // that leaks below.
+  // Ideally we would have hard and predictable limits on each kind of symbol
+  // instead.
+  constexpr int kNamesImplLimit = std::numeric_limits<uint16_t>::max();
+
+  // FileDescriptor::package
+  proto = MakeFile(R"pb(name: "foo.proto" package: "Package")pb");
+  TestBuildFileOnNameLimits(proto, proto.mutable_package(), limits.kPackageName,
+                            "Package name is too long");
+
+  // Descriptor::name
+  proto = MakeFile(R"pb(name: "foo.proto"
+                        message_type { name: "Message" })pb");
+  TestBuildFileOnNameLimits(proto,
+                            proto.mutable_message_type(0)->mutable_name(),
+                            kNamesImplLimit, "Name too long");
+  // Descriptor::full_name
+  proto = MakeFile(R"pb(name: "foo.proto"
+                        package: "Package"
+                        message_type { name: "Message" })pb");
+  TestBuildFileOnNameLimits(
+      proto, proto.mutable_message_type(0)->mutable_name(),
+      kNamesImplLimit - proto.package().size() - 1, "Name too long");
+  // Descriptor::reserved_name
+  proto = MakeFile(
+      R"pb(name: "foo.proto"
+           package: "Package"
+           message_type { name: "Message" reserved_name: "Reserved" })pb");
+  TestBuildFileOnNameLimits(
+      proto, proto.mutable_message_type(0)->mutable_reserved_name(0),
+      limits.kReservedName, "Reserved name too long");
+  // No FieldDescriptor::name, because that is always within a message.
+  // FieldDescriptor::full_name
+  proto = MakeFile(R"pb(name: "foo.proto"
+                        package: "Package"
+                        message_type {
+                          name: "Message"
+                          field { name: 'field' number: 1 type: TYPE_INT64 }
+                        })pb");
+  TestBuildFileOnNameLimits(
+      proto, proto.mutable_message_type(0)->mutable_field(0)->mutable_name(),
+      kNamesImplLimit - proto.message_type(0).name().size() -
+          proto.package().size() - 2,
+      "Name too long");
+  // FieldDescriptor::json_name
+  proto = MakeFile(R"pb(name: "foo.proto"
+                        package: "Package"
+                        message_type {
+                          name: "Message"
+                          field {
+                            name: 'field'
+                            number: 1
+                            type: TYPE_INT64
+                            json_name: "other"
+                          }
+                        })pb");
+  TestBuildFileOnNameLimits(
+      proto,
+      proto.mutable_message_type(0)->mutable_field(0)->mutable_json_name(),
+      // the math here leaks the implementation details of AllocateFieldNames.
+      kNamesImplLimit - 3 * (1 + proto.message_type(0).field(0).name().size()) -
+          proto.message_type(0).name().size() - proto.package().size() - 3,
+      "Name too long");
+  // FieldDescriptor::name (extension)
+  proto = MakeFile(R"pb(name: "foo.proto"
+                        message_type {
+                          name: "Message"
+                          extension_range { start: 1 end: 2 }
+                        }
+                        extension {
+                          name: "extension"
+                          number: 1
+                          type: TYPE_INT32
+                          extendee: "Message"
+                        })pb");
+  TestBuildFileOnNameLimits(proto, proto.mutable_extension(0)->mutable_name(),
+                            kNamesImplLimit - 1, "Name too long");
+  // FieldDescriptor::full_name (extension)
+  proto = MakeFile(R"pb(name: "foo.proto"
+                        package: "Package"
+                        message_type {
+                          name: "Message"
+                          extension_range { start: 1 end: 2 }
+                        }
+                        extension {
+                          name: "extension"
+                          number: 1
+                          type: TYPE_INT32
+                          extendee: "Message"
+                        })pb");
+  TestBuildFileOnNameLimits(proto, proto.mutable_extension(0)->mutable_name(),
+                            kNamesImplLimit - proto.package().size() - 1,
+                            "Name too long");
+  // No OneofDescriptor::name, because that is always within a message.
+  // OneofDescriptor::full_name
+  proto = MakeFile(
+      R"pb(name: "foo.proto"
+           message_type {
+             name: "Message"
+             oneof_decl { name: "oneof" }
+             field { name: 'field' number: 1 type: TYPE_INT64 oneof_index: 0 }
+           }
+      )pb");
+  TestBuildFileOnNameLimits(
+      proto,
+      proto.mutable_message_type(0)->mutable_oneof_decl(0)->mutable_name(),
+      kNamesImplLimit - proto.message_type(0).name().size() - 1,
+      "Name too long");
+  // EnumDescriptor::name
+  proto = MakeFile(R"pb(name: "foo.proto"
+                        enum_type {
+                          name: "Enum"
+                          value { name: "VALUE" number: 1 }
+                        })pb");
+  TestBuildFileOnNameLimits(proto, proto.mutable_enum_type(0)->mutable_name(),
+                            kNamesImplLimit, "Name too long");
+  // EnumDescriptor::full_name
+  proto = MakeFile(R"pb(name: "foo.proto"
+                        package: "Package"
+                        enum_type {
+                          name: "Enum"
+                          value { name: "VALUE" number: 1 }
+                        })pb");
+  TestBuildFileOnNameLimits(proto, proto.mutable_enum_type(0)->mutable_name(),
+                            kNamesImplLimit - proto.package().size() - 1,
+                            "Name too long");
+  // EnumDescriptor::reserved_name
+  proto = MakeFile(R"pb(name: "foo.proto"
+                        enum_type {
+                          name: "Enum"
+                          value { name: "VALUE" number: 1 }
+                          reserved_name: "reserved"
+                        })pb");
+  TestBuildFileOnNameLimits(
+      proto, proto.mutable_enum_type(0)->mutable_reserved_name(0),
+      limits.kReservedName, "Reserved name too long");
+  // EnumValueDescriptor::name
+  proto = MakeFile(R"pb(name: "foo.proto"
+                        enum_type {
+                          name: "Enum"
+                          value { name: "VALUE" number: 1 }
+                        })pb");
+  TestBuildFileOnNameLimits(
+      proto, proto.mutable_enum_type(0)->mutable_value(0)->mutable_name(),
+      kNamesImplLimit, "Name too long");
+  // EnumValueDescriptor::full_name
+  proto = MakeFile(R"pb(name: "foo.proto"
+                        package: "Package"
+                        enum_type {
+                          name: "Enum"
+                          value { name: "VALUE" number: 1 }
+                        })pb");
+  TestBuildFileOnNameLimits(
+      proto, proto.mutable_enum_type(0)->mutable_value(0)->mutable_name(),
+      kNamesImplLimit - proto.package().size() - 1, "Name too long");
+  // ServiceDescriptor::full_name
+  proto = MakeFile(R"pb(name: "foo.proto"
+                        package: "Package"
+                        service { name: "Service" })pb");
+  TestBuildFileOnNameLimits(proto, proto.mutable_service(0)->mutable_name(),
+                            kNamesImplLimit - proto.package().size() - 1,
+                            "Name too long");
+  // MethodDescriptor::full_name
+  proto = MakeFile(R"pb(name: "foo.proto"
+                        message_type { name: "M" }
+                        service {
+                          name: "Service"
+                          method { name: "A" input_type: "M" output_type: "M" }
+                        })pb");
+  TestBuildFileOnNameLimits(
+      proto, proto.mutable_service(0)->mutable_method(0)->mutable_name(),
+      kNamesImplLimit - proto.service(0).name().size() - 1, "Name too long");
+}
 
 // ===================================================================
 
@@ -2194,10 +2543,12 @@ TEST_F(ExtensionDescriptorTest, Extensions) {
   EXPECT_EQ(moo_, bar_->extension(0)->message_type());
   EXPECT_EQ(moo_, bar_->extension(1)->message_type());
 
-  EXPECT_EQ(FieldDescriptor::LABEL_OPTIONAL, foo_file_->extension(0)->label());
-  EXPECT_EQ(FieldDescriptor::LABEL_REPEATED, foo_file_->extension(1)->label());
-  EXPECT_EQ(FieldDescriptor::LABEL_OPTIONAL, bar_->extension(0)->label());
-  EXPECT_EQ(FieldDescriptor::LABEL_REPEATED, bar_->extension(1)->label());
+  EXPECT_FALSE(foo_file_->extension(0)->is_required());
+  EXPECT_FALSE(foo_file_->extension(0)->is_repeated());
+  EXPECT_TRUE(foo_file_->extension(1)->is_repeated());
+  EXPECT_FALSE(bar_->extension(0)->is_required());
+  EXPECT_FALSE(bar_->extension(0)->is_repeated());
+  EXPECT_TRUE(bar_->extension(1)->is_repeated());
 
   EXPECT_EQ(foo_, foo_file_->extension(0)->containing_type());
   EXPECT_EQ(foo_, foo_file_->extension(1)->containing_type());
@@ -3073,9 +3424,9 @@ class HasHasbitTest : public testing::TestWithParam<HasHasbitTestParam> {
 TEST_P(HasHasbitTest, TestHasHasbitExplicitPresence) {
   EXPECT_EQ(GetField()->has_presence(),
             GetParam().expected_output.expected_has_presence);
-  EXPECT_EQ(GetFieldHasbitMode(GetField()),
+  EXPECT_EQ(GetFieldHasbitModeWithoutProfile(GetField()),
             GetParam().expected_output.expected_hasbitmode);
-  EXPECT_EQ(HasHasbit(GetField()),
+  EXPECT_EQ(HasHasbitWithoutProfile(GetField()),
             GetParam().expected_output.expected_has_hasbit);
 }
 
@@ -3107,24 +3458,26 @@ INSTANTIATE_TEST_SUITE_P(
                                /*expected_has_hasbit=*/true,
                            }},
         // Test case: proto2 repeated fields
-        HasHasbitTestParam{R"pb(name: 'foo.proto'
-                                package: 'foo'
-                                syntax: 'proto2'
-                                message_type {
-                                  name: 'FooMessage'
-                                  field {
-                                    name: 'f'
-                                    number: 1
-                                    type: TYPE_STRING
-                                    label: LABEL_REPEATED
-                                  }
-                                }
-                           )pb",
-                           /*expected_output=*/{
-                               /*expected_hasbitmode=*/HasbitMode::kNoHasbit,
-                               /*expected_has_presence=*/false,
-                               /*expected_has_hasbit=*/false,
-                           }},
+        HasHasbitTestParam{
+            R"pb(name: 'foo.proto'
+                 package: 'foo'
+                 syntax: 'proto2'
+                 message_type {
+                   name: 'FooMessage'
+                   field {
+                     name: 'f'
+                     number: 1
+                     type: TYPE_STRING
+                     label: LABEL_REPEATED
+                   }
+                 }
+            )pb",
+            /*expected_output=*/
+            {
+                /*expected_hasbitmode=*/HasbitMode::kHintHasbit,
+                /*expected_has_presence=*/false,
+                /*expected_has_hasbit=*/true,
+            }},
         // Test case: proto3 singular fields
         HasHasbitTestParam{R"pb(name: 'foo.proto'
                                 package: 'foo'
@@ -3168,24 +3521,26 @@ INSTANTIATE_TEST_SUITE_P(
                 /*expected_has_hasbit=*/true,
             }},
         // Test case: proto3 repeated fields
-        HasHasbitTestParam{R"pb(name: 'foo.proto'
-                                package: 'foo'
-                                syntax: 'proto3'
-                                message_type {
-                                  name: 'FooMessage'
-                                  field {
-                                    name: 'f'
-                                    number: 1
-                                    type: TYPE_STRING
-                                    label: LABEL_REPEATED
-                                  }
-                                }
-                           )pb",
-                           /*expected_output=*/{
-                               /*expected_hasbitmode=*/HasbitMode::kNoHasbit,
-                               /*expected_has_presence=*/false,
-                               /*expected_has_hasbit=*/false,
-                           }},
+        HasHasbitTestParam{
+            R"pb(name: 'foo.proto'
+                 package: 'foo'
+                 syntax: 'proto3'
+                 message_type {
+                   name: 'FooMessage'
+                   field {
+                     name: 'f'
+                     number: 1
+                     type: TYPE_STRING
+                     label: LABEL_REPEATED
+                   }
+                 }
+            )pb",
+            /*expected_output=*/
+            {
+                /*expected_hasbitmode=*/HasbitMode::kHintHasbit,
+                /*expected_has_presence=*/false,
+                /*expected_has_hasbit=*/true,
+            }},
         // Test case: proto2 extension fields.
         // Note that extension fields don't have hasbits.
         HasHasbitTestParam{
@@ -3316,25 +3671,27 @@ INSTANTIATE_TEST_SUITE_P(
             }},
         // Test case: repeated fields.
         // Note that repeated fields can't specify presence.
-        HasHasbitTestParam{R"pb(name: 'foo.proto'
-                                package: 'foo'
-                                syntax: 'editions'
-                                edition: EDITION_2023
-                                message_type {
-                                  name: 'FooMessage'
-                                  field {
-                                    name: 'f'
-                                    number: 1
-                                    type: TYPE_STRING
-                                    label: LABEL_REPEATED
-                                  }
-                                }
-                           )pb",
-                           /*expected_output=*/{
-                               /*expected_hasbitmode=*/HasbitMode::kNoHasbit,
-                               /*expected_has_presence=*/false,
-                               /*expected_has_hasbit=*/false,
-                           }},
+        HasHasbitTestParam{
+            R"pb(name: 'foo.proto'
+                 package: 'foo'
+                 syntax: 'editions'
+                 edition: EDITION_2023
+                 message_type {
+                   name: 'FooMessage'
+                   field {
+                     name: 'f'
+                     number: 1
+                     type: TYPE_STRING
+                     label: LABEL_REPEATED
+                   }
+                 }
+            )pb",
+            /*expected_output=*/
+            {
+                /*expected_hasbitmode=*/HasbitMode::kHintHasbit,
+                /*expected_has_presence=*/false,
+                /*expected_has_hasbit=*/true,
+            }},
         // Test case: extension fields.
         // Note that extension fields don't have hasbits.
         HasHasbitTestParam{
@@ -3370,11 +3727,9 @@ INSTANTIATE_TEST_SUITE_P(
 enum DescriptorPoolMode { NO_DATABASE, FALLBACK_DATABASE };
 
 class AllowUnknownDependenciesTest
-    : public testing::TestWithParam<
-          std::tuple<DescriptorPoolMode, const char*>> {
+    : public testing::TestWithParam<DescriptorPoolMode> {
  protected:
-  DescriptorPoolMode mode() { return std::get<0>(GetParam()); }
-  const char* syntax() { return std::get<1>(GetParam()); }
+  DescriptorPoolMode mode() { return GetParam(); }
 
   void SetUp() override {
     FileDescriptorProto foo_proto, bar_proto;
@@ -3391,35 +3746,47 @@ class AllowUnknownDependenciesTest
     pool_->AllowUnknownDependencies();
 
     ASSERT_TRUE(TextFormat::ParseFromString(
-        "name: 'foo.proto'"
-        "dependency: 'bar.proto'"
-        "dependency: 'baz.proto'"
-        "message_type {"
-        "  name: 'Foo'"
-        "  field { name:'bar' number:1 label:LABEL_OPTIONAL type_name:'Bar' }"
-        "  field { name:'baz' number:2 label:LABEL_OPTIONAL type_name:'Baz' }"
-        "  field { name:'moo' number:3 label:LABEL_OPTIONAL"
-        "    type_name: '.corge.Moo'"
-        "    type: TYPE_ENUM"
-        "    options {"
-        "      uninterpreted_option {"
-        "        name {"
-        "          name_part: 'grault'"
-        "          is_extension: true"
-        "        }"
-        "        positive_int_value: 1234"
-        "      }"
-        "    }"
-        "  }"
-        "}",
+        R"pb(
+          name: 'foo.proto'
+          edition: EDITION_2024
+          dependency: 'bar.proto'
+          dependency: 'baz.proto'
+          option_dependency: 'qux.proto'
+          message_type {
+            name: 'Foo'
+            field {
+              name: 'bar'
+              number: 1
+              label: LABEL_OPTIONAL
+              type_name: 'Bar'
+            }
+            field {
+              name: 'baz'
+              number: 2
+              label: LABEL_OPTIONAL
+              type_name: 'Baz'
+            }
+            field {
+              name: 'moo'
+              number: 3
+              label: LABEL_OPTIONAL
+              type_name: '.corge.Moo'
+              type: TYPE_ENUM
+              options {
+                uninterpreted_option {
+                  name { name_part: 'grault' is_extension: true }
+                  positive_int_value: 1234
+                }
+              }
+            }
+          }
+        )pb",
         &foo_proto));
-    foo_proto.set_syntax(syntax());
 
     ASSERT_TRUE(
         TextFormat::ParseFromString("name: 'bar.proto'"
                                     "message_type { name: 'Bar' }",
                                     &bar_proto));
-    bar_proto.set_syntax(syntax());
 
     // Collect pointers to stuff.
     bar_file_ = BuildFile(bar_proto);
@@ -3479,7 +3846,6 @@ TEST_P(AllowUnknownDependenciesTest, PlaceholderFile) {
   // Placeholder files should not be findable.
   EXPECT_EQ(bar_file_, pool_->FindFileByName(bar_file_->name()));
   EXPECT_TRUE(pool_->FindFileByName(baz_file->name()) == nullptr);
-
   // Copy*To should not crash for placeholder files.
   FileDescriptorProto baz_file_proto;
   baz_file->CopyTo(&baz_file_proto);
@@ -3511,6 +3877,15 @@ TEST_P(AllowUnknownDependenciesTest, PlaceholderTypes) {
   EXPECT_EQ(bar_type_, pool_->FindMessageTypeByName(bar_type_->full_name()));
   EXPECT_TRUE(pool_->FindMessageTypeByName(baz_type->full_name()) == nullptr);
   EXPECT_TRUE(pool_->FindEnumTypeByName(moo_type->full_name()) == nullptr);
+}
+
+TEST_P(AllowUnknownDependenciesTest, UnknownOptionDependency) {
+  ASSERT_EQ(1, foo_file_->option_dependency_count());
+  EXPECT_EQ("qux.proto", foo_file_->option_dependency_name(0));
+
+  // Unknown option dependencies should not be findable.
+  EXPECT_TRUE(pool_->FindFileByName(foo_file_->option_dependency_name(0)) ==
+              nullptr);
 }
 
 TEST_P(AllowUnknownDependenciesTest, CopyTo) {
@@ -3624,6 +3999,121 @@ TEST_P(AllowUnknownDependenciesTest, CustomOption) {
   EXPECT_EQ(2, file->options().uninterpreted_option_size());
 }
 
+TEST_P(AllowUnknownDependenciesTest, MissingTypeAggregateOption) {
+  // Test that we can use an aggregate custom option with a missing type.
+
+  FileDescriptorProto file_proto;
+  FileDescriptorProto::descriptor()->file()->CopyTo(&file_proto);
+  ASSERT_TRUE(BuildFile(file_proto) != nullptr);
+
+  FileDescriptorProto option_proto;
+
+  ASSERT_TRUE(TextFormat::ParseFromString(
+      R"pb(
+        name: "unknown_custom_options.proto"
+        dependency: "google/protobuf/descriptor.proto"
+        extension {
+          extendee: "google.protobuf.FileOptions"
+          name: "some_option"
+          number: 123456
+          label: LABEL_OPTIONAL
+          type: TYPE_MESSAGE
+          type_name: "some_package.MissingMessage"
+        }
+        options {
+          uninterpreted_option {
+            name { name_part: "some_option" is_extension: true }
+            aggregate_value: "foo: 1 bar { baz: FOO }"
+          }
+        })pb",
+      &option_proto));
+
+  const FileDescriptor* file = BuildFile(option_proto);
+  ASSERT_TRUE(file != nullptr);
+
+  // Verify that no extension options were set, but they were left as
+  // uninterpreted_options.
+  std::vector<const FieldDescriptor*> fields;
+  file->options().GetReflection()->ListFields(file->options(), &fields);
+  EXPECT_EQ(fields.size(), 1);
+  EXPECT_EQ(file->options().unknown_fields().field_count(), 0);
+  EXPECT_EQ(file->options().uninterpreted_option_size(), 1);
+}
+
+TEST_P(AllowUnknownDependenciesTest, MissingNestedTypeAggregateOption) {
+  // Test that we can use an aggregate custom option with a missing type.
+
+  FileDescriptorProto file_proto;
+  FileDescriptorProto::descriptor()->file()->CopyTo(&file_proto);
+  ASSERT_TRUE(BuildFile(file_proto) != nullptr);
+
+  FileDescriptorProto option_proto;
+
+  ASSERT_TRUE(TextFormat::ParseFromString(
+      R"pb(
+        name: "unknown_custom_options.proto"
+        dependency: "google/protobuf/descriptor.proto"
+        extension {
+          extendee: "google.protobuf.MessageOptions"
+          name: "some_option"
+          number: 123456
+          label: LABEL_OPTIONAL
+          type: TYPE_MESSAGE
+          type_name: "ExtensionType"
+        }
+        message_type {
+          name: "ExtensionType"
+          field { name: "int" number: 1 label: LABEL_OPTIONAL type: TYPE_INT32 }
+          field {
+            name: "msg"
+            number: 2
+            label: LABEL_OPTIONAL
+            type: TYPE_MESSAGE
+            type_name: "some_package.MissingMessage"
+          }
+        }
+        message_type {
+          name: "MessageMissing"
+          options {
+            uninterpreted_option {
+              name { name_part: "some_option" is_extension: true }
+              aggregate_value: "int: 1 msg { baz: FOO }"
+            }
+          }
+        }
+        message_type {
+          name: "MessageValid"
+          options {
+            uninterpreted_option {
+              name { name_part: "some_option" is_extension: true }
+              aggregate_value: "int: 9"
+            }
+          }
+        })pb",
+      &option_proto));
+
+  const FileDescriptor* file = BuildFile(option_proto);
+  ASSERT_TRUE(file != nullptr);
+
+  // Verify that no extension options were set, but they were left as
+  // uninterpreted_options.
+  const Descriptor* message = file->FindMessageTypeByName("MessageMissing");
+  ASSERT_NE(message, nullptr);
+  std::vector<const FieldDescriptor*> fields;
+  message->options().GetReflection()->ListFields(message->options(), &fields);
+  EXPECT_EQ(fields.size(), 1);
+  EXPECT_EQ(message->options().unknown_fields().field_count(), 0);
+  EXPECT_EQ(message->options().uninterpreted_option_size(), 1);
+
+  // Aggregate options without missing types should be resolved.
+  message = file->FindMessageTypeByName("MessageValid");
+  ASSERT_NE(message, nullptr);
+  message->options().GetReflection()->ListFields(message->options(), &fields);
+  EXPECT_EQ(fields.size(), 0);
+  EXPECT_EQ(message->options().unknown_fields().field_count(), 1);
+  EXPECT_EQ(message->options().uninterpreted_option_size(), 0);
+}
+
 TEST_P(AllowUnknownDependenciesTest,
        UndeclaredDependencyTriggersBuildOfDependency) {
   // Crazy case: suppose foo.proto refers to a symbol without declaring the
@@ -3696,9 +4186,7 @@ TEST_P(AllowUnknownDependenciesTest,
 }
 
 INSTANTIATE_TEST_SUITE_P(DatabaseSource, AllowUnknownDependenciesTest,
-                         testing::Combine(testing::Values(NO_DATABASE,
-                                                          FALLBACK_DATABASE),
-                                          testing::Values("proto2", "proto3")));
+                         testing::Values(NO_DATABASE, FALLBACK_DATABASE));
 
 // ===================================================================
 
@@ -3856,7 +4344,7 @@ TEST(CustomOptions, ComplexExtensionOptions) {
   EXPECT_EQ(24, options->GetExtension(proto2_unittest::complexopt6).xyzzy());
 }
 
-TEST(CustomOptions, OptionsFromOtherFile) {
+TEST(CustomOptions, OptionsFromDependency) {
   // Test that to use a custom option, we only need to import the file
   // defining the option; we do not also have to import descriptor.proto.
   DescriptorPool pool;
@@ -3918,6 +4406,88 @@ TEST(CustomOptions, OptionsFromOtherFile) {
   EXPECT_EQ(FileOptions::SPEED, file->options().optimize_for());
 }
 
+TEST(CustomOptions, OptionsFromOptionDependency) {
+  // Test that to use a custom option, we only need to import the file
+  // defining the option; we do not also have to import descriptor.proto.
+  DescriptorPool pool;
+  {
+    FileDescriptorProto file_proto;
+    FileDescriptorProto::descriptor()->file()->CopyTo(&file_proto);
+    ASSERT_TRUE(pool.BuildFile(file_proto) != nullptr);
+  }
+  {
+    // We have to import the Any dependency.
+    FileDescriptorProto any_proto;
+    google::protobuf::Any::descriptor()->file()->CopyTo(&any_proto);
+    ASSERT_TRUE(pool.BuildFile(any_proto) != nullptr);
+  }
+  FileDescriptorProto file_proto;
+  proto2_unittest::TestMessageWithCustomOptions::descriptor()->file()->CopyTo(
+      &file_proto);
+  ASSERT_TRUE(pool.BuildFile(file_proto) != nullptr);
+
+  ASSERT_TRUE(TextFormat::ParseFromString(
+      R"pb(name: "custom_options_import.proto"
+           edition: EDITION_2024
+           package: "proto2_unittest"
+           option_dependency: "google/protobuf/unittest_custom_options.proto"
+           options {
+             uninterpreted_option {
+               name { name_part: "file_opt1" is_extension: true }
+               positive_int_value: 1234
+             }
+           })pb",
+      &file_proto));
+
+  const FileDescriptor* file = pool.BuildFile(file_proto);
+  ASSERT_TRUE(file != nullptr);
+  EXPECT_EQ(1234, file->options().GetExtension(proto2_unittest::file_opt1));
+  EXPECT_EQ(FileOptions::SPEED, file->options().optimize_for());
+}
+
+TEST(CustomOptions, OptionExtensionFromOptionDependency) {
+  DescriptorPool pool;
+  {
+    FileDescriptorProto file_proto;
+    FileDescriptorProto::descriptor()->file()->CopyTo(&file_proto);
+    ASSERT_TRUE(pool.BuildFile(file_proto) != nullptr);
+  }
+  {
+    // We have to import the Any dependency.
+    FileDescriptorProto any_proto;
+    google::protobuf::Any::descriptor()->file()->CopyTo(&any_proto);
+    ASSERT_TRUE(pool.BuildFile(any_proto) != nullptr);
+  }
+  FileDescriptorProto file_proto;
+  proto2_unittest::TestMessageWithCustomOptions::descriptor()->file()->CopyTo(
+      &file_proto);
+  ASSERT_TRUE(pool.BuildFile(file_proto) != nullptr);
+
+  ASSERT_TRUE(TextFormat::ParseFromString(
+      R"pb(name: "custom_options_import.proto"
+           syntax: "editions"
+           edition: EDITION_2024
+           package: "proto2_unittest"
+           option_dependency: "google/protobuf/unittest_custom_options.proto"
+           message_type {
+             name: "Foo"
+             options {
+               uninterpreted_option {
+                 name { name_part: "complex_opt1" is_extension: true }
+                 aggregate_value: "[proto2_unittest.mooo]: 1234"
+               }
+             }
+           })pb",
+      &file_proto));
+  const FileDescriptor* file = pool.BuildFile(file_proto);
+  ASSERT_TRUE(file != nullptr);
+  EXPECT_EQ(1, file->message_type_count());
+  EXPECT_EQ(1234, file->message_type(0)
+                      ->options()
+                      .GetExtension(proto2_unittest::complex_opt1)
+                      .GetExtension(proto2_unittest::mooo));
+}
+
 TEST(CustomOptions, MessageOptionThreeFieldsSet) {
   // This tests a bug which previously existed in custom options parsing.  The
   // bug occurred when you defined a custom option with message type and then
@@ -3952,8 +4522,10 @@ TEST(CustomOptions, MessageOptionThreeFieldsSet) {
   //   }
   ASSERT_TRUE(TextFormat::ParseFromString(
       "name: \"custom_options_import.proto\" "
+      "edition: EDITION_2024 "
       "package: \"proto2_unittest\" "
-      "dependency: \"google/protobuf/unittest_custom_options.proto\" "
+      "option_dependency: "
+      "\"google/protobuf/unittest_custom_options.proto\" "
       "message_type { "
       "  name: \"Foo\" "
       "  options { "
@@ -4036,8 +4608,10 @@ TEST(CustomOptions, MessageOptionRepeatedLeafFieldSet) {
   //   }
   ASSERT_TRUE(TextFormat::ParseFromString(
       "name: \"custom_options_import.proto\" "
+      "edition: EDITION_2024 "
       "package: \"proto2_unittest\" "
-      "dependency: \"google/protobuf/unittest_custom_options.proto\" "
+      "option_dependency: "
+      "\"google/protobuf/unittest_custom_options.proto\" "
       "message_type { "
       "  name: \"Foo\" "
       "  options { "
@@ -4123,8 +4697,10 @@ TEST(CustomOptions, MessageOptionRepeatedMsgFieldSet) {
   //   }
   ASSERT_TRUE(TextFormat::ParseFromString(
       "name: \"custom_options_import.proto\" "
+      "edition: EDITION_2024 "
       "package: \"proto2_unittest\" "
-      "dependency: \"google/protobuf/unittest_custom_options.proto\" "
+      "option_dependency: "
+      "\"google/protobuf/unittest_custom_options.proto\" "
       "message_type { "
       "  name: \"Foo\" "
       "  options { "
@@ -4250,6 +4826,43 @@ TEST(CustomOptions, UnusedImportError) {
       "name: \"custom_options_import.proto\" "
       "package: \"proto2_unittest\" "
       "dependency: \"google/protobuf/unittest_custom_options.proto\" ",
+      &file_proto));
+
+  MockErrorCollector error_collector;
+  EXPECT_FALSE(pool.BuildFileCollectingErrors(file_proto, &error_collector));
+  EXPECT_EQ(
+      "custom_options_import.proto: "
+      "google/protobuf/unittest_custom_options.proto: IMPORT: Import "
+      "google/protobuf/unittest_custom_options.proto is unused.\n",
+      error_collector.text_);
+}
+
+TEST(CustomOptions, UnusedOptionImportError) {
+  DescriptorPool pool;
+
+  {
+    FileDescriptorProto file_proto;
+    FileDescriptorProto::descriptor()->file()->CopyTo(&file_proto);
+    ASSERT_TRUE(pool.BuildFile(file_proto) != nullptr);
+  }
+  {
+    FileDescriptorProto any_proto;
+    google::protobuf::Any::descriptor()->file()->CopyTo(&any_proto);
+    ASSERT_TRUE(pool.BuildFile(any_proto) != nullptr);
+  }
+  FileDescriptorProto file_proto;
+  proto2_unittest::TestMessageWithCustomOptions::descriptor()->file()->CopyTo(
+      &file_proto);
+  ASSERT_TRUE(pool.BuildFile(file_proto) != nullptr);
+
+  pool.AddDirectInputFile("custom_options_import.proto", true);
+  ASSERT_TRUE(TextFormat::ParseFromString(
+      R"pb(
+        name: "custom_options_import.proto"
+        edition: EDITION_2024
+        package: "proto2_unittest"
+        option_dependency: "google/protobuf/unittest_custom_options.proto"
+      )pb",
       &file_proto));
 
   MockErrorCollector error_collector;
@@ -4391,115 +5004,155 @@ TEST(CustomOptions, DebugString) {
       descriptor->DebugString());
 }
 
+TEST(CustomOptions, FeatureSupportInvalidDeprecatedAfterRemoved) {
+  DescriptorPool pool;
+  pool.EnforceFeatureSupportValidation(true);
+
+  FileDescriptorProto file_proto;
+  FileDescriptorProto::descriptor()->file()->CopyTo(&file_proto);
+  ASSERT_TRUE(pool.BuildFile(file_proto) != nullptr);
+
+  ASSERT_TRUE(TextFormat::ParseFromString(
+      R"pb(
+        name: "foo.proto"
+        edition: EDITION_2024
+        package: "proto2_unittest"
+        dependency: "google/protobuf/descriptor.proto"
+        extension {
+          name: "file_opt1"
+          number: 7739974
+          label: LABEL_OPTIONAL
+          type: TYPE_UINT64
+          extendee: ".google.protobuf.FieldOptions"
+          options {
+            feature_support {
+              edition_introduced: EDITION_2023
+              edition_deprecated: EDITION_2024
+              deprecation_warning: "warning"
+              edition_removed: EDITION_2024
+              removal_error: "Custom feature removal error"
+            }
+          }
+        })pb",
+      &file_proto));
+
+  MockErrorCollector error_collector;
+  EXPECT_FALSE(pool.BuildFileCollectingErrors(file_proto, &error_collector));
+  EXPECT_EQ(error_collector.text_,
+            "foo.proto: proto2_unittest.file_opt1: OPTION_NAME: proto"
+            "2_unittest.file_opt1 was deprecated after it was removed.\n");
+}
+
+TEST(CustomOptions, FeatureSupportInvalidValueDeprecatedAfterOption) {
+  DescriptorPool pool;
+  pool.EnforceFeatureSupportValidation(true);
+
+  FileDescriptorProto file_proto;
+  FileDescriptorProto::descriptor()->file()->CopyTo(&file_proto);
+  ASSERT_TRUE(pool.BuildFile(file_proto) != nullptr);
+
+  ASSERT_TRUE(TextFormat::ParseFromString(
+      R"pb(
+        name: "foo.proto"
+        edition: EDITION_2024
+        package: "proto2_unittest"
+        dependency: "google/protobuf/descriptor.proto"
+        enum_type {
+          name: "Foo"
+          value { name: "UNKNOWN" number: 0 }
+          value {
+            name: "VALUE"
+            number: 1
+            options {
+              feature_support {
+                edition_deprecated: EDITION_99997_TEST_ONLY
+                deprecation_warning: "warning"
+              }
+            }
+          }
+        }
+        message_type {
+          name: "Bar"
+          extension {
+            name: "bool_field"
+            number: 7739973
+            label: LABEL_OPTIONAL
+            type: TYPE_ENUM
+            type_name: "Foo"
+            extendee: ".google.protobuf.FieldOptions"
+            options {
+              feature_support {
+                edition_introduced: EDITION_2023
+                edition_deprecated: EDITION_2024
+                deprecation_warning: "warning"
+              }
+            }
+          }
+        })pb",
+      &file_proto));
+
+  MockErrorCollector error_collector;
+  EXPECT_FALSE(pool.BuildFileCollectingErrors(file_proto, &error_collector));
+  EXPECT_THAT(error_collector.text_,
+              testing::HasSubstr(
+                  "foo.proto: proto2_unittest.Bar.bool_field: "
+                  "OPTION_NAME: value proto2_unittest.VALUE was "
+                  "deprecated after proto2_unittest.Bar.bool_field was.\n"));
+}
+
+TEST(CustomOptions, FeatureSupportValid) {
+  DescriptorPool pool;
+  pool.EnforceFeatureSupportValidation(true);
+
+  FileDescriptorProto file_proto;
+  FileDescriptorProto::descriptor()->file()->CopyTo(&file_proto);
+  ASSERT_TRUE(pool.BuildFile(file_proto) != nullptr);
+
+  ASSERT_TRUE(TextFormat::ParseFromString(
+      R"pb(
+        name: "foo.proto"
+        edition: EDITION_2024
+        package: "proto2_unittest"
+        dependency: "google/protobuf/descriptor.proto"
+        enum_type {
+          name: "Foo"
+          value { name: "UNKNOWN" number: 0 }
+          value {
+            name: "VALUE"
+            number: 1
+            options {
+              feature_support {
+                edition_introduced: EDITION_2024
+                edition_deprecated: EDITION_99997_TEST_ONLY
+                deprecation_warning: "warning"
+              }
+            }
+          }
+        }
+        message_type {
+          name: "Bar"
+          extension {
+            name: "bool_field"
+            number: 7739971
+            label: LABEL_OPTIONAL
+            type: TYPE_ENUM
+            type_name: "Foo"
+            extendee: ".google.protobuf.FieldOptions"
+            options {
+              feature_support {
+                edition_introduced: EDITION_2023
+                edition_removed: EDITION_99998_TEST_ONLY
+                removal_error: "removed"
+              }
+            }
+          }
+        })pb",
+      &file_proto));
+
+  EXPECT_NE(pool.BuildFile(file_proto), nullptr);
+}
+
 // ===================================================================
-
-
-class ValidationErrorTest : public testing::Test {
- protected:
-  void SetUp() override {
-    // Enable extension declaration enforcement since most test cases want to
-    // exercise the full validation.
-    pool_.EnforceExtensionDeclarations(ExtDeclEnforcementLevel::kAllExtensions);
-  }
-  // Parse file_text as a FileDescriptorProto in text format and add it
-  // to the DescriptorPool.  Expect no errors.
-  const FileDescriptor* BuildFile(absl::string_view file_text) {
-    FileDescriptorProto file_proto;
-    EXPECT_TRUE(TextFormat::ParseFromString(file_text, &file_proto));
-    return ABSL_DIE_IF_NULL(pool_.BuildFile(file_proto));
-  }
-
-  FileDescriptorProto ParseFile(absl::string_view file_name,
-                                absl::string_view file_text) {
-    io::ArrayInputStream input_stream(file_text.data(), file_text.size());
-    SimpleErrorCollector error_collector;
-    io::Tokenizer tokenizer(&input_stream, &error_collector);
-    compiler::Parser parser;
-    parser.RecordErrorsTo(&error_collector);
-    FileDescriptorProto proto;
-    ABSL_CHECK(parser.Parse(&tokenizer, &proto))
-        << error_collector.last_error() << "\n"
-        << file_text;
-    ABSL_CHECK_EQ("", error_collector.last_error());
-    proto.set_name(file_name);
-    return proto;
-  }
-
-  const FileDescriptor* ParseAndBuildFile(absl::string_view file_name,
-                                          absl::string_view file_text) {
-    return pool_.BuildFile(ParseFile(file_name, file_text));
-  }
-
-
-  // Add file_proto to the DescriptorPool. Expect errors to be produced which
-  // match the given error text.
-  void BuildFileWithErrors(const FileDescriptorProto& file_proto,
-                           const std::string& expected_errors) {
-    MockErrorCollector error_collector;
-    EXPECT_TRUE(pool_.BuildFileCollectingErrors(file_proto, &error_collector) ==
-                nullptr);
-    EXPECT_EQ(expected_errors, error_collector.text_);
-  }
-
-  // Parse file_text as a FileDescriptorProto in text format and add it
-  // to the DescriptorPool.  Expect errors to be produced which match the
-  // given error text.
-  void BuildFileWithErrors(const std::string& file_text,
-                           const std::string& expected_errors) {
-    FileDescriptorProto file_proto;
-    ASSERT_TRUE(TextFormat::ParseFromString(file_text, &file_proto));
-    BuildFileWithErrors(file_proto, expected_errors);
-  }
-
-  // Parse a proto file and build it.  Expect errors to be produced which match
-  // the given error text.
-  void ParseAndBuildFileWithErrors(absl::string_view file_name,
-                                   absl::string_view file_text,
-                                   absl::string_view expected_errors) {
-    MockErrorCollector error_collector;
-    EXPECT_TRUE(pool_.BuildFileCollectingErrors(ParseFile(file_name, file_text),
-                                                &error_collector) == nullptr);
-    EXPECT_EQ(expected_errors, error_collector.text_);
-  }
-
-  // Parse file_text as a FileDescriptorProto in text format and add it
-  // to the DescriptorPool.  Expect errors to be produced which match the
-  // given warning text.
-  void BuildFileWithWarnings(const std::string& file_text,
-                             const std::string& expected_warnings) {
-    FileDescriptorProto file_proto;
-    ASSERT_TRUE(TextFormat::ParseFromString(file_text, &file_proto));
-
-    MockErrorCollector error_collector;
-    EXPECT_TRUE(pool_.BuildFileCollectingErrors(file_proto, &error_collector));
-    EXPECT_EQ(expected_warnings, error_collector.warning_text_);
-  }
-
-  // Builds some already-parsed file in our test pool.
-  void BuildFileInTestPool(const FileDescriptor* file) {
-    FileDescriptorProto file_proto;
-    file->CopyTo(&file_proto);
-    ASSERT_TRUE(pool_.BuildFile(file_proto) != nullptr);
-  }
-
-  // Build descriptor.proto in our test pool. This allows us to extend it in
-  // the test pool, so we can test custom options.
-  void BuildDescriptorMessagesInTestPool() {
-    BuildFileInTestPool(DescriptorProto::descriptor()->file());
-  }
-
-  void BuildDescriptorMessagesInTestPoolWithErrors(
-      absl::string_view expected_errors) {
-    FileDescriptorProto file_proto;
-    DescriptorProto::descriptor()->file()->CopyTo(&file_proto);
-    MockErrorCollector error_collector;
-    EXPECT_TRUE(pool_.BuildFileCollectingErrors(file_proto, &error_collector) ==
-                nullptr);
-    EXPECT_EQ(error_collector.text_, expected_errors);
-  }
-
-  DescriptorPool pool_;
-};
 
 TEST_F(ValidationErrorTest, AlreadyDefined) {
   BuildFileWithErrors(
@@ -5297,15 +5950,91 @@ TEST_F(ValidationErrorTest, OneofFieldsConsecutiveDefinition) {
 
 TEST_F(ValidationErrorTest, FieldNumberConflict) {
   BuildFileWithErrors(
-      "name: \"foo.proto\" "
-      "message_type {"
-      "  name: \"Foo\""
-      "  field { name: \"foo\" number: 1 label:LABEL_OPTIONAL type:TYPE_INT32 }"
-      "  field { name: \"bar\" number: 1 label:LABEL_OPTIONAL type:TYPE_INT32 }"
-      "}",
-
+      R"pb(
+        name: "foo.proto"
+        message_type {
+          name: "Foo"
+          field { name: "foo" number: 1 label: LABEL_OPTIONAL type: TYPE_INT32 }
+          field { name: "bar" number: 1 label: LABEL_OPTIONAL type: TYPE_INT32 }
+        }
+      )pb",
       "foo.proto: Foo.bar: NUMBER: Field number 1 has already been used in "
-      "\"Foo\" by field \"foo\".\n");
+      "\"Foo\" by field \"foo\". Next available field number is 2.\n");
+
+  // Now we add other fields, extension ranges, reserved fields, etc.
+  BuildFileWithErrors(
+      R"pb(
+        name: "foo.proto"
+        message_type {
+          name: "Foo"
+          field { name: "foo" number: 1 label: LABEL_OPTIONAL type: TYPE_INT32 }
+          field { name: "bar" number: 1 label: LABEL_OPTIONAL type: TYPE_INT32 }
+          field { name: "baz" number: 2 label: LABEL_OPTIONAL type: TYPE_INT32 }
+          extension_range { start: 3 end: 6 }
+          field { name: "bak" number: 6 label: LABEL_OPTIONAL type: TYPE_INT32 }
+          extension_range { start: 7 end: 10 }
+          field { name: "bm" number: 10 label: LABEL_OPTIONAL type: TYPE_INT32 }
+          reserved_range { start: 11 end: 20 }
+          field { name: "bt" number: 20 label: LABEL_OPTIONAL type: TYPE_INT32 }
+          field { name: "br" number: 22 label: LABEL_OPTIONAL type: TYPE_INT32 }
+        }
+      )pb",
+      "foo.proto: Foo.bar: NUMBER: Field number 1 has already been used in "
+      "\"Foo\" by field \"foo\". Next available field number is 21.\n");
+
+  // Now there are no available numbers.
+  BuildFileWithErrors(
+      R"pb(
+        name: "foo.proto"
+        message_type {
+          name: "Foo"
+          field { name: "foo" number: 1 label: LABEL_OPTIONAL type: TYPE_INT32 }
+          field { name: "bar" number: 1 label: LABEL_OPTIONAL type: TYPE_INT32 }
+          reserved_range { start: 2 end: 536870913 }
+        }
+      )pb",
+      "foo.proto: Foo.bar: NUMBER: Field number 1 has already been used in "
+      "\"Foo\" by field \"foo\". There are no available field numbers.\n");
+
+  // Overflow check. Exhaust the whole range, and make the field number INT_MAX.
+  BuildFileWithErrors(
+      R"pb(
+        name: "foo.proto"
+        message_type {
+          name: "Foo"
+          field { name: "foo" number: 2147483647 type: TYPE_INT32 }
+          field { name: "bar" number: 2147483647 type: TYPE_INT32 }
+          reserved_range { start: 1 end: 2147483647 }
+        }
+      )pb",
+      HasSubstr("There are no available field numbers."));
+  // Overflow check. Exhaust the whole range, and make ranges INT_MAX, INT_MIN.
+  // The input is invalid, so we only care that it doesn't trigger a sanitizer
+  // failure.
+  BuildFileWithErrors(
+      R"pb(
+        name: "foo.proto"
+        message_type {
+          name: "Foo"
+          field { name: "foo" number: 1 type: TYPE_INT32 }
+          field { name: "bar" number: 1 type: TYPE_INT32 }
+          extension_range { start: 2 end: 2147483647 }
+          extension_range { start: 2 end: -2147483648 }
+        }
+      )pb",
+      HasSubstr("field number"));
+  BuildFileWithErrors(
+      R"pb(
+        name: "foo.proto"
+        message_type {
+          name: "Foo"
+          field { name: "foo" number: 1 type: TYPE_INT32 }
+          field { name: "bar" number: 1 type: TYPE_INT32 }
+          reserved_range { start: 2 end: 2147483647 }
+          reserved_range { start: 2 end: -2147483648 }
+        }
+      )pb",
+      HasSubstr("field number"));
 }
 
 TEST_F(ValidationErrorTest, BadMessageSetExtensionType) {
@@ -5693,6 +6422,193 @@ TEST_F(ValidationErrorTest,
       "necessary import.\n");
 }
 
+class ImportOptionValidationErrorTest : public ValidationErrorTest {};
+
+TEST_F(ImportOptionValidationErrorTest, OptionDefinedInOptionDependency) {
+  BuildDescriptorMessagesInTestPool();
+  ParseAndBuildFile("bar.proto",
+                    R"schema(
+    syntax = "proto2";
+    import "google/protobuf/descriptor.proto";
+    message Bar {
+      optional int32 baz = 1;
+    }
+    extend google.protobuf.FieldOptions {
+      optional Bar bar = 5000;
+    })schema");
+  // Correct. "bar.proto" is option imported so bar is defined.
+  ParseAndBuildFile("foo.proto",
+                    R"schema(
+    edition = "2024";
+    import option "bar.proto";
+    message Foo {
+      int32 foo = 1 [(bar) = {baz: 1}];
+    })schema");
+}
+
+TEST_F(ImportOptionValidationErrorTest,
+       OptionDefinedInUnknownOptionDependencyErrors) {
+  BuildDescriptorMessagesInTestPool();
+  ParseAndBuildFileWithErrors("bar.proto",
+                              R"schema(
+    edition = "2024";
+    import option "baz.proto";
+    message Bar {
+      int32 bar = 1 [(baz) = {baz: 1}];
+    })schema",
+                              "bar.proto: baz.proto: IMPORT: Import "
+                              "\"baz.proto\" has not been loaded.\n");
+}
+
+TEST_F(ImportOptionValidationErrorTest,
+       OptionDefinedInTransitivePublicOptionDependency) {
+  BuildDescriptorMessagesInTestPool();
+  ParseAndBuildFile("bar.proto",
+                    R"schema(
+    syntax = "proto2";
+    import "google/protobuf/descriptor.proto";
+    message Bar {
+      optional int32 baz = 1;
+    }
+    extend google.protobuf.FieldOptions {
+      optional Bar bar = 5000;
+    })schema");
+  ParseAndBuildFile("forward.proto",
+                    R"schema(
+    edition = "2024";
+    import option "bar.proto";
+    )schema");
+  ParseAndBuildFile("forward2.proto",
+                    R"schema(
+    syntax = "proto2";
+    import public "forward.proto";
+    )schema");
+  // Incorrect. option imports of public imports are not transitive.
+  ParseAndBuildFileWithErrors(
+      "foo.proto",
+      R"schema(
+    syntax = "proto2";
+    import public "forward2.proto";
+    message Foo {
+      optional int32 foo = 1 [(bar) = {baz: 1}];
+    })schema",
+      "foo.proto: Foo.foo: OPTION_NAME: Option \"(bar)\" unknown. Ensure that "
+      "your proto "
+      "definition file imports the proto which defines the option (i.e. via "
+      "import option after edition 2024).\n");
+}
+
+TEST_F(ImportOptionValidationErrorTest,
+       OptionDefinedInTransitiveOptionPublicDependency) {
+  BuildDescriptorMessagesInTestPool();
+  ParseAndBuildFile("bar.proto",
+                    R"schema(
+    syntax = "proto2";
+    import "google/protobuf/descriptor.proto";
+    message Bar {
+      optional int32 baz = 1;
+    }
+    extend google.protobuf.FieldOptions {
+      optional Bar bar = 5000;
+    })schema");
+  ParseAndBuildFile("forward.proto",
+                    R"schema(
+    syntax = "proto2";
+    import public "bar.proto";
+    )schema");
+  ParseAndBuildFile("forward2.proto",
+                    R"schema(
+    syntax = "proto2";
+    import public "forward.proto";
+    )schema");
+  // Correct. public imports of option imports are transitive.
+  ParseAndBuildFile("foo.proto",
+                    R"schema(
+    edition = "2024";
+    import option "forward2.proto";
+    message Foo {
+      int32 foo = 1 [(bar) = {baz: 1}];
+    })schema");
+}
+
+TEST_F(ImportOptionValidationErrorTest,
+       FieldMessageTypeDefinedInOptionDependencyErrors) {
+  BuildDescriptorMessagesInTestPool();
+  ParseAndBuildFile("bar.proto",
+                    R"schema(
+    syntax = "proto2";
+    import "google/protobuf/descriptor.proto";
+    message Bar {
+      optional int32 baz = 1;
+    }
+    extend google.protobuf.FieldOptions {
+      optional Bar bar = 5000;
+    })schema");
+  // Incorrect. "bar.proto" is option imported, so Bar is not defined.
+  ParseAndBuildFileWithErrors(
+      "foo.proto",
+      R"schema(
+      edition = "2024";
+      import option "bar.proto";
+      message Foo {
+        Bar foo = 1;
+      })schema",
+      "foo.proto: Foo.foo: TYPE: \"Bar\" seems to be defined in \"bar.proto\", "
+      "which is not imported by \"foo.proto\".  To use it here, please add the "
+      "necessary import.\n");
+}
+
+TEST_F(ImportOptionValidationErrorTest,
+       FieldEnumTypeDefinedInOptionDependencyErrors) {
+  BuildDescriptorMessagesInTestPool();
+  ParseAndBuildFile("bar.proto",
+                    R"schema(
+    syntax = "proto2";
+    import "google/protobuf/descriptor.proto";
+    enum Bar {
+      BAR = 1;
+    }
+    extend google.protobuf.FieldOptions {
+      optional Bar bar = 5000;
+    })schema");
+  // Incorrect. "bar.proto" is option imported, so Bar is not defined.
+  ParseAndBuildFileWithErrors(
+      "foo.proto",
+      R"schema(
+      edition = "2024";
+      import option "bar.proto";
+      message Foo {
+        Bar foo = 1;
+      })schema",
+      "foo.proto: Foo.foo: TYPE: \"Bar\" seems to be defined in \"bar.proto\", "
+      "which is not imported by \"foo.proto\".  To use it here, please add the "
+      "necessary import.\n");
+}
+
+TEST_F(ImportOptionValidationErrorTest,
+       InvalidOptionDependencyBeforeEdition2024) {
+  BuildDescriptorMessagesInTestPool();
+  ParseAndBuildFile("bar.proto",
+                    R"schema(
+      syntax = "proto2";
+      import "google/protobuf/descriptor.proto";
+      enum Bar {
+        BAR = 1;
+      }
+      extend google.protobuf.FieldOptions {
+        optional Bar bar = 5000;
+      })schema");
+
+  BuildFileWithErrors(
+      R"pb(
+        name: 'foo.proto'
+        edition: EDITION_2023
+        option_dependency: "bar.proto"
+      )pb",
+      "foo.proto: option: IMPORT: option imports are not supported before "
+      "edition 2024.\n");
+}
+
 
 TEST_F(ValidationErrorTest, SearchMostLocalFirst) {
   // The following should produce an error that Bar.Baz is resolved but
@@ -5762,11 +6678,11 @@ TEST_F(ValidationErrorTest, PackageOriginallyDeclaredInTransitiveDependent) {
   //
   // When validating baz.proto, we will look up "bar.Bar".  As part of this
   // lookup, we first lookup "bar" then try to find "Bar" within it.  "bar"
-  // should resolve to "foo.bar".  Note, though, that "foo.bar" was originally
+  // should resolve to "foo.bar".  Note, though, that "foo.bar" was first
   // defined in foo.proto, which is not a direct dependency of baz.proto.  The
   // implementation of FindSymbol() normally only returns symbols in direct
-  // dependencies, not indirect ones.  This test insures that this does not
-  // prevent it from finding "foo.bar".
+  // dependencies, not indirect ones, for non-package symbols.  This test
+  // insures that this does not prevent it from finding "foo.bar".
 
   BuildFile(
       "name: \"foo.proto\" "
@@ -5785,6 +6701,65 @@ TEST_F(ValidationErrorTest, PackageOriginallyDeclaredInTransitiveDependent) {
       "  field { name:\"moo\" number:1 label:LABEL_OPTIONAL "
       "          type_name:\"bar.Bar\" }"
       "}");
+}
+
+TEST_F(ValidationErrorTest,
+       PackageOriginallyDeclaredInOptionTransitiveDependent) {
+  // Imagine we have the following:
+  //
+  // foo.proto:
+  //   package foo.bar;
+  // bar.proto:
+  //   package foo.bar;
+  //   import "foo.proto";
+  //   extend google.protobuf.FileOptions {
+  //     optional uint64 file_opt1 = 7736974;
+  //   }
+  // baz.proto:
+  //   package foo;
+  //   import option "bar.proto"
+  //   option (bar.file_opt1) = 1234;
+  //
+  //
+  // When validating baz.proto, we will look up "bar.file_opt1".  As part of
+  // this lookup, we first lookup "bar" then try to find "file_opt1" within it.
+  // "bar" should resolve to "foo.bar".  Note, though, that "foo.bar" was first
+  // defined in foo.proto, which is not a direct dependency of
+  // baz.proto.  The implementation of FindSymbol() normally only returns
+  // symbols in direct dependencies, not indirect ones, for non-package symbols.
+  // This test insures that this does not prevent it from finding "foo.bar".
+  BuildDescriptorMessagesInTestPool();
+  BuildFile(
+      R"pb(
+        name: "foo.proto" package: "foo.bar"
+      )pb");
+  BuildFile(
+      R"pb(
+        name: "bar.proto"
+        package: "foo.bar"
+        dependency: "foo.proto"
+        dependency: "google/protobuf/descriptor.proto"
+        extension {
+          name: "file_opt1"
+          number: 7736974
+          label: LABEL_OPTIONAL
+          type: TYPE_UINT64
+          extendee: ".google.protobuf.FileOptions"
+        }
+      )pb");
+  BuildFile(
+      R"pb(
+        name: "baz.proto"
+        edition: EDITION_2024
+        package: "foo"
+        option_dependency: "bar.proto"
+        options {
+          uninterpreted_option {
+            name { name_part: "bar.file_opt1" is_extension: true }
+            positive_int_value: 1234
+          }
+        }
+      )pb");
 }
 
 TEST_F(ValidationErrorTest, FieldTypeNotAType) {
@@ -5940,6 +6915,16 @@ TEST_F(ValidationErrorTest, InputTypeNotDefined) {
       "}",
 
       "foo.proto: TestService.A: INPUT_TYPE: \"Bar\" is not defined.\n");
+}
+
+TEST_F(ValidationErrorTest, ServiceWithEmptyName) {
+  BuildFileWithErrors(
+      R"pb(
+        name: "foo.proto"
+        message_type { name: "Foo" }
+        service { name: "" }
+      )pb",
+      "foo.proto: : NAME: Missing name.\n");
 }
 
 TEST_F(ValidationErrorTest, InputTypeNotAMessage) {
@@ -6168,7 +7153,7 @@ TEST_F(ValidationErrorTest, UnknownOption) {
       "moo.proto: moo.proto: OPTION_NAME: Option \"(baaz.bar)\" unknown. "
       "Ensure "
       "that your proto definition file imports the proto which defines the "
-      "option.\n");
+      "option (i.e. via import option after edition 2024).\n");
 }
 
 TEST_F(ValidationErrorTest, CustomOptionConflictingFieldNumber) {
@@ -6480,6 +7465,80 @@ TEST_F(ValidationErrorTest, JsonNameEmbeddedNull) {
       "}",
       "foo.proto: foo.Foo.value: OPTION_NAME: json_name cannot have embedded "
       "null characters.\n");
+}
+
+void TestNameSizeLimit(const FileDescriptorProto& file, std::string& name,
+                       absl::string_view element) {
+  const std::string orig = name;
+
+  // The exact threshold is not fixed, so find it.
+  size_t success = 10;
+  size_t fail = 70000;
+
+  const auto test = [&](size_t size) {
+    name.assign(size, 'x');
+    MockErrorCollector error_collector;
+    DescriptorPool pool;
+    auto* out = pool.BuildFileCollectingErrors(file, &error_collector);
+    if (out == nullptr) {
+      EXPECT_THAT(error_collector.text_, HasSubstr("too long")) << element;
+    }
+    return out != nullptr;
+  };
+
+  while (fail - success > 1) {
+    size_t mid = (fail + success) / 2;
+    if (test(mid)) {
+      success = mid;
+    } else {
+      fail = mid;
+    }
+  }
+
+  ABSL_LOG(INFO) << "First failure on " << fail << " for " << element;
+  for (size_t i = success - 5; i <= success; ++i) {
+    EXPECT_TRUE(test(i)) << element;
+  }
+  for (size_t i = fail; i <= fail + 5; ++i) {
+    EXPECT_FALSE(test(i)) << element;
+  }
+
+  // Reset the name for the next test.
+  name = orig;
+}
+
+TEST_F(ValidationErrorTest, TooLongNamesCauseABuildError) {
+  FileDescriptorProto file_proto;
+  ASSERT_TRUE(TextFormat::ParseFromString(
+      R"pb(
+        name: "foo.proto"
+        message_type {
+          name: "Foo"
+          field { name: "name" number: 1 type: TYPE_STRING }
+        }
+      )pb",
+      &file_proto));
+
+  // Grow package.
+  TestNameSizeLimit(file_proto, *file_proto.mutable_package(), "package");
+
+  // Grow message name.
+  TestNameSizeLimit(file_proto,
+                    *file_proto.mutable_message_type(0)->mutable_name(),
+                    "message");
+
+  // Grow field name.
+  TestNameSizeLimit(
+      file_proto,
+      *file_proto.mutable_message_type(0)->mutable_field(0)->mutable_name(),
+      "field");
+
+  // Grow field json_name.
+  TestNameSizeLimit(file_proto,
+                    *file_proto.mutable_message_type(0)
+                         ->mutable_field(0)
+                         ->mutable_json_name(),
+                    "json_name");
 }
 
 TEST_F(ValidationErrorTest, DuplicateExtensionFieldNumber) {
@@ -6852,14 +7911,14 @@ TEST_F(ValidationErrorTest, MapEntryBase) {
   FileDescriptorProto file_proto;
   FillValidMapEntry(&file_proto);
   std::string text_proto;
-  TextFormat::PrintToString(file_proto, &text_proto);
+  (void)TextFormat::PrintToString(file_proto, &text_proto);
   BuildFile(text_proto);
 }
 
 TEST_F(ValidationErrorTest, MapEntryExtensionRange) {
   FileDescriptorProto file_proto;
   FillValidMapEntry(&file_proto);
-  TextFormat::MergeFromString(
+  (void)TextFormat::MergeFromString(
       "extension_range { "
       "  start: 10 end: 20 "
       "} ",
@@ -6870,7 +7929,7 @@ TEST_F(ValidationErrorTest, MapEntryExtensionRange) {
 TEST_F(ValidationErrorTest, MapEntryExtension) {
   FileDescriptorProto file_proto;
   FillValidMapEntry(&file_proto);
-  TextFormat::MergeFromString(
+  (void)TextFormat::MergeFromString(
       "extension { "
       "  name: 'foo_ext' extendee: '.Bar' number: 5"
       "} ",
@@ -6881,7 +7940,7 @@ TEST_F(ValidationErrorTest, MapEntryExtension) {
 TEST_F(ValidationErrorTest, MapEntryNestedType) {
   FileDescriptorProto file_proto;
   FillValidMapEntry(&file_proto);
-  TextFormat::MergeFromString(
+  (void)TextFormat::MergeFromString(
       "nested_type { "
       "  name: 'Bar' "
       "} ",
@@ -6892,7 +7951,7 @@ TEST_F(ValidationErrorTest, MapEntryNestedType) {
 TEST_F(ValidationErrorTest, MapEntryEnumTypes) {
   FileDescriptorProto file_proto;
   FillValidMapEntry(&file_proto);
-  TextFormat::MergeFromString(
+  (void)TextFormat::MergeFromString(
       "enum_type { "
       "  name: 'BarEnum' "
       "  value { name: 'BAR_BAR' number:0 } "
@@ -6904,7 +7963,7 @@ TEST_F(ValidationErrorTest, MapEntryEnumTypes) {
 TEST_F(ValidationErrorTest, MapEntryExtraField) {
   FileDescriptorProto file_proto;
   FillValidMapEntry(&file_proto);
-  TextFormat::MergeFromString(
+  (void)TextFormat::MergeFromString(
       "field { "
       "  name: 'other_field' "
       "  label: LABEL_OPTIONAL "
@@ -7072,7 +8131,7 @@ TEST_F(ValidationErrorTest, MapEntryKeyTypeMessage) {
 TEST_F(ValidationErrorTest, MapEntryConflictsWithField) {
   FileDescriptorProto file_proto;
   FillValidMapEntry(&file_proto);
-  TextFormat::MergeFromString(
+  (void)TextFormat::MergeFromString(
       "field { "
       "  name: 'FooMapEntry' "
       "  type: TYPE_INT32 "
@@ -7092,7 +8151,7 @@ TEST_F(ValidationErrorTest, MapEntryConflictsWithField) {
 TEST_F(ValidationErrorTest, MapEntryConflictsWithMessage) {
   FileDescriptorProto file_proto;
   FillValidMapEntry(&file_proto);
-  TextFormat::MergeFromString(
+  (void)TextFormat::MergeFromString(
       "nested_type { "
       "  name: 'FooMapEntry' "
       "}",
@@ -7108,7 +8167,7 @@ TEST_F(ValidationErrorTest, MapEntryConflictsWithMessage) {
 TEST_F(ValidationErrorTest, MapEntryConflictsWithEnum) {
   FileDescriptorProto file_proto;
   FillValidMapEntry(&file_proto);
-  TextFormat::MergeFromString(
+  (void)TextFormat::MergeFromString(
       "enum_type { "
       "  name: 'FooMapEntry' "
       "  value { name: 'ENTRY_FOO' number: 0 }"
@@ -7288,7 +8347,7 @@ TEST_F(ValidationErrorTest, EnumValuesConflictLegacyBehavior) {
 TEST_F(ValidationErrorTest, MapEntryConflictsWithOneof) {
   FileDescriptorProto file_proto;
   FillValidMapEntry(&file_proto);
-  TextFormat::MergeFromString(
+  (void)TextFormat::MergeFromString(
       "oneof_decl { "
       "  name: 'FooMapEntry' "
       "}"
@@ -7844,6 +8903,11 @@ class FeaturesTest : public FeaturesBaseTest {
     ASSERT_OK(default_spec);
     ASSERT_OK(pool_.SetFeatureSetDefaults(std::move(default_spec).value()));
   }
+
+  FieldDescriptor::CppRepeatedType GetCppRepeatedType(
+      const FieldDescriptor* field) {
+    return field->CalculateCppRepeatedType();
+  }
 };
 
 template <typename T>
@@ -7947,10 +9011,12 @@ TEST_F(FeaturesTest, Proto2Features) {
                 message_encoding: LENGTH_PREFIXED
                 json_format: LEGACY_BEST_EFFORT
                 enforce_naming_style: STYLE_LEGACY
+                default_symbol_visibility: EXPORT_ALL
                 [pb.cpp] {
                   legacy_closed_enum: true
                   string_type: STRING
                   enum_name_uses_string_view: false
+                  repeated_type: LEGACY
                 })pb"));
   EXPECT_THAT(GetCoreFeatures(field), EqualsProto(R"pb(
                 field_presence: EXPLICIT
@@ -7960,10 +9026,12 @@ TEST_F(FeaturesTest, Proto2Features) {
                 message_encoding: LENGTH_PREFIXED
                 json_format: LEGACY_BEST_EFFORT
                 enforce_naming_style: STYLE_LEGACY
+                default_symbol_visibility: EXPORT_ALL
                 [pb.cpp] {
                   legacy_closed_enum: true
                   string_type: STRING
                   enum_name_uses_string_view: false
+                  repeated_type: LEGACY
                 })pb"));
   EXPECT_THAT(GetCoreFeatures(group), EqualsProto(R"pb(
                 field_presence: EXPLICIT
@@ -7973,16 +9041,18 @@ TEST_F(FeaturesTest, Proto2Features) {
                 message_encoding: DELIMITED
                 json_format: LEGACY_BEST_EFFORT
                 enforce_naming_style: STYLE_LEGACY
+                default_symbol_visibility: EXPORT_ALL
                 [pb.cpp] {
                   legacy_closed_enum: true
                   string_type: STRING
                   enum_name_uses_string_view: false
+                  repeated_type: LEGACY
                 })pb"));
   EXPECT_TRUE(field->has_presence());
   EXPECT_FALSE(field->requires_utf8_validation());
   EXPECT_EQ(
       GetUtf8CheckMode(message->FindFieldByName("str"), /*is_lite=*/false),
-      Utf8CheckMode::kVerify);
+      Utf8CheckMode::kNone);
   EXPECT_EQ(GetUtf8CheckMode(message->FindFieldByName("str"), /*is_lite=*/true),
             Utf8CheckMode::kNone);
   EXPECT_EQ(GetCoreFeatures(message->FindFieldByName("cord"))
@@ -8004,11 +9074,14 @@ TEST_F(FeaturesTest, Proto2Features) {
   EXPECT_EQ(message->FindFieldByName("cord")->cpp_string_type(),
             FieldDescriptor::CppStringType::kCord);
 
+  EXPECT_EQ(GetCppRepeatedType(message->FindFieldByName("rep")),
+            FieldDescriptor::CppRepeatedType::kRepeated);
+
   // Check round-trip consistency.
   FileDescriptorProto proto;
   file->CopyTo(&proto);
   std::string file_textproto;
-  google::protobuf::TextFormat::PrintToString(file_proto, &file_textproto);
+  (void)google::protobuf::TextFormat::PrintToString(file_proto, &file_textproto);
   EXPECT_THAT(proto, EqualsProto(file_textproto));
 }
 
@@ -8051,10 +9124,12 @@ TEST_F(FeaturesTest, Proto3Features) {
                 message_encoding: LENGTH_PREFIXED
                 json_format: ALLOW
                 enforce_naming_style: STYLE_LEGACY
+                default_symbol_visibility: EXPORT_ALL
                 [pb.cpp] {
                   legacy_closed_enum: false
                   string_type: STRING
                   enum_name_uses_string_view: false
+                  repeated_type: LEGACY
                 })pb"));
   EXPECT_THAT(GetCoreFeatures(field), EqualsProto(R"pb(
                 field_presence: IMPLICIT
@@ -8064,10 +9139,12 @@ TEST_F(FeaturesTest, Proto3Features) {
                 message_encoding: LENGTH_PREFIXED
                 json_format: ALLOW
                 enforce_naming_style: STYLE_LEGACY
+                default_symbol_visibility: EXPORT_ALL
                 [pb.cpp] {
                   legacy_closed_enum: false
                   string_type: STRING
                   enum_name_uses_string_view: false
+                  repeated_type: LEGACY
                 })pb"));
   EXPECT_FALSE(field->has_presence());
   EXPECT_FALSE(field->requires_utf8_validation());
@@ -8088,7 +9165,7 @@ TEST_F(FeaturesTest, Proto3Features) {
   FileDescriptorProto proto;
   file->CopyTo(&proto);
   std::string file_textproto;
-  google::protobuf::TextFormat::PrintToString(file_proto, &file_textproto);
+  (void)google::protobuf::TextFormat::PrintToString(file_proto, &file_textproto);
   EXPECT_THAT(proto, EqualsProto(file_textproto));
 }
 
@@ -8245,10 +9322,12 @@ TEST_F(FeaturesTest, Edition2023Defaults) {
                 message_encoding: LENGTH_PREFIXED
                 json_format: ALLOW
                 enforce_naming_style: STYLE_LEGACY
+                default_symbol_visibility: EXPORT_ALL
                 [pb.cpp] {
                   legacy_closed_enum: false
                   string_type: STRING
                   enum_name_uses_string_view: false
+                  repeated_type: LEGACY
                 }
               )pb"));
 
@@ -8329,10 +9408,12 @@ TEST_F(FeaturesTest, Edition2024Defaults) {
                 message_encoding: LENGTH_PREFIXED
                 json_format: ALLOW
                 enforce_naming_style: STYLE2024
+                default_symbol_visibility: EXPORT_TOP_LEVEL
                 [pb.cpp] {
                   legacy_closed_enum: false
                   string_type: VIEW
                   enum_name_uses_string_view: true
+                  repeated_type: LEGACY
                 }
               )pb"));
 
@@ -8363,10 +9444,12 @@ TEST_F(FeaturesBaseTest, DefaultEdition2023Defaults) {
                 message_encoding: LENGTH_PREFIXED
                 json_format: ALLOW
                 enforce_naming_style: STYLE_LEGACY
+                default_symbol_visibility: EXPORT_ALL
                 [pb.cpp] {
                   legacy_closed_enum: false
                   string_type: STRING
                   enum_name_uses_string_view: false
+                  repeated_type: LEGACY
                 }
               )pb"));
   EXPECT_FALSE(GetFeatures(file).HasExtension(pb::test));
@@ -8392,10 +9475,12 @@ TEST_F(FeaturesTest, ClearsOptions) {
                 message_encoding: LENGTH_PREFIXED
                 json_format: ALLOW
                 enforce_naming_style: STYLE_LEGACY
+                default_symbol_visibility: EXPORT_ALL
                 [pb.cpp] {
                   legacy_closed_enum: false
                   string_type: STRING
                   enum_name_uses_string_view: false
+                  repeated_type: LEGACY
                 })pb"));
 }
 
@@ -8669,7 +9754,6 @@ TEST_F(FeaturesTest, RestoresLabelRoundTrip) {
     }
   )pb");
   const FieldDescriptor* field = file->message_type(0)->field(0);
-  ASSERT_EQ(field->label(), FieldDescriptor::LABEL_REQUIRED);
   ASSERT_TRUE(field->is_required());
 
   FileDescriptorProto proto;
@@ -8761,10 +9845,12 @@ TEST_F(FeaturesTest, NoOptions) {
                 message_encoding: LENGTH_PREFIXED
                 json_format: ALLOW
                 enforce_naming_style: STYLE_LEGACY
+                default_symbol_visibility: EXPORT_ALL
                 [pb.cpp] {
                   legacy_closed_enum: false
                   string_type: STRING
                   enum_name_uses_string_view: false
+                  repeated_type: LEGACY
                 })pb"));
 }
 
@@ -8795,10 +9881,12 @@ TEST_F(FeaturesTest, FileFeatures) {
                 message_encoding: LENGTH_PREFIXED
                 json_format: ALLOW
                 enforce_naming_style: STYLE_LEGACY
+                default_symbol_visibility: EXPORT_ALL
                 [pb.cpp] {
                   legacy_closed_enum: false
                   string_type: STRING
                   enum_name_uses_string_view: false
+                  repeated_type: LEGACY
                 })pb"));
 }
 
@@ -8877,10 +9965,12 @@ TEST_F(FeaturesTest, MessageFeaturesDefault) {
                 message_encoding: LENGTH_PREFIXED
                 json_format: ALLOW
                 enforce_naming_style: STYLE_LEGACY
+                default_symbol_visibility: EXPORT_ALL
                 [pb.cpp] {
                   legacy_closed_enum: false
                   string_type: STRING
                   enum_name_uses_string_view: false
+                  repeated_type: LEGACY
                 })pb"));
 }
 
@@ -8989,10 +10079,12 @@ TEST_F(FeaturesTest, FieldFeaturesDefault) {
                 message_encoding: LENGTH_PREFIXED
                 json_format: ALLOW
                 enforce_naming_style: STYLE_LEGACY
+                default_symbol_visibility: EXPORT_ALL
                 [pb.cpp] {
                   legacy_closed_enum: false
                   string_type: STRING
                   enum_name_uses_string_view: false
+                  repeated_type: LEGACY
                 })pb"));
 }
 
@@ -9324,11 +10416,460 @@ TEST_F(FeaturesTest, MapFieldFeaturesExplicitPresence) {
   validate_maps(proto2);
 }
 
+TEST_F(FeaturesTest, NoNamingStyleViolationsUnlessPoolOptIn) {
+  BuildDescriptorMessagesInTestPool();
+
+  // By default, the pool does not enforce naming style violations.
+  ASSERT_THAT(ParseAndBuildFile("naming.proto", R"schema(
+    edition = "2024";
+    package naming;
+    message bad_message_name {}
+  )schema"),
+              NotNull());
+}
+
+TEST_F(FeaturesTest, NoNamingStyleViolationsWithPoolOptInIfMessagesAreGood) {
+  BuildDescriptorMessagesInTestPool();
+
+  pool_.EnforceNamingStyle(true);
+
+  // Proto2 will have the name enforcement feature off.
+  ASSERT_THAT(ParseAndBuildFile("naming1.proto", R"schema(
+    syntax = "proto2";
+    package naming1;
+    message bad_message_name {}
+  )schema"),
+              NotNull());
+
+  // Edition 2024 with good names.
+  ASSERT_THAT(ParseAndBuildFile("naming2.proto", R"schema(
+    edition = "2024";
+    package naming2.good_package;
+    message GoodMessageName { int32 good_field_name = 1; }
+    enum GoodEnumName { GOOD_ENUM_VALUE = 0; }
+    service GoodServiceName {
+      rpc GoodMethodName(GoodMessageName) returns (GoodMessageName) {}
+    }
+  )schema"),
+              NotNull());
+
+  // Edition 2024 with bad names but out-out feature.
+  ASSERT_THAT(ParseAndBuildFile("naming3.proto", R"schema(
+    edition = "2024";
+    package naming3;
+    option features.enforce_naming_style = STYLE_LEGACY;
+    message bad_message { oneof BadOneof { int32 BadFieldName = 1;  } }
+    enum _bad_enum_ { bAd_eNuM_vAlUE = 0; }
+    service BadServiceName__1 {
+      rpc BadMethodName(bad_message) returns (bad_message) {}
+    }
+  )schema"),
+              NotNull());
+}
+
+TEST_F(FeaturesTest, NoNamingStyleViolationsWithCollisionsInEdition2024) {
+  BuildDescriptorMessagesInTestPool();
+  pool_.EnforceNamingStyle(true);
+
+  // Check that naming collisions are allowed in edition 2024.
+  ASSERT_THAT(ParseAndBuildFile("naming.proto", R"schema(
+    edition = "2024";
+    package naming;
+    message Foo {
+      string has_bar = 1;
+      string bar = 2;
+    }
+  )schema"),
+              NotNull());
+}
+
+TEST_F(FeaturesTest, NoNamingStyleViolationsWithCollisionsInStyle2024) {
+  BuildDescriptorMessagesInTestPool();
+  pool_.EnforceNamingStyle(true);
+
+  // Check that naming collisions are allowed in STYLE2024.
+  ASSERT_THAT(ParseAndBuildFile("naming.proto", R"schema(
+    edition = "UNSTABLE";
+    option features.enforce_naming_style = STYLE2024;
+    package naming;
+    message Foo {
+      string has_bar = 1;
+      string bar = 2;
+    }
+  )schema"),
+              NotNull());
+}
+
+TEST_F(FeaturesTest, NoNamingStyleViolationsWithCollisionsInStyle2026) {
+  BuildDescriptorMessagesInTestPool();
+  pool_.EnforceNamingStyle(true);
+
+  // These are allowed because they don't collide with any existing field.
+  ASSERT_THAT(ParseAndBuildFile("naming.proto", R"schema(
+    edition = "UNSTABLE";
+    option features.enforce_naming_style = STYLE2026;
+    package naming;
+    message Foo {
+      string has_bar = 1;
+      string baz = 2;
+      string bar_value = 3;
+    }
+  )schema"),
+              NotNull());
+}
+
+TEST_F(FeaturesTest, NoNamingStyleViolationsWithCollisionsOneOfInStyle2026) {
+  BuildDescriptorMessagesInTestPool();
+  pool_.EnforceNamingStyle(true);
+
+  // This is allowed because the oneof doesn't collide with any existing field.
+  ASSERT_THAT(ParseAndBuildFile("naming.proto", R"schema(
+    edition = "UNSTABLE";
+    option features.enforce_naming_style = STYLE2026;
+    package naming;
+    message Foo {
+      oneof has_bar {
+        string test_field = 1;
+      }
+    }
+  )schema"),
+              NotNull());
+}
+
+struct CollisionNameParam {
+  std::string field_name;
+  std::string error_message_part;
+};
+
+class CollisionNameTest
+    : public FeaturesTest,
+      public testing::WithParamInterface<CollisionNameParam> {};
+
+INSTANTIATE_TEST_SUITE_P(
+    CollisionNameTests, CollisionNameTest,
+    testing::Values(
+        CollisionNameParam{"has_test_field", "should not begin with has_"},
+        CollisionNameParam{"get_test_field", "should not begin with get_"},
+        CollisionNameParam{"set_test_field", "should not begin with set_"},
+        CollisionNameParam{"clear_test_field", "should not begin with clear_"},
+        CollisionNameParam{"test_field_value", "should not end with _value"}),
+    [](const testing::TestParamInfo<CollisionNameParam>& info) {
+      return info.param.field_name;
+    });
+
+TEST_P(CollisionNameTest, NamingStyleViolationsWithCollisionsInStyle2026) {
+  BuildDescriptorMessagesInTestPool();
+  pool_.EnforceNamingStyle(true);
+  const CollisionNameParam& param = GetParam();
+  std::string schema = absl::Substitute(R"schema(
+    edition = "UNSTABLE";
+    message Foo {
+      string $0 = 1;
+      string test_field = 2;
+    }
+  )schema",
+                                        param.field_name);
+  ParseAndBuildFileWithErrorSubstr(
+      "foo.proto", schema,
+      absl::StrCat("Field name ", param.field_name, " ",
+                   param.error_message_part,
+                   " if a field named test_field exists. This can cause "
+                   "collisions in generated code."));
+}
+
+TEST_P(CollisionNameTest, NamingStyleViolationsInvalidFieldNameInStyle2026) {
+  BuildDescriptorMessagesInTestPool();
+  pool_.EnforceNamingStyle(true);
+  std::string schema = absl::StrCat(R"schema(
+    edition = "UNSTABLE";
+    message Foo {
+      string descriptor = 1;
+    }
+  )schema");
+  ParseAndBuildFileWithErrorSubstr(
+      "foo.proto", schema,
+      "Field name descriptor should not be named descriptor. This can cause "
+      "collisions in generated code.");
+}
+
+TEST_P(CollisionNameTest,
+       NamingStyleViolationsOneOfFieldNameCollisionInStyle2026) {
+  BuildDescriptorMessagesInTestPool();
+  pool_.EnforceNamingStyle(true);
+  std::string schema = absl::StrCat(R"schema(
+    edition = "UNSTABLE";
+    message Foo {
+      oneof bar {
+        string has_test_field = 1;
+        string test_field = 2;
+      }
+    }
+  )schema");
+  ParseAndBuildFileWithErrorSubstr("foo.proto", schema,
+                                   "Field name has_test_field should not begin "
+                                   "with has_ if a field named test_field "
+                                   "exists. This can cause collisions in "
+                                   "generated code.");
+}
+
+TEST_P(CollisionNameTest,
+       NamingStyleViolationsOneOfNameFieldNameCollisionInStyle2026) {
+  BuildDescriptorMessagesInTestPool();
+  pool_.EnforceNamingStyle(true);
+  std::string schema = absl::StrCat(R"schema(
+    edition = "UNSTABLE";
+    message Foo {
+      oneof has_test_field {
+        string test_field = 1;
+      }
+    }
+  )schema");
+  ParseAndBuildFileWithErrorSubstr("foo.proto", schema,
+                                   "Oneof name has_test_field should not begin "
+                                   "with has_ if a field named test_field "
+                                   "exists. This can cause collisions in "
+                                   "generated code.");
+}
+
+TEST_P(CollisionNameTest,
+       NamingStyleViolationsFieldNameOneOfNameCollisionInStyle2026) {
+  BuildDescriptorMessagesInTestPool();
+  pool_.EnforceNamingStyle(true);
+  std::string schema = absl::StrCat(R"schema(
+    edition = "UNSTABLE";
+    message Foo {
+      oneof test_field {
+        string has_test_field = 1;
+      }
+    }
+  )schema");
+  ParseAndBuildFileWithErrorSubstr(
+      "foo.proto", schema,
+      "Field name has_test_field should not begin with has_ if a field named "
+      "test_field exists. This can cause collisions in generated code.");
+}
+
+TEST_P(CollisionNameTest, NamingStyleViolationsInvalidOneOfNameInStyle2026) {
+  BuildDescriptorMessagesInTestPool();
+  pool_.EnforceNamingStyle(true);
+  std::string schema = absl::StrCat(R"schema(
+    edition = "UNSTABLE";
+    message Foo {
+      oneof descriptor {
+        string test_field = 1;
+      }
+    }
+  )schema");
+  ParseAndBuildFileWithErrorSubstr(
+      "foo.proto", schema,
+      "Oneof name descriptor should not be named descriptor. This can cause "
+      "collisions in generated code.");
+}
+
+TEST_F(FeaturesTest, VisibilityFeatureSetStrict) {
+  pool_.EnforceSymbolVisibility(true);
+  BuildDescriptorMessagesInTestPool();
+
+  ASSERT_THAT(ParseAndBuildFile("vis.proto", R"schema(
+    edition = "2024";
+    package naming;
+
+    option features.default_symbol_visibility = STRICT;
+
+    local message LocalOuter {
+      local enum Inner {
+        VAL_1 = 0;
+      }
+    }
+
+    export message ExportOuter {
+      enum Inner {
+        VAL_1 = 0;
+      }
+    }
+  )schema"),
+              NotNull());
+}
+
+TEST_F(FeaturesTest, VisibilityFeatureSetStrictBadNested) {
+  pool_.EnforceSymbolVisibility(true);
+  BuildDescriptorMessagesInTestPool();
+
+  ParseAndBuildFileWithErrorSubstr(
+      "vis.proto", R"schema(
+    edition = "2024";
+    package naming;
+
+    option features.default_symbol_visibility = STRICT;
+
+    local message LocalOuter {
+      export message Inner {
+      }
+    }
+  )schema",
+      "\"naming.LocalOuter.Inner\" is a nested message and cannot be `export` "
+      "with STRICT default_symbol_visibility. It must be moved to top-level, "
+      "ideally in its own file in order to be `export`.");
+}
+
+TEST_F(FeaturesTest, VisibilityFeatureSetStrictBadNestedDisabled) {
+  pool_.EnforceSymbolVisibility(false);
+  BuildDescriptorMessagesInTestPool();
+
+  EXPECT_THAT(ParseAndBuildFile("vis.proto", R"schema(
+    edition = "2024";
+    package naming;
+
+    option features.default_symbol_visibility = STRICT;
+
+    local message LocalOuter {
+      export message Inner {
+      }
+    }
+  )schema"),
+              NotNull());
+}
+
+TEST_F(FeaturesTest, BadPackageName) {
+  BuildDescriptorMessagesInTestPool();
+
+  pool_.EnforceNamingStyle(true);
+
+  ParseAndBuildFileWithErrorSubstr(
+      "naming1.proto", R"schema(
+      edition = "2024";
+      package bad.Package.name;
+      )schema",
+      "Package name bad.Package.name should be lower_snake_case");
+
+  ParseAndBuildFileWithErrorSubstr(
+      "naming2.proto", R"schema(
+      edition = "2024";
+      package bad_____underscores;
+      )schema",
+      "Package name bad_____underscores contains style violating underscores");
+}
+
+TEST_F(FeaturesTest, BadMessageName) {
+  BuildDescriptorMessagesInTestPool();
+
+  pool_.EnforceNamingStyle(true);
+
+  ParseAndBuildFileWithErrorSubstr(
+      "naming.proto", R"schema(
+    edition = "2024";
+    package naming;
+    message GoodMessageName { message badmessagename {} }
+  )schema",
+      "Message name badmessagename should begin with a capital letter");
+}
+
+TEST_F(FeaturesTest, BadOneofName) {
+  BuildDescriptorMessagesInTestPool();
+
+  pool_.EnforceNamingStyle(true);
+
+  ParseAndBuildFileWithErrorSubstr(
+      "naming1.proto", R"schema(
+    edition = "2024";
+    package naming1;
+    message GoodMessageName { oneof BadOneofName { int32 x = 1; } }
+  )schema",
+      "Oneof name BadOneofName should be lower_snake_case");
+
+  ParseAndBuildFileWithErrorSubstr(
+      "naming2.proto", R"schema(
+      edition = "2024";
+      package naming2;
+      message GoodMessageName { oneof o_ { int32 x = 1; } }
+      )schema",
+      "Oneof name o_ contains style violating underscores");
+}
+
+TEST_F(FeaturesTest, BadFieldName) {
+  BuildDescriptorMessagesInTestPool();
+
+  pool_.EnforceNamingStyle(true);
+
+  ParseAndBuildFileWithErrorSubstr(
+      "naming1.proto", R"schema(
+    edition = "2024";
+    package naming1;
+    message GoodMessageName { int32 BadFieldName = 1; }
+  )schema",
+      "Field name BadFieldName should be lower_snake_case");
+
+  ParseAndBuildFileWithErrorSubstr(
+      "naming2.proto", R"schema(
+      edition = "2024";
+      package naming2;
+      message GoodMessageName { int32 f_1 = 1; }
+      )schema",
+      "Field name f_1 contains style violating underscores");
+}
+
+TEST_F(FeaturesTest, BadEnumName) {
+  BuildDescriptorMessagesInTestPool();
+
+  pool_.EnforceNamingStyle(true);
+
+  ParseAndBuildFileWithErrorSubstr("naming.proto", R"schema(
+    edition = "2024";
+    package naming;
+    enum bad_enum { UNKNOWN = 0;}
+  )schema",
+                                   "Enum name bad_enum should be TitleCase");
+}
+
+TEST_F(FeaturesTest, BadEnumValueName) {
+  BuildDescriptorMessagesInTestPool();
+
+  pool_.EnforceNamingStyle(true);
+
+  ParseAndBuildFileWithErrorSubstr(
+      "naming.proto", R"schema(
+    edition = "2024";
+    package naming;
+    enum GoodEnum { unknown = 0; }
+  )schema",
+      "Enum value name unknown should be UPPER_SNAKE_CASE");
+}
+
+TEST_F(FeaturesTest, BadServiceName) {
+  BuildDescriptorMessagesInTestPool();
+
+  pool_.EnforceNamingStyle(true);
+
+  ParseAndBuildFileWithErrorSubstr(
+      "naming1.proto", R"schema(
+    edition = "2024";
+    package naming1;
+    message M {}
+    service badService { rpc GoodMethodName(M) returns (M) {} }
+  )schema",
+      "Service name badService should begin with a capital letter");
+}
+
+TEST_F(FeaturesTest, BadMethodName) {
+  BuildDescriptorMessagesInTestPool();
+
+  pool_.EnforceNamingStyle(true);
+
+  ParseAndBuildFileWithErrorSubstr(
+      "naming1.proto", R"schema(
+    edition = "2024";
+    package naming1;
+    message M {}
+    service GoodService { rpc badMethodName(M) returns (M) {} }
+  )schema",
+      "Method name badMethodName should begin with a capital letter");
+}
+
 TEST_F(FeaturesTest, MapFieldFeaturesInheritedMessageEncoding) {
   BuildDescriptorMessagesInTestPool();
   const FileDescriptor* file = ParseAndBuildFile("foo.proto", R"schema(
     edition = "2023";
-    
+
     option features.message_encoding = DELIMITED;
 
     message Foo {
@@ -9464,10 +11005,12 @@ TEST_F(FeaturesTest, EnumFeaturesDefault) {
                 message_encoding: LENGTH_PREFIXED
                 json_format: ALLOW
                 enforce_naming_style: STYLE_LEGACY
+                default_symbol_visibility: EXPORT_ALL
                 [pb.cpp] {
                   legacy_closed_enum: false
                   string_type: STRING
                   enum_name_uses_string_view: false
+                  repeated_type: LEGACY
                 })pb"));
 }
 
@@ -9580,10 +11123,12 @@ TEST_F(FeaturesTest, EnumValueFeaturesDefault) {
                 message_encoding: LENGTH_PREFIXED
                 json_format: ALLOW
                 enforce_naming_style: STYLE_LEGACY
+                default_symbol_visibility: EXPORT_ALL
                 [pb.cpp] {
                   legacy_closed_enum: false
                   string_type: STRING
                   enum_name_uses_string_view: false
+                  repeated_type: LEGACY
                 })pb"));
 }
 
@@ -9680,10 +11225,12 @@ TEST_F(FeaturesTest, OneofFeaturesDefault) {
                 message_encoding: LENGTH_PREFIXED
                 json_format: ALLOW
                 enforce_naming_style: STYLE_LEGACY
+                default_symbol_visibility: EXPORT_ALL
                 [pb.cpp] {
                   legacy_closed_enum: false
                   string_type: STRING
                   enum_name_uses_string_view: false
+                  repeated_type: LEGACY
                 })pb"));
 }
 
@@ -9789,10 +11336,12 @@ TEST_F(FeaturesTest, ExtensionRangeFeaturesDefault) {
                 message_encoding: LENGTH_PREFIXED
                 json_format: ALLOW
                 enforce_naming_style: STYLE_LEGACY
+                default_symbol_visibility: EXPORT_ALL
                 [pb.cpp] {
                   legacy_closed_enum: false
                   string_type: STRING
                   enum_name_uses_string_view: false
+                  repeated_type: LEGACY
                 })pb"));
 }
 
@@ -9883,10 +11432,12 @@ TEST_F(FeaturesTest, ServiceFeaturesDefault) {
                 message_encoding: LENGTH_PREFIXED
                 json_format: ALLOW
                 enforce_naming_style: STYLE_LEGACY
+                default_symbol_visibility: EXPORT_ALL
                 [pb.cpp] {
                   legacy_closed_enum: false
                   string_type: STRING
                   enum_name_uses_string_view: false
+                  repeated_type: LEGACY
                 })pb"));
 }
 
@@ -9954,10 +11505,12 @@ TEST_F(FeaturesTest, MethodFeaturesDefault) {
                 message_encoding: LENGTH_PREFIXED
                 json_format: ALLOW
                 enforce_naming_style: STYLE_LEGACY
+                default_symbol_visibility: EXPORT_ALL
                 [pb.cpp] {
                   legacy_closed_enum: false
                   string_type: STRING
                   enum_name_uses_string_view: false
+                  repeated_type: LEGACY
                 })pb"));
 }
 
@@ -10028,6 +11581,52 @@ TEST_F(FeaturesTest, MethodFeaturesOverride) {
   EXPECT_EQ(GetFeatures(method).GetExtension(pb::test).service_feature(),
             pb::VALUE4);
   EXPECT_EQ(GetFeatures(method).GetExtension(pb::test).multiple_feature(),
+            pb::VALUE9);
+}
+
+TEST_F(FeaturesTest, OptionDependencyFeaturesOverride) {
+  BuildDescriptorMessagesInTestPool();
+  BuildFileInTestPool(pb::TestFeatures::descriptor()->file());
+  const FileDescriptor* file = BuildFile(R"pb(
+    name: "foo.proto"
+    syntax: "editions"
+    edition: EDITION_99998_TEST_ONLY
+    option_dependency: "google/protobuf/unittest_features.proto"
+    options {
+      features {
+        field_presence: IMPLICIT
+        [pb.test] { file_feature: VALUE7 }
+      }
+    }
+    message_type {
+      name: "Foo"
+      options {
+        features {
+          [pb.test] { message_feature: VALUE8 }
+        }
+      }
+      field {
+        name: "bar"
+        number: 1
+        type: TYPE_STRING
+        options {
+          features {
+            [pb.test] { field_feature: VALUE9 }
+          }
+        }
+      }
+    }
+  )pb");
+  EXPECT_THAT(file->options(), EqualsProto(""));
+  EXPECT_EQ(GetFeatures(file).GetExtension(pb::test).file_feature(),
+            pb::VALUE7);
+  EXPECT_EQ(GetFeatures(file->message_type(0))
+                .GetExtension(pb::test)
+                .message_feature(),
+            pb::VALUE8);
+  EXPECT_EQ(GetFeatures(file->message_type(0)->field(0))
+                .GetExtension(pb::test)
+                .field_feature(),
             pb::VALUE9);
 }
 
@@ -10114,11 +11713,11 @@ TEST_F(FeaturesTest, FieldFeatureHelpers) {
   EXPECT_FALSE(expanded_field->is_packed());
   EXPECT_FALSE(utf8_verify_field->requires_utf8_validation());
   EXPECT_EQ(GetUtf8CheckMode(utf8_verify_field, /*is_lite=*/false),
-            Utf8CheckMode::kVerify);
+            Utf8CheckMode::kNone);
   EXPECT_EQ(GetUtf8CheckMode(utf8_verify_field, /*is_lite=*/true),
             Utf8CheckMode::kNone);
   EXPECT_EQ(GetUtf8CheckMode(utf8_verify_field, /*is_lite=*/false),
-            Utf8CheckMode::kVerify);
+            Utf8CheckMode::kNone);
   EXPECT_EQ(GetUtf8CheckMode(utf8_verify_field, /*is_lite=*/true),
             Utf8CheckMode::kNone);
 }
@@ -10268,6 +11867,70 @@ TEST_F(FeaturesTest, FieldCppStringType) {
   EXPECT_EQ(cord_ext->cpp_string_type(),
             FieldDescriptor::CppStringType::kString);
 
+}
+
+TEST_F(FeaturesTest, FieldCppRepeatedType) {
+  BuildDescriptorMessagesInTestPool();
+  const std::string file_contents = absl::Substitute(
+      R"pb(
+        name: "foo.proto"
+        syntax: "editions"
+        edition: EDITION_2024
+        message_type {
+          name: "Foo"
+          field {
+            name: "repeated_message"
+            number: 1
+            label: LABEL_REPEATED
+            type: TYPE_MESSAGE
+            type_name: "Foo"
+          }
+          field {
+            name: "repeated_message_proxy"
+            number: 2
+            label: LABEL_REPEATED
+            type: TYPE_MESSAGE
+            type_name: "Foo"
+            options {
+              features {
+                [pb.cpp] { repeated_type: PROXY }
+              }
+            }
+          }
+          field {
+            name: "repeated_int32"
+            number: 3
+            label: LABEL_REPEATED
+            type: TYPE_INT32
+          }
+          field {
+            name: "repeated_int32_proxy"
+            number: 4
+            label: LABEL_REPEATED
+            type: TYPE_INT32
+            options {
+              features {
+                [pb.cpp] { repeated_type: PROXY }
+              }
+            }
+          }
+        }
+      )pb");
+  const FileDescriptor* file = BuildFile(file_contents);
+  const Descriptor* message = file->message_type(0);
+  const FieldDescriptor* repeated_message = message->field(0);
+  const FieldDescriptor* repeated_message_proxy = message->field(1);
+  const FieldDescriptor* repeated_int32 = message->field(2);
+  const FieldDescriptor* repeated_int32_proxy = message->field(3);
+
+  EXPECT_EQ(GetCppRepeatedType(repeated_message),
+            FieldDescriptor::CppRepeatedType::kRepeated);
+  EXPECT_EQ(GetCppRepeatedType(repeated_message_proxy),
+            FieldDescriptor::CppRepeatedType::kProxy);
+  EXPECT_EQ(GetCppRepeatedType(repeated_int32),
+            FieldDescriptor::CppRepeatedType::kRepeated);
+  EXPECT_EQ(GetCppRepeatedType(repeated_int32_proxy),
+            FieldDescriptor::CppRepeatedType::kProxy);
 }
 
 TEST_F(FeaturesTest, MergeFeatureValidationFailed) {
@@ -11052,10 +12715,12 @@ TEST_F(FeaturesTest, UninterpretedOptions) {
                 message_encoding: LENGTH_PREFIXED
                 json_format: ALLOW
                 enforce_naming_style: STYLE_LEGACY
+                default_symbol_visibility: EXPORT_ALL
                 [pb.cpp] {
                   legacy_closed_enum: false
                   string_type: STRING
                   enum_name_uses_string_view: false
+                  repeated_type: LEGACY
                 })pb"));
 }
 
@@ -11315,7 +12980,7 @@ TEST_F(FeaturesTest, DeprecatedFeature) {
           }
         }
       )pb",
-      "foo.proto: foo.proto: NAME: Feature "
+      "foo.proto: foo.proto: NAME: "
       "pb.TestFeatures.removed_feature has been deprecated in edition 2023: "
       "Custom feature deprecation warning\n");
   const FileDescriptor* file = pool_.FindFileByName("foo.proto");
@@ -11402,9 +13067,52 @@ TEST_F(FeaturesTest, RemovedFeature) {
           }
         }
       )pb",
-      "foo.proto: foo.proto: NAME: Feature "
-      "pb.TestFeatures.removed_feature has been removed in edition 2024 and "
-      "can't be used in edition 2024\n");
+      "foo.proto: foo.proto: NAME: "
+      "pb.TestFeatures.removed_feature has been removed in edition 2024: "
+      "Custom feature removal error\n");
+}
+
+TEST_F(FeaturesTest, RemovedOption) {
+  BuildDescriptorMessagesInTestPool();
+  BuildFileWithErrors(
+      R"pb(
+        name: "foo.proto"
+        syntax: "editions"
+        edition: EDITION_2024
+        options { java_multiple_files: true }
+      )pb",
+      "foo.proto: foo.proto: NAME: "
+      "google.protobuf.FileOptions.java_multiple_files has been removed in edition "
+      "2024: This behavior is enabled by default in "
+      "editions 2024 and above. To disable it, you can set "
+      "`features.(pb.java).nest_in_file_class = YES` on individual messages, "
+      "enums, or services.\n");
+}
+
+TEST_F(FeaturesTest, RemoveOptionAndFeature) {
+  BuildDescriptorMessagesInTestPool();
+  BuildFileInTestPool(pb::TestFeatures::descriptor()->file());
+  BuildFileWithErrors(
+      R"pb(
+        name: "foo.proto"
+        syntax: "editions"
+        edition: EDITION_2024
+        dependency: "google/protobuf/unittest_features.proto"
+        options {
+          java_multiple_files: true
+          features {
+            [pb.test] { removed_feature: VALUE9 }
+          }
+        }
+      )pb",
+      "foo.proto: foo.proto: NAME: "
+      "pb.TestFeatures.removed_feature has been removed in edition 2024: "
+      "Custom feature removal error\n"
+      "foo.proto: foo.proto: NAME: google.protobuf.FileOptions.java_multiple_files has "
+      "been removed in edition 2024: This behavior is enabled by default in "
+      "editions 2024 and above. To disable it, you can set "
+      "`features.(pb.java).nest_in_file_class = YES` on individual messages, "
+      "enums, or services.\n");
 }
 
 TEST_F(FeaturesTest, RemovedFeatureDefault) {
@@ -11434,9 +13142,9 @@ TEST_F(FeaturesTest, FutureFeature) {
           }
         }
       )pb",
-      "foo.proto: foo.proto: NAME: Feature "
-      "pb.TestFeatures.future_feature wasn't introduced until edition 2024 and "
-      "can't be used in edition 2023\n");
+      "foo.proto: foo.proto: NAME: "
+      "pb.TestFeatures.future_feature wasn't introduced until edition "
+      "2024 and can't be used in edition 2023\n");
 }
 
 TEST_F(FeaturesTest, FutureFeatureDefault) {
@@ -11449,6 +13157,88 @@ TEST_F(FeaturesTest, FutureFeatureDefault) {
   ASSERT_THAT(file, NotNull());
   EXPECT_EQ(GetFeatures(file).GetExtension(pb::test).future_feature(),
             pb::VALUE1);
+}
+
+TEST_F(FeaturesTest, NewUnstableFeatureDefault) {
+  BuildDescriptorMessagesInTestPool();
+  BuildFileInTestPool(pb::TestFeatures::descriptor()->file());
+  const FileDescriptor* file = BuildFile(R"pb(
+    name: "foo.proto"
+    syntax: "editions"
+    edition: EDITION_UNSTABLE
+  )pb");
+  ASSERT_THAT(file, NotNull());
+  EXPECT_EQ(GetFeatures(file).GetExtension(pb::test).new_unstable_feature(),
+            pb::UNSTABLE2);
+}
+
+TEST_F(FeaturesTest, ExistingUnstableFeatureDefault) {
+  BuildDescriptorMessagesInTestPool();
+  BuildFileInTestPool(pb::TestFeatures::descriptor()->file());
+  const FileDescriptor* file = BuildFile(R"pb(
+    name: "foo.proto"
+    syntax: "editions"
+    edition: EDITION_UNSTABLE
+  )pb");
+  ASSERT_THAT(file, NotNull());
+  EXPECT_EQ(
+      GetFeatures(file).GetExtension(pb::test).unstable_existing_feature(),
+      pb::UNSTABLE3);
+}
+
+TEST_F(FeaturesTest, FeatureLifetimesOptionRemoved) {
+  BuildDescriptorMessagesInTestPool();
+  ParseAndBuildFileWithErrorSubstr(
+      "featurelifetimes.proto", R"schema(
+    edition = "2024";
+    package featurelifetimes;
+    import "google/protobuf/descriptor.proto";
+
+    extend google.protobuf.MessageOptions {
+      bool removed_option = 7733026 [feature_support = {
+        edition_removed: EDITION_2023
+        removal_error: "removed_option removal error"
+      }];
+    }
+    message SomeMessage {
+      option (removed_option) = true;
+    }
+  )schema",
+      "featurelifetimes.removed_option has been removed in edition 2023: "
+      "removed_option removal error");
+}
+
+TEST_F(FeaturesTest, FeatureLifetimesOptionDeprecated) {
+  BuildDescriptorMessagesInTestPool();
+
+  ParseAndBuildFile("featurelifetimes.proto", R"schema(
+    edition = "2024";
+    package featurelifetimes;
+    import "google/protobuf/descriptor.proto";
+
+    extend google.protobuf.MessageOptions {
+       bool deprecated_option = 7733026 [feature_support = {
+        edition_deprecated: EDITION_2023
+        deprecation_warning: "deprecated_option deprecation warning"
+      }];
+    }
+  )schema");
+
+  pool_.AddDirectInputFile("some_message.proto");
+  ParseAndBuildFileWithWarningSubstr(
+      "some_message.proto",
+      R"schema(
+      edition = "2024";
+      package some_message;
+      import "google/protobuf/descriptor.proto";
+      import "featurelifetimes.proto";
+
+      message SomeMessage {
+        option (featurelifetimes.deprecated_option) = true;
+      }
+    )schema",
+      "featurelifetimes.deprecated_option has been deprecated in edition 2023: "
+      "deprecated_option deprecation warning");
 }
 
 // Test that the result of FileDescriptor::DebugString() can be used to create
@@ -11773,6 +13563,7 @@ TEST_F(DescriptorPoolFeaturesTest, OverrideDefaults) {
         message_encoding: LENGTH_PREFIXED
         json_format: ALLOW
         enforce_naming_style: STYLE_LEGACY
+        default_symbol_visibility: EXPORT_ALL
       }
     }
     minimum_edition: EDITION_PROTO2
@@ -11796,6 +13587,7 @@ TEST_F(DescriptorPoolFeaturesTest, OverrideDefaults) {
                 message_encoding: LENGTH_PREFIXED
                 json_format: ALLOW
                 enforce_naming_style: STYLE_LEGACY
+                default_symbol_visibility: EXPORT_ALL
               )pb"));
 }
 
@@ -11811,6 +13603,7 @@ TEST_F(DescriptorPoolFeaturesTest, OverrideFieldDefaults) {
         message_encoding: LENGTH_PREFIXED
         json_format: ALLOW
         enforce_naming_style: STYLE_LEGACY
+        default_symbol_visibility: EXPORT_ALL
       }
     }
     minimum_edition: EDITION_PROTO2
@@ -11839,6 +13632,7 @@ TEST_F(DescriptorPoolFeaturesTest, OverrideFieldDefaults) {
                 message_encoding: LENGTH_PREFIXED
                 json_format: ALLOW
                 enforce_naming_style: STYLE_LEGACY
+                default_symbol_visibility: EXPORT_ALL
               )pb"));
 }
 
@@ -11862,10 +13656,9 @@ TEST_F(DescriptorPoolFeaturesTest, ResolvesFeaturesFor) {
 
 class DescriptorPoolMemoizationTest : public ::testing::Test {
  protected:
-  template <typename Func>
-  const auto& MemoizeProjection(const DescriptorPool* pool,
-                                const FieldDescriptor* field, Func func) {
-    return pool->MemoizeProjection(field, func);
+  template <typename Desc, typename Func>
+  const auto& MemoizeProjection(const Desc* descriptor, Func func) {
+    return DescriptorPool::MemoizeProjection(descriptor, func);
   };
 };
 
@@ -11875,13 +13668,12 @@ TEST_F(DescriptorPoolMemoizationTest, MemoizeProjectionBasic) {
     counter++;
     return field->full_name();
   };
-  proto2_unittest::TestAllTypes message;
-  const Descriptor* descriptor = message.GetDescriptor();
+  const Descriptor* descriptor = proto2_unittest::TestAllTypes::descriptor();
 
   const auto& name = DescriptorPoolMemoizationTest::MemoizeProjection(
-      descriptor->file()->pool(), descriptor->field(0), name_lambda);
+      descriptor->field(0), name_lambda);
   const auto& dupe_name = DescriptorPoolMemoizationTest::MemoizeProjection(
-      descriptor->file()->pool(), descriptor->field(0), name_lambda);
+      descriptor->field(0), name_lambda);
 
   ASSERT_EQ(counter, 1);
   ASSERT_EQ(name, "proto2_unittest.TestAllTypes.optional_int32");
@@ -11889,14 +13681,38 @@ TEST_F(DescriptorPoolMemoizationTest, MemoizeProjectionBasic) {
 
   // Check that they are references aliasing the same object.
   EXPECT_TRUE(
-      (std::is_same_v<decltype(name), const decltype(descriptor->name()) &>));
+      (std::is_same_v<decltype(name), const decltype(descriptor->name())&>));
   EXPECT_EQ(&name, &dupe_name);
 
   auto other_name = DescriptorPoolMemoizationTest::MemoizeProjection(
-      descriptor->file()->pool(), descriptor->field(1), name_lambda);
+      descriptor->field(1), name_lambda);
 
   ASSERT_EQ(counter, 2);
   ASSERT_NE(other_name, "proto2_unittest.TestAllTypes.optional_int32");
+}
+
+TEST_F(DescriptorPoolMemoizationTest, SupportsDifferentDescriptorTypes) {
+  static int counter;
+  counter = 0;
+  auto name_lambda = [](const auto* field) {
+    counter++;
+    return field->full_name();
+  };
+
+  const Descriptor* descriptor = proto2_unittest::TestAllTypes::descriptor();
+
+  // Different descriptor types should be accepted and return the appropriate
+  // result, even when reusing the same lambda type.
+  EXPECT_EQ("proto2_unittest.TestAllTypes.optional_int32",
+            DescriptorPoolMemoizationTest::MemoizeProjection(
+                descriptor->field(0), name_lambda));
+  EXPECT_EQ("proto2_unittest.TestAllTypes",
+            DescriptorPoolMemoizationTest::MemoizeProjection(descriptor,
+                                                             name_lambda));
+  EXPECT_EQ("proto2_unittest.TestAllTypes.NestedMessage",
+            DescriptorPoolMemoizationTest::MemoizeProjection(
+                descriptor->nested_type(0), name_lambda));
+  EXPECT_EQ(counter, 3);
 }
 
 TEST_F(DescriptorPoolMemoizationTest, MemoizeProjectionMultithreaded) {
@@ -11909,15 +13725,36 @@ TEST_F(DescriptorPoolMemoizationTest, MemoizeProjectionMultithreaded) {
   for (int i = 0; i < descriptor->field_count(); ++i) {
     threads.emplace_back([this, name_lambda, descriptor, i]() {
       auto name = DescriptorPoolMemoizationTest::MemoizeProjection(
-          descriptor->file()->pool(), descriptor->field(i), name_lambda);
+          descriptor->field(i), name_lambda);
       auto first_name = DescriptorPoolMemoizationTest::MemoizeProjection(
-          descriptor->file()->pool(), descriptor->field(0), name_lambda);
+          descriptor->field(0), name_lambda);
       ASSERT_THAT(name, HasSubstr("proto2_unittest.TestAllTypes"));
       if (i != 0) {
         ASSERT_NE(name, "proto2_unittest.TestAllTypes.optional_int32");
       }
       ASSERT_EQ(first_name, "proto2_unittest.TestAllTypes.optional_int32");
     });
+  }
+  for (auto& thread : threads) {
+    thread.join();
+  }
+}
+
+TEST_F(DescriptorPoolMemoizationTest, MemoizeProjectionInsertionRace) {
+  auto name_lambda = [](const FieldDescriptor* field) {
+    return field->full_name();
+  };
+  proto2_unittest::TestAllTypes message;
+  const Descriptor* descriptor = message.GetDescriptor();
+  std::vector<std::thread> threads;
+  for (int i = 0; i < descriptor->field_count(); ++i) {
+    for (int j = 0; j < 3; ++j) {
+      threads.emplace_back([this, name_lambda, descriptor, i]() {
+        auto name = DescriptorPoolMemoizationTest::MemoizeProjection(
+            descriptor->field(i), name_lambda);
+        ASSERT_THAT(name, HasSubstr("proto2_unittest.TestAllTypes"));
+      });
+    }
   }
   for (auto& thread : threads) {
     thread.join();
@@ -12117,6 +13954,190 @@ TEST_F(ValidationErrorTest, ExtensionDeclarationsFullNameMissingLeadingDot) {
       )pb",
       "foo.proto: Foo: NAME: \"bar\" must have a leading dot to indicate the "
       "fully-qualified scope.\n");
+}
+
+TEST_F(ValidationErrorTest, VisibilityFromSame) {
+  pool_.EnforceSymbolVisibility(true);
+  EXPECT_THAT(ParseAndBuildFile("vis.proto", R"schema(
+        edition = "2024";
+        package vis.test;
+
+        local message LocalMessage {
+        }
+        export message ExportMessage {
+          LocalMessage foo = 1;
+        }
+        )schema"),
+              NotNull());
+}
+
+TEST_F(ValidationErrorTest, ExplicitVisibilityFromOther) {
+  pool_.EnforceSymbolVisibility(true);
+  ASSERT_THAT(ParseAndBuildFile("vis.proto", R"schema(
+        edition = "2024";
+        package vis.test;
+
+        local message LocalMessage {
+        }
+        export message ExportMessage {
+        }
+        )schema"),
+              NotNull());
+
+  ParseAndBuildFileWithErrorSubstr(
+      "importer.proto",
+      R"schema(
+        edition = "2024";
+        import "vis.proto";
+
+        message BadImport {
+          vis.test.LocalMessage foo = 1;
+        }
+      )schema",
+      "importer.proto: BadImport.foo: TYPE: Symbol \"vis.test.LocalMessage\", "
+      "defined in \"vis.proto\"  is not visible from \"importer.proto\". It is "
+      "explicitly marked 'local' and cannot be accessed outside its own "
+      "file\n");
+}
+
+TEST_F(ValidationErrorTest, ExplicitVisibilityFromOtherDisabled) {
+  pool_.EnforceSymbolVisibility(false);
+  ASSERT_THAT(ParseAndBuildFile("vis.proto", R"schema(
+        edition = "2024";
+        package vis.test;
+
+        local message LocalMessage {
+        }
+        export message ExportMessage {
+        }
+        )schema"),
+              NotNull());
+
+  EXPECT_THAT(ParseAndBuildFile("importer.proto",
+                                R"schema(
+        edition = "2024";
+        import "vis.proto";
+
+        message BadImport {
+          vis.test.LocalMessage foo = 1;
+        }
+      )schema"),
+              NotNull());
+}
+
+TEST_F(ValidationErrorTest, Edition2024DefaultVisibilityFromOther) {
+  pool_.EnforceSymbolVisibility(true);
+  ASSERT_THAT(ParseAndBuildFile("vis.proto", R"schema(
+        edition = "2024";
+        package vis.test;
+
+        message TopLevelMessage {
+          message NestedMessage {
+          }
+        }
+        )schema"),
+              NotNull());
+
+  ASSERT_THAT(ParseAndBuildFile("good_importer.proto", R"schema(
+        edition = "2024";
+        import "vis.proto";
+
+        message GoodImport {
+          vis.test.TopLevelMessage foo = 1;
+        }
+        )schema"),
+              NotNull());
+
+  ParseAndBuildFileWithErrorSubstr(
+      "bad_importer.proto", R"schema(
+        edition = "2024";
+        import "vis.proto";
+
+        message BadImport {
+          vis.test.TopLevelMessage.NestedMessage foo = 1;
+        }
+        )schema",
+
+      "bad_importer.proto: BadImport.foo: TYPE: Symbol "
+      "\"vis.test.TopLevelMessage.NestedMessage\", defined in \"vis.proto\"  "
+      "is not visible from \"bad_importer.proto\". It defaulted to local from "
+      "file-level 'option features.default_symbol_visibility = "
+      "'EXPORT_TOP_LEVEL'; and cannot be accessed outside its own file\n");
+}
+
+TEST_F(ValidationErrorTest, VisibilityFromLocalExtender) {
+  pool_.EnforceSymbolVisibility(true);
+  ASSERT_THAT(ParseAndBuildFile("vis.proto", R"schema(
+        edition = "2024";
+        package vis.test;
+
+        local message LocalExtendee {
+          extensions 1 to 100;
+        }
+        )schema"),
+              NotNull());
+
+  ParseAndBuildFileWithErrorSubstr(
+      "bad_importer.proto", R"schema(
+        edition = "2024";
+        import "vis.proto";
+
+        extend vis.test.LocalExtendee {
+          string bar = 1;
+        }
+      )schema",
+      "bad_importer.proto: bar: EXTENDEE: Symbol \"vis.test.LocalExtendee\", "
+      "defined in \"vis.proto\" target of extend is not visible from "
+      "\"bad_importer.proto\". It is explicitly marked 'local' and cannot be "
+      "accessed outside its own file\n");
+}
+
+TEST_F(ValidationErrorTest, VisibilityFromService) {
+  pool_.EnforceSymbolVisibility(true);
+  ASSERT_THAT(ParseAndBuildFile("vis.proto", R"schema(
+        edition = "2024";
+        package vis.test;
+
+        local message LocalMessage {
+        }
+        export message ExportMessage {
+        }
+        )schema"),
+              NotNull());
+
+  ParseAndBuildFileWithErrorSubstr(
+      "service_bad_input.proto",
+      R"schema(
+        edition = "2024";
+        import "vis.proto";
+
+        service MyServiceInput {
+           rpc MyBadMethod(vis.test.LocalMessage)
+             returns (vis.test.ExportMessage) {}
+        }
+      )schema",
+      "service_bad_input.proto: MyServiceInput.MyBadMethod: INPUT_TYPE: Symbol "
+      "\"vis.test.LocalMessage\", "
+      "defined in \"vis.proto\"  is not visible "
+      "from \"service_bad_input.proto\". It is explicitly marked 'local' and "
+      "cannot be accessed outside its own file\n");
+
+  ParseAndBuildFileWithErrorSubstr(
+      "service_bad_return.proto",
+      R"schema(
+        edition = "2024";
+        import "vis.proto";
+
+        service MyServiceReturn {
+           rpc MyBadMethod(vis.test.ExportMessage)
+             returns (vis.test.LocalMessage) {}
+        }
+      )schema",
+      "service_bad_return.proto: MyServiceReturn.MyBadMethod: OUTPUT_TYPE: "
+      "Symbol \"vis.test.LocalMessage\", defined in \"vis.proto\"  is not "
+      "visible from \"service_bad_return.proto\". It is "
+      "explicitly marked 'local' and cannot be accessed outside its own "
+      "file\n");
 }
 
 struct ExtensionDeclarationsTestParams {
@@ -12616,6 +14637,27 @@ TEST_F(ValidationErrorTest, PackageTooLong) {
       "aaaaaaaa: NAME: Package name is too long\n");
 }
 
+TEST_F(ValidationErrorTest, TooManyFieldsInMessage) {
+  FileDescriptorProto file = ParseTextOrDie(R"pb(
+    name: "foo.proto"
+    syntax: "proto2"
+    package: "test"
+    message_type { name: "Foo" }
+  )pb");
+
+  for (int i = 0; i < 70000; ++i) {
+    FieldDescriptorProto* field = file.mutable_message_type(0)->add_field();
+    field->set_name(absl::StrCat("field", i));
+    field->set_number(i + 1);
+    field->set_label(FieldDescriptorProto::LABEL_OPTIONAL);
+    field->set_type(FieldDescriptorProto::TYPE_INT32);
+  }
+  BuildFileWithErrors(
+      file,
+      "foo.proto: test.Foo: TYPE: 70000 fields in test.Foo exceeds the limit "
+      "of 65535\n");
+}
+
 
 // ===================================================================
 // DescriptorDatabase
@@ -12664,7 +14706,7 @@ class DatabaseBackedPoolTest : public testing::Test {
     ~ErrorDescriptorDatabase() override = default;
 
     // implements DescriptorDatabase ---------------------------------
-    bool FindFileByName(const std::string& filename,
+    bool FindFileByName(absl::string_view filename,
                         FileDescriptorProto* output) override {
       // error.proto and error2.proto cyclically import each other.
       if (filename == "error.proto") {
@@ -12681,11 +14723,11 @@ class DatabaseBackedPoolTest : public testing::Test {
         return false;
       }
     }
-    bool FindFileContainingSymbol(const std::string& symbol_name,
+    bool FindFileContainingSymbol(absl::string_view symbol_name,
                                   FileDescriptorProto* output) override {
       return false;
     }
-    bool FindFileContainingExtension(const std::string& containing_type,
+    bool FindFileContainingExtension(absl::string_view containing_type,
                                      int field_number,
                                      FileDescriptorProto* output) override {
       return false;
@@ -12709,17 +14751,17 @@ class DatabaseBackedPoolTest : public testing::Test {
     void Clear() { call_count_ = 0; }
 
     // implements DescriptorDatabase ---------------------------------
-    bool FindFileByName(const std::string& filename,
+    bool FindFileByName(absl::string_view filename,
                         FileDescriptorProto* output) override {
       ++call_count_;
       return wrapped_db_->FindFileByName(filename, output);
     }
-    bool FindFileContainingSymbol(const std::string& symbol_name,
+    bool FindFileContainingSymbol(absl::string_view symbol_name,
                                   FileDescriptorProto* output) override {
       ++call_count_;
       return wrapped_db_->FindFileContainingSymbol(symbol_name, output);
     }
-    bool FindFileContainingExtension(const std::string& containing_type,
+    bool FindFileContainingExtension(absl::string_view containing_type,
                                      int field_number,
                                      FileDescriptorProto* output) override {
       ++call_count_;
@@ -12740,15 +14782,15 @@ class DatabaseBackedPoolTest : public testing::Test {
     DescriptorDatabase* wrapped_db_;
 
     // implements DescriptorDatabase ---------------------------------
-    bool FindFileByName(const std::string& filename,
+    bool FindFileByName(absl::string_view filename,
                         FileDescriptorProto* output) override {
       return wrapped_db_->FindFileByName(filename, output);
     }
-    bool FindFileContainingSymbol(const std::string& symbol_name,
+    bool FindFileContainingSymbol(absl::string_view symbol_name,
                                   FileDescriptorProto* output) override {
       return FindFileByName("foo.proto", output);
     }
-    bool FindFileContainingExtension(const std::string& containing_type,
+    bool FindFileContainingExtension(absl::string_view containing_type,
                                      int field_number,
                                      FileDescriptorProto* output) override {
       return FindFileByName("foo.proto", output);
@@ -12947,14 +14989,14 @@ TEST_F(DatabaseBackedPoolTest, FeatureResolution) {
     FileDescriptorProto proto;
     FileDescriptorProto::descriptor()->file()->CopyTo(&proto);
     std::string text_proto;
-    google::protobuf::TextFormat::PrintToString(proto, &text_proto);
+    (void)google::protobuf::TextFormat::PrintToString(proto, &text_proto);
     AddToDatabase(&database_, text_proto);
   }
   {
     FileDescriptorProto proto;
     pb::TestFeatures::descriptor()->file()->CopyTo(&proto);
     std::string text_proto;
-    google::protobuf::TextFormat::PrintToString(proto, &text_proto);
+    (void)google::protobuf::TextFormat::PrintToString(proto, &text_proto);
     AddToDatabase(&database_, text_proto);
   }
   AddToDatabase(&database_, R"pb(
@@ -13004,14 +15046,14 @@ TEST_F(DatabaseBackedPoolTest, FeatureLifetimeError) {
     FileDescriptorProto proto;
     FileDescriptorProto::descriptor()->file()->CopyTo(&proto);
     std::string text_proto;
-    google::protobuf::TextFormat::PrintToString(proto, &text_proto);
+    (void)google::protobuf::TextFormat::PrintToString(proto, &text_proto);
     AddToDatabase(&database_, text_proto);
   }
   {
     FileDescriptorProto proto;
     pb::TestFeatures::descriptor()->file()->CopyTo(&proto);
     std::string text_proto;
-    google::protobuf::TextFormat::PrintToString(proto, &text_proto);
+    (void)google::protobuf::TextFormat::PrintToString(proto, &text_proto);
     AddToDatabase(&database_, text_proto);
   }
   AddToDatabase(&database_, R"pb(
@@ -13032,10 +15074,11 @@ TEST_F(DatabaseBackedPoolTest, FeatureLifetimeError) {
   DescriptorPool pool(&database_, &error_collector);
 
   EXPECT_TRUE(pool.FindMessageTypeByName("FooFeatures") == nullptr);
-  EXPECT_EQ(error_collector.text_,
-            "features.proto: FooFeatures: NAME: Feature "
-            "pb.TestFeatures.future_feature wasn't introduced until edition "
-            "2024 and can't be used in edition 2023\n");
+  EXPECT_EQ(
+      error_collector.text_,
+      "features.proto: FooFeatures: NAME: "
+      "pb.TestFeatures.future_feature wasn't introduced until edition 2024 "
+      "and can't be used in edition 2023\n");
 }
 
 TEST_F(DatabaseBackedPoolTest, FeatureLifetimeErrorUnknownDependencies) {
@@ -13043,14 +15086,14 @@ TEST_F(DatabaseBackedPoolTest, FeatureLifetimeErrorUnknownDependencies) {
     FileDescriptorProto proto;
     FileDescriptorProto::descriptor()->file()->CopyTo(&proto);
     std::string text_proto;
-    google::protobuf::TextFormat::PrintToString(proto, &text_proto);
+    (void)google::protobuf::TextFormat::PrintToString(proto, &text_proto);
     AddToDatabase(&database_, text_proto);
   }
   {
     FileDescriptorProto proto;
     pb::TestFeatures::descriptor()->file()->CopyTo(&proto);
     std::string text_proto;
-    google::protobuf::TextFormat::PrintToString(proto, &text_proto);
+    (void)google::protobuf::TextFormat::PrintToString(proto, &text_proto);
     AddToDatabase(&database_, text_proto);
   }
   AddToDatabase(&database_, R"pb(
@@ -13097,15 +15140,16 @@ TEST_F(DatabaseBackedPoolTest, FeatureLifetimeErrorUnknownDependencies) {
   EXPECT_EQ(error_collector.text_,
             "use_option.proto: FooMessage: OPTION_NAME: Option "
             "\"(foo_extension)\" unknown. Ensure that your proto definition "
-            "file imports the proto which defines the option.\n");
+            "file imports the proto which defines the option (i.e. via import "
+            "option after edition 2024).\n");
 
   // Verify that the extension does trigger a lifetime error.
   error_collector.text_.clear();
   ASSERT_EQ(pool.FindExtensionByName("foo_extension"), nullptr);
   EXPECT_EQ(error_collector.text_,
-            "option.proto: foo_extension: NAME: Feature "
-            "pb.TestFeatures.legacy_feature has been removed in edition 2023 "
-            "and can't be used in edition 2023\n");
+            "option.proto: foo_extension: NAME: "
+            "pb.TestFeatures.legacy_feature has been removed in edition 2023: "
+            "Custom feature removal error\n");
 }
 
 TEST_F(DatabaseBackedPoolTest, DoesntRetryDbUnnecessarily) {
@@ -13189,7 +15233,7 @@ class ExponentialErrorDatabase : public DescriptorDatabase {
   ~ExponentialErrorDatabase() override = default;
 
   // implements DescriptorDatabase ---------------------------------
-  bool FindFileByName(const std::string& filename,
+  bool FindFileByName(absl::string_view filename,
                       FileDescriptorProto* output) override {
     int file_num = -1;
     FullMatch(filename, "file", ".proto", &file_num);
@@ -13199,7 +15243,7 @@ class ExponentialErrorDatabase : public DescriptorDatabase {
       return false;
     }
   }
-  bool FindFileContainingSymbol(const std::string& symbol_name,
+  bool FindFileContainingSymbol(absl::string_view symbol_name,
                                 FileDescriptorProto* output) override {
     int file_num = -1;
     FullMatch(symbol_name, "Message", "", &file_num);
@@ -13209,7 +15253,7 @@ class ExponentialErrorDatabase : public DescriptorDatabase {
       return false;
     }
   }
-  bool FindFileContainingExtension(const std::string& containing_type,
+  bool FindFileContainingExtension(absl::string_view containing_type,
                                    int field_number,
                                    FileDescriptorProto* output) override {
     return false;
@@ -13395,6 +15439,45 @@ const char* const kSourceLocationTestInput =
     "  optional string test_ext_opt = 10101;\n"
     "}\n";
 
+MATCHER_P2(MatchesSubstring, full_string, expected_substring, "") {
+  auto get_offset = [&](int line, int col) -> size_t {
+    if (line == -1) return std::string::npos;
+    size_t offset = 0;
+    absl::string_view input(full_string);
+    for (int i = 0; i < line; ++i) {
+      offset = input.find('\n', offset);
+      if (offset == std::string::npos) return std::string::npos;
+      offset++;
+    }
+    return offset + col;
+  };
+
+  size_t start_offset = get_offset(arg.start_line, arg.start_column);
+  size_t end_offset = get_offset(arg.end_line, arg.end_column);
+
+  if (start_offset == std::string::npos || end_offset == std::string::npos ||
+      start_offset > end_offset ||
+      end_offset > absl::string_view(full_string).size()) {
+    *result_listener << "invalid range. Outside of range for " << full_string;
+    return false;
+  }
+
+  absl::string_view actual_substring =
+      absl::string_view(full_string)
+          .substr(start_offset, end_offset - start_offset);
+  EXPECT_EQ(actual_substring, expected_substring)
+      << " Actual substring matches source location " << arg.start_line << ":"
+      << arg.start_column << "-" << arg.end_line << ":" << arg.end_column
+      << " in the following text:\n\n"
+      << full_string;
+  return true;
+}
+
+// A path through a FileDescriptorProto to a specific location of source code,
+// e.g. a field name. See SourceCodeInfo.Location.path in descriptor.proto for
+// full structure of this vector.
+using SourceCodePath = std::vector<int>;
+
 class SourceLocationTest : public testing::Test {
  public:
   SourceLocationTest()
@@ -13407,12 +15490,6 @@ class SourceLocationTest : public testing::Test {
     // since our test file imports it
     FileDescriptorProto::descriptor()->file()->CopyTo(&file_proto_);
     simple_db_.Add(file_proto_);
-  }
-
-  static std::string PrintSourceLocation(const SourceLocation& loc) {
-    return absl::Substitute("$0:$1-$2:$3", 1 + loc.start_line,
-                            1 + loc.start_column, 1 + loc.end_line,
-                            1 + loc.end_column);
   }
 
  private:
@@ -13443,27 +15520,70 @@ TEST_F(SourceLocationTest, GetSourceLocation) {
 
   const Descriptor* a_desc = file_desc->FindMessageTypeByName("A");
   EXPECT_TRUE(a_desc->GetSourceLocation(&loc));
-  EXPECT_EQ("4:1-16:2", PrintSourceLocation(loc));
+  EXPECT_THAT(loc,
+              MatchesSubstring(
+                  kSourceLocationTestInput,
+                  "message A {\n"
+                  "  option (test_msg_opt) = \"foobar\";\n"
+                  "  optional int32 a = 1 [deprecated = true];\n"
+                  "  message B {\n"
+                  "    required double b = 1 [(test_field_opt) = \"foobar\"];\n"
+                  "  }\n"
+                  "  oneof c {\n"
+                  "    option (test_oneof_opt) = \"foobar\";\n"
+                  "    string d = 2;\n"
+                  "    string e = 3;\n"
+                  "    string f = 4;\n"
+                  "  }\n"
+                  "}"));
 
   const Descriptor* a_b_desc = a_desc->FindNestedTypeByName("B");
   EXPECT_TRUE(a_b_desc->GetSourceLocation(&loc));
-  EXPECT_EQ("7:3-9:4", PrintSourceLocation(loc));
+  EXPECT_THAT(loc,
+              MatchesSubstring(
+                  kSourceLocationTestInput,
+                  "message B {\n"
+                  "    required double b = 1 [(test_field_opt) = \"foobar\"];\n"
+                  "  }"));
 
   const EnumDescriptor* e_desc = file_desc->FindEnumTypeByName("Indecision");
   EXPECT_TRUE(e_desc->GetSourceLocation(&loc));
-  EXPECT_EQ("17:1-24:2", PrintSourceLocation(loc));
+  EXPECT_THAT(loc,
+              MatchesSubstring(kSourceLocationTestInput,
+                               "enum Indecision {\n"
+                               "  option (test_enum_opt) = 21;\n"
+                               "  option (test_enum_opt) = 42;\n"
+                               "  option (test_enum_opt) = 63;\n"
+                               "  YES   = 1 [(test_enumval_opt).a = 100];\n"
+                               "  NO    = 2 [(test_enumval_opt) = {a:200}];\n"
+                               "  MAYBE = 3;\n"
+                               "}"));
 
   const EnumValueDescriptor* yes_desc = e_desc->FindValueByName("YES");
   EXPECT_TRUE(yes_desc->GetSourceLocation(&loc));
-  EXPECT_EQ("21:3-21:42", PrintSourceLocation(loc));
+  EXPECT_THAT(loc, MatchesSubstring(kSourceLocationTestInput,
+                                    "YES   = 1 [(test_enumval_opt).a = 100];"));
 
   const ServiceDescriptor* s_desc = file_desc->FindServiceByName("S");
   EXPECT_TRUE(s_desc->GetSourceLocation(&loc));
-  EXPECT_EQ("25:1-35:2", PrintSourceLocation(loc));
+  EXPECT_THAT(loc,
+              MatchesSubstring(kSourceLocationTestInput,
+                               "service S {\n"
+                               "  option (test_svc_opt) = {a:100};\n"
+                               "  option (test_svc_opt) = {a:200};\n"
+                               "  option (test_svc_opt) = {a:300};\n"
+                               "  rpc Method(A) returns (A.B);\n"
+                               "\n"
+                               "  rpc OtherMethod(A) returns (A) {\n"
+                               "    option deprecated = true;\n"
+                               "    option (test_method_opt) = \"foobar\";\n"
+                               "  }\n"
+                               "}"));
 
   const MethodDescriptor* m_desc = s_desc->FindMethodByName("Method");
   EXPECT_TRUE(m_desc->GetSourceLocation(&loc));
-  EXPECT_EQ("29:3-29:31", PrintSourceLocation(loc));
+  EXPECT_THAT(loc, MatchesSubstring(kSourceLocationTestInput,
+                                    "rpc Method(A) returns (A.B);"));
 }
 
 TEST_F(SourceLocationTest, ExtensionSourceLocation) {
@@ -13475,16 +15595,24 @@ TEST_F(SourceLocationTest, ExtensionSourceLocation) {
   const FieldDescriptor* int32_extension_desc =
       file_desc->FindExtensionByName("int32_extension");
   EXPECT_TRUE(int32_extension_desc->GetSourceLocation(&loc));
-  EXPECT_EQ("40:3-40:55", PrintSourceLocation(loc));
+  EXPECT_THAT(loc, MatchesSubstring(
+                       kSourceLocationTestInput,
+                       "repeated int32 int32_extension = 1001 [packed=true];"));
 
   const Descriptor* c_desc = file_desc->FindMessageTypeByName("C");
   EXPECT_TRUE(c_desc->GetSourceLocation(&loc));
-  EXPECT_EQ("42:1-46:2", PrintSourceLocation(loc));
+  EXPECT_THAT(loc, MatchesSubstring(kSourceLocationTestInput,
+                                    "message C {\n"
+                                    "  extend MessageWithExtensions {\n"
+                                    "    optional C message_extension = 1002;\n"
+                                    "  }\n"
+                                    "}"));
 
   const FieldDescriptor* message_extension_desc =
       c_desc->FindExtensionByName("message_extension");
   EXPECT_TRUE(message_extension_desc->GetSourceLocation(&loc));
-  EXPECT_EQ("44:5-44:41", PrintSourceLocation(loc));
+  EXPECT_THAT(loc, MatchesSubstring(kSourceLocationTestInput,
+                                    "optional C message_extension = 1002;"));
 }
 
 TEST_F(SourceLocationTest, InterpretedOptionSourceLocation) {
@@ -13502,357 +15630,341 @@ TEST_F(SourceLocationTest, InterpretedOptionSourceLocation) {
 
   // File options
   {
-    int path[] = {FileDescriptorProto::kOptionsFieldNumber,
-                  FileOptions::kJavaPackageFieldNumber};
-    int unint[] = {FileDescriptorProto::kOptionsFieldNumber,
-                   FileOptions::kUninterpretedOptionFieldNumber, 0};
+    SourceCodePath path = {FileDescriptorProto::kOptionsFieldNumber,
+                           FileOptions::kJavaPackageFieldNumber};
+    SourceCodePath unint = {FileDescriptorProto::kOptionsFieldNumber,
+                            FileOptions::kUninterpretedOptionFieldNumber, 0};
 
-    std::vector<int> vpath(path, path + 2);
-    EXPECT_TRUE(file_desc->GetSourceLocation(vpath, &loc));
-    EXPECT_EQ("2:1-2:37", PrintSourceLocation(loc));
+    EXPECT_TRUE(file_desc->GetSourceLocation(path, &loc));
+    EXPECT_THAT(loc,
+                MatchesSubstring(kSourceLocationTestInput,
+                                 "option java_package = \"com.foo.bar\";"));
 
-    std::vector<int> vunint(unint, unint + 3);
-    EXPECT_FALSE(file_desc->GetSourceLocation(vunint, &loc));
+    EXPECT_FALSE(file_desc->GetSourceLocation(unint, &loc));
   }
   {
-    int path[] = {FileDescriptorProto::kOptionsFieldNumber,
-                  kCustomOptionFieldNumber};
-    int unint[] = {FileDescriptorProto::kOptionsFieldNumber,
-                   FileOptions::kUninterpretedOptionFieldNumber, 1};
-    std::vector<int> vpath(path, path + 2);
-    EXPECT_TRUE(file_desc->GetSourceLocation(vpath, &loc));
-    EXPECT_EQ("3:1-3:35", PrintSourceLocation(loc));
+    SourceCodePath path = {FileDescriptorProto::kOptionsFieldNumber,
+                           kCustomOptionFieldNumber};
+    SourceCodePath unint = {FileDescriptorProto::kOptionsFieldNumber,
+                            FileOptions::kUninterpretedOptionFieldNumber, 1};
+    EXPECT_TRUE(file_desc->GetSourceLocation(path, &loc));
+    EXPECT_THAT(loc, MatchesSubstring(kSourceLocationTestInput,
+                                      "option (test_file_opt) = \"foobar\";"));
 
-    std::vector<int> vunint(unint, unint + 3);
-    EXPECT_FALSE(file_desc->GetSourceLocation(vunint, &loc));
+    EXPECT_FALSE(file_desc->GetSourceLocation(unint, &loc));
   }
 
   // Message option
   {
-    int path[] = {FileDescriptorProto::kMessageTypeFieldNumber, 0,
-                  DescriptorProto::kOptionsFieldNumber,
-                  kCustomOptionFieldNumber};
-    int unint[] = {FileDescriptorProto::kMessageTypeFieldNumber, 0,
-                   DescriptorProto::kOptionsFieldNumber,
-                   MessageOptions::kUninterpretedOptionFieldNumber, 0};
-    std::vector<int> vpath(path, path + 4);
-    EXPECT_TRUE(file_desc->GetSourceLocation(vpath, &loc));
-    EXPECT_EQ("5:3-5:36", PrintSourceLocation(loc));
+    SourceCodePath path = {FileDescriptorProto::kMessageTypeFieldNumber, 0,
+                           DescriptorProto::kOptionsFieldNumber,
+                           kCustomOptionFieldNumber};
+    SourceCodePath unint = {FileDescriptorProto::kMessageTypeFieldNumber, 0,
+                            DescriptorProto::kOptionsFieldNumber,
+                            MessageOptions::kUninterpretedOptionFieldNumber, 0};
+    EXPECT_TRUE(file_desc->GetSourceLocation(path, &loc));
+    EXPECT_THAT(loc, MatchesSubstring(kSourceLocationTestInput,
+                                      "option (test_msg_opt) = \"foobar\";"));
 
-    std::vector<int> vunint(unint, unint + 5);
-    EXPECT_FALSE(file_desc->GetSourceLocation(vunint, &loc));
+    EXPECT_FALSE(file_desc->GetSourceLocation(unint, &loc));
   }
 
   // Field option
   {
-    int path[] = {FileDescriptorProto::kMessageTypeFieldNumber,
-                  0,
-                  DescriptorProto::kFieldFieldNumber,
-                  0,
-                  FieldDescriptorProto::kOptionsFieldNumber,
-                  FieldOptions::kDeprecatedFieldNumber};
-    int unint[] = {FileDescriptorProto::kMessageTypeFieldNumber,
-                   0,
-                   DescriptorProto::kFieldFieldNumber,
-                   0,
-                   FieldDescriptorProto::kOptionsFieldNumber,
-                   FieldOptions::kUninterpretedOptionFieldNumber,
-                   0};
-    std::vector<int> vpath(path, path + 6);
-    EXPECT_TRUE(file_desc->GetSourceLocation(vpath, &loc));
-    EXPECT_EQ("6:25-6:42", PrintSourceLocation(loc));
+    SourceCodePath path = {FileDescriptorProto::kMessageTypeFieldNumber,
+                           0,
+                           DescriptorProto::kFieldFieldNumber,
+                           0,
+                           FieldDescriptorProto::kOptionsFieldNumber,
+                           FieldOptions::kDeprecatedFieldNumber};
+    SourceCodePath unint = {FileDescriptorProto::kMessageTypeFieldNumber,
+                            0,
+                            DescriptorProto::kFieldFieldNumber,
+                            0,
+                            FieldDescriptorProto::kOptionsFieldNumber,
+                            FieldOptions::kUninterpretedOptionFieldNumber,
+                            0};
+    EXPECT_TRUE(file_desc->GetSourceLocation(path, &loc));
+    EXPECT_THAT(
+        loc, MatchesSubstring(kSourceLocationTestInput, "deprecated = true"));
 
-    std::vector<int> vunint(unint, unint + 7);
-    EXPECT_FALSE(file_desc->GetSourceLocation(vunint, &loc));
+    EXPECT_FALSE(file_desc->GetSourceLocation(unint, &loc));
   }
 
   // Nested message option
   {
-    int path[] = {
+    SourceCodePath path = {
         FileDescriptorProto::kMessageTypeFieldNumber, 0,
         DescriptorProto::kNestedTypeFieldNumber,      0,
         DescriptorProto::kFieldFieldNumber,           0,
         FieldDescriptorProto::kOptionsFieldNumber,    kCustomOptionFieldNumber};
-    int unint[] = {FileDescriptorProto::kMessageTypeFieldNumber,
-                   0,
-                   DescriptorProto::kNestedTypeFieldNumber,
-                   0,
-                   DescriptorProto::kFieldFieldNumber,
-                   0,
-                   FieldDescriptorProto::kOptionsFieldNumber,
-                   FieldOptions::kUninterpretedOptionFieldNumber,
-                   0};
-    std::vector<int> vpath(path, path + 8);
-    EXPECT_TRUE(file_desc->GetSourceLocation(vpath, &loc));
-    EXPECT_EQ("8:28-8:55", PrintSourceLocation(loc));
+    SourceCodePath unint = {FileDescriptorProto::kMessageTypeFieldNumber,
+                            0,
+                            DescriptorProto::kNestedTypeFieldNumber,
+                            0,
+                            DescriptorProto::kFieldFieldNumber,
+                            0,
+                            FieldDescriptorProto::kOptionsFieldNumber,
+                            FieldOptions::kUninterpretedOptionFieldNumber,
+                            0};
+    EXPECT_TRUE(file_desc->GetSourceLocation(path, &loc));
+    EXPECT_THAT(loc, MatchesSubstring(kSourceLocationTestInput,
+                                      "(test_field_opt) = \"foobar\""));
 
-    std::vector<int> vunint(unint, unint + 9);
-    EXPECT_FALSE(file_desc->GetSourceLocation(vunint, &loc));
+    EXPECT_FALSE(file_desc->GetSourceLocation(unint, &loc));
   }
 
   // One-of option
   {
-    int path[] = {
+    SourceCodePath path = {
         FileDescriptorProto::kMessageTypeFieldNumber, 0,
         DescriptorProto::kOneofDeclFieldNumber,       0,
         OneofDescriptorProto::kOptionsFieldNumber,    kCustomOptionFieldNumber};
-    int unint[] = {FileDescriptorProto::kMessageTypeFieldNumber,
-                   0,
-                   DescriptorProto::kOneofDeclFieldNumber,
-                   0,
-                   OneofDescriptorProto::kOptionsFieldNumber,
-                   OneofOptions::kUninterpretedOptionFieldNumber,
-                   0};
-    std::vector<int> vpath(path, path + 6);
-    EXPECT_TRUE(file_desc->GetSourceLocation(vpath, &loc));
-    EXPECT_EQ("11:5-11:40", PrintSourceLocation(loc));
+    SourceCodePath unint = {FileDescriptorProto::kMessageTypeFieldNumber,
+                            0,
+                            DescriptorProto::kOneofDeclFieldNumber,
+                            0,
+                            OneofDescriptorProto::kOptionsFieldNumber,
+                            OneofOptions::kUninterpretedOptionFieldNumber,
+                            0};
+    EXPECT_TRUE(file_desc->GetSourceLocation(path, &loc));
+    EXPECT_THAT(loc, MatchesSubstring(kSourceLocationTestInput,
+                                      "option (test_oneof_opt) = \"foobar\";"));
 
-    std::vector<int> vunint(unint, unint + 7);
-    EXPECT_FALSE(file_desc->GetSourceLocation(vunint, &loc));
+    EXPECT_FALSE(file_desc->GetSourceLocation(unint, &loc));
   }
 
   // Enum option, repeated options
   {
-    int path[] = {FileDescriptorProto::kEnumTypeFieldNumber, 0,
-                  EnumDescriptorProto::kOptionsFieldNumber,
-                  kCustomOptionFieldNumber, 0};
-    int unint[] = {FileDescriptorProto::kEnumTypeFieldNumber, 0,
-                   EnumDescriptorProto::kOptionsFieldNumber,
-                   EnumOptions::kUninterpretedOptionFieldNumber, 0};
-    std::vector<int> vpath(path, path + 5);
-    EXPECT_TRUE(file_desc->GetSourceLocation(vpath, &loc));
-    EXPECT_EQ("18:3-18:31", PrintSourceLocation(loc));
+    SourceCodePath path = {FileDescriptorProto::kEnumTypeFieldNumber, 0,
+                           EnumDescriptorProto::kOptionsFieldNumber,
+                           kCustomOptionFieldNumber, 0};
+    SourceCodePath unint = {FileDescriptorProto::kEnumTypeFieldNumber, 0,
+                            EnumDescriptorProto::kOptionsFieldNumber,
+                            EnumOptions::kUninterpretedOptionFieldNumber, 0};
+    EXPECT_TRUE(file_desc->GetSourceLocation(path, &loc));
+    EXPECT_THAT(loc, MatchesSubstring(kSourceLocationTestInput,
+                                      "option (test_enum_opt) = 21;"));
 
-    std::vector<int> vunint(unint, unint + 5);
-    EXPECT_FALSE(file_desc->GetSourceLocation(vunint, &loc));
+    EXPECT_FALSE(file_desc->GetSourceLocation(unint, &loc));
   }
   {
-    int path[] = {FileDescriptorProto::kEnumTypeFieldNumber, 0,
-                  EnumDescriptorProto::kOptionsFieldNumber,
-                  kCustomOptionFieldNumber, 1};
-    int unint[] = {FileDescriptorProto::kEnumTypeFieldNumber, 0,
-                   EnumDescriptorProto::kOptionsFieldNumber,
-                   EnumOptions::kUninterpretedOptionFieldNumber, 1};
-    std::vector<int> vpath(path, path + 5);
-    EXPECT_TRUE(file_desc->GetSourceLocation(vpath, &loc));
-    EXPECT_EQ("19:3-19:31", PrintSourceLocation(loc));
+    SourceCodePath path = {FileDescriptorProto::kEnumTypeFieldNumber, 0,
+                           EnumDescriptorProto::kOptionsFieldNumber,
+                           kCustomOptionFieldNumber, 1};
+    SourceCodePath unint = {FileDescriptorProto::kEnumTypeFieldNumber, 0,
+                            EnumDescriptorProto::kOptionsFieldNumber,
+                            EnumOptions::kUninterpretedOptionFieldNumber, 1};
+    EXPECT_TRUE(file_desc->GetSourceLocation(path, &loc));
+    EXPECT_THAT(loc, MatchesSubstring(kSourceLocationTestInput,
+                                      "option (test_enum_opt) = 42;"));
 
-    std::vector<int> vunint(unint, unint + 5);
-    EXPECT_FALSE(file_desc->GetSourceLocation(vunint, &loc));
+    EXPECT_FALSE(file_desc->GetSourceLocation(unint, &loc));
   }
   {
-    int path[] = {FileDescriptorProto::kEnumTypeFieldNumber, 0,
-                  EnumDescriptorProto::kOptionsFieldNumber,
-                  kCustomOptionFieldNumber, 2};
-    int unint[] = {FileDescriptorProto::kEnumTypeFieldNumber, 0,
-                   EnumDescriptorProto::kOptionsFieldNumber,
-                   OneofOptions::kUninterpretedOptionFieldNumber, 2};
-    std::vector<int> vpath(path, path + 5);
-    EXPECT_TRUE(file_desc->GetSourceLocation(vpath, &loc));
-    EXPECT_EQ("20:3-20:31", PrintSourceLocation(loc));
+    SourceCodePath path = {FileDescriptorProto::kEnumTypeFieldNumber, 0,
+                           EnumDescriptorProto::kOptionsFieldNumber,
+                           kCustomOptionFieldNumber, 2};
+    SourceCodePath unint = {FileDescriptorProto::kEnumTypeFieldNumber, 0,
+                            EnumDescriptorProto::kOptionsFieldNumber,
+                            OneofOptions::kUninterpretedOptionFieldNumber, 2};
+    EXPECT_TRUE(file_desc->GetSourceLocation(path, &loc));
+    EXPECT_THAT(loc, MatchesSubstring(kSourceLocationTestInput,
+                                      "option (test_enum_opt) = 63;"));
 
-    std::vector<int> vunint(unint, unint + 5);
-    EXPECT_FALSE(file_desc->GetSourceLocation(vunint, &loc));
+    EXPECT_FALSE(file_desc->GetSourceLocation(unint, &loc));
   }
 
   // Enum value options
   {
     // option w/ message type that directly sets field
-    int path[] = {FileDescriptorProto::kEnumTypeFieldNumber,
-                  0,
-                  EnumDescriptorProto::kValueFieldNumber,
-                  0,
-                  EnumValueDescriptorProto::kOptionsFieldNumber,
-                  kCustomOptionFieldNumber,
-                  kAFieldNumber};
-    int unint[] = {FileDescriptorProto::kEnumTypeFieldNumber,
-                   0,
-                   EnumDescriptorProto::kValueFieldNumber,
-                   0,
-                   EnumValueDescriptorProto::kOptionsFieldNumber,
-                   EnumValueOptions::kUninterpretedOptionFieldNumber,
-                   0};
-    std::vector<int> vpath(path, path + 7);
-    EXPECT_TRUE(file_desc->GetSourceLocation(vpath, &loc));
-    EXPECT_EQ("21:14-21:40", PrintSourceLocation(loc));
+    SourceCodePath path = {FileDescriptorProto::kEnumTypeFieldNumber,
+                           0,
+                           EnumDescriptorProto::kValueFieldNumber,
+                           0,
+                           EnumValueDescriptorProto::kOptionsFieldNumber,
+                           kCustomOptionFieldNumber,
+                           kAFieldNumber};
+    SourceCodePath unint = {FileDescriptorProto::kEnumTypeFieldNumber,
+                            0,
+                            EnumDescriptorProto::kValueFieldNumber,
+                            0,
+                            EnumValueDescriptorProto::kOptionsFieldNumber,
+                            EnumValueOptions::kUninterpretedOptionFieldNumber,
+                            0};
+    EXPECT_TRUE(file_desc->GetSourceLocation(path, &loc));
+    EXPECT_THAT(loc, MatchesSubstring(kSourceLocationTestInput,
+                                      "(test_enumval_opt).a = 100"));
 
-    std::vector<int> vunint(unint, unint + 7);
-    EXPECT_FALSE(file_desc->GetSourceLocation(vunint, &loc));
+    EXPECT_FALSE(file_desc->GetSourceLocation(unint, &loc));
   }
   {
-    int path[] = {FileDescriptorProto::kEnumTypeFieldNumber,
-                  0,
-                  EnumDescriptorProto::kValueFieldNumber,
-                  1,
-                  EnumValueDescriptorProto::kOptionsFieldNumber,
-                  kCustomOptionFieldNumber};
-    int unint[] = {FileDescriptorProto::kEnumTypeFieldNumber,
-                   0,
-                   EnumDescriptorProto::kValueFieldNumber,
-                   1,
-                   EnumValueDescriptorProto::kOptionsFieldNumber,
-                   EnumValueOptions::kUninterpretedOptionFieldNumber,
-                   0};
-    std::vector<int> vpath(path, path + 6);
-    EXPECT_TRUE(file_desc->GetSourceLocation(vpath, &loc));
-    EXPECT_EQ("22:14-22:42", PrintSourceLocation(loc));
+    SourceCodePath path = {FileDescriptorProto::kEnumTypeFieldNumber,
+                           0,
+                           EnumDescriptorProto::kValueFieldNumber,
+                           1,
+                           EnumValueDescriptorProto::kOptionsFieldNumber,
+                           kCustomOptionFieldNumber};
+    SourceCodePath unint = {FileDescriptorProto::kEnumTypeFieldNumber,
+                            0,
+                            EnumDescriptorProto::kValueFieldNumber,
+                            1,
+                            EnumValueDescriptorProto::kOptionsFieldNumber,
+                            EnumValueOptions::kUninterpretedOptionFieldNumber,
+                            0};
+    EXPECT_TRUE(file_desc->GetSourceLocation(path, &loc));
+    EXPECT_THAT(loc, MatchesSubstring(kSourceLocationTestInput,
+                                      "(test_enumval_opt) = {a:200}"));
 
-    std::vector<int> vunint(unint, unint + 7);
-    EXPECT_FALSE(file_desc->GetSourceLocation(vunint, &loc));
+    EXPECT_FALSE(file_desc->GetSourceLocation(unint, &loc));
   }
 
   // Service option, repeated options
   {
-    int path[] = {FileDescriptorProto::kServiceFieldNumber, 0,
-                  ServiceDescriptorProto::kOptionsFieldNumber,
-                  kCustomOptionFieldNumber, 0};
-    int unint[] = {FileDescriptorProto::kServiceFieldNumber, 0,
-                   ServiceDescriptorProto::kOptionsFieldNumber,
-                   ServiceOptions::kUninterpretedOptionFieldNumber, 0};
-    std::vector<int> vpath(path, path + 5);
-    EXPECT_TRUE(file_desc->GetSourceLocation(vpath, &loc));
-    EXPECT_EQ("26:3-26:35", PrintSourceLocation(loc));
+    SourceCodePath path = {FileDescriptorProto::kServiceFieldNumber, 0,
+                           ServiceDescriptorProto::kOptionsFieldNumber,
+                           kCustomOptionFieldNumber, 0};
+    SourceCodePath unint = {FileDescriptorProto::kServiceFieldNumber, 0,
+                            ServiceDescriptorProto::kOptionsFieldNumber,
+                            ServiceOptions::kUninterpretedOptionFieldNumber, 0};
+    EXPECT_TRUE(file_desc->GetSourceLocation(path, &loc));
+    EXPECT_THAT(loc, MatchesSubstring(kSourceLocationTestInput,
+                                      "option (test_svc_opt) = {a:100};"));
 
-    std::vector<int> vunint(unint, unint + 5);
-    EXPECT_FALSE(file_desc->GetSourceLocation(vunint, &loc));
+    EXPECT_FALSE(file_desc->GetSourceLocation(unint, &loc));
   }
   {
-    int path[] = {FileDescriptorProto::kServiceFieldNumber, 0,
-                  ServiceDescriptorProto::kOptionsFieldNumber,
-                  kCustomOptionFieldNumber, 1};
-    int unint[] = {FileDescriptorProto::kServiceFieldNumber, 0,
-                   ServiceDescriptorProto::kOptionsFieldNumber,
-                   ServiceOptions::kUninterpretedOptionFieldNumber, 1};
-    std::vector<int> vpath(path, path + 5);
-    EXPECT_TRUE(file_desc->GetSourceLocation(vpath, &loc));
-    EXPECT_EQ("27:3-27:35", PrintSourceLocation(loc));
+    SourceCodePath path = {FileDescriptorProto::kServiceFieldNumber, 0,
+                           ServiceDescriptorProto::kOptionsFieldNumber,
+                           kCustomOptionFieldNumber, 1};
+    SourceCodePath unint = {FileDescriptorProto::kServiceFieldNumber, 0,
+                            ServiceDescriptorProto::kOptionsFieldNumber,
+                            ServiceOptions::kUninterpretedOptionFieldNumber, 1};
+    EXPECT_TRUE(file_desc->GetSourceLocation(path, &loc));
+    EXPECT_THAT(loc, MatchesSubstring(kSourceLocationTestInput,
+                                      "option (test_svc_opt) = {a:200};"));
 
-    std::vector<int> vunint(unint, unint + 5);
-    EXPECT_FALSE(file_desc->GetSourceLocation(vunint, &loc));
+    EXPECT_FALSE(file_desc->GetSourceLocation(unint, &loc));
   }
   {
-    int path[] = {FileDescriptorProto::kServiceFieldNumber, 0,
-                  ServiceDescriptorProto::kOptionsFieldNumber,
-                  kCustomOptionFieldNumber, 2};
-    int unint[] = {FileDescriptorProto::kServiceFieldNumber, 0,
-                   ServiceDescriptorProto::kOptionsFieldNumber,
-                   ServiceOptions::kUninterpretedOptionFieldNumber, 2};
-    std::vector<int> vpath(path, path + 5);
-    EXPECT_TRUE(file_desc->GetSourceLocation(vpath, &loc));
-    EXPECT_EQ("28:3-28:35", PrintSourceLocation(loc));
+    SourceCodePath path = {FileDescriptorProto::kServiceFieldNumber, 0,
+                           ServiceDescriptorProto::kOptionsFieldNumber,
+                           kCustomOptionFieldNumber, 2};
+    SourceCodePath unint = {FileDescriptorProto::kServiceFieldNumber, 0,
+                            ServiceDescriptorProto::kOptionsFieldNumber,
+                            ServiceOptions::kUninterpretedOptionFieldNumber, 2};
+    EXPECT_TRUE(file_desc->GetSourceLocation(path, &loc));
+    EXPECT_THAT(loc, MatchesSubstring(kSourceLocationTestInput,
+                                      "option (test_svc_opt) = {a:300};"));
 
-    std::vector<int> vunint(unint, unint + 5);
-    EXPECT_FALSE(file_desc->GetSourceLocation(vunint, &loc));
+    EXPECT_FALSE(file_desc->GetSourceLocation(unint, &loc));
   }
 
   // Method options
   {
-    int path[] = {FileDescriptorProto::kServiceFieldNumber,
-                  0,
-                  ServiceDescriptorProto::kMethodFieldNumber,
-                  1,
-                  MethodDescriptorProto::kOptionsFieldNumber,
-                  MethodOptions::kDeprecatedFieldNumber};
-    int unint[] = {FileDescriptorProto::kServiceFieldNumber,
-                   0,
-                   ServiceDescriptorProto::kMethodFieldNumber,
-                   1,
-                   MethodDescriptorProto::kOptionsFieldNumber,
-                   MethodOptions::kUninterpretedOptionFieldNumber,
-                   0};
-    std::vector<int> vpath(path, path + 6);
-    EXPECT_TRUE(file_desc->GetSourceLocation(vpath, &loc));
-    EXPECT_EQ("32:5-32:30", PrintSourceLocation(loc));
+    SourceCodePath path = {FileDescriptorProto::kServiceFieldNumber,
+                           0,
+                           ServiceDescriptorProto::kMethodFieldNumber,
+                           1,
+                           MethodDescriptorProto::kOptionsFieldNumber,
+                           MethodOptions::kDeprecatedFieldNumber};
+    SourceCodePath unint = {FileDescriptorProto::kServiceFieldNumber,
+                            0,
+                            ServiceDescriptorProto::kMethodFieldNumber,
+                            1,
+                            MethodDescriptorProto::kOptionsFieldNumber,
+                            MethodOptions::kUninterpretedOptionFieldNumber,
+                            0};
+    EXPECT_TRUE(file_desc->GetSourceLocation(path, &loc));
+    EXPECT_THAT(loc, MatchesSubstring(kSourceLocationTestInput,
+                                      "option deprecated = true;"));
 
-    std::vector<int> vunint(unint, unint + 7);
-    EXPECT_FALSE(file_desc->GetSourceLocation(vunint, &loc));
+    EXPECT_FALSE(file_desc->GetSourceLocation(unint, &loc));
   }
   {
-    int path[] = {
+    SourceCodePath path = {
         FileDescriptorProto::kServiceFieldNumber,   0,
         ServiceDescriptorProto::kMethodFieldNumber, 1,
         MethodDescriptorProto::kOptionsFieldNumber, kCustomOptionFieldNumber};
-    int unint[] = {FileDescriptorProto::kServiceFieldNumber,
-                   0,
-                   ServiceDescriptorProto::kMethodFieldNumber,
-                   1,
-                   MethodDescriptorProto::kOptionsFieldNumber,
-                   MethodOptions::kUninterpretedOptionFieldNumber,
-                   1};
-    std::vector<int> vpath(path, path + 6);
-    EXPECT_TRUE(file_desc->GetSourceLocation(vpath, &loc));
-    EXPECT_EQ("33:5-33:41", PrintSourceLocation(loc));
+    SourceCodePath unint = {FileDescriptorProto::kServiceFieldNumber,
+                            0,
+                            ServiceDescriptorProto::kMethodFieldNumber,
+                            1,
+                            MethodDescriptorProto::kOptionsFieldNumber,
+                            MethodOptions::kUninterpretedOptionFieldNumber,
+                            1};
+    EXPECT_TRUE(file_desc->GetSourceLocation(path, &loc));
+    EXPECT_THAT(loc,
+                MatchesSubstring(kSourceLocationTestInput,
+                                 "option (test_method_opt) = \"foobar\";"));
 
-    std::vector<int> vunint(unint, unint + 7);
-    EXPECT_FALSE(file_desc->GetSourceLocation(vunint, &loc));
+    EXPECT_FALSE(file_desc->GetSourceLocation(unint, &loc));
   }
 
   // Extension range options
   {
-    int path[] = {FileDescriptorProto::kMessageTypeFieldNumber, 1,
-                  DescriptorProto::kExtensionRangeFieldNumber, 0,
-                  DescriptorProto_ExtensionRange::kOptionsFieldNumber};
-    std::vector<int> vpath(path, path + 5);
-    EXPECT_TRUE(file_desc->GetSourceLocation(vpath, &loc));
-    EXPECT_EQ("37:40-37:67", PrintSourceLocation(loc));
+    SourceCodePath path = {FileDescriptorProto::kMessageTypeFieldNumber, 1,
+                           DescriptorProto::kExtensionRangeFieldNumber, 0,
+                           DescriptorProto_ExtensionRange::kOptionsFieldNumber};
+    EXPECT_TRUE(file_desc->GetSourceLocation(path, &loc));
+    EXPECT_THAT(loc, MatchesSubstring(kSourceLocationTestInput,
+                                      "[(test_ext_opt) = \"foobar\"]"));
   }
   {
-    int path[] = {FileDescriptorProto::kMessageTypeFieldNumber,
-                  1,
-                  DescriptorProto::kExtensionRangeFieldNumber,
-                  0,
-                  DescriptorProto_ExtensionRange::kOptionsFieldNumber,
-                  kCustomOptionFieldNumber};
-    int unint[] = {FileDescriptorProto::kMessageTypeFieldNumber,
-                   1,
-                   DescriptorProto::kExtensionRangeFieldNumber,
-                   0,
-                   DescriptorProto_ExtensionRange::kOptionsFieldNumber,
-                   ExtensionRangeOptions::kUninterpretedOptionFieldNumber,
-                   0};
-    std::vector<int> vpath(path, path + 6);
-    EXPECT_TRUE(file_desc->GetSourceLocation(vpath, &loc));
-    EXPECT_EQ("37:41-37:66", PrintSourceLocation(loc));
+    SourceCodePath path = {FileDescriptorProto::kMessageTypeFieldNumber,
+                           1,
+                           DescriptorProto::kExtensionRangeFieldNumber,
+                           0,
+                           DescriptorProto_ExtensionRange::kOptionsFieldNumber,
+                           kCustomOptionFieldNumber};
+    SourceCodePath unint = {
+        FileDescriptorProto::kMessageTypeFieldNumber,
+        1,
+        DescriptorProto::kExtensionRangeFieldNumber,
+        0,
+        DescriptorProto_ExtensionRange::kOptionsFieldNumber,
+        ExtensionRangeOptions::kUninterpretedOptionFieldNumber,
+        0};
+    EXPECT_TRUE(file_desc->GetSourceLocation(path, &loc));
+    EXPECT_THAT(loc, MatchesSubstring(kSourceLocationTestInput,
+                                      "(test_ext_opt) = \"foobar\""));
 
-    std::vector<int> vunint(unint, unint + 7);
-    EXPECT_FALSE(file_desc->GetSourceLocation(vunint, &loc));
+    EXPECT_FALSE(file_desc->GetSourceLocation(unint, &loc));
   }
   {
-    int path[] = {FileDescriptorProto::kMessageTypeFieldNumber,
-                  1,
-                  DescriptorProto::kExtensionRangeFieldNumber,
-                  1,
-                  DescriptorProto_ExtensionRange::kOptionsFieldNumber,
-                  kCustomOptionFieldNumber};
-    int unint[] = {FileDescriptorProto::kMessageTypeFieldNumber,
-                   1,
-                   DescriptorProto::kExtensionRangeFieldNumber,
-                   1,
-                   DescriptorProto_ExtensionRange::kOptionsFieldNumber,
-                   ExtensionRangeOptions::kUninterpretedOptionFieldNumber,
-                   0};
-    std::vector<int> vpath(path, path + 6);
-    EXPECT_TRUE(file_desc->GetSourceLocation(vpath, &loc));
-    EXPECT_EQ("37:41-37:66", PrintSourceLocation(loc));
+    SourceCodePath path = {FileDescriptorProto::kMessageTypeFieldNumber,
+                           1,
+                           DescriptorProto::kExtensionRangeFieldNumber,
+                           1,
+                           DescriptorProto_ExtensionRange::kOptionsFieldNumber,
+                           kCustomOptionFieldNumber};
+    SourceCodePath unint = {
+        FileDescriptorProto::kMessageTypeFieldNumber,
+        1,
+        DescriptorProto::kExtensionRangeFieldNumber,
+        1,
+        DescriptorProto_ExtensionRange::kOptionsFieldNumber,
+        ExtensionRangeOptions::kUninterpretedOptionFieldNumber,
+        0};
+    EXPECT_TRUE(file_desc->GetSourceLocation(path, &loc));
+    EXPECT_THAT(loc, MatchesSubstring(kSourceLocationTestInput,
+                                      "(test_ext_opt) = \"foobar\""));
 
-    std::vector<int> vunint(unint, unint + 7);
-    EXPECT_FALSE(file_desc->GetSourceLocation(vunint, &loc));
+    EXPECT_FALSE(file_desc->GetSourceLocation(unint, &loc));
   }
 
   // Field option on extension
   {
-    int path[] = {FileDescriptorProto::kExtensionFieldNumber, 0,
-                  FieldDescriptorProto::kOptionsFieldNumber,
-                  FieldOptions::kPackedFieldNumber};
-    int unint[] = {FileDescriptorProto::kExtensionFieldNumber, 0,
-                   FieldDescriptorProto::kOptionsFieldNumber,
-                   FieldOptions::kUninterpretedOptionFieldNumber, 0};
-    std::vector<int> vpath(path, path + 4);
-    EXPECT_TRUE(file_desc->GetSourceLocation(vpath, &loc));
-    EXPECT_EQ("40:42-40:53", PrintSourceLocation(loc));
+    SourceCodePath path = {FileDescriptorProto::kExtensionFieldNumber, 0,
+                           FieldDescriptorProto::kOptionsFieldNumber,
+                           FieldOptions::kPackedFieldNumber};
+    SourceCodePath unint = {FileDescriptorProto::kExtensionFieldNumber, 0,
+                            FieldDescriptorProto::kOptionsFieldNumber,
+                            FieldOptions::kUninterpretedOptionFieldNumber, 0};
+    EXPECT_TRUE(file_desc->GetSourceLocation(path, &loc));
+    EXPECT_THAT(loc, MatchesSubstring(kSourceLocationTestInput, "packed=true"));
 
-    std::vector<int> vunint(unint, unint + 5);
-    EXPECT_FALSE(file_desc->GetSourceLocation(vunint, &loc));
+    EXPECT_FALSE(file_desc->GetSourceLocation(unint, &loc));
   }
 }
 
@@ -13952,417 +16064,6 @@ TEST_F(CopySourceCodeInfoToTest, CopySourceCodeInfoTo) {
   EXPECT_EQ(1, foo_location.span(0));      // Foo is declared on line 1
   EXPECT_EQ(0, foo_location.span(1));      // Foo starts at column 0
   EXPECT_EQ(14, foo_location.span(2));     // Foo ends on column 14
-}
-
-// ===================================================================
-
-class LazilyBuildDependenciesTest : public testing::Test {
- public:
-  LazilyBuildDependenciesTest() : pool_(&db_, nullptr) {
-    pool_.InternalSetLazilyBuildDependencies();
-  }
-
-  void ParseProtoAndAddToDb(absl::string_view proto) {
-    FileDescriptorProto tmp;
-    ASSERT_TRUE(TextFormat::ParseFromString(proto, &tmp));
-    db_.Add(tmp);
-  }
-
-  void AddSimpleMessageProtoFileToDb(absl::string_view file_name,
-                                     absl::string_view message_name) {
-    ParseProtoAndAddToDb(absl::StrFormat(
-        R"pb(
-          name: '%s.proto'
-          package: "proto2_unittest"
-          message_type {
-            name: '%s'
-            field { name: 'a' number: 1 label: LABEL_OPTIONAL type: TYPE_INT32 }
-          })pb",
-        file_name, message_name));
-  }
-
-  void AddSimpleEnumProtoFileToDb(absl::string_view file_name,
-                                  absl::string_view enum_name,
-                                  absl::string_view enum_value_name) {
-    ParseProtoAndAddToDb(absl::StrCat("name: '", file_name,
-                                      ".proto' "
-                                      "package: 'proto2_unittest' "
-                                      "enum_type { "
-                                      "  name:'",
-                                      enum_name,
-                                      "' "
-                                      "  value { name:'",
-                                      enum_value_name,
-                                      "' number:1 } "
-                                      "}"));
-  }
-
- protected:
-  SimpleDescriptorDatabase db_;
-  DescriptorPool pool_;
-};
-
-TEST_F(LazilyBuildDependenciesTest, Message) {
-  ParseProtoAndAddToDb(R"pb(
-    name: 'foo.proto'
-    package: 'proto2_unittest'
-    dependency: 'bar.proto'
-    message_type {
-      name: 'Foo'
-      field {
-        name: 'bar'
-        number: 1
-        label: LABEL_OPTIONAL
-        type: TYPE_MESSAGE
-        type_name: '.proto2_unittest.Bar'
-      }
-    })pb");
-  AddSimpleMessageProtoFileToDb("bar", "Bar");
-
-  // Verify neither has been built yet.
-  EXPECT_FALSE(pool_.InternalIsFileLoaded("foo.proto"));
-  EXPECT_FALSE(pool_.InternalIsFileLoaded("bar.proto"));
-
-  const FileDescriptor* file = pool_.FindFileByName("foo.proto");
-
-  // Verify only foo gets built when asking for foo.proto
-  EXPECT_TRUE(file != nullptr);
-  EXPECT_TRUE(pool_.InternalIsFileLoaded("foo.proto"));
-  EXPECT_FALSE(pool_.InternalIsFileLoaded("bar.proto"));
-
-  // Verify calling FindFieldBy* works when the type of the field was
-  // not built at cross link time. Verify this doesn't build the file
-  // the field's type is defined in, as well.
-  const Descriptor* desc = file->FindMessageTypeByName("Foo");
-  const FieldDescriptor* field = desc->FindFieldByName("bar");
-  EXPECT_TRUE(field != nullptr);
-  EXPECT_EQ(field, desc->FindFieldByNumber(1));
-  EXPECT_EQ(field, desc->FindFieldByLowercaseName("bar"));
-  EXPECT_EQ(field, desc->FindFieldByCamelcaseName("bar"));
-  EXPECT_FALSE(pool_.InternalIsFileLoaded("bar.proto"));
-
-  // Finally, verify that if we call message_type() on the field, we will
-  // build the file where the message is defined, and get a valid descriptor
-  EXPECT_TRUE(field->message_type() != nullptr);
-  EXPECT_TRUE(pool_.InternalIsFileLoaded("bar.proto"));
-}
-
-TEST_F(LazilyBuildDependenciesTest, Enum) {
-  ParseProtoAndAddToDb(
-      R"pb(
-        name: 'foo.proto'
-        package: 'proto2_unittest'
-        dependency: 'enum1.proto'
-        dependency: 'enum2.proto'
-        message_type {
-          name: 'Lazy'
-          field {
-            name: 'enum1'
-            number: 1
-            label: LABEL_OPTIONAL
-            type: TYPE_ENUM
-            type_name: '.proto2_unittest.Enum1'
-          }
-          field {
-            name: 'enum2'
-            number: 1
-            label: LABEL_OPTIONAL
-            type: TYPE_ENUM
-            type_name: '.proto2_unittest.Enum2'
-          }
-        })pb");
-  AddSimpleEnumProtoFileToDb("enum1", "Enum1", "ENUM1");
-  AddSimpleEnumProtoFileToDb("enum2", "Enum2", "ENUM2");
-
-  const FileDescriptor* file = pool_.FindFileByName("foo.proto");
-
-  // Verify calling enum_type() on a field whose definition is not
-  // yet built will build the file and return a descriptor.
-  EXPECT_FALSE(pool_.InternalIsFileLoaded("enum1.proto"));
-  const Descriptor* desc = file->FindMessageTypeByName("Lazy");
-  EXPECT_TRUE(desc != nullptr);
-  const FieldDescriptor* field = desc->FindFieldByName("enum1");
-  EXPECT_TRUE(field != nullptr);
-  EXPECT_TRUE(field->enum_type() != nullptr);
-  EXPECT_TRUE(pool_.InternalIsFileLoaded("enum1.proto"));
-
-  // Verify calling default_value_enum() on a field whose definition is not
-  // yet built will build the file and return a descriptor to the value.
-  EXPECT_FALSE(pool_.InternalIsFileLoaded("enum2.proto"));
-  field = desc->FindFieldByName("enum2");
-  EXPECT_TRUE(field != nullptr);
-  EXPECT_TRUE(field->default_value_enum() != nullptr);
-  EXPECT_TRUE(pool_.InternalIsFileLoaded("enum2.proto"));
-}
-
-TEST_F(LazilyBuildDependenciesTest, Type) {
-  ParseProtoAndAddToDb(
-      R"pb(
-        name: 'foo.proto'
-        package: 'proto2_unittest'
-        dependency: 'message1.proto'
-        dependency: 'message2.proto'
-        dependency: 'enum1.proto'
-        dependency: 'enum2.proto'
-        message_type {
-          name: 'Lazy'
-          field {
-            name: 'message1'
-            number: 1
-            label: LABEL_OPTIONAL
-            type: TYPE_MESSAGE
-            type_name: '.proto2_unittest.Message1'
-          }
-          field {
-            name: 'message2'
-            number: 1
-            label: LABEL_OPTIONAL
-            type: TYPE_MESSAGE
-            type_name: '.proto2_unittest.Message2'
-          }
-          field {
-            name: 'enum1'
-            number: 1
-            label: LABEL_OPTIONAL
-            type: TYPE_ENUM
-            type_name: '.proto2_unittest.Enum1'
-          }
-          field {
-            name: 'enum2'
-            number: 1
-            label: LABEL_OPTIONAL
-            type: TYPE_ENUM
-            type_name: '.proto2_unittest.Enum2'
-          }
-        })pb");
-  AddSimpleMessageProtoFileToDb("message1", "Message1");
-  AddSimpleMessageProtoFileToDb("message2", "Message2");
-  AddSimpleEnumProtoFileToDb("enum1", "Enum1", "ENUM1");
-  AddSimpleEnumProtoFileToDb("enum2", "Enum2", "ENUM2");
-
-  const FileDescriptor* file = pool_.FindFileByName("foo.proto");
-
-  // Verify calling type() on a field that is a message type will _not_
-  // build the type defined in another file.
-  EXPECT_FALSE(pool_.InternalIsFileLoaded("message1.proto"));
-  const Descriptor* desc = file->FindMessageTypeByName("Lazy");
-  EXPECT_TRUE(desc != nullptr);
-  const FieldDescriptor* field = desc->FindFieldByName("message1");
-  EXPECT_TRUE(field != nullptr);
-  EXPECT_EQ(field->type(), FieldDescriptor::TYPE_MESSAGE);
-  EXPECT_FALSE(pool_.InternalIsFileLoaded("message1.proto"));
-
-  // Verify calling cpp_type() on a field that is a message type will _not_
-  // build the type defined in another file.
-  EXPECT_FALSE(pool_.InternalIsFileLoaded("message2.proto"));
-  field = desc->FindFieldByName("message2");
-  EXPECT_TRUE(field != nullptr);
-  EXPECT_EQ(field->cpp_type(), FieldDescriptor::CPPTYPE_MESSAGE);
-  EXPECT_FALSE(pool_.InternalIsFileLoaded("message2.proto"));
-
-  // Verify calling type() on a field that is an enum type will _not_
-  // build the type defined in another file.
-  EXPECT_FALSE(pool_.InternalIsFileLoaded("enum1.proto"));
-  field = desc->FindFieldByName("enum1");
-  EXPECT_TRUE(field != nullptr);
-  EXPECT_EQ(field->type(), FieldDescriptor::TYPE_ENUM);
-  EXPECT_FALSE(pool_.InternalIsFileLoaded("enum1.proto"));
-
-  // Verify calling cpp_type() on a field that is an enum type will _not_
-  // build the type defined in another file.
-  EXPECT_FALSE(pool_.InternalIsFileLoaded("enum2.proto"));
-  field = desc->FindFieldByName("enum2");
-  EXPECT_TRUE(field != nullptr);
-  EXPECT_EQ(field->cpp_type(), FieldDescriptor::CPPTYPE_ENUM);
-  EXPECT_FALSE(pool_.InternalIsFileLoaded("enum2.proto"));
-}
-
-TEST_F(LazilyBuildDependenciesTest, Extension) {
-  ParseProtoAndAddToDb(
-      R"pb(
-        name: 'foo.proto'
-        package: 'proto2_unittest'
-        dependency: 'bar.proto'
-        dependency: 'baz.proto'
-        extension {
-          extendee: '.proto2_unittest.Bar'
-          name: 'bar'
-          number: 11
-          label: LABEL_OPTIONAL
-          type: TYPE_MESSAGE
-          type_name: '.proto2_unittest.Baz'
-        }
-      )pb");
-  ParseProtoAndAddToDb(
-      R"pb(
-        name: 'bar.proto'
-        package: 'proto2_unittest'
-        message_type {
-          name: 'Bar'
-          extension_range { start: 10 end: 20 }
-        }
-      )pb");
-  AddSimpleMessageProtoFileToDb("baz", "Baz");
-
-  // Verify none have been built yet.
-  EXPECT_FALSE(pool_.InternalIsFileLoaded("foo.proto"));
-  EXPECT_FALSE(pool_.InternalIsFileLoaded("bar.proto"));
-  EXPECT_FALSE(pool_.InternalIsFileLoaded("baz.proto"));
-
-  const FileDescriptor* file = pool_.FindFileByName("foo.proto");
-
-  // Verify foo.bar gets loaded, and bar.proto gets loaded
-  // to register the extension. baz.proto should not get loaded.
-  EXPECT_TRUE(file != nullptr);
-  EXPECT_TRUE(pool_.InternalIsFileLoaded("foo.proto"));
-  EXPECT_TRUE(pool_.InternalIsFileLoaded("bar.proto"));
-  EXPECT_FALSE(pool_.InternalIsFileLoaded("baz.proto"));
-}
-
-TEST_F(LazilyBuildDependenciesTest, Service) {
-  ParseProtoAndAddToDb(R"pb(
-    name: 'foo.proto'
-    package: 'proto2_unittest'
-    dependency: 'message1.proto'
-    dependency: 'message2.proto'
-    dependency: 'message3.proto'
-    dependency: 'message4.proto'
-    service {
-      name: 'LazyService'
-      method {
-        name: 'A'
-        input_type: '.proto2_unittest.Message1'
-        output_type: '.proto2_unittest.Message2'
-      }
-    })pb");
-  AddSimpleMessageProtoFileToDb("message1", "Message1");
-  AddSimpleMessageProtoFileToDb("message2", "Message2");
-  AddSimpleMessageProtoFileToDb("message3", "Message3");
-  AddSimpleMessageProtoFileToDb("message4", "Message4");
-
-  const FileDescriptor* file = pool_.FindFileByName("foo.proto");
-
-  // Verify calling FindServiceByName or FindMethodByName doesn't build the
-  // files defining the input and output type, and input_type() and
-  // output_type() does indeed build the appropriate files.
-  const ServiceDescriptor* service = file->FindServiceByName("LazyService");
-  EXPECT_TRUE(service != nullptr);
-  const MethodDescriptor* method = service->FindMethodByName("A");
-  EXPECT_FALSE(pool_.InternalIsFileLoaded("message1.proto"));
-  EXPECT_FALSE(pool_.InternalIsFileLoaded("message2.proto"));
-  EXPECT_TRUE(method != nullptr);
-  EXPECT_TRUE(method->input_type() != nullptr);
-  EXPECT_TRUE(pool_.InternalIsFileLoaded("message1.proto"));
-  EXPECT_FALSE(pool_.InternalIsFileLoaded("message2.proto"));
-  EXPECT_TRUE(method->output_type() != nullptr);
-  EXPECT_TRUE(pool_.InternalIsFileLoaded("message2.proto"));
-}
-
-
-TEST_F(LazilyBuildDependenciesTest, GeneratedFile) {
-  // Most testing is done with custom pools with lazy dependencies forced on,
-  // do some sanity checking that lazy imports is on by default for the
-  // generated pool, and do custom options testing with generated to
-  // be able to use the GetExtension ids for the custom options.
-
-  // Verify none of the files are loaded yet.
-  EXPECT_FALSE(DescriptorPool::generated_pool()->InternalIsFileLoaded(
-      "google/protobuf/unittest_lazy_dependencies.proto"));
-  EXPECT_FALSE(DescriptorPool::generated_pool()->InternalIsFileLoaded(
-      "google/protobuf/unittest_lazy_dependencies_custom_option.proto"));
-  EXPECT_FALSE(DescriptorPool::generated_pool()->InternalIsFileLoaded(
-      "google/protobuf/unittest_lazy_dependencies_enum.proto"));
-
-  // Verify calling autogenerated function to get a descriptor in the base
-  // file will build that file but none of its imports. This verifies that
-  // lazily_build_dependencies_ is set on the generated pool, and also that
-  // the generated function "descriptor()" doesn't somehow subvert the laziness
-  // by manually loading the dependencies or something.
-  EXPECT_TRUE(proto2_unittest::lazy_imports::ImportedMessage::descriptor() !=
-              nullptr);
-  EXPECT_TRUE(DescriptorPool::generated_pool()->InternalIsFileLoaded(
-      "google/protobuf/unittest_lazy_dependencies.proto"));
-  EXPECT_FALSE(DescriptorPool::generated_pool()->InternalIsFileLoaded(
-      "google/protobuf/unittest_lazy_dependencies_custom_option.proto"));
-  EXPECT_FALSE(DescriptorPool::generated_pool()->InternalIsFileLoaded(
-      "google/protobuf/unittest_lazy_dependencies_enum.proto"));
-
-  // Verify custom options work when defined in an import that isn't loaded,
-  // and that a non-default value of a custom option doesn't load the file
-  // where that enum is defined.
-  const MessageOptions& options =
-      proto2_unittest::lazy_imports::MessageCustomOption::descriptor()
-          ->options();
-  proto2_unittest::lazy_imports::LazyEnum custom_option_value =
-      options.GetExtension(proto2_unittest::lazy_imports::lazy_enum_option);
-
-  EXPECT_FALSE(DescriptorPool::generated_pool()->InternalIsFileLoaded(
-      "google/protobuf/unittest_lazy_dependencies_custom_option.proto"));
-  EXPECT_FALSE(DescriptorPool::generated_pool()->InternalIsFileLoaded(
-      "google/protobuf/unittest_lazy_dependencies_enum.proto"));
-  EXPECT_EQ(custom_option_value, proto2_unittest::lazy_imports::LAZY_ENUM_1);
-
-  const MessageOptions& options2 =
-      proto2_unittest::lazy_imports::MessageCustomOption2::descriptor()
-          ->options();
-  custom_option_value =
-      options2.GetExtension(proto2_unittest::lazy_imports::lazy_enum_option);
-
-  EXPECT_FALSE(DescriptorPool::generated_pool()->InternalIsFileLoaded(
-      "google/protobuf/unittest_lazy_dependencies_custom_option.proto"));
-  EXPECT_FALSE(DescriptorPool::generated_pool()->InternalIsFileLoaded(
-      "google/protobuf/unittest_lazy_dependencies_enum.proto"));
-  EXPECT_EQ(custom_option_value, proto2_unittest::lazy_imports::LAZY_ENUM_0);
-}
-
-TEST_F(LazilyBuildDependenciesTest, Dependency) {
-  ParseProtoAndAddToDb(
-      R"pb(
-        name: 'foo.proto'
-        package: 'proto2_unittest'
-        dependency: 'bar.proto'
-        message_type {
-          name: 'Foo'
-          field {
-            name: 'bar'
-            number: 1
-            label: LABEL_OPTIONAL
-            type: TYPE_MESSAGE
-            type_name: '.proto2_unittest.Bar'
-          }
-        }
-      )pb");
-  ParseProtoAndAddToDb(
-      R"pb(
-        name: 'bar.proto'
-        package: 'proto2_unittest'
-        dependency: 'baz.proto'
-        message_type {
-          name: 'Bar'
-          field {
-            name: 'baz'
-            number: 1
-            label: LABEL_OPTIONAL
-            type: TYPE_MESSAGE
-            type_name: '.proto2_unittest.Baz'
-          }
-        }
-      )pb");
-  AddSimpleMessageProtoFileToDb("baz", "Baz");
-
-  const FileDescriptor* foo_file = pool_.FindFileByName("foo.proto");
-  EXPECT_TRUE(foo_file != nullptr);
-  // As expected, requesting foo.proto shouldn't build its dependencies
-  EXPECT_TRUE(pool_.InternalIsFileLoaded("foo.proto"));
-  EXPECT_FALSE(pool_.InternalIsFileLoaded("bar.proto"));
-  EXPECT_FALSE(pool_.InternalIsFileLoaded("baz.proto"));
-
-  // Verify calling dependency(N) will build the dependency, but
-  // not that file's dependencies.
-  const FileDescriptor* bar_file = foo_file->dependency(0);
-  EXPECT_TRUE(bar_file != nullptr);
-  EXPECT_TRUE(pool_.InternalIsFileLoaded("bar.proto"));
-  EXPECT_FALSE(pool_.InternalIsFileLoaded("baz.proto"));
 }
 
 // ===================================================================

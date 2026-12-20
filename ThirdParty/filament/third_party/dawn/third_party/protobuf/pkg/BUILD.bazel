@@ -16,6 +16,7 @@ pkg_files(
     name = "wkt_protos_files",
     srcs = [
         "//:well_known_type_protos",
+        "//csharp:c_sharp_features_proto_srcs",
         "//go:go_features_proto_srcs",
         "//java/core:java_features_proto_srcs",
         "//src/google/protobuf:cpp_features_proto_srcs",
@@ -121,6 +122,7 @@ gen_file_lists(
         "//src/google/protobuf:cpp_features_proto": "cpp_features_proto",
         "//src/google/protobuf:descriptor_proto": "descriptor_proto",
         "//src/google/protobuf/compiler:plugin_proto": "plugin_proto",
+        "//csharp:c_sharp_features_proto": "c_sharp_features_proto",
         "//java/core:java_features_proto": "java_features_proto,src/google/protobuf/compiler/java/",
         "//go:go_features_proto": "go_features_proto,go/",
 
@@ -128,11 +130,15 @@ gen_file_lists(
         ":common_test": "common_test",
         ":lite_test_util": "lite_test_util",
         ":test_util": "test_util",
-        "//upb:test_util": "upb_test_util",
+        ":upb_test_util": "upb_test_util",
+        # Conformance tests
+        ":conformance_cpp": "conformance_testee",
+        ":conformance_runner": "conformance_runner",
         # Tests and test-only protos:
         "//upb:test_protos": "upb_test_protos",
         "//upb:test_srcs": "upb_test",
         "//src/google/protobuf:full_test_srcs": "protobuf_test",
+        "//src/google/protobuf:lazily_build_dependencies_test_srcs": "lazily_build_dependencies_test",
         "//src/google/protobuf:test_proto_all_srcs": "protobuf_test_protos",
         "//src/google/protobuf:lite_test_srcs": "protobuf_lite_test",
         "//src/google/protobuf:lite_test_proto_srcs": "protobuf_lite_test_protos",
@@ -194,6 +200,7 @@ cc_dist_library(
     dist_deps = [
         ":protobuf",
         ":protobuf_lite",
+        ":upb",
     ],
     tags = ["manual"],
     deps = [
@@ -203,7 +210,7 @@ cc_dist_library(
         "//src/google/protobuf/compiler/java",
         "//src/google/protobuf/compiler/kotlin",
         "//src/google/protobuf/compiler/objectivec",
-        "//src/google/protobuf/compiler/php",
+        "//src/google/protobuf/compiler/php:php_generator",
         "//src/google/protobuf/compiler/python",
         "//src/google/protobuf/compiler/ruby",
         "//src/google/protobuf/compiler/rust",
@@ -224,8 +231,6 @@ cc_dist_library(
         "//src/google/protobuf/compiler/java:names",
         "//src/google/protobuf/compiler/objectivec:names",
         "//src/google/protobuf/compiler/php:names",
-        # TODO Make this private once gRPC migrates off it.
-        "//src/google/protobuf/compiler/php",
     ],
 )
 
@@ -233,15 +238,18 @@ cc_dist_library(
     name = "upb",
     tags = ["manual"],
     deps = [
-        "//upb:generated_code_support__only_for_generated_code_do_not_use__i_give_permission_to_break_me",
+        "//upb:generated_code_support",
         "//upb/json",
         "//upb/message:compare",
         "//upb/message:copy",
+        "//upb/mini_table:compat",
+        "//upb/mini_table:debug_string",
         "//upb/text",
         "//upb/text:debug",
         "//upb/util:def_to_proto",
         "//upb/util:required_fields",
         "//upb/wire:byte_size",
+        "//upb/wire/decode_fast:select",
     ],
 )
 
@@ -249,10 +257,11 @@ cc_dist_library(
     name = "protoc-gen-upb",
     dist_deps = [
         ":upb",
+        ":protobuf",
     ],
     tags = ["manual"],
     deps = [
-        "//upb_generator/c:generator_with_main",
+        "//upb_generator/c:protoc-gen-upb",
     ],
 )
 
@@ -260,21 +269,52 @@ cc_dist_library(
     name = "protoc-gen-upbdefs",
     dist_deps = [
         ":upb",
+        ":protobuf",
     ],
     tags = ["manual"],
     deps = [
-        "//upb_generator/reflection:generator_with_main",
+        "//upb_generator/reflection:protoc-gen-upbdefs",
     ],
 )
 
 cc_dist_library(
     name = "protoc-gen-upb_minitable",
     dist_deps = [
+        ":protobuf",
         ":upb",
     ],
     tags = ["manual"],
     deps = [
-        "//upb_generator/minitable:generator_with_main",
+        "//upb_generator/minitable:protoc-gen-upb_minitable",
+    ],
+)
+
+cc_dist_library(
+    name = "conformance_cpp",
+    testonly = 1,
+    dist_deps = [":protobuf"],
+    tags = ["manual"],
+    deps = ["//conformance:conformance_cpp"],
+)
+
+cc_dist_library(
+    name = "conformance_runner",
+    testonly = 1,
+    dist_deps = [":protobuf"],
+    tags = ["manual"],
+    deps = ["//conformance:conformance_test_runner"],
+)
+
+cc_dist_library(
+    name = "upb_test_util",
+    testonly = 1,
+    dist_deps = [
+        ":protobuf",
+        ":upb",
+    ],
+    tags = ["manual"],
+    deps = [
+        "//upb:test_util",
     ],
 )
 
@@ -298,6 +338,8 @@ cc_dist_library(
     ],
     tags = ["manual"],
     deps = [
+        "//editions:edition_defaults_test_utils",
+        "//src/google/protobuf:descriptor_test_utils",
         "//src/google/protobuf:lite_test_util",
         "//src/google/protobuf:test_util",
         "//src/google/protobuf:test_util2",

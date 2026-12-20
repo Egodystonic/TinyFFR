@@ -15,6 +15,21 @@
  */
 
 /*
+ * ================================================================================================
+ * WARNING: THIS FILE IS PARTIALLY AUTO-GENERATED!
+ *
+ * - Manual edits must ONLY be placed in the top (hand-written) section of this file, ABOVE the
+ *   beamsplitter marker comment near the bottom.
+ *
+ * - Do NOT append manual definitions at the end of this file! Anything placed below the
+ *   generator marker comment is automatically overwritten when running `tools/beamsplitter`.
+ *
+ * - To regenerate the generated section from filament/include/filament/Options.h:
+ *       cd tools/beamsplitter && go run .
+ * ================================================================================================
+ */
+
+/*
  * This file declares TypeScript annotations for Filament, which is implemented with an external
  * WASM library. The annotations declared in this file must match the bindings that are defined
  * in jsbindings. Note that clients are not required to use glMatrix, but we provide annotations for
@@ -26,6 +41,39 @@ import * as glm from "gl-matrix";
 export as namespace Filament;
 
 export function getSupportedFormatSuffix(desired: string): void;
+
+/**
+ * Asynchronously initializes the WebGPU adapter and device.
+ * This must be awaited before initializing the Filament Engine with the WebGPU backend.
+ */
+export function initWebGPU(): Promise<void>;
+
+export enum Backend {
+    DEFAULT,
+    OPENGL,
+    VULKAN,
+    METAL,
+    WEBGPU,
+    NOOP,
+}
+
+export enum Fence$Mode {
+    FLUSH,
+    DONT_FLUSH,
+}
+
+export enum FenceStatus {
+    ERROR,
+    CONDITION_SATISFIED,
+    TIMEOUT_EXPIRED,
+}
+
+export enum RenderableManager$Builder$GeometryType {
+    DYNAMIC,
+    STATIC_BOUNDS,
+    STATIC,
+}
+
 export function init(assets: string[], onready?: (() => void) | null): void;
 export function fetch(assets: string[], onDone?: (() => void) | null, onFetched?: ((name: string) => void) | null): void;
 export function clearAssetCache(): void;
@@ -58,10 +106,18 @@ export interface Vector<T> {
     get(i: number): T;
 }
 
-export class SwapChain {}
+export class SwapChain {
+    public static isSRGBSwapChainSupported(engine: Engine): boolean;
+}
+
+export class Fence {
+    // WebGL cannot block the main thread, so the default timeout of 0 simply queries the
+    // current status of the fence.
+    public wait(mode?: Fence$Mode, timeout?: number): FenceStatus;
+}
 
 export interface PickingQueryResult {
-    renderable: number;
+    renderable: Entity;
     depth: number;
     fragCoords: number[];
 }
@@ -88,9 +144,23 @@ export interface Renderer$ClearOptions {
     discard?: boolean;
 }
 
+export enum Renderer$SkipFrameHint {
+    IDLE,
+    SPURIOUS,
+    DISPLAY_STUFFED,
+    RECLAIM_MEMORY,
+}
+
+export interface LightManager$ShadowOptions$Vsm {
+    elvsm?: boolean;
+    blurWidth?: number;
+}
+
 export interface LightManager$ShadowOptions {
     mapSize?: number;
     shadowCascades?: number;
+    cascadeSplitPositions?: float3;
+    vsm?: LightManager$ShadowOptions$Vsm;
     constantBias?: number;
     normalBias?: number;
     shadowFar?: number;
@@ -102,6 +172,19 @@ export interface LightManager$ShadowOptions {
     screenSpaceContactShadows?: boolean;
     stepCount?: number;
     maxShadowDistance?: number;
+    lispsm?: boolean;
+    shadowBulbRadius?: number;
+    penumbraScale?: number;
+    penumbraRatioScale?: number;
+    maxPenumbraRatio?: number;
+    maxSearchRadius?: number;
+    transform?: quat;
+}
+
+// Clients should use the [Buffer] helper function to wrap a typed array as a BufferDescriptor.
+export class driver$BufferDescriptor {
+    constructor(byteLength: number);
+    getBytes(): ArrayBuffer;
 }
 
 // Clients should use the [PixelBuffer/CompressedPixelBuffer] helper function to contruct PixelBufferDescriptor objects.
@@ -125,13 +208,54 @@ export class Texture$Builder {
 
 export class Texture {
     public static Builder(): Texture$Builder;
-    public setImage(engine: Engine, level: number, pbd: driver$PixelBufferDescriptor): void;
-    public setImageCube(engine: Engine, level: number, pbd: driver$PixelBufferDescriptor) : void;
+    public setImage(
+        engine: Engine, level: number, pbd: driver$PixelBufferDescriptor): void;
     public getWidth(engine: Engine, level?: number) : number;
     public getHeight(engine: Engine, level?: number) : number;
     public getDepth(engine: Engine, level?: number) : number;
     public getLevels(engine: Engine) : number;
     public generateMipmaps(engine: Engine) : void;
+    public static isTextureFormatMipmappable(engine: Engine, format: Texture$InternalFormat): boolean;
+    public static validatePixelFormatAndType(internalFormat: Texture$InternalFormat,
+            format: PixelDataFormat, type: PixelDataType): boolean;
+    public static isTextureSwizzleSupported(engine: Engine): boolean;
+}
+
+export class SkinningBuffer$Builder {
+    public boneCount(count: number): SkinningBuffer$Builder;
+    public initialize(initialize: boolean): SkinningBuffer$Builder;
+    public build(engine: Engine): SkinningBuffer;
+}
+
+export class SkinningBuffer {
+    public static Builder(): SkinningBuffer$Builder;
+    public getBoneCount(): number;
+    public setBones(engine: Engine, transforms: RenderableManager$Bone[], offset: number): void;
+    public setBonesFromMatrices(engine: Engine, transforms: mat4[], offset: number): void;
+}
+
+export class MorphTargetBuffer$Builder {
+    public vertexCount(vertexCount: number): MorphTargetBuffer$Builder;
+    public count(count: number): MorphTargetBuffer$Builder;
+    public withPositions(enable: boolean): MorphTargetBuffer$Builder;
+    public withTangents(enable: boolean): MorphTargetBuffer$Builder;
+    public enableCustomMorphing(enable: boolean): MorphTargetBuffer$Builder;
+    public build(engine: Engine): MorphTargetBuffer;
+}
+
+export class MorphTargetBuffer {
+    public static Builder(): MorphTargetBuffer$Builder;
+    public getVertexCount(): number;
+    public getCount(): number;
+    public hasPositions(): boolean;
+    public hasTangents(): boolean;
+    public isCustomMorphingEnabled(): boolean;
+    // positions is a flat array of floats with 3 components per position.
+    public setPositionsAt(engine: Engine, targetIndex: number, positions: number[]|Float32Array,
+            count: number, offset: number): void;
+    // tangents is a flat array of signed shorts with 4 components per quaternion.
+    public setTangentsAt(engine: Engine, targetIndex: number, tangents: number[]|Int16Array,
+            count: number, offset: number): void;
 }
 
 // TODO: Remove the entity type and just use integers for parity with Filament's Java bindings.
@@ -143,6 +267,9 @@ export class Entity {
 export class Skybox {
     public setColor(color: float4): void;
     public getTexture(): Texture;
+    public getLayerMask(): number;
+    public setLayerMask(select: number, value: number): void;
+    public static Builder(): Skybox$Builder;
 }
 
 export class LightManager$Instance {
@@ -165,6 +292,9 @@ export class TextureSampler {
 
 export class MaterialInstance {
     public getName(): string;
+    public getMaterial(): Material;
+    public duplicate(): MaterialInstance;
+    public duplicateNamed(name: string): MaterialInstance;
     public setBoolParameter(name: string, value: boolean): void;
     public setFloatParameter(name: string, value: number): void;
     public setFloat2Parameter(name: string, value: float2): void;
@@ -177,6 +307,11 @@ export class MaterialInstance {
     public setColor4Parameter(name: string, ctype: RgbaType, value: float4): void;
     public setPolygonOffset(scale: number, constant: number): void;
     public setMaskThreshold(threshold: number): void;
+    public setScissor(left: number, bottom: number, width: number, height: number): void;
+    public unsetScissor(): void;
+    public getConstantBool(name: string): boolean;
+    public getConstantFloat(name: string): number;
+    public getConstantInt(name: string): number;
     public setDoubleSided(doubleSided: boolean): void;
     public setCullingMode(mode: CullingMode): void;
     public setColorWrite(enable: boolean): void;
@@ -191,11 +326,27 @@ export class MaterialInstance {
     public setStencilReferenceValue(value: Number, face?: StencilFace): void;
     public setStencilReadMask(readMask: Number, face?: StencilFace): void;
     public setStencilWriteMask(writeMask: Number, face?: StencilFace): void;
+    public getMaskThreshold(): number;
+    public setSpecularAntiAliasingVariance(variance: number): void;
+    public getSpecularAntiAliasingVariance(): number;
+    public setSpecularAntiAliasingThreshold(threshold: number): void;
+    public getSpecularAntiAliasingThreshold(): number;
+    public isDoubleSided(): boolean;
+    public setTransparencyMode(mode: TransparencyMode): void;
+    public getTransparencyMode(): TransparencyMode;
+    public getCullingMode(): CullingMode;
+    public getShadowCullingMode(): CullingMode;
+    public setCullingModeSeparate(color: CullingMode, shadows: CullingMode): void;
+    public isColorWriteEnabled(): boolean;
+    public isDepthWriteEnabled(): boolean;
+    public getDepthFunc(): CompareFunc;
+    public isDepthCullingEnabled(): boolean;
 }
 
 export class EntityManager {
     public static get(): EntityManager;
     public create(): Entity;
+    public getActiveEntityCount(): number;
 }
 
 export class VertexBuffer$Builder {
@@ -228,6 +379,11 @@ export class RenderableManager$Builder {
             ib: IndexBuffer, offset: number, count: number): RenderableManager$Builder;
     public geometryMinMax(slot: number, ptype: RenderableManager$PrimitiveType, vb: VertexBuffer,
             ib: IndexBuffer, offset: number, minIndex: number, maxIndex: number, count: number): RenderableManager$Builder;
+    public geometryNoIndices(slot: number, ptype: RenderableManager$PrimitiveType,
+            vb: VertexBuffer): RenderableManager$Builder;
+    public geometryNoIndicesOffset(slot: number, ptype: RenderableManager$PrimitiveType,
+            vb: VertexBuffer, offset: number, count: number): RenderableManager$Builder;
+    public geometryType(type: RenderableManager$Builder$GeometryType): RenderableManager$Builder;
     public material(geo: number, minstance: MaterialInstance): RenderableManager$Builder;
     public boundingBox(box: Box): RenderableManager$Builder;
     public layerMask(select: number, values: number): RenderableManager$Builder;
@@ -238,8 +394,21 @@ export class RenderableManager$Builder {
     public skinning(boneCount: number): RenderableManager$Builder;
     public skinningBones(transforms: RenderableManager$Bone[]): RenderableManager$Builder;
     public skinningMatrices(transforms: mat4[]): RenderableManager$Builder;
+    public skinningBuffer(skinningBuffer: SkinningBuffer, boneCount: number,
+            offset: number): RenderableManager$Builder;
+    public enableSkinningBuffers(enabled: boolean): RenderableManager$Builder;
     public morphing(enable: boolean): RenderableManager$Builder;
+    public morphingTargetCount(targetCount: number): RenderableManager$Builder;
+    public morphingBuffer(morphTargetBuffer: MorphTargetBuffer): RenderableManager$Builder;
+    public morphingBufferOffset(level: number, primitiveIndex: number,
+            offset: number): RenderableManager$Builder;
     public blendOrder(index: number, order: number): RenderableManager$Builder;
+    public globalBlendOrderEnabled(index: number, enabled: boolean): RenderableManager$Builder;
+    public lightChannel(channel: number, enable: boolean): RenderableManager$Builder;
+    public channel(value: number): RenderableManager$Builder;
+    public fog(enable: boolean): RenderableManager$Builder;
+    public instances(instanceCount: number): RenderableManager$Builder;
+    public screenSpaceContactShadows(enable: boolean): RenderableManager$Builder;
     public build(engine: Engine, entity: Entity): void;
 }
 
@@ -265,6 +434,7 @@ export class LightManager$Builder {
     public sunAngularRadius(angularRadius: number): LightManager$Builder;
     public sunHaloFalloff(haloFalloff: number): LightManager$Builder;
     public sunHaloSize(haloSize: number): LightManager$Builder;
+    public lightChannel(channel: number, enable: boolean): LightManager$Builder;
 }
 
 export class Skybox$Builder {
@@ -272,10 +442,12 @@ export class Skybox$Builder {
     public color(rgba: float4): Skybox$Builder;
     public environment(envmap: Texture): Skybox$Builder;
     public showSun(show: boolean): Skybox$Builder;
+    public priority(priority: number): Skybox$Builder;
 }
 
 export class LightManager {
     public hasComponent(entity: Entity): boolean;
+    public getComponentCount(): number;
     public getInstance(entity: Entity): LightManager$Instance;
     public static Builder(ltype: LightManager$Type): LightManager$Builder;
     public getType(instance: LightManager$Instance): LightManager$Type;
@@ -303,6 +475,8 @@ export class LightManager {
     public getSunHaloFalloff(instance: LightManager$Instance): number;
     public setShadowCaster(instance: LightManager$Instance, shadowCaster: boolean): number;
     public isShadowCaster(instance: LightManager$Instance): boolean;
+    public setLightChannel(instance: LightManager$Instance, channel: number, enable: boolean): void;
+    public getLightChannel(instance: LightManager$Instance, channel: number): boolean;
 }
 
 export interface RenderableManager$Bone {
@@ -337,10 +511,33 @@ export class RenderableManager {
     public setGeometryAt(instance: RenderableManager$Instance, primitiveIndex: number,
             type: RenderableManager$PrimitiveType, vertices: VertexBuffer, indices: IndexBuffer,
             offset: number, count: number): void;
+    public setGeometryNoIndicesAt(instance: RenderableManager$Instance, primitiveIndex: number,
+            type: RenderableManager$PrimitiveType, vertices: VertexBuffer,
+            offset: number, count: number): void;
     public setBlendOrderAt(instance: RenderableManager$Instance, primitiveIndex: number,
             order: number): void;
     public getEnabledAttributesAt(instance: RenderableManager$Instance,
             primitiveIndex: number): number;
+    public getPriority(instance: RenderableManager$Instance): number;
+    public setChannel(instance: RenderableManager$Instance, channel: number): void;
+    public getChannel(instance: RenderableManager$Instance): number;
+    public setCulling(instance: RenderableManager$Instance, enable: boolean): void;
+    public isCullingEnabled(instance: RenderableManager$Instance): boolean;
+    public setFogEnabled(instance: RenderableManager$Instance, enable: boolean): void;
+    public getFogEnabled(instance: RenderableManager$Instance): boolean;
+    public setLightChannel(instance: RenderableManager$Instance, channel: number,
+            enable: boolean): void;
+    public getLightChannel(instance: RenderableManager$Instance, channel: number): boolean;
+    public setScreenSpaceContactShadows(instance: RenderableManager$Instance, enable: boolean): void;
+    public isScreenSpaceContactShadowsEnabled(instance: RenderableManager$Instance): boolean;
+    public getInstanceCount(instance: RenderableManager$Instance): number;
+    public setInstanceCount(instance: RenderableManager$Instance, instanceCount: number): void;
+    public clearMaterialInstanceAt(instance: RenderableManager$Instance, primitiveIndex: number): void;
+    public getBlendOrderAt(instance: RenderableManager$Instance, primitiveIndex: number): number;
+    public setGlobalBlendOrderEnabledAt(instance: RenderableManager$Instance,
+            primitiveIndex: number, enabled: boolean): void;
+    public isGlobalBlendOrderEnabledAt(instance: RenderableManager$Instance,
+            primitiveIndex: number): boolean;
 }
 
 export class VertexBuffer {
@@ -353,6 +550,7 @@ export class VertexBuffer {
 export class BufferObject {
     public static Builder(): BufferObject$Builder;
     public setBuffer(engine: Engine, data: BufferReference, byteOffset?: number): void;
+    public getByteCount(): number;
 }
 
 export class IndexBuffer {
@@ -366,6 +564,28 @@ export class Renderer {
     public renderView(view: View): void;
     public beginFrame(swapChain: SwapChain): boolean;
     public endFrame(): void;
+    public renderStandaloneView(view: View): void;
+    public getClearOptions(): Renderer$ClearOptions;
+    public getUserTime(): number;
+    public resetUserTime(): void;
+    public skipNextFrames(frameCount: number): void;
+    public getFrameToSkipCount(): number;
+    public setPresentationTime(monotonicClockNs: number): void;
+    public setDesiredPresentationTime(monotonicClockNs: number): void;
+    public setRenderingDeadline(monotonicClockNs: number): void;
+    public setVsyncTime(steadyClockTimeNano: number): void;
+    public skipFrame(vsyncSteadyClockTimeNano?: number, hint?: Renderer$SkipFrameHint): void;
+    public shouldRenderFrame(): boolean;
+    public copyFrame(dstSwapChain: SwapChain, dstViewport: float4, srcViewport: float4,
+            flags: number): void;
+    // The Uint8Array passed to the callback is only valid for the duration of the callback,
+    // copy it to retain the pixel data.
+    public readPixels(x: number, y: number, width: number, height: number,
+            format: PixelDataFormat, type: PixelDataType,
+            callback: (pixels: Uint8Array) => void): void;
+    public readPixels(renderTarget: RenderTarget, x: number, y: number, width: number,
+            height: number, format: PixelDataFormat, type: PixelDataType,
+            callback: (pixels: Uint8Array) => void): void;
 }
 
 export class Material {
@@ -373,6 +593,7 @@ export class Material {
     public createNamedInstance(name: string): MaterialInstance;
     public getDefaultInstance(): MaterialInstance;
     public getName(): string;
+    public getParameterTransformName(samplerName: string): string;
 }
 
 export enum Material$UboBatchingMode {
@@ -402,6 +623,7 @@ export class Camera {
     public getCullingFar(): number;
     public setModelMatrix(view: mat4): void;
     public lookAt(eye: float3, center: float3, up: float3): void;
+    public setLookAt(manip: Camutils$Manipulator): void;
     public getModelMatrix(): mat4;
     public getViewMatrix(): mat4;
     public getPosition(): float3;
@@ -415,8 +637,11 @@ export class Camera {
     public getShutterSpeed(): number;
     public getSensitivity(): number;
     public getFocalLength(): number;
+    public getFieldOfViewInDegrees(direction: Camera$Fov): number;
     public getFocusDistance(): number;
     public setFocusDistance(distance: number): void;
+    public setShift(shift: double2): void;
+    public getShift(): double2;
     public static inverseProjection(p: mat4): mat4;
     public static computeEffectiveFocalLength(focalLength: number, focusDistance: number) : number;
     public static computeEffectiveFov(fovInDegrees: number, focusDistance: number) : number;
@@ -441,6 +666,8 @@ export class ColorGrading$Builder {
     public saturation(saturation: number): ColorGrading$Builder;
     public curves(shadowGamma: float3, midPoint: float3,
             highlightScale: float3): ColorGrading$Builder;
+    public customLut(lut: any, dimension: number): ColorGrading$Builder;
+    public fastMath(fastMath: boolean): ColorGrading$Builder;
     public build(engine: Engine): ColorGrading;
 }
 
@@ -483,12 +710,18 @@ export class Scene {
     public removeEntities(entities: Entity[]): void;
     public setIndirectLight(ibl: IndirectLight|null): void;
     public setSkybox(sky: Skybox|null): void;
+    public getEntityCount(): number;
+    public hasEntity(entity: Entity): boolean;
+    public getSkybox(): Skybox;
+    public getIndirectLight(): IndirectLight;
 }
 
 export class RenderTarget {
-    public getMipLevel(): number;
-    public getFace(): Texture$CubemapFace;
-    public getLayer(): number;
+    public getMipLevel(attachment: RenderTarget$AttachmentPoint): number;
+    public getFace(attachment: RenderTarget$AttachmentPoint): Texture$CubemapFace;
+    public getLayer(attachment: RenderTarget$AttachmentPoint): number;
+    public getTexture(attachment: RenderTarget$AttachmentPoint): Texture;
+    public getSupportedColorAttachmentsCount(): number;
     public static Builder() : RenderTarget$Builder;
 }
 
@@ -496,6 +729,7 @@ export class View {
     public pick(x: number, y: number, cb: PickCallback): void;
     public setCamera(camera: Camera): void;
     public setColorGrading(colorGrading: ColorGrading): void;
+    public getColorGrading(): ColorGrading;
     public setScene(scene: Scene): void;
     public setViewport(viewport: float4): void;
     public setVisibleLayers(select: number, values: number): void;
@@ -509,6 +743,7 @@ export class View {
     public setFogOptions(options: View$FogOptions): void;
     public setVignetteOptions(options: View$VignetteOptions): void;
     public setGuardBandOptions(options: View$GuardBandOptions): void;
+    public setMotionVectorsOptions(options: View$MotionVectorsOptions): void;
     public setStereoscopicOptions(options: View$StereoscopicOptions): void;
     public setAmbientOcclusion(ambientOcclusion: View$AmbientOcclusion): void;
     public getAmbientOcclusion(): View$AmbientOcclusion;
@@ -520,6 +755,38 @@ export class View {
     public isStencilBufferEnabled(): boolean;
     public setTransparentPickingEnabled(enabled: boolean): void;
     public isTransparentPickingEnabled(): boolean;
+    public setTighterShadowCasterCullingEnabled(enabled: boolean): void;
+    public isTighterShadowCasterCullingEnabled(): boolean;
+    public getViewport(): float4;
+    public hasCamera(): boolean;
+    public setShadowingEnabled(enabled: boolean): void;
+    public isShadowingEnabled(): boolean;
+    public setShadowType(type: View$ShadowType): void;
+    public getShadowType(): View$ShadowType;
+    public setVsmShadowOptions(options: View$VsmShadowOptions): void;
+    public getVsmShadowOptions(): View$VsmShadowOptions;
+    public setSoftShadowOptions(options: View$SoftShadowOptions): void;
+    public getSoftShadowOptions(): View$SoftShadowOptions;
+    public setFrustumCullingEnabled(enabled: boolean): void;
+    public isFrustumCullingEnabled(): boolean;
+    public setChannelDepthClearEnabled(channel: number, enabled: boolean): void;
+    public isChannelDepthClearEnabled(channel: number): boolean;
+    public getSampleCount(): number;
+    public getVisibleRenderableCount(): number;
+    public setDithering(dithering: View$Dithering): void;
+    public setDynamicResolutionOptions(options: View$DynamicResolutionOptions): void;
+    public getDynamicResolutionOptions(): View$DynamicResolutionOptions;
+    public getLastDynamicResolutionScale(): float2;
+    public setDynamicLightingOptions(zLightNear: number, zLightFar: number): void;
+    public setGridSize(size: number): void;
+    public getGridSize(): number;
+    public getEffectiveGridSize(): number;
+    public setFrontFaceWindingInverted(inverted: boolean): void;
+    public isFrontFaceWindingInverted(): boolean;
+    public setMaterialGlobal(index: number, value: float4): void;
+    public getMaterialGlobal(index: number): float4;
+    public getFogEntity(): Entity;
+    public clearFrameHistory(engine: Engine): void;
 }
 
 export class TransformManager {
@@ -531,8 +798,12 @@ export class TransformManager {
     public setTransform(instance: TransformManager$Instance, xform: mat4): void;
     public getTransform(instance: TransformManager$Instance): mat4;
     public getWorldTransform(instance: TransformManager$Instance): mat4;
+    /** @deprecated has no effect. */
     public openLocalTransformTransaction(): void;
+    /** @deprecated has no effect. */
     public commitLocalTransformTransaction(): void;
+    public getParent(instance: TransformManager$Instance): Entity;
+    public getChildren(instance: TransformManager$Instance): Vector<Entity>;
 }
 
 interface Filamesh {
@@ -541,10 +812,42 @@ interface Filamesh {
     indexBuffer: IndexBuffer;
 }
 
+// Maps material names to MaterialInstance objects when parsing filamesh files. Clients are
+// encouraged to use the [loadFilamesh] helper instead of MeshReader directly.
+export class MeshReader$MaterialRegistry {
+    constructor();
+    public size(): number;
+    public get(name: string): MaterialInstance;
+    public set(name: string, instance: MaterialInstance): void;
+    public keys(): Vector<string>;
+}
+
+// Property accessor for the object returned by MeshReader.loadMeshFromBuffer.
+export class MeshReader$Mesh {
+    public renderable(): Entity;
+    public vertexBuffer(): VertexBuffer;
+    public indexBuffer(): IndexBuffer;
+}
+
+// Simple parser for filamesh files. Clients are encouraged to use the [loadFilamesh] helper.
+export class MeshReader {
+    public static loadMeshFromBuffer(engine: Engine, buffer: driver$BufferDescriptor,
+            materials: MeshReader$MaterialRegistry): MeshReader$Mesh;
+}
+
+// Decoded image returned by decodeImage. Clients should use createTextureFromPng (et al) instead.
+export class DecodedImage {
+    public width: number;
+    public height: number;
+    public data: any;
+}
+
 export class Engine {
-    public static create(canvas: HTMLCanvasElement, contextOptions?: object): Engine;
+    public static readonly SINGLE_THREADED: number;
+    public static create(canvas: HTMLCanvasElement, options?: { backend?: Backend }): Engine;
     public static destroy(engine: Engine): void;
     public execute(): void;
+    public gc(): void;
     public createCamera(entity: Entity): Camera;
     public createMaterial(urlOrBuffer: BufferReference, options?: { uboBatching?: Material$UboBatchingMode }): Material;
     public createRenderer(): Renderer;
@@ -587,6 +890,38 @@ export class Engine {
     public getTransformManager(): TransformManager;
     public init(assets: string[], onready: () => void): void;
     public loadFilamesh(urlOrBuffer: BufferReference, definstance?: MaterialInstance, matinstances?: object): Filamesh;
+    public getBackend(): Backend;
+    public getEntityManager(): EntityManager;
+    public enableAccurateTranslations(): void;
+    public unprotected(): void;
+    public hasUnrecoverableFailure(): boolean;
+    public setAutomaticInstancingEnabled(enable: boolean): void;
+    public isAutomaticInstancingEnabled(): boolean;
+    public createFence(): Fence;
+    public destroyFence(fence: Fence): void;
+    public destroySkinningBuffer(skinningBuffer: SkinningBuffer): void;
+    public destroyMorphTargetBuffer(morphTargetBuffer: MorphTargetBuffer): void;
+    public isValidFence(fence: Fence): boolean;
+    public isValidSkinningBuffer(skinningBuffer: SkinningBuffer): boolean;
+    public isValidMorphTargetBuffer(morphTargetBuffer: MorphTargetBuffer): boolean;
+    public getSupportedFeatureLevel(): FeatureLevel;
+    public setActiveFeatureLevel(featureLevel: FeatureLevel): FeatureLevel;
+    public getActiveFeatureLevel(): FeatureLevel;
+    public static getSteadyClockTimeNano(): number;
+    public isValidColorGrading(colorGrading: ColorGrading): boolean;
+    public isValidExpensiveMaterialInstance(materialInstance: MaterialInstance): boolean;
+    public isValidIndexBuffer(indexBuffer: IndexBuffer): boolean;
+    public isValidIndirectLight(indirectLight: IndirectLight): boolean;
+    public isValidMaterial(material: Material): boolean;
+    public isValidMaterialInstance(material: Material, materialInstance: MaterialInstance): boolean;
+    public isValidRenderTarget(renderTarget: RenderTarget): boolean;
+    public isValidRenderer(renderer: Renderer): boolean;
+    public isValidScene(scene: Scene): boolean;
+    public isValidSkybox(skybox: Skybox): boolean;
+    public isValidSwapChain(swapChain: SwapChain): boolean;
+    public isValidTexture(texture: Texture): boolean;
+    public isValidVertexBuffer(vertexBuffer: VertexBuffer): boolean;
+    public isValidView(view: View): boolean;
 }
 
 export class Ktx2Reader {
@@ -594,6 +929,38 @@ export class Ktx2Reader {
     public requestFormat(format: Texture$InternalFormat): void;
     public unrequestFormat(format: Texture$InternalFormat): void;
     public load(urlOrBuffer: BufferReference, transfer: TransferFunction): Texture|null;
+}
+
+// [mipLevel, arrayIndex, cubeFace] index into a KTX1 bundle's blobs.
+export type KtxBlobIndex = [number, number, number];
+
+export class Ktx1Bundle {
+    constructor(kbd: driver$BufferDescriptor);
+    public getNumMipLevels(): number;
+    public getArrayLength(): number;
+    public getInternalFormat(srgb: boolean): Texture$InternalFormat;
+    public getPixelDataFormat(): PixelDataFormat;
+    public getPixelDataType(): PixelDataType;
+    public getCompressedPixelDataType(): CompressedPixelDataType;
+    public isCompressed(): boolean;
+    public isCubemap(): boolean;
+    public getBlob(index: KtxBlobIndex): ArrayBuffer;
+    public getCubeBlob(miplevel: number): ArrayBuffer;
+    public info(): KtxInfo;
+    public getMetadata(key: string): string;
+}
+
+// Property accessor for a KTX1 header. See the KTX spec for the meaning of each field.
+export class KtxInfo {
+    public endianness: number;
+    public glType: number;
+    public glTypeSize: number;
+    public glFormat: number;
+    public glInternalFormat: number;
+    public glBaseInternalFormat: number;
+    public pixelWidth: number;
+    public pixelHeight: number;
+    public pixelDepth: number;
 }
 
 export class gltfio$AssetLoader {
@@ -618,14 +985,16 @@ export class gltfio$FilamentAsset {
     public getRoot(): Entity;
     public popRenderable(): Entity;
     public getInstance(): gltfio$FilamentInstance;
-    public geAssetInstances(): gltfio$FilamentInstance[];
+    public getAssetInstances(): gltfio$FilamentInstance[];
     public getResourceUris(): string[];
     public getBoundingBox(): Aabb;
     public getName(entity: Entity): string;
     public getExtras(entity: Entity): string;
     public getWireframe(): Entity;
     public getEngine(): Engine;
+    public getMorphTargetNames(entity: Entity): string[];
     public releaseSourceData(): void;
+    public getFirstEntityByName(name: string): Entity;
 }
 
 export class gltfio$FilamentInstance {
@@ -634,6 +1003,9 @@ export class gltfio$FilamentInstance {
     public getRoot(): Entity;
     public getAnimator(): gltfio$Animator;
     public getSkinNames(): Vector<string>;
+    public getSkinCount(): number;
+    public getJointCountAt(skinIndex: number): number;
+    public getJointsAt(skinIndex: number): Entity[];
     public attachSkin(skinIndex: number, entity: Entity): void;
     public detachSkin(skinIndex: number, entity: Entity): void;
     public getMaterialInstances(): Vector<MaterialInstance>;
@@ -643,7 +1015,7 @@ export class gltfio$FilamentInstance {
 }
 
 export class gltfio$Animator {
-    public applyAnimation(index: number): void;
+    public applyAnimation(index: number, time: number): void;
     public applyCrossFade(previousAnimIndex: number, previousAnimTime: number, alpha: number): void;
     public updateBoneMatrices(): void;
     public resetBoneMatrices(): void;
@@ -652,10 +1024,42 @@ export class gltfio$Animator {
     public getAnimationName(index: number): string;
 }
 
+export class gltfio$UbershaderProvider {
+    constructor(engine: Engine);
+    public destroyMaterials(): void;
+}
+
+export class gltfio$StbProvider {
+    constructor(engine: Engine);
+}
+
+export class gltfio$Ktx2Provider {
+    constructor(engine: Engine);
+}
+
+export class gltfio$WebpProvider {
+    constructor(engine: Engine);
+    public static isWebpSupported(): boolean;
+}
+
+export class gltfio$ResourceLoader {
+    constructor(engine: Engine, normalizeSkinningWeights: boolean);
+    public addResourceData(url: string, buffer: driver$BufferDescriptor): void;
+    public addStbProvider(mimeType: string, provider: gltfio$StbProvider): void;
+    public addKtx2Provider(mimeType: string, provider: gltfio$Ktx2Provider): void;
+    public addWebpProvider(mimeType: string, provider: gltfio$WebpProvider): void;
+    public hasResourceData(url: string): boolean;
+    public loadResources(asset: gltfio$FilamentAsset): boolean;
+    public asyncBeginLoad(asset: gltfio$FilamentAsset): boolean;
+    public asyncGetLoadProgress(): number;
+    public asyncUpdateLoad(): void;
+}
+
 export class SurfaceOrientation$Builder {
     public constructor();
     public vertexCount(count: number): SurfaceOrientation$Builder;
     public normals(vec3array: Float32Array, stride: number): SurfaceOrientation$Builder;
+    public tangents(vec4array: Float32Array, stride: number): SurfaceOrientation$Builder;
     public uvs(vec2array: Float32Array, stride: number): SurfaceOrientation$Builder;
     public positions(vec3array: Float32Array, stride: number): SurfaceOrientation$Builder;
     public triangleCount(count: number): SurfaceOrientation$Builder;
@@ -813,6 +1217,18 @@ export enum CullingMode {
     FRONT,
     BACK,
     FRONT_AND_BACK,
+}
+
+export enum TransparencyMode {
+    DEFAULT,
+    TWO_PASSES_ONE_SIDE,
+    TWO_PASSES_TWO_SIDES,
+}
+
+export enum FeatureLevel {
+    FEATURE_LEVEL_1 = 1,
+    FEATURE_LEVEL_2,
+    FEATURE_LEVEL_3,
 }
 
 export enum StencilOperation {
@@ -983,6 +1399,14 @@ export enum Texture$InternalFormat {
     SRGB8_ALPHA8_ASTC_10x10,
     SRGB8_ALPHA8_ASTC_12x10,
     SRGB8_ALPHA8_ASTC_12x12,
+    R16,
+    R16_SNORM,
+    RG16,
+    RG16_SNORM,
+    RGB16,
+    RGB16_SNORM,
+    RGBA16,
+    RGBA16_SNORM,
 }
 
 export enum Texture$Sampler {
@@ -1108,6 +1532,335 @@ interface HeapInterface {
 
 export const HEAPU8 : HeapInterface;
 
+export enum Camutils$Mode {
+    ORBIT,
+    MAP,
+    FREE_FLIGHT,
+}
+
+export enum Camutils$Fov {
+    VERTICAL,
+    HORIZONTAL,
+}
+
+export enum Camutils$Key {
+    FORWARD,
+    LEFT,
+    BACKWARD,
+    RIGHT,
+    UP,
+    DOWN,
+}
+
+export class Camutils$Bookmark {
+    public static interpolate(a: Camutils$Bookmark, b: Camutils$Bookmark, t: number): Camutils$Bookmark;
+    public static duration(a: Camutils$Bookmark, b: Camutils$Bookmark): number;
+}
+
+export class Camutils$Manipulator {
+    public setViewport(width: number, height: number): void;
+    public getLookAt(eye: float3, target: float3, up: float3): void;
+    public raycast(x: number, y: number, result: float3): boolean;
+    public getRay(x: number, y: number, origin: float3, dir: float3): void;
+    public grabBegin(x: number, y: number, strafe: boolean): void;
+    public grabUpdate(x: number, y: number): void;
+    public grabEnd(): void;
+    public keyDown(key: Camutils$Key): void;
+    public keyUp(key: Camutils$Key): void;
+    public scroll(x: number, y: number, scrolldelta: number): void;
+    public update(deltaTime: number): void;
+    public getCurrentBookmark(): Camutils$Bookmark;
+    public getHomeBookmark(): Camutils$Bookmark;
+    public jumpToBookmark(bookmark: Camutils$Bookmark): void;
+    public attach(canvas: HTMLCanvasElement): void;
+    public detach(canvas: HTMLCanvasElement): void;
+}
+
+export class Camutils$Manipulator$Builder {
+    constructor();
+    public viewport(width: number, height: number): Camutils$Manipulator$Builder;
+    public targetPosition(x: number, y: number, z: number): Camutils$Manipulator$Builder;
+    public upVector(x: number, y: number, z: number): Camutils$Manipulator$Builder;
+    public zoomSpeed(val: number): Camutils$Manipulator$Builder;
+    public orbitHomePosition(x: number, y: number, z: number): Camutils$Manipulator$Builder;
+    public orbitSpeed(x: number, y: number): Camutils$Manipulator$Builder;
+    public fovDirection(fov: Camutils$Fov): Camutils$Manipulator$Builder;
+    public fovDegrees(degrees: number): Camutils$Manipulator$Builder;
+    public farPlane(distance: number): Camutils$Manipulator$Builder;
+    public mapExtent(worldWidth: number, worldHeight: number): Camutils$Manipulator$Builder;
+    public mapMinDistance(mindist: number): Camutils$Manipulator$Builder;
+    public flightStartPosition(x: number, y: number, z: number): Camutils$Manipulator$Builder;
+    public flightStartOrientation(pitch: number, yaw: number): Camutils$Manipulator$Builder;
+    public flightMaxMoveSpeed(maxSpeed: number): Camutils$Manipulator$Builder;
+    public flightSpeedSteps(steps: number): Camutils$Manipulator$Builder;
+    public flightPanSpeed(x: number, y: number): Camutils$Manipulator$Builder;
+    public flightMoveDamping(damping: number): Camutils$Manipulator$Builder;
+    public groundPlane(a: number, b: number, c: number, d: number): Camutils$Manipulator$Builder;
+    public panning(enabled: boolean): Camutils$Manipulator$Builder;
+    public build(mode: Camutils$Mode): Camutils$Manipulator;
+}
+
+export enum viewer$ToneMapping {
+    LINEAR,
+    ACES_LEGACY,
+    ACES,
+    FILMIC,
+    AGX,
+    GENERIC,
+    PBR_NEUTRAL,
+    GT7,
+    DISPLAY_RANGE,
+}
+
+export enum viewer$CustomLut {
+    NONE,
+    NEGATIVE,
+    GRAYSCALE,
+    SEPIA,
+    TEAL_AND_ORANGE,
+}
+
+export enum AgxToneMapper$AgxLook {
+    NONE,
+    PUNCHY,
+    GOLDEN,
+}
+
+export enum AutomationEngine$ExportFormat {
+    TIFF,
+    PPM,
+}
+
+export interface GenericToneMapperSettings {
+    contrast: number;
+    midGrayIn: number;
+    midGrayOut: number;
+    hdrMax: number;
+}
+
+export interface AgxToneMapperSettings {
+    look: AgxToneMapper$AgxLook;
+}
+
+export interface ColorGradingSettings {
+    enabled: boolean;
+    linkedCurves: boolean;
+    luminanceScaling: boolean;
+    gamutMapping: boolean;
+    quality: ColorGrading$QualityLevel;
+    toneMapping: viewer$ToneMapping;
+    customLut: viewer$CustomLut;
+    agxToneMapper: AgxToneMapperSettings;
+    colorspace: any; // color::ColorSpace is not fully bound
+    genericToneMapper: GenericToneMapperSettings;
+    shadows: float4;
+    midtones: float4;
+    highlights: float4;
+    ranges: float4;
+    outRed: float3;
+    outGreen: float3;
+    outBlue: float3;
+    slope: float3;
+    offset: float3;
+    power: float3;
+    gamma: float3;
+    midPoint: float3;
+    scale: float3;
+    exposure: number;
+    nightAdaptation: number;
+    temperature: number;
+    tint: number;
+    contrast: number;
+    vibrance: number;
+    saturation: number;
+}
+
+export interface DynamicLightingSettings {
+    zLightNear: number;
+    zLightFar: number;
+}
+
+export interface FogSettings {
+    fogColorTexture: Texture | null;
+}
+
+export interface ViewSettings {
+    antiAliasing: View$AntiAliasing;
+    dithering: View$Dithering;
+    shadowType: View$ShadowType;
+    postProcessingEnabled: boolean;
+    ssao: View$AmbientOcclusionOptions;
+    screenSpaceReflections: View$ScreenSpaceReflectionsOptions;
+    bloom: View$BloomOptions;
+    dof: View$DepthOfFieldOptions;
+    dsr: View$DynamicResolutionOptions;
+    fog: View$FogOptions;
+    msaa: View$MultiSampleAntiAliasingOptions;
+    renderQuality: View$RenderQuality;
+    taa: View$TemporalAntiAliasingOptions;
+    vignette: View$VignetteOptions;
+    vsmShadowOptions: View$VsmShadowOptions;
+    guardBand: View$GuardBandOptions;
+    motionVectors: View$MotionVectorsOptions;
+    stereoscopicOptions: View$StereoscopicOptions;
+    colorGrading: ColorGradingSettings;
+    dynamicLighting: DynamicLightingSettings;
+    fogSettings: FogSettings;
+    blendMode: View$BlendMode;
+    stencilBufferEnabled: boolean;
+    visibleLayers: number;
+}
+
+export interface LightDefinition {
+    type: LightManager$Type;
+    position: float3;
+    direction: float3;
+    color: float3;
+    intensity: number;
+    falloff: number;
+    spotInner: number;
+    spotOuter: number;
+    sunHaloSize: number;
+    sunHaloFalloff: number;
+    sunAngularRadius: number;
+    castShadows: boolean;
+    shadowOptions: LightManager$ShadowOptions;
+}
+
+export interface LightSettings {
+    enableShadows: boolean;
+    enableSunlight: boolean;
+    softShadowOptions: View$SoftShadowOptions;
+    iblIntensity: number;
+    iblRotation: number;
+    sunlight: LightDefinition;
+    lights: LightDefinition[];
+}
+
+export interface CameraSettings {
+    center: float3;
+    lookAt: float3;
+    up: float3;
+    horizontalFov: number;
+    near: number;
+    far: number;
+    focalLength: number;
+    aperture: number;
+    shutterSpeed: number;
+    sensitivity: number;
+    focusDistance: number;
+    eyeOcularDistance: number;
+    eyeToeIn: number;
+    projection: Camera$Projection;
+    enabled: boolean;
+    scaling: float2;
+    shift: float2;
+}
+
+export interface AnimationSettings {
+    enabled: boolean;
+    time: number;
+    speed: number;
+}
+
+export interface RenderSettings {
+    clearOptions: Renderer$ClearOptions;
+    frameRateOptions: any;
+}
+
+export interface ViewerOptions {
+    groundShadowStrength: number;
+    groundPlaneEnabled: boolean;
+    skyboxEnabled: boolean;
+    backgroundColor: float3;
+    autoScaleEnabled: boolean;
+    autoInstancingEnabled: boolean;
+}
+
+export interface DebugOptions {
+    skipFrames: number;
+}
+
+export interface viewer$Settings {
+    view: ViewSettings;
+    lighting: LightSettings;
+    viewer: ViewerOptions;
+    camera: CameraSettings;
+    animation: AnimationSettings;
+    render: RenderSettings;
+    debug: DebugOptions;
+}
+
+export interface ViewerContent {
+    view: View;
+    renderer: Renderer;
+    materials: MaterialInstance[];
+    lightManager: LightManager;
+    scene: Scene;
+    indirectLight: IndirectLight | null;
+    sunlight: Entity;
+    assetLights: Entity[];
+}
+
+export class JsonSerializer {
+    constructor();
+    writeJson(settings: viewer$Settings): string;
+    readJson(json: string, settings: viewer$Settings): boolean;
+}
+
+export class AutomationSpec {
+    static generate(json: string): AutomationSpec | null;
+    static generateDefaultTestCases(): AutomationSpec;
+    size(): number;
+    get(index: number, out: viewer$Settings): boolean;
+    getName(index: number): string;
+    delete(): void;
+}
+
+export interface AutomationEngine$Options {
+    sleepDuration: number;
+    minFrameCount: number;
+    verbose: boolean;
+    exportScreenshots: boolean;
+    exportSettings: boolean;
+    exportFormat: AutomationEngine$ExportFormat;
+}
+
+export class AutomationEngine {
+    constructor(spec: AutomationSpec, settings: viewer$Settings);
+    static createFromJSON(json: string): AutomationEngine | null;
+    static createDefault(): AutomationEngine;
+    startRunning(): void;
+    startBatchMode(): void;
+    tick(engine: Engine, content: ViewerContent, deltaTime: number): void;
+    applySettings(engine: Engine, json: string, content: ViewerContent): void;
+    getColorGrading(engine: Engine): ColorGrading;
+    getViewerOptions(): ViewerOptions;
+    getSettings(): viewer$Settings;
+    signalBatchMode(): void;
+    stopRunning(): void;
+    terminate(): void;
+    shouldClose(): boolean;
+    getOptions(): AutomationEngine$Options;
+    setOptions(options: AutomationEngine$Options): void;
+    isRunning(): boolean;
+    currentTest(): number;
+    testCount(): number;
+    getStatusMessage(): string;
+    delete(): void;
+}
+
+export class ViewerGui {
+    constructor(engine: Engine, scene: Scene, view: View, sidebarWidth: number);
+    renderUserInterface(timeStepInSeconds: number, guiView: View, pixelRatio: number): void;
+    getSettings(): viewer$Settings;
+    mouseEvent(mouseX: number, mouseY: number, mouseButton: boolean, mouseWheelY: number, control: boolean): void;
+    keyDownEvent(keyCode: number): void;
+    keyUpEvent(keyCode: number): void;
+    keyPressEvent(charCode: number): void;
+    delete(): void;
+}
+
 // The remainder of this file is generated by beamsplitter
 
 /**
@@ -1130,185 +1883,153 @@ export enum View$BlendMode {
  * by lowering the resolution of a View, or to increase the quality when the
  * rendering is faster than the target frame rate.
  *
- * This structure can be used to specify the minimum scale factor used when
+ * <p>This structure can be used to specify the minimum scale factor used when
  * lowering the resolution of a View, and the maximum scale factor used when
  * increasing the resolution for higher quality rendering. The scale factors
  * can be controlled on each X and Y axis independently. By default, all scale
- * factors are set to 1.0.
+ * factors are set to 1.0.</p>
  *
- * enabled:   enable or disables dynamic resolution on a View
+ * <ul>
+ * <li>enabled:   enable or disables dynamic resolution on a View</li>
  *
- * homogeneousScaling: by default the system scales the major axis first. Set this to true
- *                     to force homogeneous scaling.
+ * <li>homogeneousScaling: by default the system scales the major axis first. Set this to true
+ *                     to force homogeneous scaling.</li>
  *
- * minScale:  the minimum scale in X and Y this View should use
+ * <li>minScale:  the minimum scale in X and Y this View should use</li>
  *
- * maxScale:  the maximum scale in X and Y this View should use
+ * <li>maxScale:  the maximum scale in X and Y this View should use</li>
  *
- * quality:   upscaling quality.
- *            LOW: 1 bilinear tap, Medium: 4 bilinear taps, High: 9 bilinear taps (tent)
+ * <li>quality:   upscaling quality.
+ *            LOW: 1 bilinear tap, Medium: 4 bilinear taps, High: 9 bilinear taps (tent)</li>
+ * </ul>
  *
- * \note
+ * <p>Note:
  * Dynamic resolution is only supported on platforms where the time to render
  * a frame can be measured accurately. On platforms where this is not supported,
- * Dynamic Resolution can't be enabled unless minScale == maxScale.
+ * Dynamic Resolution can't be enabled unless <code>minScale == maxScale</code>.</p>
  *
- * @see Renderer::FrameRateOptions
+ * @see Renderer.FrameRateOptions
  *
  */
 export interface View$DynamicResolutionOptions {
-    /**
-     * minimum scale factors in x and y
-     */
+    /** minimum scale factors in x and y */
     minScale?: float2;
-    /**
-     * maximum scale factors in x and y
-     */
+    /** maximum scale factors in x and y */
     maxScale?: float2;
-    /**
-     * sharpness when QualityLevel::MEDIUM or higher is used [0 (disabled), 1 (sharpest)]
-     */
+    /** sharpness when QualityLevel::MEDIUM or higher is used [0 (disabled), 1 (sharpest)] */
     sharpness?: number;
-    /**
-     * enable or disable dynamic resolution
-     */
+    /** enable or disable dynamic resolution */
     enabled?: boolean;
-    /**
-     * set to true to force homogeneous scaling
-     */
+    /** set to true to force homogeneous scaling */
     homogeneousScaling?: boolean;
     /**
      * Upscaling quality
-     * LOW:    bilinear filtered blit. Fastest, poor quality
-     * MEDIUM: Qualcomm Snapdragon Game Super Resolution (SGSR) 1.0
-     * HIGH:   AMD FidelityFX FSR1 w/ mobile optimizations
-     * ULTRA:  AMD FidelityFX FSR1
+     * <ul>
+     * <li>LOW:    bilinear filtered blit. Fastest, poor quality</li>
+     * <li>MEDIUM: Qualcomm Snapdragon Game Super Resolution (SGSR) 1.0</li>
+     * <li>HIGH:   AMD FidelityFX FSR1 w/ mobile optimizations</li>
+     * <li>ULTRA:  AMD FidelityFX FSR1</li>
+     * </ul>
      *      FSR1 and SGSR require a well anti-aliased (MSAA or TAA), noise free scene.
      *      Avoid FXAA and dithering.
      *
-     * The default upscaling quality is set to LOW.
+     * <p>The default upscaling quality is set to LOW.</p>
      *
-     * caveat: currently, 'quality' is always set to LOW if the View is TRANSLUCENT.
+     * <p>caveat: currently, <code>quality</code> is always set to LOW if the View is TRANSLUCENT.</p>
      */
     quality?: View$QualityLevel;
 }
 
 export enum View$BloomOptions$BlendMode {
-    ADD, // Bloom is modulated by the strength parameter and added to the scene
-    INTERPOLATE, // Bloom is interpolated with the scene using the strength parameter
+    ADD, // /** Bloom is modulated by the strength parameter and added to the scene */
+
+    INTERPOLATE, // /** Bloom is interpolated with the scene using the strength parameter */
+
 }
 
 /**
  * Options to control the bloom effect
  *
- * enabled:     Enable or disable the bloom post-processing effect. Disabled by default.
+ * <ul>
+ * <li>enabled:     Enable or disable the bloom post-processing effect. Disabled by default.</li>
  *
- * levels:      Number of successive blurs to achieve the blur effect, the minimum is 3 and the
+ * <li>levels:      Number of successive blurs to achieve the blur effect, the minimum is 3 and the
  *              maximum is 12. This value together with resolution influences the spread of the
  *              blur effect. This value can be silently reduced to accommodate the original
- *              image size.
+ *              image size.</li>
  *
- * resolution:  Resolution of bloom's minor axis. The minimum value is 2^levels and the
+ * <li>resolution:  Resolution of bloom's minor axis. The minimum value is 2^levels and the
  *              the maximum is lower of the original resolution and 4096. This parameter is
  *              silently clamped to the minimum and maximum.
  *              It is highly recommended that this value be smaller than the target resolution
- *              after dynamic resolution is applied (horizontally and vertically).
+ *              after dynamic resolution is applied (horizontally and vertically).</li>
  *
- * strength:    how much of the bloom is added to the original image. Between 0 and 1.
+ * <li>strength:    how much of the bloom is added to the original image. Between 0 and 1.</li>
  *
- * blendMode:   Whether the bloom effect is purely additive (false) or mixed with the original
- *              image (true).
+ * <li>blendMode:   Whether the bloom effect is purely additive (false) or mixed with the original
+ *              image (true).</li>
  *
- * threshold:   When enabled, a threshold at 1.0 is applied on the source image, this is
- *              useful for artistic reasons and is usually needed when a dirt texture is used.
+ * <li>threshold:   When enabled, a threshold at 1.0 is applied on the source image, this is
+ *              useful for artistic reasons and is usually needed when a dirt texture is used.</li>
  *
- * dirt:        A dirt/scratch/smudges texture (that can be RGB), which gets added to the
+ * <li>dirt:        A dirt/scratch/smudges texture (that can be RGB), which gets added to the
  *              bloom effect. Smudges are visible where bloom occurs. Threshold must be
- *              enabled for the dirt effect to work properly.
+ *              enabled for the dirt effect to work properly.</li>
  *
- * dirtStrength: Strength of the dirt texture.
+ * <li>dirtStrength: Strength of the dirt texture.</li>
+ * </ul>
  */
 export interface View$BloomOptions {
     // JavaScript binding for dirt is not yet supported, must use default value.
     // JavaScript binding for dirtStrength is not yet supported, must use default value.
-    /**
-     * bloom's strength between 0.0 and 1.0
-     */
+    /** bloom's strength between 0.0 and 1.0 */
     strength?: number;
-    /**
-     * resolution of vertical axis (2^levels to 2048)
-     */
+    /** resolution of vertical axis (2^levels to 2048) */
     resolution?: number;
-    /**
-     * number of blur levels (1 to 11)
-     */
+    /** number of blur levels (1 to 11) */
     levels?: number;
-    /**
-     * how the bloom effect is applied
-     */
+    /** how the bloom effect is applied */
     blendMode?: View$BloomOptions$BlendMode;
-    /**
-     * whether to threshold the source
-     */
+    /** whether to threshold the source */
     threshold?: boolean;
-    /**
-     * enable or disable bloom
-     */
+    /** enable or disable bloom */
     enabled?: boolean;
-    /**
-     * limit highlights to this value before bloom [10, +inf]
-     */
+    /** limit highlights to this value before bloom [10, +inf] */
     highlight?: number;
     /**
      * Bloom quality level.
-     * LOW (default): use a more optimized down-sampling filter, however there can be artifacts
-     *      with dynamic resolution, this can be alleviated by using the homogenous mode.
-     * MEDIUM: Good balance between quality and performance.
-     * HIGH: In this mode the bloom resolution is automatically increased to avoid artifacts.
+     * <ul>
+     * <li>LOW (default): use a more optimized down-sampling filter, however there can be artifacts
+     *      with dynamic resolution, this can be alleviated by using the homogenous mode.</li>
+     * <li>MEDIUM: Good balance between quality and performance.</li>
+     * <li>HIGH: In this mode the bloom resolution is automatically increased to avoid artifacts.
      *      This mode can be significantly slower on mobile, especially at high resolution.
-     *      This mode greatly improves the anamorphic bloom.
+     *      This mode greatly improves the anamorphic bloom.</li>
+     * </ul>
      */
     quality?: View$QualityLevel;
-    /**
-     * enable screen-space lens flare
-     */
+    /** enable screen-space lens flare */
     lensFlare?: boolean;
-    /**
-     * enable starburst effect on lens flare
-     */
+    /** enable starburst effect on lens flare */
     starburst?: boolean;
-    /**
-     * amount of chromatic aberration
-     */
+    /** amount of chromatic aberration */
     chromaticAberration?: number;
-    /**
-     * number of flare "ghosts"
-     */
+    /** number of flare "ghosts" */
     ghostCount?: number;
-    /**
-     * spacing of the ghost in screen units [0, 1[
-     */
+    /** spacing of the ghost in screen units [0, 1[ */
     ghostSpacing?: number;
-    /**
-     * hdr threshold for the ghosts
-     */
+    /** hdr threshold for the ghosts */
     ghostThreshold?: number;
-    /**
-     * thickness of halo in vertical screen units, 0 to disable
-     */
+    /** thickness of halo in vertical screen units, 0 to disable */
     haloThickness?: number;
-    /**
-     * radius of halo in vertical screen units [0, 0.5]
-     */
+    /** radius of halo in vertical screen units [0, 0.5] */
     haloRadius?: number;
-    /**
-     * hdr threshold for the halo
-     */
+    /** hdr threshold for the halo */
     haloThreshold?: number;
 }
 
 /**
- * Options to control large-scale fog in the scene. Materials can enable the `linearFog` property,
+ * Options to control large-scale fog in the scene. Materials can enable the <code>linearFog</code> property,
  * which uses a simplified, linear equation for fog calculation; in this mode, the heightFalloff
  * is ignored as well as the mipmap selection in IBL or skyColor mode.
  */
@@ -1322,12 +2043,12 @@ export interface View$FogOptions {
      * This can be used to exclude the skybox, which is desirable if it already contains clouds or
      * fog. The default value is +infinity which applies the fog to everything.
      *
-     * Note: The SkyBox is typically at a distance of 1e19 in world space (depending on the near
-     * plane distance and projection used though).
+     * <p>Note: The SkyBox is typically at a distance of 1e19 in world space (depending on the near
+     * plane distance and projection used though).</p>
      */
     cutOffDistance?: number;
     /**
-     * fog's maximum opacity between 0 and 1. Ignored in `linearFog` mode.
+     * fog's maximum opacity between 0 and 1. Ignored in <code>linearFog</code> mode.
      */
     maximumOpacity?: number;
     /**
@@ -1339,11 +2060,11 @@ export interface View$FogOptions {
      * It can be expressed as 1/H, where H is the altitude change in world units [m] that causes a
      * factor 2.78 (e) change in fog density.
      *
-     * A falloff of 0 means the fog density is constant everywhere and may result is slightly
-     * faster computations.
+     * <p>A falloff of 0 means the fog density is constant everywhere and may result is slightly
+     * faster computations.</p>
      *
-     * In `linearFog` mode, only use to compute the slope of the linear equation. Completely
-     * ignored if set to 0.
+     * <p>In <code>linearFog</code> mode, only use to compute the slope of the linear equation. Completely
+     * ignored if set to 0.</p>
      */
     heightFalloff?: number;
     /**
@@ -1353,13 +2074,13 @@ export interface View$FogOptions {
      *  above one are allowed but could create a non energy-conservative fog (this is dependant
      *  on the IBL's intensity as well).
      *
-     *  We assume that our fog has no absorption and therefore all the light it scatters out
+     *  <p>We assume that our fog has no absorption and therefore all the light it scatters out
      *  becomes ambient light in-scattering and has lost all directionality, i.e.: scattering is
-     *  isotropic. This somewhat simulates Rayleigh scattering.
+     *  isotropic. This somewhat simulates Rayleigh scattering.</p>
      *
-     *  This value is used as a tint instead, when fogColorFromIbl is enabled.
+     *  <p>This value is used as a tint instead, when fogColorFromIbl is enabled.</p>
      *
-     *  @see fogColorFromIbl
+     *  @see #fogColorFromIbl
      */
     color?: float3;
     /**
@@ -1367,20 +2088,20 @@ export interface View$FogOptions {
      * light is absorbed and out-scattered per unit of distance. Each unit of extinction reduces
      * the incoming light to 37% of its original value.
      *
-     * Note: The extinction factor is related to the fog density, it's usually some constant K times
+     * <p>Note: The extinction factor is related to the fog density, it's usually some constant K times
      * the density at sea level (more specifically at fog height). The constant K depends on
-     * the composition of the fog/atmosphere.
+     * the composition of the fog/atmosphere.</p>
      *
-     * For historical reason this parameter is called `density`.
+     * <p>For historical reason this parameter is called <code>density</code>.</p>
      *
-     * In `linearFog` mode this is the slope of the linear equation if heightFalloff is set to 0.
+     * <p>In <code>linearFog</code> mode this is the slope of the linear equation if heightFalloff is set to 0.
      * Otherwise, heightFalloff affects the slope calculation such that it matches the slope of
-     * the standard equation at the camera height.
+     * the standard equation at the camera height.</p>
      */
     density?: number;
     /**
      * Distance in world units [m] from the camera where the Sun in-scattering starts.
-     * Ignored in `linearFog` mode.
+     * Ignored in <code>linearFog</code> mode.
      */
     inScatteringStart?: number;
     /**
@@ -1388,18 +2109,18 @@ export interface View$FogOptions {
      * is scattered (by the fog) towards the camera.
      * Size of the Sun in-scattering (>0 to activate). Good values are >> 1 (e.g. ~10 - 100).
      * Smaller values result is a larger scattering size.
-     * Ignored in `linearFog` mode.
+     * Ignored in <code>linearFog</code> mode.
      */
     inScatteringSize?: number;
     /**
-     * The fog color will be sampled from the IBL in the view direction and tinted by `color`.
+     * The fog color will be sampled from the IBL in the view direction and tinted by <code>color</code>.
      * Depending on the scene this can produce very convincing results.
      *
-     * This simulates a more anisotropic phase-function.
+     * <p>This simulates a more anisotropic phase-function.</p>
      *
-     * `fogColorFromIbl` is ignored when skyTexture is specified.
+     * <p><code>fogColorFromIbl</code> is ignored when skyTexture is specified.</p>
      *
-     * @see skyColor
+     * @see #skyColor
      */
     fogColorFromIbl?: boolean;
     // JavaScript binding for skyColor is not yet supported, must use default value.
@@ -1418,65 +2139,30 @@ export enum View$DepthOfFieldOptions$Filter {
 /**
  * Options to control Depth of Field (DoF) effect in the scene.
  *
- * cocScale can be used to set the depth of field blur independently of the camera
+ * <p>cocScale can be used to set the depth of field blur independently of the camera
  * aperture, e.g. for artistic reasons. This can be achieved by setting:
- *      cocScale = cameraAperture / desiredDoFAperture
+ *      cocScale = cameraAperture / desiredDoFAperture</p>
  *
  * @see Camera
  */
 export interface View$DepthOfFieldOptions {
-    /**
-     * circle of confusion scale factor (amount of blur)
-     */
+    /** circle of confusion scale factor (amount of blur) */
     cocScale?: number;
-    /**
-     * width/height aspect ratio of the circle of confusion (simulate anamorphic lenses)
-     */
+    /** width/height aspect ratio of the circle of confusion (simulate anamorphic lenses) */
     cocAspectRatio?: number;
-    /**
-     * maximum aperture diameter in meters (zero to disable rotation)
-     */
+    /** maximum aperture diameter in meters (zero to disable rotation) */
     maxApertureDiameter?: number;
-    /**
-     * enable or disable depth of field effect
-     */
+    /** enable or disable depth of field effect */
     enabled?: boolean;
-    /**
-     * filter to use for filling gaps in the kernel
-     */
+    /** filter to use for filling gaps in the kernel */
     filter?: View$DepthOfFieldOptions$Filter;
-    /**
-     * perform DoF processing at native resolution
-     */
+    /** perform DoF processing at native resolution */
     nativeResolution?: boolean;
-    /**
-     * Number of of rings used by the gather kernels. The number of rings affects quality
-     * and performance. The actual number of sample per pixel is defined
-     * as (ringCount * 2 - 1)^2. Here are a few commonly used values:
-     *       3 rings :   25 ( 5x 5 grid)
-     *       4 rings :   49 ( 7x 7 grid)
-     *       5 rings :   81 ( 9x 9 grid)
-     *      17 rings : 1089 (33x33 grid)
-     *
-     * With a maximum circle-of-confusion of 32, it is never necessary to use more than 17 rings.
-     *
-     * Usually all three settings below are set to the same value, however, it is often
-     * acceptable to use a lower ring count for the "fast tiles", which improves performance.
-     * Fast tiles are regions of the screen where every pixels have a similar
-     * circle-of-confusion radius.
-     *
-     * A value of 0 means default, which is 5 on desktop and 3 on mobile.
-     *
-     * @{
-     */
+    /** number of kernel rings for foreground tiles */
     foregroundRingCount?: number;
-    /**
-     * number of kernel rings for background tiles
-     */
+    /** number of kernel rings for background tiles */
     backgroundRingCount?: number;
-    /**
-     * number of kernel rings for fast tiles
-     */
+    /** number of kernel rings for fast tiles */
     fastGatherRingCount?: number;
     /**
      * maximum circle-of-confusion in pixels for the foreground, must be in [0, 32] range.
@@ -1494,49 +2180,42 @@ export interface View$DepthOfFieldOptions {
  * Options to control the vignetting effect.
  */
 export interface View$VignetteOptions {
-    /**
-     * high values restrict the vignette closer to the corners, between 0 and 1
-     */
+    /** high values restrict the vignette closer to the corners, between 0 and 1 */
     midPoint?: number;
-    /**
-     * controls the shape of the vignette, from a rounded rectangle (0.0), to an oval (0.5), to a circle (1.0)
-     */
+    /** controls the shape of the vignette, from a rounded rectangle (0.0), to an oval (0.5), to a circle (1.0) */
     roundness?: number;
-    /**
-     * softening amount of the vignette effect, between 0 and 1
-     */
+    /** softening amount of the vignette effect, between 0 and 1 */
     feather?: number;
-    /**
-     * color of the vignette effect, alpha is currently ignored
-     */
+    /** color of the vignette effect, alpha is currently ignored */
     color?: float4;
-    /**
-     * enables or disables the vignette effect
-     */
+    /** enables or disables the vignette effect */
     enabled?: boolean;
 }
 
 /**
  * Structure used to set the precision of the color buffer and related quality settings.
  *
- * @see setRenderQuality, getRenderQuality
+ * @see #setRenderQuality
+ * @see #getRenderQuality
  */
 export interface View$RenderQuality {
     /**
      * Sets the quality of the HDR color buffer.
      *
-     * A quality of HIGH or ULTRA means using an RGB16F or RGBA16F color buffer. This means
+     * <p>A quality of HIGH or ULTRA means using an RGB16F or RGBA16F color buffer. This means
      * colors in the LDR range (0..1) have a 10 bit precision. A quality of LOW or MEDIUM means
      * using an R11G11B10F opaque color buffer or an RGBA16F transparent color buffer. With
      * R11G11B10F colors in the LDR range have a precision of either 6 bits (red and green
-     * channels) or 5 bits (blue channel).
+     * channels) or 5 bits (blue channel).</p>
      */
     hdrColorBuffer?: View$QualityLevel;
 }
 
 export enum View$AmbientOcclusionOptions$AmbientOcclusionType {
-    SAO, // use Scalable Ambient Occlusion
-    GTAO, // use Ground Truth-Based Ambient Occlusion
+    SAO, // /** use Scalable Ambient Occlusion */
+
+    GTAO, // /** use Ground Truth-Based Ambient Occlusion */
+
 }
 
 /**
@@ -1544,45 +2223,25 @@ export enum View$AmbientOcclusionOptions$AmbientOcclusionType {
  * Ambient shadows from dominant light
  */
 export interface View$AmbientOcclusionOptions$Ssct {
-    /**
-     * full cone angle in radian, between 0 and pi/2
-     */
+    /** full cone angle in radian, between 0 and pi/2 */
     lightConeRad?: number;
-    /**
-     * how far shadows can be cast
-     */
+    /** how far shadows can be cast */
     shadowDistance?: number;
-    /**
-     * max distance for contact
-     */
+    /** max distance for contact */
     contactDistanceMax?: number;
-    /**
-     * intensity
-     */
+    /** intensity */
     intensity?: number;
-    /**
-     * light direction
-     */
+    /** light direction */
     lightDirection?: float3;
-    /**
-     * depth bias in world units (mitigate self shadowing)
-     */
+    /** depth bias in world units (mitigate self shadowing) */
     depthBias?: number;
-    /**
-     * depth slope bias (mitigate self shadowing)
-     */
+    /** depth slope bias (mitigate self shadowing) */
     depthSlopeBias?: number;
-    /**
-     * tracing sample count, between 1 and 255
-     */
+    /** tracing sample count, between 1 and 255 */
     sampleCount?: number;
-    /**
-     * # of rays to trace, between 1 and 255
-     */
+    /** # of rays to trace, between 1 and 255 */
     rayCount?: number;
-    /**
-     * enables or disables SSCT
-     */
+    /** enables or disables SSCT */
     enabled?: boolean;
 }
 
@@ -1590,26 +2249,18 @@ export interface View$AmbientOcclusionOptions$Ssct {
  * Ground Truth-base Ambient Occlusion (GTAO) options
  */
 export interface View$AmbientOcclusionOptions$Gtao {
-    /**
-     * # of slices. Higher value makes less noise.
-     */
+    /** # of slices. Higher value makes less noise. */
     sampleSliceCount?: number;
-    /**
-     * # of steps the radius is divided into for integration. Higher value makes less bias.
-     */
+    /** # of steps the radius is divided into for integration. Higher value makes less bias. */
     sampleStepsPerSlice?: number;
-    /**
-     * thickness heuristic, should be closed to 0. No effect when useVisibilityBitmasks sets to true.
-     */
+    /** thickness heuristic, should be closed to 0. No effect when useVisibilityBitmasks sets to true. */
     thicknessHeuristic?: number;
     /**
      * Enables or disables visibility bitmasks mode. Notes that bent normal doesn't work under this mode.
      * Caution: Changing this option at runtime is very expensive as it may trigger a shader re-compilation.
      */
     useVisibilityBitmasks?: boolean;
-    /**
-     * constant thickness value of objects on the screen in world space. Only take effect when useVisibilityBitmasks is set to true.
-     */
+    /** constant thickness value of objects on the screen in world space. Only take effect when useVisibilityBitmasks is set to true. */
     constThickness?: number;
     /**
      * Increase thickness with distance to maintain detail on distant surfaces.
@@ -1620,61 +2271,37 @@ export interface View$AmbientOcclusionOptions$Gtao {
 
 /**
  * Options for screen space Ambient Occlusion (SSAO) and Screen Space Cone Tracing (SSCT)
- * @see setAmbientOcclusionOptions()
+ * @see #setAmbientOcclusionOptions
  */
 export interface View$AmbientOcclusionOptions {
-    /**
-     * Type of ambient occlusion algorithm.
-     */
+    /** Type of ambient occlusion algorithm. */
     aoType?: View$AmbientOcclusionOptions$AmbientOcclusionType;
-    /**
-     * Ambient Occlusion radius in meters, between 0 and ~10.
-     */
+    /** Ambient Occlusion radius in meters, between 0 and ~10. */
     radius?: number;
-    /**
-     * Controls ambient occlusion's contrast. Must be positive.
-     */
+    /** Controls ambient occlusion's contrast. Must be positive. */
     power?: number;
     /**
      * Self-occlusion bias in meters. Use to avoid self-occlusion.
      * Between 0 and a few mm. No effect when aoType set to GTAO
      */
     bias?: number;
-    /**
-     * How each dimension of the AO buffer is scaled. Must be either 0.5 or 1.0.
-     */
+    /** How each dimension of the AO buffer is scaled. Must be either 0.5 or 1.0. */
     resolution?: number;
-    /**
-     * Strength of the Ambient Occlusion effect.
-     */
+    /** Strength of the Ambient Occlusion effect. */
     intensity?: number;
-    /**
-     * depth distance that constitute an edge for filtering
-     */
+    /** depth distance that constitute an edge for filtering */
     bilateralThreshold?: number;
-    /**
-     * affects # of samples used for AO and params for filtering
-     */
+    /** affects # of samples used for AO and params for filtering */
     quality?: View$QualityLevel;
-    /**
-     * affects AO smoothness. Recommend setting to HIGH when aoType set to GTAO.
-     */
+    /** affects AO smoothness. Recommend setting to HIGH when aoType set to GTAO. */
     lowPassFilter?: View$QualityLevel;
-    /**
-     * affects AO buffer upsampling quality
-     */
+    /** affects AO buffer upsampling quality */
     upsampling?: View$QualityLevel;
-    /**
-     * enables or disables screen-space ambient occlusion
-     */
+    /** enables or disables screen-space ambient occlusion */
     enabled?: boolean;
-    /**
-     * enables bent normals computation from AO, and specular AO
-     */
+    /** enables bent normals computation from AO, and specular AO */
     bentNormals?: boolean;
-    /**
-     * min angle in radian to consider. No effect when aoType set to GTAO.
-     */
+    /** min angle in radian to consider. No effect when aoType set to GTAO. */
     minHorizonAngleRad?: number;
     // JavaScript binding for ssct is not yet supported, must use default value.
     // JavaScript binding for gtao is not yet supported, must use default value.
@@ -1682,15 +2309,13 @@ export interface View$AmbientOcclusionOptions {
 
 /**
  * Options for Multi-Sample Anti-aliasing (MSAA)
- * @see setMultiSampleAntiAliasingOptions()
+ * @see #setMultiSampleAntiAliasingOptions
  */
 export interface View$MultiSampleAntiAliasingOptions {
-    /**
-     * enables or disables msaa
-     */
+    /** enables or disables msaa */
     enabled?: boolean;
     /**
-     * sampleCount number of samples to use for multi-sampled anti-aliasing.\n
+     * sampleCount number of samples to use for multi-sampled anti-aliasing.<br>
      *              0: treated as 1
      *              1: no anti-aliasing
      *              n: sample count. Effective sample could be different depending on the
@@ -1704,23 +2329,34 @@ export interface View$MultiSampleAntiAliasingOptions {
 }
 
 export enum View$TemporalAntiAliasingOptions$BoxType {
-    AABB, // use an AABB neighborhood
-    VARIANCE, // use the variance of the neighborhood (not recommended)
-    AABB_VARIANCE, // use both AABB and variance
+    AABB, // /** use an AABB neighborhood */
+
+    AABB_VARIANCE, // /** use both AABB and variance */
+
 }
 
 export enum View$TemporalAntiAliasingOptions$BoxClipping {
-    ACCURATE, // Accurate box clipping
-    CLAMP, // clamping
-    NONE, // no rejections (use for debugging)
+    ACCURATE, // /** Accurate box clipping */
+
+    CLAMP, // /** clamping */
+
+    NONE, // /** no rejections (use for debugging) */
+
 }
 
 export enum View$TemporalAntiAliasingOptions$JitterPattern {
-    RGSS_X4,
-    UNIFORM_HELIX_X4,
-    HALTON_23_X8,
-    HALTON_23_X16,
-    HALTON_23_X32,
+    RGSS_X4, // /** 4-samples, rotated grid sampling */
+
+    UNIFORM_HELIX_X4, // /** 4-samples, uniform grid in helix sequence */
+
+    HALTON_23_X8, // /** 8-samples of halton 2,3 */
+
+    HALTON_23_X16, // /** 16-samples of halton 2,3 */
+
+    HALTON_23_X32, // /** 32-samples of halton 2,3 */
+
+    HALTON_23_SCALED, // /** Halton 2,3 scaled by upscaling^2 in [8, 128] samples */
+
 }
 
 /**
@@ -1729,142 +2365,159 @@ export enum View$TemporalAntiAliasingOptions$JitterPattern {
  * shaders to be recompiled. These options should be changed or set during initialization.
  * `filterWidth`, `feedback` and `jitterPattern`, however, can be changed at any time.
  *
- * `feedback` of 0.1 effectively accumulates a maximum of 19 samples in steady state.
- * see "A Survey of Temporal Antialiasing Techniques" by Lei Yang and all for more information.
+ * <p><code>feedback</code> of 0.1 effectively accumulates a maximum of 19 samples in steady state.
+ * see "A Survey of Temporal Antialiasing Techniques" by Lei Yang and all for more information.</p>
  *
- * @see setTemporalAntiAliasingOptions()
+ * @see #setTemporalAntiAliasingOptions
  */
 export interface View$TemporalAntiAliasingOptions {
-    /**
-     * reconstruction filter width typically between 1 (sharper) and 2 (smoother)
-     */
+    /** @deprecated has no effect. */
     filterWidth?: number;
-    /**
-     * history feedback, between 0 (maximum temporal AA) and 1 (no temporal AA).
-     */
+    /** history feedback, between 0 (maximum temporal AA) and 1 (no temporal AA). */
     feedback?: number;
-    /**
-     * texturing lod bias (typically -1 or -2)
-     */
+    /** texture lod bias (typically between -1.0 and 0.0) */
     lodBias?: number;
-    /**
-     * post-TAA sharpen, especially useful when upscaling is true.
-     */
+    /** post-TAA sharpen, especially useful when upscaling is true. */
     sharpness?: number;
-    /**
-     * enables or disables temporal anti-aliasing
-     */
+    /** enables or disables temporal anti-aliasing */
     enabled?: boolean;
-    /**
-     * 4x TAA upscaling. Disables Dynamic Resolution. [BETA]
-     */
-    upscaling?: boolean;
-    /**
-     * whether to filter the history buffer
-     */
+    /** Upscaling factor. Disables Dynamic Resolution. [BETA] */
+    upscaling?: number;
+    /** whether to filter the history buffer */
     filterHistory?: boolean;
-    /**
-     * whether to apply the reconstruction filter to the input
-     */
+    /** whether to apply the reconstruction filter to the input */
     filterInput?: boolean;
-    /**
-     * whether to use the YcoCg color-space for history rejection
-     */
+    /** whether to use the YcoCg color-space for history rejection */
     useYCoCg?: boolean;
-    /**
-     * type of color gamut box
-     */
+    /** set to true for HDR content */
+    hdr?: boolean;
+    /** type of color gamut box */
     boxType?: View$TemporalAntiAliasingOptions$BoxType;
-    /**
-     * clipping algorithm
-     */
+    /** clipping algorithm */
     boxClipping?: View$TemporalAntiAliasingOptions$BoxClipping;
+    /** Jitter Pattern */
     jitterPattern?: View$TemporalAntiAliasingOptions$JitterPattern;
+    /** High values increases ghosting artefact, lower values increases jittering, range [0.6, 1.25] */
     varianceGamma?: number;
-    /**
-     * adjust the feedback dynamically to reduce flickering
-     */
+    /** adjust the feedback dynamically to reduce flickering */
     preventFlickering?: boolean;
-    /**
-     * whether to apply history reprojection (debug option)
-     */
+    /** whether to apply history reprojection (debug option) */
     historyReprojection?: boolean;
+    /** relaxes history rejection under low camera motion to reduce flickering on static content */
+    motionAdaptiveHistory?: boolean;
+    /** camera motion threshold in texels above which history rejection is applied at full strength */
+    motionDeltaThreshold?: number;
+    /** minimum history clamping strength when the camera is static, in (0, 1] */
+    minBoxStrength?: number;
+    /** minimum history feedback scale when the camera is static, in (0, 1] */
+    minAlphaStrength?: number;
+    /** normalized depth threshold below which distant/sky pixels always use full history rejection */
+    skyDepthThreshold?: number;
+    /** number of frames to maintain full history rejection after camera motion stops (0 to disable) */
+    motionHoldFrames?: number;
+    /** enables depth-based disocclusion detection to reduce ghosting around moving objects */
+    depthDisocclusion?: boolean;
+    /** depth difference threshold for disocclusion detection */
+    disocclusionDepthThreshold?: number;
+    /** reduces false disocclusions on thin static geometry at a higher GPU cost */
+    disocclusionHistoryNeighborhood?: boolean;
+    /** uses a wider reconstruction filter kernel for higher sharpness at 1:1 resolution, at a higher GPU cost */
+    exactLanczosSupport?: boolean;
 }
 
 /**
  * Options for Screen-space Reflections.
- * @see setScreenSpaceReflectionsOptions()
+ * @see #setScreenSpaceReflectionsOptions
  */
 export interface View$ScreenSpaceReflectionsOptions {
-    /**
-     * ray thickness, in world units
-     */
+    /** ray thickness, in world units */
     thickness?: number;
-    /**
-     * bias, in world units, to prevent self-intersections
-     */
+    /** bias, in world units, to prevent self-intersections */
     bias?: number;
-    /**
-     * maximum distance, in world units, to raycast
-     */
+    /** maximum distance, in world units, to raycast */
     maxDistance?: number;
-    /**
-     * stride, in texels, for samples along the ray.
-     */
+    /** stride, in texels, for samples along the ray. */
     stride?: number;
     enabled?: boolean;
 }
 
 /**
  * Options for the  screen-space guard band.
- * A guard band can be enabled to avoid some artifacts towards the edge of the screen when
+ * <p>A guard band can be enabled to avoid some artifacts towards the edge of the screen when
  * using screen-space effects such as SSAO. Enabling the guard band reduces performance slightly.
- * Currently the guard band can only be enabled or disabled.
+ * Currently the guard band can only be enabled or disabled.</p>
  */
 export interface View$GuardBandOptions {
     enabled?: boolean;
 }
 
 /**
+ * Options for the motion vectors pass.
+ *
+ * Motion vectors are generated only when post-processing is enabled, stereo is disabled,
+ * the engine runs at feature level 1 or higher and the device supports RG16F render targets.
+ * They capture the rigid motion of renderables (TransformManager and InstanceBuffer transforms)
+ * and of the camera. Skinning/morphing deformation and the VIEW/DEVICE vertex domains are not
+ * captured.
+ * TAA uses motion vectors automatically when they are enabled.
+ *
+ * @see View::setMotionVectorsOptions
+ */
+export interface View$MotionVectorsOptions {
+    /** enables the motion vectors pass */
+    enabled?: boolean;
+}
+
+/**
  * List of available post-processing anti-aliasing techniques.
- * @see setAntiAliasing, getAntiAliasing, setSampleCount
+ * @see #setAntiAliasing
+ * @see #getAntiAliasing
+ * @see #setSampleCount
  */
 export enum View$AntiAliasing {
-    NONE, // no anti aliasing performed as part of post-processing
-    FXAA, // FXAA is a low-quality but very efficient type of anti-aliasing. (default).
+    NONE, // /** no anti aliasing performed as part of post-processing */
+
+    FXAA, // /** FXAA is a low-quality but very efficient type of anti-aliasing. (default). */
+
 }
 
 /**
  * List of available post-processing dithering techniques.
  */
 export enum View$Dithering {
-    NONE, // No dithering
-    TEMPORAL, // Temporal dithering (default)
+    NONE, // /** No dithering */
+
+    TEMPORAL, // /** Temporal dithering (default) */
+
 }
 
 /**
  * List of available shadow mapping techniques.
- * @see setShadowType
+ * @see #setShadowType
  */
 export enum View$ShadowType {
-    PCF, // percentage-closer filtered shadows (default)
-    VSM, // variance shadows
-    DPCF, // PCF with contact hardening simulation
-    PCSS, // PCF with soft shadows and contact hardening
+    PCF, // /** percentage-closer filtered shadows (default) */
+
+    VSM, // /** exponential variance shadows (EVSM) */
+
+    DPCF, // /** @deprecated falls back to PCSS */
+
+    PCSS, // /** EVSM with soft shadows and contact hardening */
+
     PCFd,
 }
 
 /**
  * View-level options for VSM Shadowing.
- * @see setVsmShadowOptions()
- * @warning This API is still experimental and subject to change.
+ * @see #setVsmShadowOptions
+ * <b>Warning:</b> This API is still experimental and subject to change.
  */
 export interface View$VsmShadowOptions {
     /**
      * Sets the number of anisotropic samples to use when sampling a VSM shadow map. If greater
      * than 0, mipmaps will automatically be generated each frame for all lights.
      *
-     * The number of anisotropic samples = 2 ^ vsmAnisotropy.
+     * <p>The number of anisotropic samples = 2 ^ vsmAnisotropy.</p>
      */
     anisotropy?: number;
     /**
@@ -1880,13 +2533,14 @@ export interface View$VsmShadowOptions {
     msaaSamples?: number;
     /**
      * Whether to use a 32-bits or 16-bits texture format for VSM shadow maps. 32-bits
-     * precision is rarely needed, but it does reduces light leaks as well as "fading"
+     * precision is rarely needed, but it does reduce light leaks as well as "fading"
      * of the shadows in some situations. Setting highPrecision to true for a single
      * shadow map will double the memory usage of all shadow maps.
+     * This may not be supported on all mobile devices.
      */
     highPrecision?: boolean;
     /**
-     * VSM minimum variance scale, must be positive.
+     * @deprecated has no effect.
      */
     minVarianceScale?: number;
     /**
@@ -1896,23 +2550,100 @@ export interface View$VsmShadowOptions {
 }
 
 /**
- * View-level options for DPCF and PCSS Shadowing.
- * @see setSoftShadowOptions()
- * @warning This API is still experimental and subject to change.
+ * View-level options for PCSS Shadowing.
+ * @see #setSoftShadowOptions
+ * <b>Warning:</b> This API is still experimental and subject to change.
  */
 export interface View$SoftShadowOptions {
     /**
-     * Globally scales the penumbra of all DPCF and PCSS shadows
-     * Acceptable values are greater than 0
+     * Sets a global scale factor applied to the final penumbra size of all PCSS shadows.
+     *
+     * This parameter acts as an artistic modifier, uniformly scaling the overall softness
+     * of shadows across the entire scene without altering the physical angular size of
+     * the light sources.
+     *
+     * The final scale applied to a shadow is calculated by modulating this global
+     * value with the light's individual penumbraScale (global * local). This allows
+     * art directors to shift the global mood (e.g., making all shadows 20% softer)
+     * while preserving the relative contrast between different lights.
+     *
+     * The global penumbra scale multiplier. Default is 1.0 (physically based).
+     *
+     * @see LightManager::ShadowOptions::penumbraScale
      */
     penumbraScale?: number;
     /**
-     * Globally scales the computed penumbra ratio of all DPCF and PCSS shadows.
-     * This effectively controls the strength of contact hardening effect and is useful for
-     * artistic purposes. Higher values make the shadows become softer faster.
-     * Acceptable values are equal to or greater than 1.
+     * Sets a global scale factor applied to the PCSS geometric ratio before failsafe clamping.
+     *
+     * This parameter controls the "contact shadow contrast" or the rate at which shadows
+     * transition from sharp to soft. By scaling the geometric ratio, you can create
+     * highly dramatic, cinematic shadows that blur rapidly as they move away from the
+     * contact point, completely independently of the light's overall physical size.
+     *
+     * - Values > 1.0 cause the shadow to accelerate toward its maximum softness faster.
+     * - Values < 1.0 cause the shadow to stay sharper for a longer distance.
+     *
+     * The final ratio scale applied is calculated by modulating this global value with
+     * the light's individual penumbraRatioScale (global * local).
+     *
+     * The global penumbra ratio scale multiplier. Default is 1.0.
+     *
+     * @see LightManager::ShadowOptions::penumbraRatioScale
      */
     penumbraRatioScale?: number;
+    /**
+     * Sets the global default maximum geometric ratio applied to Percentage-Closer Soft Shadows (PCSS).
+     *
+     * In PCSS, the physical width of a shadow's penumbra is determined by the ratio:
+     * (distance_to_receiver - distance_to_blocker) / distance_to_blocker
+     *
+     * Standard shadow maps store a single depth layer (2.5D). When evaluating complex,
+     * overlapping occluders (e.g., foliage, layered floating geometry), the shadow map
+     * cannot resolve volumetric depth. This limitation can trick the blocker search into
+     * returning an artificially close depth value, driving the denominator toward zero.
+     * The resulting explosion in penumbra size causes unnatural, massive "ghost" shadows.
+     *
+     * maxPenumbraRatio applies a smooth, asymptotic squash to the geometric ratio, acting
+     * as both a mathematical failsafe and an artistic control. It guarantees the penumbra
+     * will gracefully stop expanding before it destroys the visual coherence of the scene.
+     *
+     * This global value acts as the baseline for all lights. Individual lights can explicitly
+     * override this default via the LightManager API to handle specific geometric artifacts
+     * without affecting the rest of the scene.
+     *
+     * - A lower value (e.g., 2.0) creates generally sharper, highly stable
+     * shadows that aggressively suppress 2.5D layered occlusion artifacts.
+     * - A higher value (e.g., 5.0+) allows for physically accurate, widely
+     * expanding soft shadows, but increases susceptibility to ghosting.
+     *
+     * @see LightManager::ShadowOptions::maxPenumbraRatio
+     */
+    maxPenumbraRatio?: number;
+    /**
+     * Sets the global default maximum world-space radius used during the PCSS blocker search.
+     *
+     * In PCSS, the shadow algorithm searches a region of the shadow map to find the
+     * average depth of occluders. For lights with a large angular size (or objects
+     * very far from the light), this search region can become massive.
+     * * If the search region expands too much, it may inadvertently overlap distinct
+     * foreground geometry (like a streetlight fixture) or climb vertical surfaces
+     * (like a pole), causing the shadow to detach from the contact point and appear
+     * to float.
+     *
+     * maxSearchRadius limits the physical footprint of this search. This global value acts
+     * as the baseline for all lights. Individual lights can explicitly override this default
+     * via the LightManager API to clamp the search footprint for specific geometric setups
+     * without affecting the rest of the scene.
+     *
+     * The maximum search radius in world-space meters:
+     * - A smaller value (e.g., 0.05 to 0.1) tightly anchors shadows to their
+     * contact points and prevents artifacts near complex light fixtures.
+     * - A larger value provides more physically accurate blocker averaging for
+     * massive area lights but increases the risk of floating geometry.
+     *
+     * @see LightManager::ShadowOptions::maxSearchRadius
+     */
+    maxSearchRadius?: number;
 }
 
 /**
@@ -1921,3 +2652,11 @@ export interface View$SoftShadowOptions {
 export interface View$StereoscopicOptions {
     enabled?: boolean;
 }
+
+// ================================================================================================
+// DO NOT ADD MANUAL DECLARATIONS HERE!
+//
+// Everything in this section is generated by beamsplitter and will be OVERWRITTEN on next run.
+// All manual TypeScript additions must be placed in the upper hand-written section (above the
+// beamsplitter marker comment).
+// ================================================================================================

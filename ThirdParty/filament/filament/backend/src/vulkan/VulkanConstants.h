@@ -65,7 +65,8 @@
 #define FVK_DEBUG_PIPELINE_CACHE          0x00002000
 #define FVK_DEBUG_STAGING_ALLOCATION      0x00004000
 
-// Enable the debug utils extension if it is available.
+// Enable the debug utils extension if it is available. This will also try to set the name on
+// renderpasses, framebuffers, and more.
 #define FVK_DEBUG_DEBUG_UTILS             0x00008000
 
 // Use this to debug potential Handle/Resource leakage. It will print out reference counts for all
@@ -85,8 +86,7 @@
 
 // Useful default combinations
 #define FVK_DEBUG_EVERYTHING              (0xFFFFFFFF & ~FVK_DEBUG_PROFILING)
-#define FVK_DEBUG_PERFORMANCE     \
-    FVK_DEBUG_SYSTRACE
+#define FVK_DEBUG_PERFORMANCE             FVK_DEBUG_SYSTRACE
 
 #if defined(FILAMENT_BACKEND_DEBUG_FLAG)
 #define FVK_DEBUG_FORWARDED_FLAG (FILAMENT_BACKEND_DEBUG_FLAG & FVK_DEBUG_EVERYTHING)
@@ -117,11 +117,6 @@ static_assert(FVK_ENABLED(FVK_DEBUG_DEBUG_UTILS) || FVK_ENABLED(FVK_DEBUG_VALIDA
 // Ensure dependencies are met between debug options
 #if FVK_ENABLED(FVK_DEBUG_PRINT_GROUP_MARKERS)
 static_assert(FVK_ENABLED(FVK_DEBUG_GROUP_MARKERS));
-#endif
-
-// Only enable debug utils if validation is enabled.
-#if FVK_ENABLED(FVK_DEBUG_DEBUG_UTILS)
-static_assert(FVK_ENABLED(FVK_DEBUG_VALIDATION));
 #endif
 
 #if FVK_ENABLED(FVK_DEBUG_PROFILING) && FVK_DEBUG_FLAGS != FVK_DEBUG_PROFILING
@@ -169,6 +164,13 @@ static_assert(FVK_ENABLED(FVK_DEBUG_VALIDATION));
     #define FVK_PROFILE_MARKER(marker)
 #endif
 
+// In some instances, we want to enable systrace markers regardless of the build type (ie.e debug vs.
+// release) or the compile-time configuration (i.e. FVK_DEBUG_SYSTRACE).
+#define FVK_ALWAYS_ON_SYSTRACE_CONTEXT()      FILAMENT_TRACING_CONTEXT(FILAMENT_TRACING_CATEGORY_FILAMENT)
+#define FVK_ALWAYS_ON_SYSTRACE_START(marker)  FILAMENT_TRACING_NAME_BEGIN(FILAMENT_TRACING_CATEGORY_FILAMENT, marker)
+#define FVK_ALWAYS_ON_SYSTRACE_END()          FILAMENT_TRACING_NAME_END(FILAMENT_TRACING_CATEGORY_FILAMENT)
+#define FVK_ALWAYS_ON_SYSTRACE_SCOPE()        FILAMENT_TRACING_CALL(FILAMENT_TRACING_CATEGORY_FILAMENT)
+
 #ifndef FVK_HANDLE_ARENA_SIZE_IN_MB
 #define FVK_HANDLE_ARENA_SIZE_IN_MB 8
 #endif
@@ -214,10 +216,14 @@ constexpr static const int FVK_MAX_PIPELINE_AGE = FVK_MAX_COMMAND_BUFFERS;
 // destroying any unused pipeline object.
 static_assert(FVK_MAX_PIPELINE_AGE >= FVK_MAX_COMMAND_BUFFERS);
 
-// Indicates if the backend must be setup to allow doing a RenderDoc capture.
-//
-// If this is true, the features not supported by RenderDoc must be disabled, otherwise
-// when using RenderDoc the application will crash or will fail to do a capture.
-constexpr static const int FVK_RENDERDOC_CAPTURE_MODE = false;
+#ifndef FVK_MAX_PIPELINE_COUNT
+static constexpr size_t FVK_MAX_PIPELINE_COUNT = 64;
+#endif // FVK_MAX_PIPELINE_COUNT
+
+// Maximum accumulated pipeline binary size (in bytes) before size-based threshold eviction
+// evicts expired pipelines (default: 16 MB).
+#ifndef FVK_MAX_PIPELINE_CACHE_SIZE
+static constexpr size_t FVK_MAX_PIPELINE_CACHE_SIZE = 16u * 1024u * 1024u;
+#endif // FVK_MAX_PIPELINE_CACHE_SIZE
 
 #endif

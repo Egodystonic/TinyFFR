@@ -18,7 +18,6 @@
 #define TNT_FILAMENT_BACKEND_OPENGL_GLBUFFEROBJECT_H
 
 #include "DriverBase.h"
-
 #include "gl_headers.h"
 
 #include <backend/DriverEnums.h>
@@ -30,8 +29,8 @@ namespace filament::backend {
 struct GLBufferObject : public HwBufferObject {
     using HwBufferObject::HwBufferObject;
     GLBufferObject(uint32_t size,
-            BufferObjectBinding bindingType, BufferUsage usage) noexcept
-            : HwBufferObject(size), usage(usage), bindingType(bindingType) {
+            BufferObjectBinding bindingType, BufferUsage usage, bool async) noexcept
+            : HwBufferObject(size, async), usage(usage), bindingType(bindingType) {
     }
 
     struct {

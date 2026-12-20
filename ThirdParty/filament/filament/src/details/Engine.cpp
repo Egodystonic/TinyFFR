@@ -16,9 +16,15 @@
 
 #include "details/Engine.h"
 
+#include "Froxelizer.h"
 #include "MaterialParser.h"
-#include "ResourceAllocator.h"
 #include "RenderPrimitive.h"
+#include "TextureCache.h"
+
+#include "components/CameraManager.h"
+#include "components/LightManager.h"
+#include "components/RenderableManager.h"
+#include "components/TransformManager.h"
 
 #include "details/BufferObject.h"
 #include "details/Camera.h"
@@ -39,30 +45,44 @@
 #include "details/VertexBuffer.h"
 #include "details/View.h"
 
-#include <filament/ColorGrading.h>
-#include <filament/Engine.h>
-#include <filament/MaterialEnums.h>
+#if FILAMENT_ENABLE_FGVIEWER
+#include "fg/FgviewerManager.h"
+#endif
+
+#include "generated/resources/materials.h"
 
 #include <private/filament/DescriptorSets.h>
 #include <private/filament/EngineEnums.h>
+#include <private/filament/UibStructs.h>
 #include <private/filament/Variant.h>
+
+#include <filament/ColorGrading.h>
+#include <filament/Engine.h>
+#include <filament/MaterialEnums.h>
 
 #include <private/backend/PlatformFactory.h>
 
 #include <backend/DriverEnums.h>
 
+#include <private/utils/FeatureFlagManager.h>
 #include <private/utils/Tracing.h>
 
 #include <utils/Allocator.h>
 #include <utils/CallStack.h>
+#include <utils/compiler.h>
+#include <utils/CString.h>
+#include <utils/debug.h>
+#include <utils/FixedCapacityVector.h>
 #include <utils/Invocable.h>
+#include <utils/JobSystem.h>
 #include <utils/Logger.h>
+#include <utils/Mutex.h>
+#include <utils/ostream.h>
 #include <utils/Panic.h>
 #include <utils/PrivateImplementation-impl.h>
+#include <utils/Slice.h>
 #include <utils/ThreadUtils.h>
-#include <utils/compiler.h>
-#include <utils/debug.h>
-#include <utils/ostream.h>
+#include <utils/tribool.h>
 
 #include <math/vec3.h>
 #include <math/vec4.h>
@@ -70,13 +90,17 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <condition_variable>
+#ifdef __EXCEPTIONS
+#include <exception>
+#endif
 #include <initializer_list>
 #include <memory>
 #include <mutex>
 #include <new>
 #include <optional>
-#include <thread>
 #include <string_view>
+#include <thread>
 #include <unordered_map>
 #include <utility>
 
@@ -84,8 +108,6 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
-
-#include "generated/resources/materials.h"
 
 using namespace filament::math;
 using namespace utils;
@@ -97,20 +119,36 @@ using namespace filaflat;
 
 namespace {
 
-backend::Platform::DriverConfig getDriverConfig(FEngine* instance) {
-    Platform::DriverConfig driverConfig {
+#if FILAMENT_ENABLE_FGVIEWER || FILAMENT_ENABLE_MATDBG
+utils::CString getPortString(std::string_view serviceType) {
+    #ifndef __ANDROID__
+    char const* portString = getenv(serviceType.data());
+    #else
+    char const* portString = [&]() -> char const*{
+        if (serviceType == "FILAMENT_MATDBG_PORT") {
+            return "8081";
+        } else if (serviceType == "FILAMENT_FGVIEWER_PORT") {
+            return "8085";
+        }
+        return nullptr;
+    }();
+    #endif
+    if (portString) {
+        return utils::CString { portString };
+    }
+    return {};
+}
+#endif // FILAMENT_ENABLE_FGVIEWER || FILAMENT_ENABLE_MATDBG
+
+Platform::DriverConfig getDriverConfig(FEngine* instance) {
+    Platform::DriverConfig const driverConfig{
+        .featureFlagManager = instance,
+        .debugRegistry = &instance->getDebugRegistry().internalRegistry,
         .handleArenaSize = instance->getRequestedDriverHandleArenaSize(),
         .metalUploadBufferSizeBytes = instance->getConfig().metalUploadBufferSizeBytes,
-        .disableParallelShaderCompile = instance->features.backend.disable_parallel_shader_compile,
-        .disableAmortizedShaderCompile =
-                instance->features.backend.disable_amortized_shader_compile,
-        .disableHandleUseAfterFreeCheck =
-                instance->features.backend.disable_handle_use_after_free_check,
-        .disableHeapHandleTags = instance->features.backend.disable_heap_handle_tags,
         .forceGLES2Context = instance->getConfig().forceGLES2Context,
         .stereoscopicType = instance->getConfig().stereoscopicType,
-        .assertNativeWindowIsValid =
-                instance->features.backend.opengl.assert_native_window_is_valid,
+        .stereoscopicEyeCount = instance->getConfig().stereoscopicEyeCount,
         .metalDisablePanicOnDrawableFailure =
                 instance->getConfig().metalDisablePanicOnDrawableFailure,
         // === Begin TinyFFR Alteration ===
@@ -118,12 +156,11 @@ backend::Platform::DriverConfig getDriverConfig(FEngine* instance) {
         .swapchainRecreationHintCallback = instance->getConfig().swapchainRecreationHintCallback,
         // === End TinyFFR Alteration ===
         .gpuContextPriority = instance->getConfig().gpuContextPriority,
-        .vulkanEnableStagingBufferBypass =
-                instance->features.backend.vulkan.enable_staging_buffer_bypass,
-        .asynchronousMode = instance->features.backend.enable_asynchronous_operation ?
-                instance->getConfig().asynchronousMode : AsynchronousMode::NONE,
+        .asynchronousMode = instance->features.backend.enable_asynchronous_operation
+                                    ? instance->getConfig().asynchronousMode
+                                    : AsynchronousMode::NONE,
+        .asynchronousFrameBudget = instance->getConfig().asynchronousFrameBudget,
     };
-
     return driverConfig;
 }
 
@@ -136,7 +173,8 @@ struct Engine::BuilderDetails {
     FeatureLevel mFeatureLevel = FeatureLevel::FEATURE_LEVEL_1;
     void* mSharedContext = nullptr;
     bool mPaused = false;
-    std::unordered_map<std::string_view, bool> mFeatureFlags;
+    std::unordered_map<CString, bool> mFeatureFlags;
+    std::optional<ColorGrading::Builder> mColorGradingBuilder;
 
     static Config validateConfig(Config config) noexcept;
 };
@@ -250,7 +288,11 @@ static constexpr float4 sFullScreenTriangleVertices[3] = {
 // these must be static because only a pointer is copied to the render stream
 static constexpr uint16_t sFullScreenTriangleIndices[3] = { 0, 1, 2 };
 
-FEngine::FEngine(Builder const& builder) :
+FEngine::FEngine(Builder const& builder)
+        : FEngine(builder, builder->validateConfig(builder->mConfig)) {
+}
+
+FEngine::FEngine(Builder const& builder, Config const& validatedConfig) :
         mBackend(builder->mBackend),
         mActiveFeatureLevel(builder->mFeatureLevel),
         mPlatform(builder->mPlatform),
@@ -258,40 +300,44 @@ FEngine::FEngine(Builder const& builder) :
         mPostProcessManager(*this),
         mEntityManager(EntityManager::get()),
         mRenderableManager(*this),
+        mTransformManager(mEntityManager),
         mLightManager(*this),
         mCameraManager(*this),
+        mMaterialCache(validatedConfig.materialCacheCapacity, validatedConfig.programCacheCapacity),
         mCommandBufferQueue(
-                builder->mConfig.minCommandBufferSizeMB * MiB,
-                builder->mConfig.commandBufferSizeMB * MiB,
+                validatedConfig.minCommandBufferSizeMB * MiB,
+                validatedConfig.commandBufferSizeMB * MiB,
                 builder->mPaused),
         mPerRenderPassArena(
                 "FEngine::mPerRenderPassAllocator",
-                builder->mConfig.perRenderPassArenaSizeMB * MiB),
+                validatedConfig.perRenderPassArenaSizeMB * MiB + FRenderer::FRAMEGRAPH_ARENA_SIZE),
         mHeapAllocator("FEngine::mHeapAllocator", AreaPolicy::NullArea{}),
-        mJobSystem(getJobSystemThreadPoolSize(builder->mConfig)),
+        mJobSystem(getJobSystemThreadPoolSize(validatedConfig)),
         mEngineEpoch(std::chrono::steady_clock::now()),
         mDriverBarrier(1),
         mMainThreadId(ThreadUtils::getThreadId()),
-        mConfig(builder->mConfig)
+        mConfig(validatedConfig),
+        mColorGradingBuilder(builder->mColorGradingBuilder)
 {
+    // update all the features flags specified in the builder
+    for (auto const& [feature, value] : builder->mFeatureFlags) {
+        auto* const p = getFeatureFlagPtr(feature.c_str_safe(), true);
+        if (p) {
+            *p = value;
+        }
+    }
+
+
     // update a feature flag from Engine::Config if the flag is not specified in the Builder
     auto const featureFlagsBackwardCompatibility =
             [this, &builder](std::string_view const name, bool const value) {
-        if (builder->mFeatureFlags.find(name) == builder->mFeatureFlags.end()) {
+        if (builder->mFeatureFlags.find(CString(name)) == builder->mFeatureFlags.end()) {
             auto* const p = getFeatureFlagPtr(name, true);
             if (p) {
                 *p = value;
             }
         }
     };
-
-    // update all the features flags specified in the builder
-    for (auto const& feature : builder->mFeatureFlags) {
-        auto* const p = getFeatureFlagPtr(feature.first, true);
-        if (p) {
-            *p = feature.second;
-        }
-    }
 
     // update "old" feature flags that were specified in Engine::Config
     featureFlagsBackwardCompatibility("backend.disable_parallel_shader_compile",
@@ -307,6 +353,17 @@ FEngine::FEngine(Builder const& builder) :
 
     LOG(INFO) << "FEngine (" << sizeof(void*) * 8 << " bits) created at " << this << " "
               << "(threading is " << (UTILS_HAS_THREADING ? "enabled)" : "disabled)");
+
+    // Backend debug flags
+    // Must be registered before the driver thread starts.
+    mDebugRegistry.registerProperty("d.vulkan.debug_utils_names",
+            &debug.vulkan.enable_debug_utils_names);
+    mDebugRegistry.registerProperty("d.vulkan.renderdoc_capture",
+            &debug.vulkan.enable_renderdoc_capture);
+
+    // Renderer debug flags
+    mDebugRegistry.registerProperty("d.renderer.disable_set_presentation_time",
+            &debug.renderer.disable_set_presentation_time);
 }
 
 uint32_t FEngine::getJobSystemThreadPoolSize(Config const& config) noexcept {
@@ -318,6 +375,9 @@ uint32_t FEngine::getJobSystemThreadPoolSize(Config const& config) noexcept {
     int threadCount = int(std::thread::hardware_concurrency()) - 2;
     // make sure we have at least 1 thread though
     threadCount = std::max(1, threadCount);
+    // Leave one slot for the thread that calls Engine::create(), which adopts itself into the
+    // JobSystem.
+    threadCount = std::min(threadCount, int(JobSystem::MAX_THREADS - 1));
     return threadCount;
 }
 
@@ -337,15 +397,14 @@ void FEngine::init() {
 
     mActiveFeatureLevel = std::min(mActiveFeatureLevel, driverApi.getFeatureLevel());
 
-#ifndef FILAMENT_ENABLE_FEATURE_LEVEL_0
-    assert_invariant(mActiveFeatureLevel > FeatureLevel::FEATURE_LEVEL_0);
-#endif
-
     LOG(INFO) << "Backend feature level: " << int(driverApi.getFeatureLevel());
     LOG(INFO) << "FEngine feature level: " << int(mActiveFeatureLevel);
 
+    // the object motion vectors pass renders into an RG16F color target
+    mIsRG16FColorRenderTargetSupported =
+            driverApi.isRenderTargetFormatSupported(TextureFormat::RG16F);
 
-    mResourceAllocatorDisposer = std::make_shared<ResourceAllocatorDisposer>(driverApi);
+    mResourceAllocatorDisposer = std::make_shared<TextureCacheDisposer>(driverApi);
 
     mFullScreenTriangleVb = downcast(VertexBuffer::Builder()
             .vertexCount(3)
@@ -448,34 +507,24 @@ void FEngine::init() {
             driverApi,
             descriptor_sets::getPerRenderableLayout() };
 
-#ifdef FILAMENT_ENABLE_FEATURE_LEVEL_0
-    if (UTILS_UNLIKELY(mActiveFeatureLevel == FeatureLevel::FEATURE_LEVEL_0)) {
-        FMaterial::DefaultMaterialBuilder defaultMaterialBuilder;
-        defaultMaterialBuilder.package(
-                MATERIALS_DEFAULTMATERIAL_FL0_DATA, MATERIALS_DEFAULTMATERIAL_FL0_SIZE);
-        mDefaultMaterial = downcast(defaultMaterialBuilder.build(*const_cast<FEngine*>(this)));
-    } else
-#endif
-    {
-        FMaterial::DefaultMaterialBuilder defaultMaterialBuilder;
-        switch (mConfig.stereoscopicType) {
-            case StereoscopicType::NONE:
-            case StereoscopicType::INSTANCED:
-                defaultMaterialBuilder.package(
-                        MATERIALS_DEFAULTMATERIAL_DATA, MATERIALS_DEFAULTMATERIAL_SIZE);
-                break;
-            case StereoscopicType::MULTIVIEW:
+    FMaterial::DefaultMaterialBuilder defaultMaterialBuilder;
+    switch (mConfig.stereoscopicType) {
+        case StereoscopicType::NONE:
+        case StereoscopicType::INSTANCED:
+            defaultMaterialBuilder.package(
+                    MATERIALS_DEFAULTMATERIAL_DATA, MATERIALS_DEFAULTMATERIAL_SIZE);
+            break;
+        case StereoscopicType::MULTIVIEW:
 #ifdef FILAMENT_ENABLE_MULTIVIEW
-                defaultMaterialBuilder.package(
-                        MATERIALS_DEFAULTMATERIAL_MULTIVIEW_DATA,
-                        MATERIALS_DEFAULTMATERIAL_MULTIVIEW_SIZE);
+            defaultMaterialBuilder.package(
+                    MATERIALS_DEFAULTMATERIAL_MULTIVIEW_DATA, MATERIALS_DEFAULTMATERIAL_MULTIVIEW_SIZE);
 #else
-                assert_invariant(false);
+            assert_invariant(false);
 #endif
-                break;
-        }
-        mDefaultMaterial = downcast(defaultMaterialBuilder.build(*this));
+            break;
     }
+    FMaterial* const defaultMaterial = downcast(defaultMaterialBuilder.build(*this));
+    mDefaultMaterial = defaultMaterial;
 
     // We must commit the default material instance here. It may not be used in a scene, but its
     // descriptor set may still be used for shared variants.
@@ -483,20 +532,31 @@ void FEngine::init() {
     // Note that this material instance is instantiated before the creation of UboManager, so at
     // this point `isUboBatchingEnabled` is `false`, and it will fall back to individual UBO
     // automatically.
-    mDefaultMaterial->getDefaultInstance()->commit(driverApi, mUboManager);
+    mDefaultMaterialInstance = defaultMaterial->getDefaultInstance();
+    mDefaultMaterialInstance->commit(driverApi, mUboManager);
 
     if (UTILS_UNLIKELY(getSupportedFeatureLevel() >= FeatureLevel::FEATURE_LEVEL_1)) {
         // UBO batching is not supported in feature level 0
-        if (features.material.enable_material_instance_uniform_batching) {
+        bool uboBatching = features.material.enable_material_instance_uniform_batching &&
+                           !driverApi.isWorkaroundNeeded(
+                                   Workaround::DISABLE_MATERIAL_INSTANCE_UNIFORM_BATCHING);
+        if (uboBatching) {
             // Ubo size of each material instance is at least 16 bytes.
             constexpr BufferAllocator::allocation_size_t minSlotSize = 16;
             auto const uboOffsetAlignment = static_cast<BufferAllocator::allocation_size_t>(
                     driverApi.getUniformBufferOffsetAlignment());
             BufferAllocator::allocation_size_t slotSize = std::max(minSlotSize, uboOffsetAlignment);
-            mUboManager = new UboManager(getDriverApi(), slotSize, mConfig.sharedUboInitialSizeInBytes);
+            mUboManager =
+                    new UboManager(getDriverApi(), slotSize, mConfig.sharedUboInitialSizeInBytes);
         }
 
-        mDefaultColorGrading = downcast(ColorGrading::Builder().build(*this));
+        // A user-supplied ColorGrading::Builder may hold non-owning pointers (toneMapper,
+        // exportUser) whose lifetime only extends until Engine::Builder::build() returns, so build
+        // it synchronously here. Only the default builder path (!mColorGradingBuilder.has_value())
+        // is deferred to FEngine::getDefaultColorGrading().
+        if (mColorGradingBuilder.has_value()) {
+            mDefaultColorGrading = downcast(mColorGradingBuilder->build(*this));
+        }
 
         constexpr float3 dummyPositions[1] = {};
         constexpr short4 dummyTangents[1] = {};
@@ -521,12 +581,29 @@ void FEngine::init() {
         driverApi.update3DImage(mDummyZeroTextureArray, 0, 0, 0, 0, 1, 1, 1,
                 { zeroRGBA.data(), size(zeroRGBA), Texture::Format::RGBA, Texture::Type::UBYTE });
 
-        mDummyUniformBuffer = driverApi.createBufferObject(CONFIG_MINSPEC_UBO_SIZE,
+        size_t const dummyUboSize = std::max({
+                size_t(CONFIG_MINSPEC_UBO_SIZE),
+                sizeof(PerRenderableUib),
+                sizeof(PerRenderableBoneUib),
+                sizeof(PerRenderableMorphingUib),
+                sizeof(ShadowUib),
+                CONFIG_MAX_LIGHT_COUNT * sizeof(LightsUib),
+                Froxelizer::getFroxelBufferByteCount(driverApi),
+                Froxelizer::getFroxelRecordBufferByteCount(driverApi),
+        });
+        mDummyUniformBuffer = driverApi.createBufferObject(dummyUboSize,
                 BufferObjectBinding::UNIFORM, BufferUsage::STATIC);
+        if (UTILS_UNLIKELY(driverApi.isWorkaroundNeeded(Workaround::ADRENO_UNIFORM_ARRAY_CRASH))) {
+            auto* const initData = driverApi.allocatePod<PerRenderableBoneUib::BoneData>(1);
+            memset(initData, 0, sizeof(PerRenderableBoneUib::BoneData));
+            driverApi.updateBufferObject(mDummyUniformBuffer,
+                    { initData, sizeof(PerRenderableBoneUib::BoneData) }, 0);
+        }
 
         mLightManager.init(*this);
         mDFG.init(*this);
     }
+    mColorGradingBuilder.reset();
 
     mPostProcessManager.init();
 
@@ -534,14 +611,10 @@ void FEngine::init() {
             &debug.shadowmap.debug_directional_shadowmap, [this] {
                 mMaterials.forEach([this](FMaterial* material) {
                     if (material->getMaterialDomain() == MaterialDomain::SURFACE) {
-
-                        material->setConstant(
-                                +ReservedSpecializationConstants::CONFIG_DEBUG_DIRECTIONAL_SHADOWMAP,
-                                debug.shadowmap.debug_directional_shadowmap);
-
-                        material->invalidate(
-                                Variant::DIR | Variant::SRE | Variant::DEP,
-                                Variant::DIR | Variant::SRE);
+                        material->getPrograms().setConstants({
+                            { +ReservedSpecializationConstants::CONFIG_DEBUG_DIRECTIONAL_SHADOWMAP,
+                              debug.shadowmap.debug_directional_shadowmap },
+                        });
                     }
                 });
             });
@@ -550,14 +623,10 @@ void FEngine::init() {
             &debug.lighting.debug_froxel_visualization, [this] {
                 mMaterials.forEach([this](FMaterial* material) {
                     if (material->getMaterialDomain() == MaterialDomain::SURFACE) {
-
-                        material->setConstant(
-                                +ReservedSpecializationConstants::CONFIG_DEBUG_FROXEL_VISUALIZATION,
-                                debug.lighting.debug_froxel_visualization);
-
-                        material->invalidate(
-                                Variant::DYN | Variant::DEP,
-                                Variant::DYN);
+                        material->getPrograms().setConstants({
+                            { +ReservedSpecializationConstants::CONFIG_DEBUG_FROXEL_VISUALIZATION,
+                              debug.lighting.debug_froxel_visualization },
+                        });
                     }
                 });
             });
@@ -600,7 +669,7 @@ void FEngine::shutdown() {
     mResourceAllocatorDisposer->terminate();
     mResourceAllocatorDisposer.reset();
     mDFG.terminate(*this);                  // free-up the DFG
-    mRenderableManager.terminate();         // free-up all renderables
+    mRenderableManager.terminate(driver);   // free-up all renderables
     mLightManager.terminate();              // free-up all lights
     mCameraManager.terminate(*this);        // free-up all cameras
 
@@ -628,6 +697,8 @@ void FEngine::shutdown() {
     destroy(mDefaultColorGrading);
     mDefaultColorGrading = nullptr;
 
+    // destroying the default material destroys its default instance
+    mDefaultMaterialInstance = nullptr;
     destroy(mDefaultMaterial);
     mDefaultMaterial = nullptr;
 
@@ -664,7 +735,15 @@ void FEngine::shutdown() {
         cleanupResourceList(std::move(item.second));
     }
 
-    cleanupResourceListLocked(mFenceListLock, std::move(mFences));
+    /* Destroy any leftover items in the cache. This should be after material list cleanup to prevent
+     * double-free.
+     */
+    mMaterialCache.terminate(*this);
+
+    {
+        LockGuard const lock(mFenceListLock);
+        cleanupResourceList(std::move(mFences));
+    }
 
     driver.destroyTexture(std::move(mDummyOneTexture));
     driver.destroyTexture(std::move(mDummyOneTextureArray));
@@ -701,9 +780,18 @@ void FEngine::shutdown() {
         // Driver::terminate() has been called here.
     }
 
-    // Finally, call user callbacks that might have been scheduled.
+    // Call user callbacks that might have been scheduled. This is the last chance to run them, so
+    // it has to drain the ones that schedule other callbacks.
     // These callbacks CANNOT call driver APIs.
-    getDriver().purge();
+    getDriver().purgeAll();
+
+    // Handle any pending deferred destruction for asynchronous objects. This must run after
+    // purgeAll() because it dispatches the completion callback that settles `mCreationState`,
+    // which in turn is used to determine whether an object can be garbage collected below.
+    if (isAsynchronousModeEnabled()) {
+        gcDeferredAsyncObjectDestruction();
+        assert_invariant(mDeferredAsyncObjectDestruction.empty());
+    }
 
     // and destroy the CommandStream
     std::destroy_at(std::launder(reinterpret_cast<DriverApi*>(&mDriverApiStorage)));
@@ -716,12 +804,11 @@ void FEngine::shutdown() {
     mJobSystem.emancipate();
 }
 
-void FEngine::prepare() {
+void FEngine::prepare(DriverApi& driver) {
     FILAMENT_TRACING_CALL(FILAMENT_TRACING_CATEGORY_FILAMENT);
     // prepare() is called once per Renderer frame. Ideally we would upload the content of
     // UBOs that are visible only. It's not such a big issue because the actual upload() is
     // skipped if the UBO hasn't changed. Still we could have a lot of these.
-    DriverApi& driver = getDriverApi();
     const bool useUboBatching = isUboBatchingEnabled();
 
     if (useUboBatching) {
@@ -730,19 +817,26 @@ void FEngine::prepare() {
     }
 
     UboManager* uboManager = mUboManager;
+    size_t const capacity = getMinCommandBufferSize();
     for (auto& materialInstanceList: mMaterialInstances) {
-        materialInstanceList.second.forEach([&driver, uboManager](FMaterialInstance* item) {
-            // post-process materials instances must be commited explicitly because their
-            // parameters are typically not set at this point in time.
-            if (item->getMaterial()->getMaterialDomain() == MaterialDomain::SURFACE) {
-                item->commit(driver, uboManager);
-            }
-        });
+        materialInstanceList.second.forEach(
+                [this, &driver, uboManager, capacity](FMaterialInstance const* item) {
+                    // post-process materials instances must be commited explicitly because their
+                    // parameters are typically not set at this point in time.
+                    if (item->getMaterial()->getMaterialDomain() == MaterialDomain::SURFACE) {
+                        // If the remaining space is less than half the capacity, we flush right
+                        // away to allow some headroom for commands that might come later.
+                        if (UTILS_UNLIKELY(driver.getCircularBuffer().getUsed() > capacity / 2)) {
+                            flush();
+                        }
+                        item->commit(driver, uboManager);
+                    }
+                });
     }
 
     if (useUboBatching) {
         assert_invariant(mUboManager != nullptr);
-        getUboManager()->finishBeginFrame(getDriverApi());
+        getUboManager()->finishBeginFrame(driver);
     }
 
     mMaterials.forEach([](FMaterial* material) {
@@ -753,12 +847,45 @@ void FEngine::prepare() {
 }
 
 void FEngine::gc() {
-    // Note: this runs in a Job
-    auto& em = mEntityManager;
-    mRenderableManager.gc(em);
-    mLightManager.gc(em);
-    mTransformManager.gc(em);
-    mCameraManager.gc(*this, em);
+    JobSystem& js = getJobSystem();
+    JobSystem::Job* asyncJob = nullptr;
+
+    if (isAsynchronousModeEnabled()) {
+        asyncJob = js.createJob();
+        js.run(jobs::createJob(js, asyncJob, &FEngine::gcDeferredAsyncObjectDestruction, this));
+    }
+
+    mLightManager.gc();
+    mTransformManager.gc();
+    mCameraManager.gc(*this);
+    mRenderableManager.gc(getDriverApi());
+    mScenes.forEach([](FScene* scene) {
+        scene->gc();
+    });
+
+    // Because the managers just drained their pending destructions and updated their watermarks
+    // to the latest harvested epoch, advanceEpoch() will see the highest possible safe threshold,
+    // allowing it to reclaim the maximum amount of global IDs this frame.
+    mEntityManager.advanceEpoch();
+
+    if (asyncJob) {
+        js.runAndWait(asyncJob);
+    }
+}
+
+void FEngine::gcDeferredAsyncObjectDestruction() {
+    if (mDeferredAsyncObjectDestruction.empty()) {
+        return;
+    }
+    auto it = std::remove_if(
+            mDeferredAsyncObjectDestruction.begin(),
+            mDeferredAsyncObjectDestruction.end(),
+            [](auto& f) {
+                return f(); // Returns true if it should be removed
+            }
+    );
+    // Actually erase the elements from the vector
+    mDeferredAsyncObjectDestruction.erase(it, mDeferredAsyncObjectDestruction.end());
 }
 
 void FEngine::submitFrame() {
@@ -769,8 +896,19 @@ void FEngine::submitFrame() {
 }
 
 void FEngine::flush() {
+    if (UTILS_VERY_UNLIKELY(mCommandBufferQueue.hasUnrecoverableError())) {
+        return;
+    }
+    propagateBackendException();
+
     // flush the command buffer
     flushCommandBuffer(mCommandBufferQueue);
+
+    // In single-threaded mode, we have to call execute() to drain the command
+    // buffer to really free up space
+    if constexpr (!UTILS_HAS_THREADING) {
+        execute();
+    }
 }
 
 void FEngine::flushAndWait() {
@@ -778,6 +916,11 @@ void FEngine::flushAndWait() {
 }
 
 bool FEngine::flushAndWait(uint64_t const timeout) {
+    if (UTILS_VERY_UNLIKELY(mCommandBufferQueue.hasUnrecoverableError())) {
+        return false;
+    }
+    propagateBackendException();
+
     FILAMENT_CHECK_PRECONDITION(!mCommandBufferQueue.isPaused())
             << "Cannot call Engine::flushAndWait() when rendering thread is paused!";
 
@@ -788,9 +931,16 @@ bool FEngine::flushAndWait(uint64_t const timeout) {
     // enqueue finish command -- this will stall in the driver until the GPU is done
     getDriverApi().finish();
 
-    FFence* fence = createFence();
-    FenceStatus const status = fence->wait(FFence::Mode::FLUSH, timeout);
-    destroy(fence);
+    FenceStatus status = FenceStatus::CONDITION_SATISFIED;
+    if constexpr (UTILS_HAS_THREADING) {
+        FFence* fence = createFence();
+        status = fence->wait(FFence::Mode::FLUSH, timeout);
+        destroy(fence);
+    } else {
+        // Without threads nothing could signal a fence, so run the commands here instead.
+        // flush() executes them, finish() included, before it returns.
+        flush();
+    }
 
     // finally, execute callbacks that might have been scheduled
     getDriver().purge();
@@ -827,15 +977,16 @@ int FEngine::loop() {
     }
 
 #if FILAMENT_ENABLE_MATDBG
-    #ifdef __ANDROID__
-        const char* portString = "8081";
-    #else
-        const char* portString = getenv("FILAMENT_MATDBG_PORT");
-    #endif
-    if (portString != nullptr) {
-        const int port = atoi(portString);
+    if (auto portString = getPortString("FILAMENT_MATDBG_PORT"); !portString.empty()) {
+        const int port = atoi(portString.c_str());
+
+        ShaderLanguage preferredLanguage = ShaderLanguage::UNSPECIFIED;
+        if (mBackend == Backend::METAL) {
+            preferredLanguage = ShaderLanguage::MSL;
+        }
+
         debug.server = new matdbg::DebugServer(mBackend,
-                mDriver->getShaderLanguages(ShaderLanguage::UNSPECIFIED).front(),
+                mDriver->getShaderLanguages(preferredLanguage).front(),
                 matdbg::DbgShaderModel((uint8_t) mDriver->getShaderModel()), port);
 
         // Sometimes the server can fail to spin up (e.g. if the above port is already in use).
@@ -851,20 +1002,13 @@ int FEngine::loop() {
 #endif
 
 #if FILAMENT_ENABLE_FGVIEWER // NOLINT(*-include-cleaner)
-#ifdef __ANDROID__
-    const char* fgviewerPortString = "8085";
-#else
-    const char* fgviewerPortString = getenv("FILAMENT_FGVIEWER_PORT");
-#endif
-    if (fgviewerPortString != nullptr) {
-        const int fgviewerPort = atoi(fgviewerPortString);
-        debug.fgviewerServer = new fgviewer::DebugServer(fgviewerPort);
-
+    if (auto portString = getPortString("FILAMENT_FGVIEWER_PORT"); !portString.empty()) {
+        debug.fgviewer = new FgviewerManager(*this, std::move(portString));
         // Sometimes the server can fail to spin up (e.g. if the above port is already in use).
         // When this occurs, carry onward, developers can look at civetweb.txt for details.
-        if (!debug.fgviewerServer->isReady()) {
-            delete debug.fgviewerServer;
-            debug.fgviewerServer = nullptr;
+        if (!debug.fgviewer->isReady()) {
+            delete debug.fgviewer;
+            debug.fgviewer = nullptr;
         }
     }
 #endif
@@ -881,8 +1025,8 @@ int FEngine::loop() {
     }
 #endif
 #if FILAMENT_ENABLE_FGVIEWER
-    if(debug.fgviewerServer) {
-        delete debug.fgviewerServer;
+    if (debug.fgviewer) {
+        delete debug.fgviewer;
     }
 #endif
 
@@ -892,17 +1036,26 @@ int FEngine::loop() {
 }
 
 void FEngine::flushCommandBuffer(CommandBufferQueue& commandBufferQueue) const {
-    getDriver().purge();
-    commandBufferQueue.flush();
+    if (!commandBufferQueue.hasUnrecoverableError()) {
+        getDriver().purge();
+        commandBufferQueue.flush();
+    }
 }
 
-const FMaterial* FEngine::getSkyboxMaterial() const noexcept {
-    FMaterial const* material = mSkyboxMaterial;
-    if (UTILS_UNLIKELY(material == nullptr)) {
-        material = FSkybox::createMaterial(*const_cast<FEngine*>(this));
-        mSkyboxMaterial = material;
+const FMaterial* FEngine::getSkyboxMaterial() noexcept {
+    if (UTILS_UNLIKELY(mSkyboxMaterial == nullptr)) {
+        mSkyboxMaterial = FSkybox::createMaterial(*this);
     }
-    return material;
+    return mSkyboxMaterial;
+}
+
+const FColorGrading* FEngine::getDefaultColorGrading() noexcept {
+    if (UTILS_UNLIKELY(mDefaultColorGrading == nullptr &&
+                getSupportedFeatureLevel() >= FeatureLevel::FEATURE_LEVEL_1)) {
+        assert_invariant(!mColorGradingBuilder.has_value());
+        mDefaultColorGrading = downcast(ColorGrading::Builder().build(*this));
+    }
+    return mDefaultColorGrading;
 }
 
 // -----------------------------------------------------------------------------------------------
@@ -962,6 +1115,10 @@ FMaterial* FEngine::createMaterial(const Material::Builder& builder,
 
 FSkybox* FEngine::createSkybox(const Skybox::Builder& builder) noexcept {
     return create(mSkyboxes, builder);
+}
+
+FFramePacer* FEngine::createFramePacer(const FramePacer::Builder& builder) noexcept {
+    return create(mFramePacers, builder);
 }
 
 FColorGrading* FEngine::createColorGrading(const ColorGrading::Builder& builder) noexcept {
@@ -1031,7 +1188,7 @@ FView* FEngine::createView() noexcept {
 FFence* FEngine::createFence() noexcept {
     FFence* p = mHeapAllocator.make<FFence>(*this);
     if (UTILS_LIKELY(p)) {
-        std::lock_guard const guard(mFenceListLock);
+        LockGuard const guard(mFenceListLock);
         mFences.insert(p);
     }
     return p;
@@ -1063,7 +1220,7 @@ FSwapChain* FEngine::createSwapChain(uint32_t width, uint32_t height, uint64_t f
 FSync* FEngine::createSync() noexcept {
     FSync* p = mHeapAllocator.make<FSync>(*this);
     if (UTILS_LIKELY(p)) {
-        std::lock_guard const guard(mSyncListLock);
+        LockGuard const guard(mSyncListLock);
         mSyncs.insert(p);
     }
     return p;
@@ -1083,8 +1240,13 @@ FCamera* FEngine::getCameraComponent(Entity const entity) noexcept {
     return ci ? mCameraManager.getCamera(ci) : nullptr;
 }
 
+FCamera const* FEngine::getCameraComponent(Entity const entity) const noexcept {
+    auto const ci = mCameraManager.getInstance(entity);
+    return ci ? mCameraManager.getCamera(ci) : nullptr;
+}
+
 void FEngine::destroyCameraComponent(Entity const entity) noexcept {
-    mCameraManager.destroy(*this, entity);
+    mCameraManager.destroy(entity, *this);
 }
 
 
@@ -1103,6 +1265,35 @@ void FEngine::createLight(const LightManager::Builder& builder, Entity const ent
 
 // -----------------------------------------------------------------------------------------------
 
+template<typename T, typename = void>
+struct HasIsCreationSettled : std::false_type {};
+
+template<typename T>
+struct HasIsCreationSettled<T, std::void_t<decltype(std::declval<T>().isCreationSettled())>>
+        : std::true_type {};
+
+template<typename T>
+void FEngine::destroyOrDeferFrontendObject(T* p) {
+    if constexpr (HasIsCreationSettled<T>::value) {
+        // The presence of 'isCreationSettled' in type T implies it supports asynchronous creation.
+        // While creation is in flight, the creation process holds references to the frontend object
+        // to move `mCreationState` out of CREATING (see FTexture::FTexture), so freeing it now
+        // would be a use-after-free on whichever thread runs the completion callback. In regular
+        // (non-async) mode `isCreationSettled` always returns true, so nothing is deferred.
+        if (!p->isCreationSettled()) {
+            mDeferredAsyncObjectDestruction.push_back([this, p]() {
+                if (!p->isCreationSettled()) {
+                    return false;
+                }
+                mHeapAllocator.destroy(p);
+                return true;
+            });
+            return;
+        }
+    }
+    mHeapAllocator.destroy(p);
+}
+
 template<typename T>
 UTILS_NOINLINE
 void FEngine::cleanupResourceList(ResourceList<T>&& list) {
@@ -1111,22 +1302,17 @@ void FEngine::cleanupResourceList(ResourceList<T>&& list) {
         DLOG(INFO) << "cleaning up " << list.size() << " leaked "
                    << CallStack::typeName<T>().c_str();
 #endif
-        list.forEach([this, &allocator = mHeapAllocator](T* item) {
+        list.forEach([this](T* item) {
             item->terminate(*this);
-            allocator.destroy(item);
+            // Leaked asynchronous objects can still be referenced by an in-flight creation, so
+            // this must defer just like terminateAndDestroy(). gcDeferredAsyncObjectDestruction()
+            // in shutdown() drains whatever is deferred here.
+            destroyOrDeferFrontendObject(item);
         });
         list.clear();
     }
 }
-template<typename T, typename Lock>
-UTILS_NOINLINE
-void FEngine::cleanupResourceListLocked(Lock& lock, ResourceList<T>&& list) {
-    // copy the list with the lock held, then proceed as usual
-    lock.lock();
-    auto copy(std::move(list));
-    lock.unlock();
-    cleanupResourceList(std::move(copy));
-}
+
 
 // -----------------------------------------------------------------------------------------------
 
@@ -1137,49 +1323,42 @@ bool FEngine::isValid(const T* ptr, ResourceList<T> const& list) const {
     return l.find(ptr) != l.end();
 }
 
+UTILS_NOINLINE
+static void logDoubleFree(void const* ptr, const char* mangledName) {
+#if UTILS_HAS_RTTI
+    auto const typeName = CallStack::demangleTypeName(mangledName);
+    const char* const typeNameCStr = typeName.c_str();
+#else
+    (void) mangledName;
+    const char* const typeNameCStr = "<no-rtti>";
+#endif
+    ASSERT_PRECONDITION_NON_FATAL(false,
+            "Object %s at %p doesn't exist (double free?)", typeNameCStr, ptr);
+}
+
 template<typename T>
 UTILS_ALWAYS_INLINE
-bool FEngine::terminateAndDestroy(const T* p, ResourceList<T>& list) {
-    if (p == nullptr) return true;
-    bool const success = list.remove(p);
-
+bool FEngine::terminateAndDestroy(const T* ptr, ResourceList<T>& list) {
+    if (ptr == nullptr) return true;
+    if (UTILS_UNLIKELY(!list.remove(ptr))) {
 #if UTILS_HAS_RTTI
-    auto typeName = CallStack::typeName<T>();
-    const char * const typeNameCStr = typeName.c_str();
+        logDoubleFree(ptr, typeid(T).name());
 #else
-    const char * const typeNameCStr = "<no-rtti>";
+        logDoubleFree(ptr, nullptr);
 #endif
-
-    if (ASSERT_PRECONDITION_NON_FATAL(success,
-            "Object %s at %p doesn't exist (double free?)", typeNameCStr, p)) {
-        const_cast<T*>(p)->terminate(*this);
-        mHeapAllocator.destroy(const_cast<T*>(p));
+        return false;
     }
-    return success;
+
+    T* p = const_cast<T*>(ptr);
+
+    // Terminate the backend resources immediately as they're unnecessary from this point. The
+    // frontend object itself may have to outlive this call, see destroyOrDeferFrontendObject().
+    p->terminate(*this);
+    destroyOrDeferFrontendObject(p);
+    return true;
 }
 
-template<typename T, typename Lock>
-UTILS_ALWAYS_INLINE
-bool FEngine::terminateAndDestroyLocked(Lock& lock, const T* p, ResourceList<T>& list) {
-    if (p == nullptr) return true;
-    lock.lock();
-    bool const success = list.remove(p);
-    lock.unlock();
 
-#if UTILS_HAS_RTTI
-    auto typeName = CallStack::typeName<T>();
-    const char * const typeNameCStr = typeName.c_str();
-#else
-    const char * const typeNameCStr = "<no-rtti>";
-#endif
-
-    if (ASSERT_PRECONDITION_NON_FATAL(success,
-            "Object %s at %p doesn't exist (double free?)", typeNameCStr, p)) {
-        const_cast<T*>(p)->terminate(*this);
-        mHeapAllocator.destroy(const_cast<T*>(p));
-    }
-    return success;
-}
 
 // -----------------------------------------------------------------------------------------------
 
@@ -1224,6 +1403,11 @@ bool FEngine::destroy(const FSkybox* p) {
 }
 
 UTILS_NOINLINE
+bool FEngine::destroy(const FFramePacer* p) {
+    return terminateAndDestroy(p, mFramePacers);
+}
+
+UTILS_NOINLINE
 bool FEngine::destroy(const FColorGrading* p) {
     return terminateAndDestroy(p, mColorGradings);
 }
@@ -1250,7 +1434,8 @@ bool FEngine::destroy(const FIndirectLight* p) {
 
 UTILS_NOINLINE
 bool FEngine::destroy(const FFence* p) {
-    return terminateAndDestroyLocked(mFenceListLock, p, mFences);
+    LockGuard const lock(mFenceListLock);
+    return terminateAndDestroy(p, mFences);
 }
 
 UTILS_NOINLINE
@@ -1260,7 +1445,8 @@ bool FEngine::destroy(const FSwapChain* p) {
 
 UTILS_NOINLINE
 bool FEngine::destroy(const FSync* p) {
-    return terminateAndDestroyLocked(mSyncListLock, p, mSyncs);
+    LockGuard const lock(mSyncListLock);
+    return terminateAndDestroy(p, mSyncs);
 }
 
 UTILS_NOINLINE
@@ -1292,24 +1478,24 @@ bool FEngine::destroy(const FMaterialInstance* p) {
 
     // Check that the material instance we're destroying is not in use in the RenderableManager
     // To do this, we currently need to inspect all render primitives in the RenderableManager
-    EntityManager const& em = mEntityManager;
-    FRenderableManager const& rcm = mRenderableManager;
-    Entity const* entities = rcm.getEntities();
-    size_t const count = rcm.getComponentCount();
-    for (size_t i = 0; i < count; i++) {
-        Entity const entity = entities[i];
-        if (em.isAlive(entity)) {
+    if (features.engine.debug.assert_material_instance_in_use) {
+        EntityManager const& em = mEntityManager;
+        FRenderableManager const& rcm = mRenderableManager;
+        Entity const* entities = rcm.getEntities();
+        size_t const count = rcm.getComponentCount();
+        for (size_t i = 0; i < count; i++) {
+            Entity const entity = entities[i];
             RenderableManager::Instance const ri = rcm.getInstance(entity);
             size_t const primitiveCount = rcm.getPrimitiveCount(ri, 0);
             for (size_t j = 0; j < primitiveCount; j++) {
                 auto const* const mi = rcm.getMaterialInstanceAt(ri, 0, j);
-                auto const& featureFlags = features.engine.debug;
-                FILAMENT_FLAG_GUARDED_CHECK_PRECONDITION(
-                        mi != p,
-                        featureFlags.assert_material_instance_in_use)
-                        << "destroying MaterialInstance \"" << mi->getName()
-                        << "\" which is still in use by Renderable (entity=" << entity.getId()
-                        << ", instance=" << ri.asValue() << ", index=" << j << ")";
+                if (UTILS_VERY_UNLIKELY(mi == p)) {
+                    // if we have a match, we check again with the liveness of the entity
+                    FILAMENT_CHECK_PRECONDITION(mi != p || !em.isAlive(entity))
+                            << "destroying MaterialInstance \"" << mi->getName()
+                            << "\" which is still in use by Renderable (entity=" << entity.getId()
+                            << ", instance=" << ri.asValue() << ", index=" << j << ")";
+                }
             }
         }
     }
@@ -1326,10 +1512,10 @@ bool FEngine::destroy(const FMaterialInstance* p) {
 
 UTILS_NOINLINE
 void FEngine::destroy(Entity const e) {
-    mRenderableManager.destroy(e);
+    mRenderableManager.destroy(e, getDriverApi());
     mLightManager.destroy(e);
     mTransformManager.destroy(e);
-    mCameraManager.destroy(*this, e);
+    mCameraManager.destroy(e, *this);
 }
 
 bool FEngine::isValid(const FBufferObject* p) const {
@@ -1341,10 +1527,12 @@ bool FEngine::isValid(const FVertexBuffer* p) const {
 }
 
 bool FEngine::isValid(const FFence* p) const {
+    LockGuard const lock(mFenceListLock);
     return isValid(p, mFences);
 }
 
 bool FEngine::isValid(const FSync* p) const {
+    LockGuard const lock(mSyncListLock);
     return isValid(p, mSyncs);
 }
 
@@ -1449,6 +1637,29 @@ size_t FEngine::getSkyboxeCount() const noexcept { return mSkyboxes.size(); }
 size_t FEngine::getColorGradingCount() const noexcept { return mColorGradings.size(); }
 size_t FEngine::getRenderTargetCount() const noexcept { return mRenderTargets.size(); }
 
+AsyncCallId FEngine::runCommandAsync(Invocable<void()>&& command,
+        CallbackHandler* handler, AsyncCompletionCallback onComplete, void* user) {
+
+    struct RunCommandAsyncCallback {
+        AsyncCompletionCallback userCallback;
+        void* userParam;
+        static void func(void* wrappedData, AsyncCallStatus const status) {
+            auto const* const data = static_cast<RunCommandAsyncCallback*>(wrappedData);
+            data->userCallback(data->userParam, status);
+            delete data;
+        }
+    };
+    auto* const wrappedData = new(std::nothrow) RunCommandAsyncCallback{
+            std::move(onComplete), user };
+
+    return getDriverApi().queueCommandAsync(std::move(command), handler, &RunCommandAsyncCallback::func,
+            wrappedData);
+}
+
+bool FEngine::cancelAsyncCall(AsyncCallId const id) {
+    return getDriver().cancelAsyncJob(id);
+}
+
 size_t FEngine::getMaxShadowMapCount() const noexcept {
     return features.engine.shadows.use_shadow_atlas ?
         CONFIG_MAX_SHADOWMAPS : CONFIG_MAX_SHADOW_LAYERS;
@@ -1469,14 +1680,38 @@ bool FEngine::execute() {
         return false;
     }
 
-    // execute all command buffers
-    auto& driver = getDriverApi();
-    for (auto& item : buffers) {
-        if (UTILS_LIKELY(item.begin)) {
-            driver.execute(item.begin);
+    if (UTILS_VERY_UNLIKELY(mCommandBufferQueue.hasUnrecoverableError())) {
+        for (auto& item : buffers) {
             mCommandBufferQueue.releaseBuffer(item);
         }
+        return true;
     }
+
+
+    // execute all command buffers
+    auto& driver = getDriverApi();
+    size_t i = 0;
+#ifdef __EXCEPTIONS
+    try {
+#endif
+        for (; i < buffers.size(); ++i) {
+            auto& item = buffers[i];
+            if (UTILS_LIKELY(item.begin)) {
+                driver.execute(item.begin);
+                mCommandBufferQueue.releaseBuffer(item);
+            }
+        }
+#ifdef __EXCEPTIONS
+    } catch (...) {
+        mCommandBufferQueue.setUnrecoverableException(std::current_exception());
+        mDriver->setUnrecoverableError();
+        setFenceUnrecoverableError();
+        // Release remaining buffers (including the one that failed)
+        for (; i < buffers.size(); ++i) {
+            mCommandBufferQueue.releaseBuffer(buffers[i]);
+        }
+    }
+#endif
 
     return true;
 }
@@ -1496,6 +1731,42 @@ void FEngine::setPaused(bool const paused) {
     mCommandBufferQueue.setPaused(paused);
 }
 
+void FEngine::setFenceUnrecoverableError() noexcept {
+    LockGuard const lock(mFenceLock);
+    mFenceHasUnrecoverableError = true;
+    mFenceCondition.notify_all();
+}
+
+void FEngine::signalFence(FenceSignal& signal, FenceSignal::State s) noexcept {
+    LockGuard const lock(mFenceLock);
+    signal.mState = s;
+    mFenceCondition.notify_all();
+}
+
+Fence::FenceStatus FEngine::waitFence(FenceSignal& signal, uint64_t const timeout) noexcept {
+    UniqueLock lock(mFenceLock);
+    while (signal.mState == FenceSignal::UNSIGNALED && !mFenceHasUnrecoverableError) {
+        if (timeout == FENCE_WAIT_FOR_EVER) {
+            mFenceCondition.wait(lock);
+        } else {
+            if (timeout == 0 ||
+                    mFenceCondition.wait_for(lock, std::chrono::nanoseconds(timeout)) == std::cv_status::timeout) {
+                if (mFenceHasUnrecoverableError) {
+                    break;
+                }
+                return Fence::FenceStatus::TIMEOUT_EXPIRED;
+            }
+        }
+    }
+    if (UTILS_VERY_UNLIKELY(mFenceHasUnrecoverableError)) {
+        return Fence::FenceStatus::ERROR;
+    }
+    if (signal.mState == FenceSignal::DESTROYED) {
+        return Fence::FenceStatus::ERROR;
+    }
+    return Fence::FenceStatus::CONDITION_SATISFIED;
+}
+
 Engine::FeatureLevel FEngine::getSupportedFeatureLevel() const noexcept {
     DriverApi& driver = const_cast<FEngine*>(this)->getDriverApi();
     return driver.getFeatureLevel();
@@ -1509,9 +1780,9 @@ Engine::FeatureLevel FEngine::setActiveFeatureLevel(FeatureLevel featureLevel) {
     return (mActiveFeatureLevel = std::max(mActiveFeatureLevel, featureLevel));
 }
 
-bool FEngine::isAsynchronousOperationSupported() const noexcept {
-    return features.backend.enable_asynchronous_operation &&
-        mConfig.asynchronousMode != AsynchronousMode::NONE;
+bool FEngine::isAsynchronousModeEnabled() const noexcept {
+    DriverApi& driver = const_cast<FEngine*>(this)->getDriverApi();
+    return driver.isAsynchronousModeEnabled();
 }
 
 #if defined(__EMSCRIPTEN__)
@@ -1527,30 +1798,151 @@ void FEngine::unprotected() noexcept {
     mUnprotectedDummySwapchain->makeCurrent(getDriverApi());
 }
 
-bool FEngine::setFeatureFlag(char const* name, bool const value) const noexcept {
-    auto* const p = getFeatureFlagPtr(name);
-    if (p) {
-        *p = value;
-    }
-    return p != nullptr;
+Slice<const Engine::FeatureFlag> FEngine::getFeatureFlags() const noexcept {
+    // Engine::FeatureFlag and FeatureFlagManager::FeatureFlag are the same type
+    Slice const r{ FeatureFlagManager::getFeatureFlags() };
+    Slice const result{
+        reinterpret_cast<Engine::FeatureFlag const*>(r.data()),
+        r.size()
+    };
+    return result;
+}
+
+bool FEngine::setFeatureFlag(char const* name, bool const value) noexcept {
+    return FeatureFlagManager::setFeatureFlag(name, value);
 }
 
 std::optional<bool> FEngine::getFeatureFlag(char const* name) const noexcept {
-    auto* const p = getFeatureFlagPtr(name, true);
-    if (p) {
-        return *p;
-    }
-    return std::nullopt;
+    return FeatureFlagManager::getFeatureFlag(name);
 }
 
 bool* FEngine::getFeatureFlagPtr(std::string_view name, bool const allowConstant) const noexcept {
-    auto pos = std::find_if(mFeatures.begin(), mFeatures.end(),
-            [name](FeatureFlag const& entry) {
-                return name == entry.name;
-            });
+    return FeatureFlagManager::getFeatureFlagPtr(name, allowConstant);
+}
 
-    return (pos != mFeatures.end() && (!pos->constant || allowConstant)) ?
-           const_cast<bool*>(pos->value) : nullptr;
+FixedCapacityVector<Variant> FEngine::getMaterialCompileVariants(
+        FView const* view,
+        FMaterial const* material,
+        tribool const skinning) noexcept {
+
+    // the maximum possible is 6 variants (2 color + 2 depth + 2 motion vectors)
+    auto variants = FixedCapacityVector<Variant>::with_capacity(6);
+
+    // apply() iteratively expands the `variants` vector by mutating existing elements
+    // in-place if `value` is determinate, or by duplicating them if `value` is indeterminate.
+    //
+    // @param start   The index in `variants` to begin the operation.
+    // @param value   The tribool state (false, true, or indeterminate) of the feature.
+    // @param setter  A pointer to a member function of Variant that sets the feature bit.
+    auto apply = [&variants](size_t const start, tribool const value, auto setter) {
+        if (value.is_indeterminate()) {
+            size_t const count = variants.size();
+            for (size_t i = start; i < count; ++i) {
+                // To maintain permutations, we first grab a copy of the variant
+                Variant v = variants[i];
+                // Mutate the original in-place for the `false` state
+                (variants[i].*setter)(false);
+                // Set the `true` state on our copy and push it as a new permutation
+                (v.*setter)(true);
+                variants.push_back(v);
+            }
+        } else {
+            // The feature is statically known, so just mutate all existing elements in-place
+            bool const b = value.is_true();
+            for (size_t i = start; i < variants.size(); ++i) {
+                (variants[i].*setter)(b);
+            }
+        }
+    };
+
+    // isMaterialLit means shading != Shading::UNLIT || hasShadowMultiplier;
+    const bool isMaterialLit = material->getDefinition().isVariantLit;
+    Variant baseVariant{};
+    baseVariant.setShadowSampler2D(isMaterialLit && (view->getShadowType() != ShadowType::PCF));
+    baseVariant.setStereo(view->hasStereo());
+
+    variants.push_back(baseVariant);
+    apply(0, skinning, &Variant::setSkinning);
+
+    Variant depthVariant{};
+    if (isMaterialLit && view->hasShadowing()) {
+        // needsShadowMap() is no good here, because it can change based on the visibility of the shadow maps
+        depthVariant = Variant{Variant::DEPTH_VARIANT};
+        depthVariant.setDepthMoments(view->getShadowType() == ShadowType::VSM);
+    }
+    if (view->hasPostProcessPass()) {
+        // This is needed if we're going to generate the structure pass. That is however very hard to tell
+        // because the logic exists only in the FrameGraph. For now, we assume that if postFx is enabled, we'll
+        // need the depth variant.
+        depthVariant = Variant{Variant::DEPTH_VARIANT};
+    }
+
+    if (Variant::isValidDepthVariant(depthVariant)) {
+        // if we have a valid depth variant, add the stereo and skinning bits
+        depthVariant.setStereo(view->hasStereo());
+
+        size_t const depthStart = variants.size();
+        variants.push_back(depthVariant);
+        apply(depthStart, skinning, &Variant::setSkinning);
+    }
+
+    // Use the options-derived state rather than isMotionVectorsActive(), which is only latched
+    // by prepare(): warm-up typically happens before the first frame. Only materials without a
+    // motion vectors program are skipped: they're always drawn depth-only in the motion vectors
+    // pass (see RenderPass). Translucent ones aren't, since their instances can write depth.
+    if (view->evaluateMotionVectorsActive(material->getEngine()) &&
+            material->hasMotionVectorsVariant()) {
+        Variant motionVectorsVariant{ Variant::DEPTH_VARIANT };
+        motionVectorsVariant.setMotionVectors(true);
+        size_t const motionVectorsStart = variants.size();
+        variants.push_back(motionVectorsVariant);
+        apply(motionVectorsStart, skinning, &Variant::setSkinning);
+    }
+
+    return variants;
+}
+
+FixedCapacityVector<DynamicSpecConstKey> FEngine::getMaterialCompileDynamicSpecConstKey(
+        FView const* view, FMaterial const* material, tribool const shadowReceiver) noexcept {
+    // Will add more as we turn more variants into spec constants
+    // the maximum possible is 2 keys (with and without shadow receiving)
+    auto keys = FixedCapacityVector<DynamicSpecConstKey>::with_capacity(2);
+    DynamicSpecConstKey baseKey;
+    const bool isMaterialLit = material->getDefinition().isVariantLit;
+    baseKey.setDynamicLighting(isMaterialLit && view->hasDynamicLighting());
+    baseKey.setExtraDirectionalLights(isMaterialLit && view->hasExtraDirectionalLights());
+    baseKey.setDirectionalLighting(isMaterialLit && view->hasDirectionalLighting());
+    // Note: fog can also be disabled per renderable (RenderableManager::setFogEnabled()); like
+    // the variant-based precompile before it, we only precompile the view-level choice here.
+    baseKey.setFog(view->hasFog());
+
+    // Only respect shadowReceiver when the shading model is lit or hasShadowMultiplier.
+    if (isMaterialLit && shadowReceiver.is_indeterminate()) {
+        DynamicSpecConstKey shadowReceiverKey = baseKey;
+        shadowReceiverKey.setShadowReceiver(true);
+        keys.push_back(baseKey);
+        keys.push_back(shadowReceiverKey);
+    } else {
+        baseKey.setShadowReceiver(isMaterialLit && shadowReceiver.is_true());
+        keys.push_back(baseKey);
+    }
+
+    return keys;
+}
+
+void FEngine::compile(
+        CompilerPriorityQueue const priority,
+        FMaterial const* material,
+        FView const* view,
+        tribool const shadowReceiver,
+        tribool const skinning,
+        CallbackHandler* handler,
+        Invocable<void(Material*)>&& callback) {
+    auto const variants = getMaterialCompileVariants(view, material, skinning);
+    auto const dynamicSpecConstKeys =
+            getMaterialCompileDynamicSpecConstKey(view, material, shadowReceiver);
+    const_cast<FMaterial*>(material)->compile(priority, variants, dynamicSpecConstKeys, handler,
+            std::move(callback));
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -1593,7 +1985,7 @@ Engine::Builder& Engine::Builder::paused(bool const paused) noexcept {
 }
 
 Engine::Builder& Engine::Builder::feature(char const* name, bool const value) noexcept {
-    mImpl->mFeatureFlags[name] = value;
+    mImpl->mFeatureFlags.emplace(name, value);
     return *this;
 }
 
@@ -1606,6 +1998,11 @@ Engine::Builder& Engine::Builder::features(std::initializer_list<char const *> c
     return *this;
 }
 
+Engine::Builder& Engine::Builder::colorGrading(ColorGrading::Builder const& colorGrading) noexcept {
+    mImpl->mColorGradingBuilder = colorGrading;
+    return *this;
+}
+
 #if UTILS_HAS_THREADING
 
 void Engine::Builder::build(Invocable<void(void*)>&& callback) const {
@@ -1615,7 +2012,6 @@ void Engine::Builder::build(Invocable<void(void*)>&& callback) const {
 #endif
 
 Engine* Engine::Builder::build() const {
-    mImpl->mConfig = BuilderDetails::validateConfig(mImpl->mConfig);
     return FEngine::create(*this);
 }
 

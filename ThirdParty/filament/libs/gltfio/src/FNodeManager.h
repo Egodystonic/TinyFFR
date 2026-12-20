@@ -23,8 +23,9 @@
 
 #include <utils/compiler.h>
 #include <utils/debug.h>
-#include <utils/SingleInstanceComponentManager.h>
 #include <utils/Entity.h>
+#include <utils/PagedArenaBitsetPool.h>
+#include <utils/SingleInstanceComponentManager.h>
 #include <utils/Slice.h>
 
 namespace filament::gltfio {
@@ -33,7 +34,7 @@ class UTILS_PRIVATE FNodeManager : public NodeManager {
 public:
     using Instance = NodeManager::Instance;
 
-    FNodeManager() noexcept {}
+    explicit FNodeManager(utils::EntityManager& em) noexcept : mManager(em) {}
 
     ~FNodeManager() noexcept {
         assert_invariant(mManager.getComponentCount() == 0);
@@ -57,16 +58,16 @@ public:
         assert_invariant(ci);
     }
 
-    void destroy(utils::Entity e) noexcept {
-        if (Instance const ci = mManager.getInstance(e); ci) {
-            mManager.removeComponent(e);
-        }
+    void destroyComponents(utils::Entity const* entities, size_t const count) noexcept {
+        mManager.removeComponents(entities, count);
     }
 
-    void gc(utils::EntityManager& em) noexcept {
-        mManager.gc(em, [this](Entity e) {
-            destroy(e);
-        });
+    void destroy(utils::Entity e) noexcept {
+        destroyComponents(&e, 1);
+    }
+
+    void gc() noexcept {
+        mManager.gc(this, &FNodeManager::destroyComponents);
     }
 
     void setMorphTargetNames(Instance ci, utils::FixedCapacityVector<CString> names) noexcept {
@@ -107,6 +108,7 @@ private:
             SceneMask>;                           // 4
 
     struct Sim : public Base {
+        explicit Sim(utils::EntityManager& em) noexcept : Base(em, "NodeManager") {}
         using Base::gc;
         using Base::swap;
 

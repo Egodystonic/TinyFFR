@@ -26,8 +26,11 @@
 #include <backend/Platform.h>
 
 #include <utils/compiler.h>
+#include <utils/ImmutableCString.h>
+#include <utils/Invocable.h>
 #include <utils/StaticString.h>
 
+#include <functional>
 #include <utility>
 
 #include <stddef.h>
@@ -74,9 +77,6 @@ class UTILS_PUBLIC Texture : public FilamentAPI {
 public:
     static constexpr size_t BASE_LEVEL = 0;
 
-    //! Face offsets for all faces of a cubemap
-    struct FaceOffsets;
-
     using PixelBufferDescriptor = backend::PixelBufferDescriptor;    //!< Geometry of a pixel buffer
     using Sampler = backend::SamplerType;                            //!< Type of sampler
     using InternalFormat = backend::TextureFormat;                   //!< Internal texel format
@@ -84,25 +84,29 @@ public:
     using Format = backend::PixelDataFormat;                         //!< Pixel color format
     using Type = backend::PixelDataType;                             //!< Pixel data format
     using CompressedType = backend::CompressedPixelDataType;         //!< Compressed pixel data format
-    using Usage = backend::TextureUsage;                             //!< Usage affects texel layout
+    using Usage = backend::TextureUsage;                            //!< Usage affects texel layout
     using Swizzle = backend::TextureSwizzle;                         //!< Texture swizzle
     using ExternalImageHandle = backend::Platform::ExternalImageHandle;
     using ExternalImageHandleRef = backend::Platform::ExternalImageHandleRef;
+    using AsyncCallStatus = backend::AsyncCallStatus;
+    using AsyncCompletionCallback = std::function<void(Texture* UTILS_NONNULL,
+            void* UTILS_NULLABLE, AsyncCallStatus)>;
+    using AsyncCallId = backend::AsyncCallId;
 
     /** @return Whether a backend supports a particular format. */
-    static bool isTextureFormatSupported(Engine& engine, InternalFormat format) noexcept;
+    static bool isTextureFormatSupported(Engine const& engine, InternalFormat format) noexcept;
 
     /** @return Whether a backend supports mipmapping of a particular format. */
-    static bool isTextureFormatMipmappable(Engine& engine, InternalFormat format) noexcept;
+    static bool isTextureFormatMipmappable(Engine const& engine, InternalFormat format) noexcept;
 
     /** @return Whether particular format is compressed */
     static bool isTextureFormatCompressed(InternalFormat format) noexcept;
 
     /** @return Whether this backend supports protected textures. */
-    static bool isProtectedTexturesSupported(Engine& engine) noexcept;
+    static bool isProtectedTexturesSupported(Engine const& engine) noexcept;
 
     /** @return Whether a backend supports texture swizzling. */
-    static bool isTextureSwizzleSupported(Engine& engine) noexcept;
+    static bool isTextureSwizzleSupported(Engine const& engine) noexcept;
 
     static size_t computeTextureDataSize(Format format, Type type,
             size_t stride, size_t height, size_t alignment) noexcept;
@@ -112,10 +116,10 @@ public:
 
     /** @return the maximum size in texels of a texture of type \p type. At least 2048 for
      * 2D textures, 256 for 3D textures. */
-    static size_t getMaxTextureSize(Engine& engine, Sampler type) noexcept;
+    static size_t getMaxTextureSize(Engine const& engine, Sampler type) noexcept;
 
     /** @return the maximum number of layers supported by texture arrays. At least 256. */
-    static size_t getMaxArrayTextureLayers(Engine& engine) noexcept;
+    static size_t getMaxArrayTextureLayers(Engine const& engine) noexcept;
 
     //! Use Builder to construct a Texture object instance
     class Builder : public BuilderBase<BuilderDetails>, public BuilderNameMixin<Builder> {
@@ -222,6 +226,8 @@ public:
          */
         Builder& swizzle(Swizzle r, Swizzle g, Swizzle b, Swizzle a) noexcept;
 
+        using BuilderNameMixin<Builder>::name;
+
         /**
          * Associate an optional name with this Texture for debugging purposes.
          *
@@ -237,6 +243,7 @@ public:
          * @deprecated Use name(utils::StaticString const&) instead.
          */
         UTILS_DEPRECATED
+        UTILS_NOAPIGEN
         Builder& name(const char* UTILS_NONNULL name, size_t len) noexcept;
 
         /**
@@ -247,7 +254,19 @@ public:
          * @param name A string literal to identify this Texture
          * @return This Builder, for chaining calls.
          */
+        UTILS_NOAPIGEN
         Builder& name(utils::StaticString const& name) noexcept;
+
+        /**
+         * Associate an optional name with this Texture for debugging purposes.
+         *
+         * @param name A string to identify this Texture
+         * @return This Builder, for chaining calls.
+         *
+         * @note This method should be avoided in C++ in favor of the `StaticString` overload.
+         * It is provided primarily for bindings to other languages.
+         */
+        Builder& name(utils::ImmutableCString const& name) noexcept;
 
         /**
          * Creates an external texture. The content must be set using setExternalImage().
@@ -262,6 +281,37 @@ public:
         Builder& external() noexcept;
 
         /**
+         * Specifies a callback that will execute once the resource's data has been fully allocated
+         * within the GPU memory. This enables the resource creation process to be handled
+         * asynchronously.
+         *
+         * Any asynchronous calls made during a resource's asynchronous creation (using this method)
+         * are safe because they are queued and executed in sequence. However, invoking regular
+         * methods on the same resource before it's fully ready is unsafe and may cause undefined
+         * behavior. Users can call the `isCreationComplete()` method for the resource to confirm
+         * when the resource is ready for regular API calls. It returns false if the asynchronous
+         * creation was canceled, in which case the resource was never populated and must not be
+         * used.
+         *
+         * To use this method, the engine must be configured for asynchronous operation. Otherwise,
+         * calling async method will cause the program to terminate.
+         *
+         * This method and the `external()` method are mutually exclusive. You cannot use both
+         * because external texture's contents are filled later by calling `setExternalImage()`.
+         *
+         * @param handler Handler to dispatch the callback or nullptr for the default handler
+         * @param callback A function to be called upon the completion of an asynchronous creation.
+         *                 Its `AsyncCallStatus` argument reports whether the operation ran
+         *                 (`COMPLETED`) or never ran (`CANCELED`).
+         * @param user The custom data that will be passed as the second argument to the `callback`.
+         * @return This Builder, for chaining calls.
+         */
+        UTILS_NOAPIGEN
+        Builder& async(backend::CallbackHandler* UTILS_NULLABLE handler,
+                AsyncCompletionCallback callback = nullptr,
+                void* UTILS_NULLABLE user = nullptr) noexcept;
+
+        /**
          * Creates the Texture object and returns a pointer to it.
          *
          * @param engine Reference to the filament::Engine to associate this Texture with.
@@ -272,7 +322,7 @@ public:
          *            memory or other resources.
          * @exception utils::PreConditionPanic if a parameter to a builder function was invalid.
          */
-        Texture* UTILS_NONNULL build(Engine& engine);
+        Texture* UTILS_NONNULL build(Engine& engine) const;
 
         /* no user serviceable parts below */
 
@@ -303,6 +353,7 @@ public:
          *
          * @return This Builder, for chaining calls.
          */
+        UTILS_APIGEN_ALTERNATE_NAME(importTexture)
         Builder& import(intptr_t id) noexcept;
 
     private:
@@ -368,7 +419,8 @@ public:
      * @param width     Width of the sub-region to update.
      * @param height    Height of the sub-region to update.
      * @param depth     Depth of the sub-region to update.
-     * @param buffer    Client-side buffer containing the image to set.
+     * @param buffer    Client-side buffer containing the image to set. The driver will invoke
+     *                  the callback associated with this buffer when the data has been consumed.
      *
      * @attention \p engine must be the instance passed to Builder::build()
      * @attention \p level must be less than getLevels().
@@ -381,17 +433,14 @@ public:
     void setImage(Engine& engine, size_t level,
             uint32_t xoffset, uint32_t yoffset, uint32_t zoffset,
             uint32_t width, uint32_t height, uint32_t depth,
-            PixelBufferDescriptor&& buffer) const;
+            PixelBufferDescriptor&& buffer);
 
     /**
      * inline helper to update a 2D texture
      *
-     * @see setImage(Engine& engine, size_t level,
-     *              uint32_t xoffset, uint32_t yoffset, uint32_t zoffset,
-     *              uint32_t width, uint32_t height, uint32_t depth,
-     *              PixelBufferDescriptor&& buffer)
+     * @see setImage
      */
-    void setImage(Engine& engine, size_t level, PixelBufferDescriptor&& buffer) const {
+    void setImage(Engine& engine, size_t level, PixelBufferDescriptor&& buffer) {
         setImage(engine, level, 0, 0, 0,
             uint32_t(getWidth(level)), uint32_t(getHeight(level)), 1, std::move(buffer));
     }
@@ -399,44 +448,155 @@ public:
     /**
      * inline helper to update a 2D texture
      *
-     * @see setImage(Engine& engine, size_t level,
-     *              uint32_t xoffset, uint32_t yoffset, uint32_t zoffset,
-     *              uint32_t width, uint32_t height, uint32_t depth,
-     *              PixelBufferDescriptor&& buffer)
+     * @see setImage
      */
     void setImage(Engine& engine, size_t level,
             uint32_t xoffset, uint32_t yoffset, uint32_t width, uint32_t height,
-            PixelBufferDescriptor&& buffer) const {
+            PixelBufferDescriptor&& buffer) {
         setImage(engine, level, xoffset, yoffset, 0, width, height, 1, std::move(buffer));
     }
 
+    /** @deprecated Use non-const setImage() instead. */
+    UTILS_DEPRECATED
+    UTILS_NOAPIGEN
+    void setImage(Engine& engine, size_t level,
+            uint32_t xoffset, uint32_t yoffset, uint32_t zoffset,
+            uint32_t width, uint32_t height, uint32_t depth,
+            PixelBufferDescriptor&& buffer) const {
+        const_cast<Texture*>(this)->setImage(engine, level,
+                xoffset, yoffset, zoffset, width, height, depth, std::move(buffer));
+    }
+
+    /** @deprecated Use non-const setImage() instead. */
+    UTILS_DEPRECATED
+    UTILS_NOAPIGEN
+    void setImage(Engine& engine, size_t level, PixelBufferDescriptor&& buffer) const {
+        const_cast<Texture*>(this)->setImage(engine, level, std::move(buffer));
+    }
+
+    /** @deprecated Use non-const setImage() instead. */
+    UTILS_DEPRECATED
+    UTILS_NOAPIGEN
+    void setImage(Engine& engine, size_t level,
+            uint32_t xoffset, uint32_t yoffset, uint32_t width, uint32_t height,
+            PixelBufferDescriptor&& buffer) const {
+        const_cast<Texture*>(this)->setImage(engine, level,
+                xoffset, yoffset, width, height, std::move(buffer));
+    }
+
     /**
-     * Specify all six images of a cube map level.
+     * An asynchronous version of `setImage()`.
+     * Updates a sub-image of a 3D texture or 2D texture array for a level. Cubemaps are treated
+     * like a 2D array of six layers.
      *
-     * This method follows exactly the OpenGL conventions.
+     * Users can call the `Engine::cancelAsyncCall()` method with the returned ID to cancel the
+     * asynchronous call.
      *
-     * @param engine        Engine this texture is associated to.
-     * @param level         Level to set the image for.
-     * @param buffer        Client-side buffer containing the images to set.
-     * @param faceOffsets   Offsets in bytes into \p buffer for all six images. The offsets
-     *                      are specified in the following order: +x, -x, +y, -y, +z, -z
+     * To use this method, the engine must be configured for asynchronous operation. Otherwise,
+     * calling async method will cause the program to terminate.
+     *
+     * @param engine    Engine this texture is associated to.
+     * @param level     Level to set the image for.
+     * @param xoffset   Left offset of the sub-region to update.
+     * @param yoffset   Bottom offset of the sub-region to update.
+     * @param zoffset   Depth offset of the sub-region to update.
+     * @param width     Width of the sub-region to update.
+     * @param height    Height of the sub-region to update.
+     * @param depth     Depth of the sub-region to update.
+     * @param buffer    Client-side buffer containing the image to set.
+     * @param handler   Handler to dispatch the callback or nullptr for the default handler
+     * @param callback  A function to be called upon the completion of an asynchronous creation.
+     *                  Its `AsyncCallStatus` argument reports whether the operation ran
+     *                  (`COMPLETED`) or never ran (`CANCELED`).
+     * @param user      The custom data that will be passed as the second argument to the `callback`.
+     *
+     * @return          An ID that the caller can use to cancel the operation.
      *
      * @attention \p engine must be the instance passed to Builder::build()
      * @attention \p level must be less than getLevels().
      * @attention \p buffer's Texture::Format must match that of getFormat().
-     * @attention This Texture instance must use Sampler::SAMPLER_CUBEMAP or it has no effect
+     * @attention This Texture instance must use Sampler::SAMPLER_3D, Sampler::SAMPLER_2D_ARRAY
+     *             or Sampler::SAMPLER_CUBEMAP.
      *
-     * @see Texture::CubemapFace, Builder::sampler()
-     *
-     * @deprecated Instead, use setImage(Engine& engine, size_t level,
-     *              uint32_t xoffset, uint32_t yoffset, uint32_t zoffset,
-     *              uint32_t width, uint32_t height, uint32_t depth,
-     *              PixelBufferDescriptor&& buffer)
+     * @see Builder::sampler()
      */
-    UTILS_DEPRECATED
-    void setImage(Engine& engine, size_t level,
-            PixelBufferDescriptor&& buffer, const FaceOffsets& faceOffsets) const;
+    UTILS_NOAPIGEN
+    AsyncCallId setImageAsync(Engine& engine, size_t level,
+            uint32_t xoffset, uint32_t yoffset, uint32_t zoffset,
+            uint32_t width, uint32_t height, uint32_t depth,
+            PixelBufferDescriptor&& buffer,
+            backend::CallbackHandler* UTILS_NULLABLE handler,
+            AsyncCompletionCallback callback,
+            void* UTILS_NULLABLE user = nullptr);
 
+    /**
+     * inline helper to update a 2D texture asynchronously
+     *
+     * @see setImageAsync
+     */
+    UTILS_NOAPIGEN
+    AsyncCallId setImageAsync(Engine& engine, size_t level, PixelBufferDescriptor&& buffer,
+            backend::CallbackHandler* UTILS_NULLABLE handler, AsyncCompletionCallback callback,
+            void* UTILS_NULLABLE user = nullptr) {
+        return setImageAsync(engine, level, 0, 0, 0,
+            uint32_t(getWidth(level)), uint32_t(getHeight(level)), 1, std::move(buffer),
+            handler, std::move(callback), user);
+    }
+
+    /**
+     * inline helper to update a 2D texture asynchronously
+     *
+     * @see setImageAsync
+     */
+    UTILS_NOAPIGEN
+    AsyncCallId setImageAsync(Engine& engine, size_t level,
+            uint32_t xoffset, uint32_t yoffset, uint32_t width, uint32_t height,
+            PixelBufferDescriptor&& buffer,
+            backend::CallbackHandler* UTILS_NULLABLE handler,
+            AsyncCompletionCallback callback,
+            void* UTILS_NULLABLE user = nullptr) {
+        return setImageAsync(engine, level, xoffset, yoffset, 0, width, height, 1, std::move(buffer),
+            handler, std::move(callback), user);
+    }
+
+    /** @deprecated Use non-const setImageAsync() instead. */
+    UTILS_DEPRECATED
+    UTILS_NOAPIGEN
+    AsyncCallId setImageAsync(Engine& engine, size_t level,
+            uint32_t xoffset, uint32_t yoffset, uint32_t zoffset,
+            uint32_t width, uint32_t height, uint32_t depth,
+            PixelBufferDescriptor&& buffer,
+            backend::CallbackHandler* UTILS_NULLABLE handler,
+            AsyncCompletionCallback callback,
+            void* UTILS_NULLABLE user = nullptr) const {
+        return const_cast<Texture*>(this)->setImageAsync(engine, level,
+                xoffset, yoffset, zoffset, width, height, depth, std::move(buffer),
+                handler, std::move(callback), user);
+    }
+
+    /** @deprecated Use non-const setImageAsync() instead. */
+    UTILS_DEPRECATED
+    UTILS_NOAPIGEN
+    AsyncCallId setImageAsync(Engine& engine, size_t level, PixelBufferDescriptor&& buffer,
+            backend::CallbackHandler* UTILS_NULLABLE handler, AsyncCompletionCallback callback,
+            void* UTILS_NULLABLE user = nullptr) const {
+        return const_cast<Texture*>(this)->setImageAsync(engine, level, std::move(buffer),
+                handler, std::move(callback), user);
+    }
+
+    /** @deprecated Use non-const setImageAsync() instead. */
+    UTILS_DEPRECATED
+    UTILS_NOAPIGEN
+    AsyncCallId setImageAsync(Engine& engine, size_t level,
+            uint32_t xoffset, uint32_t yoffset, uint32_t width, uint32_t height,
+            PixelBufferDescriptor&& buffer,
+            backend::CallbackHandler* UTILS_NULLABLE handler,
+            AsyncCompletionCallback callback,
+            void* UTILS_NULLABLE user = nullptr) const {
+        return const_cast<Texture*>(this)->setImageAsync(engine, level,
+                xoffset, yoffset, width, height, std::move(buffer),
+                handler, std::move(callback), user);
+    }
 
     /**
      * Specify the external image to associate with this Texture. Typically, the external
@@ -456,7 +616,7 @@ public:
      * @see PlatformCocoaGL::createExternalImage
      * @see PlatformCocoaTouchGL::createExternalImage
      */
-    void setExternalImage(Engine& engine, ExternalImageHandleRef image) noexcept;
+    void setExternalImage(Engine& engine, ExternalImageHandleRef image);
 
     /**
      * Specify the external image to associate with this Texture. Typically, the external
@@ -483,7 +643,8 @@ public:
      * @deprecated Instead, use setExternalImage(Engine& engine, ExternalImageHandleRef image)
      */
     UTILS_DEPRECATED
-    void setExternalImage(Engine& engine, void* UTILS_NONNULL image) noexcept;
+    UTILS_NOAPIGEN
+    void setExternalImage(Engine& engine, void* UTILS_NONNULL image);
 
     /**
      * Specify the external image and plane to associate with this Texture. Typically, the external
@@ -514,7 +675,7 @@ public:
      *                      kCVPixelFormatType_420YpCbCr8BiPlanarFullRange images. On platforms
      *                      other than iOS, this method is a no-op.
      */
-    void setExternalImage(Engine& engine, void* UTILS_NONNULL image, size_t plane) noexcept;
+    void setExternalImage(Engine& engine, void* UTILS_NONNULL image, size_t plane);
 
     /**
      * Specify the external stream to associate with this Texture. Typically, the external
@@ -533,7 +694,7 @@ public:
      * @see Builder::sampler(), Stream
      *
      */
-    void setExternalStream(Engine& engine, Stream* UTILS_NULLABLE stream) noexcept;
+    void setExternalStream(Engine& engine, Stream* UTILS_NULLABLE stream);
 
     /**
      * Generates all the mipmap levels automatically. This requires the texture to have a
@@ -545,51 +706,29 @@ public:
      * @attention \p engine must be the instance passed to Builder::build()
      * @attention This Texture instance must NOT use SamplerType::SAMPLER_3D or it has no effect
      */
-    void generateMipmaps(Engine& engine) const noexcept;
+    void generateMipmaps(Engine& engine);
 
-    /** @deprecated */
-    struct FaceOffsets {
-        using size_type = size_t;
-        union {
-            struct {
-                size_type px;   //!< +x face offset in bytes
-                size_type nx;   //!< -x face offset in bytes
-                size_type py;   //!< +y face offset in bytes
-                size_type ny;   //!< -y face offset in bytes
-                size_type pz;   //!< +z face offset in bytes
-                size_type nz;   //!< -z face offset in bytes
-            };
-            size_type offsets[6];
-        };
-        size_type  operator[](size_t n) const noexcept { return offsets[n]; }
-        size_type& operator[](size_t n) { return offsets[n]; }
-        FaceOffsets() noexcept = default;
-        explicit FaceOffsets(size_type faceSize) noexcept {
-            px = faceSize * 0;
-            nx = faceSize * 1;
-            py = faceSize * 2;
-            ny = faceSize * 3;
-            pz = faceSize * 4;
-            nz = faceSize * 5;
-        }
-        FaceOffsets(const FaceOffsets& rhs) noexcept {
-            px = rhs.px;
-            nx = rhs.nx;
-            py = rhs.py;
-            ny = rhs.ny;
-            pz = rhs.pz;
-            nz = rhs.nz;
-        }
-        FaceOffsets& operator=(const FaceOffsets& rhs) noexcept {
-            px = rhs.px;
-            nx = rhs.nx;
-            py = rhs.py;
-            ny = rhs.ny;
-            pz = rhs.pz;
-            nz = rhs.nz;
-            return *this;
-        }
-    };
+    /** @deprecated Use non-const generateMipmaps() instead. */
+    UTILS_DEPRECATED
+    UTILS_NOAPIGEN
+    void generateMipmaps(Engine& engine) const {
+        const_cast<Texture*>(this)->generateMipmaps(engine);
+    }
+
+    /**
+     * This non-blocking method checks if the resource has finished creation *successfully*. If the
+     * resource creation was initiated asynchronously, it will return true only after all related
+     * asynchronous tasks are complete, and only if none of them was canceled. If the resource was
+     * created normally without using async method, it will always return true.
+     *
+     * A canceled asynchronous creation never populates the resource, so this method keeps returning
+     * false for it. The object itself remains valid and must still be destroyed as usual.
+     *
+     * @return Whether the resource is created and usable.
+     *
+     * @see Builder::async()
+     */
+    bool isCreationComplete() const noexcept;
 
 protected:
     // prevent heap allocation

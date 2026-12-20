@@ -55,14 +55,21 @@ class WireHelper {
 
     // Helper to created a native instance and automatically register it with the wire if needed.
     // Return the native instance and the same result as RegisterInstance.
-    virtual std::pair<wgpu::Instance, std::unique_ptr<dawn::native::Instance>> CreateInstances(
+    std::pair<wgpu::Instance, std::unique_ptr<dawn::native::Instance>> CreateInstances(
         const wgpu::InstanceDescriptor* nativeDesc = nullptr,
         const wgpu::InstanceDescriptor* wireDesc = nullptr);
+
+    // Helper that returns a handle to the native Device.
+    virtual WGPUDevice GetBackendDevice(const wgpu::Device& device) = 0;
 
     virtual void BeginWireTrace(const char* name) = 0;
 
     virtual bool FlushClient() = 0;
     virtual bool FlushServer() = 0;
+
+    // Flushes the wire and all callbacks until idle.
+    void WaitUntilIdle(dawn::native::Instance* serverInstance,
+                       wgpu::Instance clientInstance = nullptr);
 
     virtual bool IsIdle() = 0;
 };

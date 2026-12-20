@@ -16,22 +16,26 @@
 
 #include "fg/details/DependencyGraph.h"
 
+#if FILAMENT_ENABLE_FGVIEWER
+#include <fgviewer/FrameGraphInfo.h>
+#endif
+
 #include <private/utils/Tracing.h>
 
 #include <utils/compiler.h>
-#include <utils/debug.h>
 #include <utils/CString.h>
+#include <utils/debug.h>
 #include <utils/ostream.h>
 
-#include <iterator>
 #include <cstdint>
+#include <iterator>
 
 namespace filament {
 
-DependencyGraph::DependencyGraph() noexcept {
-    // Some reasonable defaults size for our vectors
-    mNodes.reserve(8);
-    mEdges.reserve(16);
+DependencyGraph::DependencyGraph(FrameGraphAllocator& arena) noexcept
+    : mNodes(arena), mEdges(arena)  {
+    mNodes.reserve(512);
+    mEdges.reserve(1024);
 }
 
 DependencyGraph::~DependencyGraph() noexcept = default;
@@ -43,13 +47,7 @@ uint32_t DependencyGraph::generateNodeId() noexcept {
 void DependencyGraph::registerNode(Node* node, NodeID const id) noexcept {
     // Node* is not fully constructed here
     assert_invariant(id == mNodes.size());
-
-    // here we manually grow the fixed-size vector
-    NodeContainer& nodes = mNodes;
-    if (UTILS_UNLIKELY(nodes.capacity() == nodes.size())) {
-        nodes.reserve(nodes.capacity() * 2);
-    }
-    nodes.push_back(node);
+    mNodes.push_back(node);
 }
 
 bool DependencyGraph::isEdgeValid(Edge const* edge) const noexcept {
@@ -60,41 +58,37 @@ bool DependencyGraph::isEdgeValid(Edge const* edge) const noexcept {
 }
 
 void DependencyGraph::link(Edge* edge) noexcept {
-    // here we manually grow the fixed-size vector
-    EdgeContainer& edges = mEdges;
-    if (UTILS_UNLIKELY(edges.capacity() == edges.size())) {
-        edges.reserve(edges.capacity() * 2);
-    }
-    edges.push_back(edge);
+    mEdges.push_back(edge);
 }
 
 DependencyGraph::EdgeContainer const& DependencyGraph::getEdges() const noexcept {
     return mEdges;
 }
 
-
 DependencyGraph::NodeContainer const& DependencyGraph::getNodes() const noexcept {
     return mNodes;
 }
 
 DependencyGraph::EdgeContainer DependencyGraph::getIncomingEdges(
-        Node const* node) const noexcept {
+        Node const* node, FrameGraphAllocator& arena) const noexcept {
     // TODO: we might need something more efficient
-    auto result = EdgeContainer::with_capacity(mEdges.size());
+
+    EdgeContainer result(arena);
+    result.reserve(8);
     NodeID const nodeId = node->getId();
-    std::copy_if(mEdges.begin(), mEdges.end(),
-            std::back_insert_iterator<EdgeContainer>(result),
+    std::copy_if(mEdges.begin(), mEdges.end(), std::back_inserter(result),
             [nodeId](auto edge) { return edge->to == nodeId; });
     return result;
 }
 
 DependencyGraph::EdgeContainer DependencyGraph::getOutgoingEdges(
-        Node const* node) const noexcept {
+        Node const* node, FrameGraphAllocator& arena) const noexcept {
     // TODO: we might need something more efficient
-    auto result = EdgeContainer::with_capacity(mEdges.size());
+
+    EdgeContainer result(arena);
+    result.reserve(8);
     NodeID const nodeId = node->getId();
-    std::copy_if(mEdges.begin(), mEdges.end(),
-            std::back_insert_iterator<EdgeContainer>(result),
+    std::copy_if(mEdges.begin(), mEdges.end(), std::back_inserter(result),
             [nodeId](auto edge) { return edge->from == nodeId; });
     return result;
 }
@@ -107,36 +101,43 @@ DependencyGraph::Node* DependencyGraph::getNode(NodeID const id) noexcept {
     return mNodes[id];
 }
 
-void DependencyGraph::cull() noexcept {
+void DependencyGraph::cull(FrameGraphAllocator& arena) noexcept {
 
     FILAMENT_TRACING_CALL(FILAMENT_TRACING_CATEGORY_FILAMENT);
 
-    auto& nodes = mNodes;
-    auto& edges = mEdges;
+    auto const& nodes = mNodes;
+    auto const& edges = mEdges;
 
     // update reference counts
-    for (Edge* const pEdge : edges) {
+    for (Edge const* const pEdge : edges) {
         Node* node = nodes[pEdge->from];
         node->mRefCount++;
     }
 
+    // Temporary allocations
+    utils::ArenaScope const scope(arena);
+
     // cull nodes with a 0 reference count
-    auto stack = NodeContainer::with_capacity(nodes.size());
+    NodeContainer stack(arena);
+    stack.reserve(nodes.size());
     for (Node* const pNode : nodes) {
         if (pNode->getRefCount() == 0) {
+            // note: this is guaranteed to not reallocate
             stack.push_back(pNode);
         }
     }
     while (!stack.empty()) {
-        Node* const pNode = stack.back();
+        Node const* const pNode = stack.back();
         stack.pop_back();
-        EdgeContainer const& incoming = getIncomingEdges(pNode);
-        for (Edge* edge : incoming) {
+
+        forEachIncomingEdge(pNode, [this, &stack](Edge const* edge) {
             Node* pLinkedNode = getNode(edge->from);
             if (--pLinkedNode->mRefCount == 0) {
+                assert_invariant(stack.size() < stack.capacity());
+                // note: this is guaranteed to not reallocate
                 stack.push_back(pLinkedNode);
             }
-        }
+        });
     }
 }
 
@@ -145,7 +146,11 @@ void DependencyGraph::clear() noexcept {
     mNodes.clear();
 }
 
-void DependencyGraph::export_graphviz(utils::io::ostream& out, char const* name) const noexcept {
+void DependencyGraph::export_graphviz(FrameGraphAllocator& arena,
+        utils::io::ostream& out, char const* name) const noexcept {
+
+    utils::ArenaScope const scope(arena);
+
 #ifndef NDEBUG
     const char* graphName = name ? name : "graph";
     out << "digraph \"" << graphName << "\" {\n";
@@ -155,17 +160,36 @@ void DependencyGraph::export_graphviz(utils::io::ostream& out, char const* name)
 
     auto const& nodes = mNodes;
 
-    for (Node const* node : nodes) {
+    auto skipNode = [](char const* name) {
+#if FILAMENT_ENABLE_FGVIEWER
+        if (!name) {
+            return false;
+        }
+        std::string_view view{ name };
+        return view == std::string_view(fgviewer::READBACK_PASS_NAME) ||
+               view == std::string_view(fgviewer::RESOLVED_MONITOR_PASS_NAME);
+#else
+        return false;
+#endif
+    };
+
+    for (Node const* node: nodes) {
+        if (skipNode(node->getName())) {
+            continue;
+        }
         uint32_t id = node->getId();
         utils::CString s = node->graphvizify();
         out << "\"N" << id << "\" " << s.c_str() << "\n";
     }
 
     out << "\n";
-    for (Node const* node : nodes) {
+    for (Node const* node: nodes) {
+        if (skipNode(node->getName())) {
+            continue;
+        }
         uint32_t id = node->getId();
 
-        auto edges = getOutgoingEdges(node);
+        auto edges = getOutgoingEdges(node, arena);
         auto first = edges.begin();
         auto pos = std::partition(first, edges.end(),
                 [this](auto const& edge) { return isEdgeValid(edge); });
@@ -174,22 +198,48 @@ void DependencyGraph::export_graphviz(utils::io::ostream& out, char const* name)
 
         // render the valid edges
         if (first != pos) {
-            out << "N" << id << " -> { ";
-            while (first != pos) {
-                Node const* ref = getNode((*first++)->to);
-                out << "N" << ref->getId() << " ";
+            bool hasValidEdges = false;
+            for (auto it = first; it != pos; ++it) {
+                Node const* ref = getNode((*it)->to);
+                if (skipNode(ref->getName())) {
+                    continue;
+                }
+                hasValidEdges = true;
             }
-            out << "} [color=" << s.c_str() << "2]\n";
+            if (hasValidEdges) {
+                out << "N" << id << " -> { ";
+                while (first != pos) {
+                    Node const* ref = getNode((*first++)->to);
+                    if (skipNode(ref->getName())) {
+                        continue;
+                    }
+                    out << "N" << ref->getId() << " ";
+                }
+                out << "} [color=" << s.c_str() << "2]\n";
+            }
         }
 
         // render the invalid edges
         if (first != edges.end()) {
-            out << "N" << id << " -> { ";
-            while (first != edges.end()) {
-                Node const* ref = getNode((*first++)->to);
-                out << "N" << ref->getId() << " ";
+            bool hasInvalidEdges = false;
+            for (auto it = first; it != edges.end(); ++it) {
+                Node const* ref = getNode((*it)->to);
+                if (skipNode(ref->getName())) {
+                    continue;
+                }
+                hasInvalidEdges = true;
             }
-            out << "} [color=" << s.c_str() << "4 style=dashed]\n";
+            if (hasInvalidEdges) {
+                out << "N" << id << " -> { ";
+                while (first != edges.end()) {
+                    Node const* ref = getNode((*first++)->to);
+                    if (skipNode(ref->getName())) {
+                        continue;
+                    }
+                    out << "N" << ref->getId() << " ";
+                }
+                out << "} [color=" << s.c_str() << "4 style=dashed]\n";
+            }
         }
     }
 
@@ -197,10 +247,11 @@ void DependencyGraph::export_graphviz(utils::io::ostream& out, char const* name)
 #endif
 }
 
-bool DependencyGraph::isAcyclic() const noexcept {
+bool DependencyGraph::isAcyclic(FrameGraphAllocator& arena) const noexcept {
 #ifndef NDEBUG
     // We work on a copy of the graph
-    DependencyGraph graph;
+    utils::ArenaScope const scope(arena);
+    DependencyGraph graph(arena);
     graph.mEdges = mEdges;
     graph.mNodes = mNodes;
     return isAcyclicInternal(graph);

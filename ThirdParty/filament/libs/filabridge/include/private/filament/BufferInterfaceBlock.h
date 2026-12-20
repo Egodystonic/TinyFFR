@@ -19,15 +19,16 @@
 
 #include <backend/DriverEnums.h>
 
-#include <utils/CString.h>
 #include <utils/compiler.h>
+#include <utils/CString.h>
 #include <utils/FixedCapacityVector.h>
 
 #include <math/vec4.h>
 
+#include <tsl/robin_map.h>
+
 #include <initializer_list>
 #include <string_view>
-#include <unordered_map>
 #include <vector>
 
 #include <assert.h>
@@ -189,14 +190,14 @@ public:
 private:
     friend class Builder;
 
-    explicit BufferInterfaceBlock(Builder const& builder) noexcept;
+    explicit BufferInterfaceBlock(Builder const& builder);
 
     static uint8_t baseAlignmentForType(Type type) noexcept;
     static uint8_t strideForType(Type type, uint32_t stride) noexcept;
 
     utils::CString mName;
     utils::FixedCapacityVector<FieldInfo> mFieldInfoList;
-    std::unordered_map<std::string_view , uint32_t> mInfoMap;
+    tsl::robin_map<std::string_view, uint32_t> mInfoMap;
     uint32_t mSize = 0; // size in bytes rounded to multiple of 4
     Alignment mAlignment = Alignment::std140;
     Target mTarget = Target::UNIFORM;

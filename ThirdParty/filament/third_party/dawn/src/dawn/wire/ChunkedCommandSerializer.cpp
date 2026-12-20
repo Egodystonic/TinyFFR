@@ -25,25 +25,43 @@
 // OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-#include "dawn/wire/ChunkedCommandSerializer.h"
+#include "src/dawn/wire/ChunkedCommandSerializer.h"
+
+#include "src/utils/assert.h"
+#include "src/utils/compiler.h"
 
 namespace dawn::wire {
 
 ChunkedCommandSerializer::ChunkedCommandSerializer(CommandSerializer* serializer)
-    : mSerializer(serializer), mMaxAllocationSize(serializer->GetMaximumAllocationSize()) {}
+    : mSerializer(serializer), mMaxAllocationSize(serializer->GetMaximumAllocationSize()) {
+    DAWN_ASSERT(mMaxAllocationSize > 0);
+}
 
-void ChunkedCommandSerializer::SerializeChunkedCommand(const char* allocatedBuffer,
-                                                       size_t remainingSize) {
-    while (remainingSize > 0) {
-        size_t chunkSize = std::min(remainingSize, mMaxAllocationSize);
-        void* dst = mSerializer->GetCmdSpace(chunkSize);
-        if (dst == nullptr) {
-            return;
-        }
-        memcpy(dst, allocatedBuffer, chunkSize);
+void ChunkedCommandSerializer::SetCommandSerializerForDisconnect(CommandSerializer* serializer) {
+    mSerializer = serializer;
+    mMaxAllocationSize = serializer->GetMaximumAllocationSize();
+    DAWN_ASSERT(mMaxAllocationSize > 0);
+}
 
-        allocatedBuffer += chunkSize;
-        remainingSize -= chunkSize;
+void ChunkedCommandSerializer::Flush() {
+    mSerializer->Flush();
+}
+
+void ChunkedCommandSerializer::SerializeChunkedCommand(Span<const std::byte> allocatedBuffer) {
+    // Constant regarding the size of the WireChunkedCommandCmd that can be computed once.
+    static size_t kWireChunkedCmdPrefixSize = ChunkedCommandCmd{0, 0, {}}.GetRequiredSize();
+
+    ChunkedCommandCmd cmd;
+    cmd.id = mNextChunkedCommandId++;
+    cmd.size = allocatedBuffer.size();
+
+    while (!allocatedBuffer.empty()) {
+        size_t chunkSize =
+            std::min(allocatedBuffer.size(), mMaxAllocationSize - kWireChunkedCmdPrefixSize);
+        cmd.chunkData = allocatedBuffer.TakeFirst(chunkSize);
+        DAWN_ASSERT(cmd.GetRequiredSize() <= mMaxAllocationSize);
+
+        SerializeCommand(cmd);
     }
 }
 

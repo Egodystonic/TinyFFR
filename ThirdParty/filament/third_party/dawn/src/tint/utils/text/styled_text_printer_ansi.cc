@@ -33,6 +33,7 @@
 #include "src/tint/utils/text/styled_text_printer.h"
 #include "src/tint/utils/text/styled_text_theme.h"
 #include "src/tint/utils/text/text_style.h"
+#include "src/utils/compiler.h"
 
 namespace tint {
 namespace {
@@ -97,7 +98,9 @@ class Printer24Bit : public StyledTextPrinter {
                     fprintf(file_, ESCAPE "[22m");
                 }
             }
-            fwrite(text.data(), 1, text.size(), file_);
+            // SAFETY: The source buffer is text.data() and its length is text.size(), which is
+            // bounds-safe for this write.
+            DAWN_UNSAFE_BUFFERS(fwrite(text.data(), 1, text.size(), file_));
         });
         fprintf(file_, ESCAPE "[m");
         fflush(file_);
@@ -183,7 +186,9 @@ class Printer8Bit : public StyledTextPrinter {
                     fprintf(file_, ESCAPE "[22m");
                 }
             }
-            fwrite(text.data(), 1, text.size(), file_);
+            // SAFETY: The source buffer is text.data() and its length is text.size(), which is
+            // bounds-safe for this write.
+            DAWN_UNSAFE_BUFFERS(fwrite(text.data(), 1, text.size(), file_));
         });
         fprintf(file_, ESCAPE "[m");
         fflush(file_);

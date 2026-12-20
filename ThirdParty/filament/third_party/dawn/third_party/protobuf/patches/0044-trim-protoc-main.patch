@@ -1,8 +1,8 @@
 diff --git a/src/google/protobuf/compiler/main.cc b/src/google/protobuf/compiler/main.cc
-index babede8faa8c4..02085bb887478 100644
+index dbf8d89..bee5b10 100644
 --- a/src/google/protobuf/compiler/main.cc
 +++ b/src/google/protobuf/compiler/main.cc
-@@ -8,15 +8,9 @@
+@@ -8,16 +8,9 @@
  #include "absl/log/initialize.h"
  #include "google/protobuf/compiler/command_line_interface.h"
  #include "google/protobuf/compiler/cpp/generator.h"
@@ -13,24 +13,26 @@ index babede8faa8c4..02085bb887478 100644
 -#include "google/protobuf/compiler/php/php_generator.h"
  #include "google/protobuf/compiler/python/generator.h"
  #include "google/protobuf/compiler/python/pyi_generator.h"
+-#include "google/protobuf/compiler/ruby/rbs_generator.h"
 -#include "google/protobuf/compiler/ruby/ruby_generator.h"
 -#include "google/protobuf/compiler/rust/generator.h"
- 
- #ifdef DISABLE_PROTOC_CONFIG
- #include "google/protobuf/compiler/allowlists/allowlist.h"
-@@ -62,11 +56,6 @@ int ProtobufMain(int argc, char* argv[]) {
-   java_generator.set_opensource_runtime(true);
+ #ifdef GOOGLE_PROTOBUF_RUNTIME_INCLUDE_BASE
+ #include "google/protobuf/compiler/code_generator_lite.h"
  #endif
+@@ -66,12 +59,6 @@ int ProtobufMain(int argc, char* argv[]) {
+   cli.RegisterGenerator("--java_out", "--java_opt", &java_generator,
+                         "Generate Java source file.");
  
 -  // Proto2 Kotlin
 -  kotlin::KotlinGenerator kt_generator;
 -  cli.RegisterGenerator("--kotlin_out", "--kotlin_opt", &kt_generator,
 -                        "Generate Kotlin file.");
 -
- 
+-
    // Proto2 Python
    python::Generator py_generator;
-@@ -82,30 +71,6 @@ int ProtobufMain(int argc, char* argv[]) {
+   cli.RegisterGenerator("--python_out", "--python_opt", &py_generator,
+@@ -86,34 +73,6 @@ int ProtobufMain(int argc, char* argv[]) {
    cli.RegisterGenerator("--pyi_out", &pyi_generator,
                          "Generate python pyi stub.");
  
@@ -43,6 +45,10 @@ index babede8faa8c4..02085bb887478 100644
 -  ruby::Generator rb_generator;
 -  cli.RegisterGenerator("--ruby_out", "--ruby_opt", &rb_generator,
 -                        "Generate Ruby source file.");
+-
+-  ruby::RBSGenerator rbs_generator;
+-  cli.RegisterGenerator("--rbs_out", "--rbs_opt", &rbs_generator,
+-                        "Generate RBS type definition.");
 -
 -  // CSharp
 -  csharp::Generator csharp_generator;

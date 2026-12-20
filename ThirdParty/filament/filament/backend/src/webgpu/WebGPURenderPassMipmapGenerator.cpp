@@ -15,7 +15,9 @@
  */
 
 #include "WebGPURenderPassMipmapGenerator.h"
+
 #include "WebGPUQueueManager.h"
+#include "WebGPUTextureHelpers.h"
 
 #include <utils/Panic.h>
 
@@ -90,7 +92,7 @@ constexpr std::string_view SHADER_SOURCE{ R"(
 }
 
 [[nodiscard]] wgpu::ShaderModule createShaderModule(wgpu::Device const& device) {
-    wgpu::ShaderModuleWGSLDescriptor wgslDescriptor{};
+    wgpu::ShaderSourceWGSL wgslDescriptor{};
     wgslDescriptor.code = SHADER_SOURCE.data();
     const wgpu::ShaderModuleDescriptor shaderModuleDescriptor{
         .nextInChain = &wgslDescriptor,
@@ -210,8 +212,18 @@ WebGPURenderPassMipmapGenerator::WebGPURenderPassMipmapGenerator(wgpu::Device co
           mPipelineLayout{ createPipelineLayout(mDevice, mTextureBindGroupLayout) } {}
 
 WebGPURenderPassMipmapGenerator::FormatCompatibility
-WebGPURenderPassMipmapGenerator::getCompatibilityFor(const wgpu::TextureFormat format,
-        const wgpu::TextureDimension dimension, const uint32_t sampleCount) {
+WebGPURenderPassMipmapGenerator::getCompatibilityFor(wgpu::TextureFormat const format,
+        wgpu::TextureDimension const dimension, uint32_t const sampleCount,
+        bool const float32Filterable) {
+    // The shader samples the previous mip level with a linear (filtering) sampler, which 32-bit
+    // float formats only support with the Float32Filterable feature.
+    if (!float32Filterable && isFloat32ColorFormat(format)) {
+        return {
+            .compatible = false,
+            .reason = "32-bit float texture formats require the float32-filterable feature for "
+                      "the linear filtering needed by render pass based mipmap generation.",
+        };
+    }
     // Check that the format is compatible (currently expects that the scalar sample type is f32).
     switch (format) {
         case wgpu::TextureFormat::Depth16Unorm:
@@ -226,13 +238,19 @@ WebGPURenderPassMipmapGenerator::getCompatibilityFor(const wgpu::TextureFormat f
                           "generation.",
             };
         case wgpu::TextureFormat::Undefined:
-        case wgpu::TextureFormat::External:
             return {
                 .compatible = false,
-                .reason = "Undefined or External textures are not supported for render pass based "
+                .reason = "Undefined textures are not supported for render pass based "
                           "mipmap generation.",
             };
         default:
+            if (isCompressedTextureFormat(format)) {
+                return {
+                    .compatible = false,
+                    .reason = "Compressed texture formats are not renderable and do not support "
+                              "render pass based mipmap generation.",
+                };
+            }
             const ScalarSampleType scalarSampleType{ getScalarSampleTypeFrom(format) };
             switch (scalarSampleType) {
                 case ScalarSampleType::U32:
@@ -393,6 +411,9 @@ WebGPURenderPassMipmapGenerator::getScalarSampleTypeFrom(const wgpu::TextureForm
         case wgpu::TextureFormat::R16Snorm:
         case wgpu::TextureFormat::RG16Snorm:
         case wgpu::TextureFormat::RGBA16Snorm:
+
+        // Formats not available on WASM
+#if !defined(__EMSCRIPTEN__)
         case wgpu::TextureFormat::R8BG8Biplanar420Unorm:
         case wgpu::TextureFormat::R10X6BG10X6Biplanar420Unorm:
         case wgpu::TextureFormat::R8BG8A8Triplanar420Unorm:
@@ -400,6 +421,8 @@ WebGPURenderPassMipmapGenerator::getScalarSampleTypeFrom(const wgpu::TextureForm
         case wgpu::TextureFormat::R8BG8Biplanar444Unorm:
         case wgpu::TextureFormat::R10X6BG10X6Biplanar422Unorm:
         case wgpu::TextureFormat::R10X6BG10X6Biplanar444Unorm:
+        case wgpu::TextureFormat::OpaqueYCbCrAndroid:
+#endif
             return ScalarSampleType::F32;
         case wgpu::TextureFormat::Depth16Unorm:
         case wgpu::TextureFormat::Depth24Plus:
@@ -412,7 +435,6 @@ WebGPURenderPassMipmapGenerator::getScalarSampleTypeFrom(const wgpu::TextureForm
                     format);
             break;
         case wgpu::TextureFormat::Undefined:
-        case wgpu::TextureFormat::External:
             PANIC_POSTCONDITION("No scalar sample type for texture format %d", format);
             break;
     }

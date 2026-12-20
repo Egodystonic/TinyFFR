@@ -17,12 +17,12 @@
 #ifndef TNT_FILAMENT_DESCRIPTORSETS_H
 #define TNT_FILAMENT_DESCRIPTORSETS_H
 
-#include <backend/DriverEnums.h>
-
 #include <private/filament/EngineEnums.h>
 #include <private/filament/Variant.h>
 
 #include <filament/MaterialEnums.h>
+
+#include <backend/DriverEnums.h>
 
 #include <utils/CString.h>
 
@@ -36,7 +36,7 @@ backend::DescriptorSetLayout const& getPerRenderableLayout() noexcept;
 backend::DescriptorSetLayout getPerViewDescriptorSetLayout(
         MaterialDomain domain,
         bool isLit, bool isSSR, bool hasFog,
-        bool isVSM) noexcept;
+        bool isShadowSampler2D) noexcept;
 
 backend::DescriptorSetLayout getPerViewDescriptorSetLayoutWithVariant(
         Variant variant,

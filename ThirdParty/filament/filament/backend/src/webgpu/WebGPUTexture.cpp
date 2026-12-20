@@ -41,6 +41,30 @@ namespace filament::backend {
 
 namespace {
 
+bool supportsTransientAttachment(wgpu::Device const& device) {
+#if !defined(__EMSCRIPTEN__)
+    return device.HasFeature(wgpu::FeatureName::TransientAttachments);
+#else
+    return false;
+#endif
+}
+
+bool isTransientUsage(wgpu::TextureUsage usage) {
+#if !defined(__EMSCRIPTEN__)
+    return (usage & wgpu::TextureUsage::TransientAttachment) != wgpu::TextureUsage::None;
+#else
+    return false;
+#endif
+}
+
+// === Begin TinyFFR Alteration ===
+bool canUseTransientAttachment(wgpu::Device const& device, SamplerType const samplerType,
+        uint8_t const levels, uint32_t const depth) {
+    return supportsTransientAttachment(device) && samplerType == SamplerType::SAMPLER_2D
+            && levels == 1 && depth == 1;
+}
+// === End TinyFFR Alteration ===
+
 [[nodiscard]] constexpr wgpu::StringView getUserTextureLabel(const SamplerType target) {
     // TODO will be helpful to get more useful info than this
     switch (target) {
@@ -74,37 +98,11 @@ namespace {
  */
 [[nodiscard]] constexpr wgpu::TextureFormat storageBindingCompatibleFormatForViewFormat(
         const wgpu::TextureFormat viewFormat) {
-    switch (viewFormat) {
-        case wgpu::TextureFormat::RGBA8UnormSrgb:      return wgpu::TextureFormat::RGBA8Unorm;
-        case wgpu::TextureFormat::BGRA8UnormSrgb:      return wgpu::TextureFormat::BGRA8Unorm;
-        case wgpu::TextureFormat::BC1RGBAUnormSrgb:    return wgpu::TextureFormat::BC1RGBAUnorm;
-        case wgpu::TextureFormat::BC2RGBAUnormSrgb:    return wgpu::TextureFormat::BC2RGBAUnorm;
-        case wgpu::TextureFormat::BC3RGBAUnormSrgb:    return wgpu::TextureFormat::BC3RGBAUnorm;
-        case wgpu::TextureFormat::BC7RGBAUnormSrgb:    return wgpu::TextureFormat::BC7RGBAUnorm;
-        case wgpu::TextureFormat::ETC2RGB8UnormSrgb:   return wgpu::TextureFormat::ETC2RGB8Unorm;
-        case wgpu::TextureFormat::ETC2RGB8A1UnormSrgb: return wgpu::TextureFormat::ETC2RGB8A1Unorm;
-        case wgpu::TextureFormat::ETC2RGBA8UnormSrgb:  return wgpu::TextureFormat::ETC2RGBA8Unorm;
-        case wgpu::TextureFormat::ASTC4x4UnormSrgb:    return wgpu::TextureFormat::ASTC4x4Unorm;
-        case wgpu::TextureFormat::ASTC5x4UnormSrgb:    return wgpu::TextureFormat::ASTC5x4Unorm;
-        case wgpu::TextureFormat::ASTC5x5UnormSrgb:    return wgpu::TextureFormat::ASTC5x5Unorm;
-        case wgpu::TextureFormat::ASTC6x5UnormSrgb:    return wgpu::TextureFormat::ASTC6x5Unorm;
-        case wgpu::TextureFormat::ASTC6x6UnormSrgb:    return wgpu::TextureFormat::ASTC6x6Unorm;
-        case wgpu::TextureFormat::ASTC8x5UnormSrgb:    return wgpu::TextureFormat::ASTC8x5Unorm;
-        case wgpu::TextureFormat::ASTC8x6UnormSrgb:    return wgpu::TextureFormat::ASTC8x6Unorm;
-        case wgpu::TextureFormat::ASTC8x8UnormSrgb:    return wgpu::TextureFormat::ASTC8x8Unorm;
-        case wgpu::TextureFormat::ASTC10x5UnormSrgb:   return wgpu::TextureFormat::ASTC10x5Unorm;
-        case wgpu::TextureFormat::ASTC10x6UnormSrgb:   return wgpu::TextureFormat::ASTC10x6Unorm;
-        case wgpu::TextureFormat::ASTC10x8UnormSrgb:   return wgpu::TextureFormat::ASTC10x8Unorm;
-        case wgpu::TextureFormat::ASTC10x10UnormSrgb:  return wgpu::TextureFormat::ASTC10x10Unorm;
-        case wgpu::TextureFormat::ASTC12x10UnormSrgb:  return wgpu::TextureFormat::ASTC12x10Unorm;
-        case wgpu::TextureFormat::ASTC12x12UnormSrgb:  return wgpu::TextureFormat::ASTC12x12Unorm;
-        default:
-            if (isFormatStorageCompatible(viewFormat)) {
-                return viewFormat; // view format is itself already storage binding compatible
-            } else {
-                return wgpu::TextureFormat::Undefined; // no valid format in this case
-            }
+    wgpu::TextureFormat const linearFormat = toLinearFormat(viewFormat);
+    if (isFormatStorageCompatible(linearFormat)) {
+        return linearFormat;
     }
+    return wgpu::TextureFormat::Undefined;
 }
 
 [[nodiscard]] wgpu::TextureAspect fToWGPUTextureViewAspect(TextureUsage const& fUsage,
@@ -144,14 +142,14 @@ namespace {
 }
 
 [[nodiscard]] WebGPUTexture::MipmapGenerationStrategy determineMipmapGenerationStrategy(
-        const wgpu::TextureFormat format, const SamplerType samplerType, const uint8_t sampleCount,
-        const uint8_t mipmapLevels) {
+        wgpu::TextureFormat const format, SamplerType const samplerType, uint8_t const sampleCount,
+        uint8_t const mipmapLevels, bool const float32Filterable) {
     if (mipmapLevels <= 1) {
         return WebGPUTexture::MipmapGenerationStrategy::NONE; // no mipmap generation needed
     }
     const WebGPURenderPassMipmapGenerator::FormatCompatibility renderPassCompatibility{
         WebGPURenderPassMipmapGenerator::getCompatibilityFor(format,
-                toWebGPUTextureDimension(samplerType), sampleCount)
+                toWebGPUTextureDimension(samplerType), sampleCount, float32Filterable)
     };
     if (renderPassCompatibility.compatible) {
         return WebGPUTexture::MipmapGenerationStrategy::RENDER_PASS;
@@ -197,21 +195,23 @@ namespace {
 WebGPUTexture::WebGPUTexture(const SamplerType samplerType, const uint8_t levels,
         const TextureFormat format, const uint8_t samples, const uint32_t width,
         const uint32_t height, const uint32_t depth, const TextureUsage usage,
-        wgpu::Device const& device) noexcept
-    : HwTexture{ samplerType, levels, samples, width, height, depth, format, usage },
+        wgpu::Device const& device, const bool asynchronous) noexcept
+    : HwTexture{ samplerType, levels, samples, width, height, depth, format, usage, asynchronous },
       mViewFormat{ toWGPUTextureFormat(format) },
       mMipmapGenerationStrategy{ determineMipmapGenerationStrategy(mViewFormat, samplerType,
-              samples, levels) },
+              samples, levels, device.HasFeature(wgpu::FeatureName::Float32Filterable)) },
       mWebGPUFormat{ mMipmapGenerationStrategy == MipmapGenerationStrategy::SPD_COMPUTE_PASS
                              ? storageBindingCompatibleFormatForViewFormat(mViewFormat)
                              : mViewFormat },
       mAspect{ fToWGPUTextureViewAspect(usage, format) },
-      mWebGPUUsage{ fToWGPUTextureUsage(usage, samples,
+      mWebGPUUsage{ fToWGPUTextureUsage(usage, format, samples,
               mMipmapGenerationStrategy == MipmapGenerationStrategy::SPD_COMPUTE_PASS,
               mMipmapGenerationStrategy == MipmapGenerationStrategy::RENDER_PASS,
-              device.HasFeature(wgpu::FeatureName::TransientAttachments)) },
-      mViewUsage{ fToWGPUTextureUsage(usage, samples, false, false,
-              device.HasFeature(wgpu::FeatureName::TransientAttachments)) },
+              // === Begin TinyFFR Alteration ===
+              canUseTransientAttachment(device, samplerType, levels, depth)) },
+      mViewUsage{ fToWGPUTextureUsage(usage, format, samples, false, false,
+              canUseTransientAttachment(device, samplerType, levels, depth)) },
+              // === End TinyFFR Alteration ===
       mDimension{ toWebGPUTextureViewDimension(samplerType) },
       mBlockWidth{ filament::backend::getBlockWidth(format) },
       mBlockHeight{ filament::backend::getBlockHeight(format) },
@@ -226,6 +226,33 @@ WebGPUTexture::WebGPUTexture(const SamplerType samplerType, const uint8_t levels
                     "count to either be 1 (no multisampling) or 4, at least as of April 2025 of "
                     "the spec. See https://www.w3.org/TR/webgpu/#texture-creation or "
                     "https://gpuweb.github.io/gpuweb/#multisample-state");
+    if (isCompressedFormat(format)) {
+        FILAMENT_CHECK_PRECONDITION(samples == 1)
+                << "Compressed textures do not support multisampling (" << +samples << " samples).";
+#if !defined(__EMSCRIPTEN__)
+        bool const supportsUnaligned =
+                device.HasFeature(wgpu::FeatureName::TextureCompressionUnaligned);
+#else
+        constexpr bool supportsUnaligned = false;
+#endif
+        FILAMENT_CHECK_PRECONDITION(supportsUnaligned ||
+                (width % mBlockWidth == 0 && height % mBlockHeight == 0))
+                << "Compressed texture dimensions (" << width << "x" << height
+                << ") must be a multiple of the block size (" << mBlockWidth << "x"
+                << mBlockHeight << ") because TextureCompressionUnaligned is not enabled.";
+        if (samplerType == SamplerType::SAMPLER_3D) {
+            bool const supports3D =
+                    ((isS3TCCompression(format) || isRGTCCompression(format) ||
+                             isBPTCCompression(format)) &&
+                            device.HasFeature(wgpu::FeatureName::TextureCompressionBCSliced3D)) ||
+                    (isASTCCompression(format) &&
+                            device.HasFeature(wgpu::FeatureName::TextureCompressionASTCSliced3D));
+            FILAMENT_CHECK_PRECONDITION(supports3D)
+                    << "3D compressed texture format " << static_cast<uint32_t>(format)
+                    << " is not supported by this WebGPU device.";
+        }
+    }
+    bool const isTransient = isTransientUsage(mWebGPUUsage);
     const wgpu::TextureDescriptor textureDescriptor{
         .label = getUserTextureLabel(samplerType),
         .usage = mWebGPUUsage,
@@ -234,8 +261,8 @@ WebGPUTexture::WebGPUTexture(const SamplerType samplerType, const uint8_t levels
         .format = mWebGPUFormat,
         .mipLevelCount = levels,
         .sampleCount = samples,
-        .viewFormatCount = 1,
-        .viewFormats = &mViewFormat,
+        .viewFormatCount = isTransient ? 0u : 1u,
+        .viewFormats = isTransient ? nullptr : &mViewFormat,
     };
     mArrayLayerCount = toArrayLayerCount(samplerType, textureDescriptor.size.depthOrArrayLayers);
     assert_invariant(textureDescriptor.format != wgpu::TextureFormat::Undefined &&
@@ -268,7 +295,7 @@ WebGPUTexture::WebGPUTexture(const SamplerType samplerType, const uint8_t levels
 WebGPUTexture::WebGPUTexture(WebGPUTexture const* src, const uint8_t baseLevel,
         const uint8_t levelCount) noexcept
     : HwTexture{ src->target, levelCount, src->samples, src->width, src->height, src->depth,
-          src->format, src->usage },
+          src->format, src->usage, static_cast<bool>(src->asynchronous) },
       mViewFormat{ src->mViewFormat },
       mMipmapGenerationStrategy{ src->mMipmapGenerationStrategy },
       mWebGPUFormat{ src->mWebGPUFormat },
@@ -291,10 +318,7 @@ WebGPUTexture::WebGPUTexture(WebGPUTexture const* src, const uint8_t baseLevel,
         mDefaultTextureView = makeTextureView(mDefaultMipLevel, levelCount, 0,
                 mDefaultBaseArrayLayer, src->getViewDimension());
     } else {
-        wgpu::TextureComponentSwizzleDescriptor swizzleDesc{};
-        swizzleDesc.swizzle = mSwizzle;
-        const wgpu::TextureViewDescriptor viewDesc{
-            .nextInChain = &swizzleDesc,
+        wgpu::TextureViewDescriptor viewDesc{
             .label = "swizzled_texture_view",
             .format = mTexture.GetFormat(),
             .dimension = src->getViewDimension(),
@@ -303,6 +327,12 @@ WebGPUTexture::WebGPUTexture(WebGPUTexture const* src, const uint8_t baseLevel,
             .baseArrayLayer = 0,
             .arrayLayerCount = mDefaultBaseArrayLayer,
         };
+        // b/508270158
+#if !defined(__EMSCRIPTEN__)
+        wgpu::TextureComponentSwizzleDescriptor swizzleDesc{};
+        swizzleDesc.swizzle = mSwizzle;
+        viewDesc.nextInChain = &swizzleDesc,
+#endif
         mDefaultTextureView = mTexture.CreateView(&viewDesc);
         FILAMENT_CHECK_POSTCONDITION(mDefaultTextureView)
                 << "Failed to create swizzled Texture view";
@@ -312,7 +342,7 @@ WebGPUTexture::WebGPUTexture(WebGPUTexture const* src, const uint8_t baseLevel,
 WebGPUTexture::WebGPUTexture(const WebGPUTexture* src,
         const wgpu::TextureComponentSwizzle nextSwizzle) noexcept
     : HwTexture{ src->target, src->levels, src->samples, src->width, src->height, src->depth,
-              src->format, src->usage},
+              src->format, src->usage, static_cast<bool>(src->asynchronous) },
       mViewFormat{ src->mViewFormat },
       mMipmapGenerationStrategy{ src->mMipmapGenerationStrategy },
       mWebGPUFormat{ src->mWebGPUFormat },
@@ -327,15 +357,18 @@ WebGPUTexture::WebGPUTexture(const WebGPUTexture* src,
       mDefaultBaseArrayLayer{ 0 },
       mMsaaSidecarTexture{src->mMsaaSidecarTexture},
       mSwizzle{ composeSwizzle(src->getSwizzle(), nextSwizzle) } {
-    wgpu::TextureComponentSwizzleDescriptor swizzleDesc{};
-    swizzleDesc.swizzle = mSwizzle;
 
-    const wgpu::TextureViewDescriptor viewDesc{
-        .nextInChain = &swizzleDesc,
+    wgpu::TextureViewDescriptor viewDesc{
         .label = "swizzled_texture_view",
         .format = mTexture.GetFormat(),
         .dimension = src->getViewDimension(),
     };
+    // b/508270158
+#if !defined(__EMSCRIPTEN__)
+    wgpu::TextureComponentSwizzleDescriptor swizzleDesc{};
+    swizzleDesc.swizzle = mSwizzle;
+    viewDesc.nextInChain = &swizzleDesc,
+#endif
     mDefaultTextureView = mTexture.CreateView(&viewDesc);
     FILAMENT_CHECK_POSTCONDITION(mDefaultTextureView) << "Failed to create swizzled Texture view";
 }
@@ -369,6 +402,8 @@ void WebGPUTexture::createMsaaSidecarTextureIfNotAlreadyCreated(const uint8_t sa
                    "updated (e.g. map of sidecar textures by sampleCount or something).";
         return; // we already have the sidecar created
     }
+    wgpu::TextureUsage const usage = mTexture.GetUsage();
+    bool const isTransient = isTransientUsage(usage);
     const wgpu::TextureDescriptor descriptor{
         .label = "msaa_sidecar_texture",
         .usage = mTexture.GetUsage(),
@@ -381,8 +416,8 @@ void WebGPUTexture::createMsaaSidecarTextureIfNotAlreadyCreated(const uint8_t sa
         .format = mTexture.GetFormat(),
         .mipLevelCount = mTexture.GetMipLevelCount(),
         .sampleCount = samples,
-        .viewFormatCount = 1,
-        .viewFormats = &mViewFormat,
+        .viewFormatCount = isTransient ? 0u : 1u,
+        .viewFormats = isTransient ? nullptr : &mViewFormat,
     };
     mMsaaSidecarTexture = device.CreateTexture(&descriptor);
     FILAMENT_CHECK_POSTCONDITION(mMsaaSidecarTexture) << "Failed to create MSAA sidecar texture";

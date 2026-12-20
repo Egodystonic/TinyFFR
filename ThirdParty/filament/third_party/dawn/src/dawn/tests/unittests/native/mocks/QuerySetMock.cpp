@@ -25,13 +25,15 @@
 // OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-#include "dawn/tests/unittests/native/mocks/QuerySetMock.h"
+#include "src/dawn/tests/unittests/native/mocks/QuerySetMock.h"
 
 namespace dawn::native {
 
 QuerySetMock::QuerySetMock(DeviceMock* device, const QuerySetDescriptor* descriptor)
     : QuerySetBase(device, descriptor) {
-    ON_CALL(*this, DestroyImpl).WillByDefault([this] { this->QuerySetBase::DestroyImpl(); });
+    ON_CALL(*this, DestroyImpl).WillByDefault([this](DestroyReason reason) {
+        this->QuerySetBase::DestroyImpl(reason);
+    });
 }
 
 QuerySetMock::~QuerySetMock() = default;

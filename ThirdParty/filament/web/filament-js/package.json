@@ -1,6 +1,6 @@
 {
   "name": "filament",
-  "version": "1.68.2",
+  "version": "1.82.0",
   "description": "Real-time physically based rendering engine",
   "main": "filament.js",
   "module": "filament.js",
@@ -18,7 +18,6 @@
     "filament.d.ts",
     "filament.js",
     "filament.wasm",
-    "filament-viewer.js",
     "README.md"
   ],
   "keywords": [

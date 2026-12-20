@@ -25,15 +25,15 @@
 // OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-#include "dawn/tests/unittests/native/mocks/BindGroupLayoutMock.h"
+#include "src/dawn/tests/unittests/native/mocks/BindGroupLayoutMock.h"
 
 namespace dawn::native {
 
 BindGroupLayoutMock::BindGroupLayoutMock(DeviceMock* device,
-                                         const BindGroupLayoutDescriptor* descriptor)
+                                         const UnpackedPtr<BindGroupLayoutDescriptor>& descriptor)
     : BindGroupLayoutInternalBase(device, descriptor) {
-    ON_CALL(*this, DestroyImpl).WillByDefault([this] {
-        this->BindGroupLayoutInternalBase::DestroyImpl();
+    ON_CALL(*this, DestroyImpl).WillByDefault([this](DestroyReason reason) {
+        this->BindGroupLayoutInternalBase::DestroyImpl(reason);
     });
 
     SetContentHash(ComputeContentHash());

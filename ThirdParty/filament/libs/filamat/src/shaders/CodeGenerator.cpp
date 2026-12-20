@@ -17,9 +17,12 @@
 #include "CodeGenerator.h"
 
 #include "MaterialInfo.h"
+
 #include "../PushConstantDefinitions.h"
 
 #include "generated/shaders.h"
+
+#include <private/filament/Variant.h>
 
 #include <backend/DriverEnums.h>
 
@@ -42,8 +45,8 @@ io::sstream& CodeGenerator::generateSeparator(io::sstream& out) {
     return out;
 }
 
-utils::io::sstream& CodeGenerator::generateCommonProlog(utils::io::sstream& out, ShaderStage stage,
-        MaterialInfo const& material, filament::Variant v) const {
+io::sstream& CodeGenerator::generateCommonProlog(io::sstream& out, ShaderStage const stage,
+        MaterialInfo const& material, filament::Variant const v, uint32_t const apiLevel) const {
     switch (mShaderModel) {
         case ShaderModel::MOBILE:
             // Vulkan requires version 310 or higher
@@ -202,71 +205,45 @@ utils::io::sstream& CodeGenerator::generateCommonProlog(utils::io::sstream& out,
         out << "#define FILAMENT_HAS_FEATURE_INSTANCING\n";
     }
 
-    // During compilation and optimization, __VERSION__ reflects the shader language version of the
-    // intermediate code, not the version of the final code. spirv-cross automatically adapts
-    // certain language features (e.g. fragment output) but leaves others untouched (e.g. sampler
-    // functions, bit shift operations). Client code may have to make decisions based on this
-    // information, so define a FILAMENT_EFFECTIVE_VERSION constant.
-    const char *effective_version;
-    if (mTargetLanguage == TargetLanguage::GLSL) {
-        effective_version = "__VERSION__";
-    } else {
-        switch (mShaderModel) {
-            case ShaderModel::MOBILE:
-                if (mFeatureLevel >= FeatureLevel::FEATURE_LEVEL_1) {
-                    effective_version = "300";
-                } else {
-                    effective_version = "100";
-                }
-                break;
-            case ShaderModel::DESKTOP:
-                if (mFeatureLevel >= FeatureLevel::FEATURE_LEVEL_2) {
-                    effective_version = "450";
-                } else {
-                    effective_version = "410";
-                }
-                break;
-            default:
-                assert(false);
-        }
-    }
-    generateDefine(out, "FILAMENT_EFFECTIVE_VERSION", effective_version);
-
     switch (material.stereoscopicType) {
     case StereoscopicType::INSTANCED:
-        generateDefine(out, "FILAMENT_STEREO_INSTANCED", true);
+        generateDefine(out, "FILAMENT_STEREO_INSTANCED");
         break;
     case StereoscopicType::MULTIVIEW:
-        generateDefine(out, "FILAMENT_STEREO_MULTIVIEW", true);
+        generateDefine(out, "FILAMENT_STEREO_MULTIVIEW");
         break;
     case StereoscopicType::NONE:
         break;
     }
 
     if (stage == ShaderStage::VERTEX) {
-        generateDefine(out, "FLIP_UV_ATTRIBUTE", material.flipUV);
-        generateDefine(out, "LEGACY_MORPHING", material.useLegacyMorphing);
+        if (material.flipUV) {
+            generateDefine(out, "FLIP_UV_ATTRIBUTE");
+        }
+        if (material.useLegacyMorphing) {
+            generateDefine(out, "LEGACY_MORPHING");
+        }
     }
     if (stage == ShaderStage::FRAGMENT) {
-        generateDefine(out, "FILAMENT_LINEAR_FOG", material.linearFog);
-        generateDefine(out, "FILAMENT_SHADOW_FAR_ATTENUATION", material.shadowFarAttenuation);
-        generateDefine(out, "MATERIAL_HAS_CUSTOM_DEPTH", material.userMaterialHasCustomDepth);
-    }
-
-    if (mTargetLanguage == TargetLanguage::SPIRV ||
-        mFeatureLevel >= FeatureLevel::FEATURE_LEVEL_1) {
-        if (stage == ShaderStage::VERTEX) {
-            generateDefine(out, "VARYING", "out");
-            generateDefine(out, "ATTRIBUTE", "in");
-        } else if (stage == ShaderStage::FRAGMENT) {
-            generateDefine(out, "VARYING", "in");
+        if (material.linearFog) {
+            generateDefine(out, "FILAMENT_LINEAR_FOG");
         }
-    } else {
-        generateDefine(out, "VARYING", "varying");
-        generateDefine(out, "ATTRIBUTE", "attribute");
+        if (material.shadowFarAttenuation) {
+            generateDefine(out, "FILAMENT_SHADOW_FAR_ATTENUATION");
+        }
+        if (material.userMaterialHasCustomDepth) {
+            generateDefine(out, "MATERIAL_HAS_CUSTOM_DEPTH");
+        }
     }
 
-    auto getShadingDefine = [](Shading shading) -> const char* {
+    if (stage == ShaderStage::VERTEX) {
+        generateValueDefine(out, "VARYING", "out");
+        generateValueDefine(out, "ATTRIBUTE", "in");
+    } else if (stage == ShaderStage::FRAGMENT) {
+        generateValueDefine(out, "VARYING", "in");
+    }
+
+    auto getShadingDefine = [](Shading const shading) -> const char* {
         switch (shading) {
             case Shading::LIT:                 return "SHADING_MODEL_LIT";
             case Shading::UNLIT:               return "SHADING_MODEL_UNLIT";
@@ -276,7 +253,7 @@ utils::io::sstream& CodeGenerator::generateCommonProlog(utils::io::sstream& out,
         }
     };
 
-    generateDefine(out, getShadingDefine(material.shading), true);
+    generateDefine(out, getShadingDefine(material.shading));
 
     generateQualityDefine(out, material.quality);
 
@@ -308,7 +285,14 @@ utils::io::sstream& CodeGenerator::generateCommonProlog(utils::io::sstream& out,
         // More information at https://github.com/gpuweb/gpuweb/issues/572#issuecomment-649760005
         out << "const int CONFIG_MAX_INSTANCES = " << (int)CONFIG_MAX_INSTANCES << ";\n";
         out << "const int CONFIG_FROXEL_BUFFER_HEIGHT = 2048;\n";
-        out << "const int CONFIG_FROXEL_RECORD_BUFFER_HEIGHT = 16384;\n";
+        // In WebGPU, Dawn enforces that the descriptor binding size must be >= the shader's
+        // declared minBindingSize (height * 16 bytes). Since WebGPU doesn't support specialization
+        // constants for UBO sizes, we must hardcode WebGPU minspec in both places.
+        // With a WebGPU UBO minspec of 64 KiB (65536 bytes), height is set to 65536 / 16 = 4096.
+        out << "const int CONFIG_FROXEL_RECORD_BUFFER_HEIGHT = 4096;\n";
+        // Unlike the layout constants above, other specialization constants generated below
+        // remain WGSL overrides whose defaults are specialized by WebGPUProgram before it creates
+        // the shader module.
     } else {
         generateSpecializationConstant(out, "CONFIG_MAX_INSTANCES",
                 +ReservedSpecializationConstants::CONFIG_MAX_INSTANCES, (int)CONFIG_MAX_INSTANCES);
@@ -317,8 +301,9 @@ utils::io::sstream& CodeGenerator::generateCommonProlog(utils::io::sstream& out,
         generateSpecializationConstant(out, "CONFIG_FROXEL_BUFFER_HEIGHT",
                 +ReservedSpecializationConstants::CONFIG_FROXEL_BUFFER_HEIGHT, 1024);
 
+        // With a GLES UBO minspec of 16 KiB (16384 bytes), height is set to 16384 / 16 = 1024.
         generateSpecializationConstant(out, "CONFIG_FROXEL_RECORD_BUFFER_HEIGHT",
-                +ReservedSpecializationConstants::CONFIG_FROXEL_RECORD_BUFFER_HEIGHT, 16384);
+                +ReservedSpecializationConstants::CONFIG_FROXEL_RECORD_BUFFER_HEIGHT, 1024);
     }
 
     // directional shadowmap visualization
@@ -351,6 +336,9 @@ utils::io::sstream& CodeGenerator::generateCommonProlog(utils::io::sstream& out,
     // example), we'd run into a GPU crash.
     out << "#define CONFIG_MAX_STEREOSCOPIC_EYES " << (int) CONFIG_MAX_STEREOSCOPIC_EYES << "\n";
 
+    out << "#define CONFIG_MAX_EXTRA_DIRECTIONAL_LIGHTS "
+        << (int) CONFIG_MAX_EXTRA_DIRECTIONAL_LIGHTS << "\n";
+
     if (mFeatureLevel == FeatureLevel::FEATURE_LEVEL_0) {
         // On ES2 since we don't have post-processing, we need to emulate EGL_GL_COLORSPACE_KHR,
         // when it's not supported.
@@ -358,39 +346,49 @@ utils::io::sstream& CodeGenerator::generateCommonProlog(utils::io::sstream& out,
                 +ReservedSpecializationConstants::CONFIG_SRGB_SWAPCHAIN_EMULATION, false);
     }
 
+    bool const isDepthVariant = filament::Variant::isValidDepthVariant(v);
+    if (isDepthVariant) {
+        out << "const bool RUNTIME_CONFIG_HAS_DYNAMIC_LIGHTING = false;\n";
+        out << "const bool RUNTIME_CONFIG_HAS_EXTRA_DIRECTIONAL_LIGHTS = false;\n";
+        out << "const bool RUNTIME_CONFIG_HAS_DIRECTIONAL_LIGHTING = false;\n";
+        out << "const bool RUNTIME_CONFIG_HAS_FOG = false;\n";
+        out << "const bool RUNTIME_CONFIG_HAS_SHADOWING = false;\n";
+    } else {
+        bool const litVariants = material.isLit || material.hasShadowMultiplier;
+        generateSpecializationConstant(out, "RUNTIME_CONFIG_HAS_DYNAMIC_LIGHTING",
+                CONFIG_MAX_RESERVED_SPEC_CONSTANTS +
+                        +DynamicSpecializationConstants::RUNTIME_CONFIG_HAS_DYNAMIC_LIGHTING,
+                litVariants);
+        generateSpecializationConstant(out, "RUNTIME_CONFIG_HAS_EXTRA_DIRECTIONAL_LIGHTS",
+                CONFIG_MAX_RESERVED_SPEC_CONSTANTS + +DynamicSpecializationConstants::
+                        RUNTIME_CONFIG_HAS_EXTRA_DIRECTIONAL_LIGHTS,
+                false);
+        generateSpecializationConstant(out, "RUNTIME_CONFIG_HAS_DIRECTIONAL_LIGHTING",
+                CONFIG_MAX_RESERVED_SPEC_CONSTANTS + +DynamicSpecializationConstants::
+                        RUNTIME_CONFIG_HAS_DIRECTIONAL_LIGHTING,
+                litVariants);
+        generateSpecializationConstant(out, "RUNTIME_CONFIG_HAS_FOG",
+                CONFIG_MAX_RESERVED_SPEC_CONSTANTS +
+                        +DynamicSpecializationConstants::RUNTIME_CONFIG_HAS_FOG,
+                false);
+        generateSpecializationConstant(out, "RUNTIME_CONFIG_HAS_SHADOWING",
+                CONFIG_MAX_RESERVED_SPEC_CONSTANTS +
+                        +DynamicSpecializationConstants::RUNTIME_CONFIG_HAS_SHADOWING,
+                false);
+    }
+
     out << '\n';
     out << SHADERS_COMMON_DEFINES_GLSL_DATA;
 
-    if (material.featureLevel == FeatureLevel::FEATURE_LEVEL_0 &&
-            (mFeatureLevel > FeatureLevel::FEATURE_LEVEL_0
-                    || mTargetLanguage == TargetLanguage::SPIRV)) {
-        // Insert compatibility definitions for ESSL 1.0 functions which were removed in ESSL 3.0.
-
-        // This is the minimum required value according to the OpenGL ES Shading Language Version
-        // 1.00 document. glslang forbids defining symbols beginning with gl_ as const, hence the
-        // #define.
-        generateDefine(out, "gl_MaxVaryingVectors", "8");
-
-        generateDefine(out, "texture2D", "texture");
-        generateDefine(out, "texture2DProj", "textureProj");
-        generateDefine(out, "texture3D", "texture");
-        generateDefine(out, "texture3DProj", "textureProj");
-        generateDefine(out, "textureCube", "texture");
-
-        if (stage == ShaderStage::VERTEX) {
-            generateDefine(out, "texture2DLod", "textureLod");
-            generateDefine(out, "texture2DProjLod", "textureProjLod");
-            generateDefine(out, "texture3DLod", "textureLod");
-            generateDefine(out, "texture3DProjLod", "textureProjLod");
-            generateDefine(out, "textureCubeLod", "textureLod");
-        }
-    }
+    // Api level enforcement.
+    generateValueDefine(out, "CLIENT_MATERIAL_API_LEVEL", apiLevel);
+    generateValueDefine(out, "UNSTABLE_MATERIAL_API_LEVEL", UNSTABLE_MATERIAL_API_LEVEL);
 
     out << "\n";
     return out;
 }
 
-Precision CodeGenerator::getDefaultPrecision(ShaderStage stage) const {
+Precision CodeGenerator::getDefaultPrecision(ShaderStage const stage) const {
     switch (stage) {
         case ShaderStage::VERTEX:
             return Precision::HIGH;
@@ -420,7 +418,7 @@ io::sstream& CodeGenerator::generateCommonEpilog(io::sstream& out) {
     return out;
 }
 
-io::sstream& CodeGenerator::generateSurfaceTypes(io::sstream& out, ShaderStage stage) {
+io::sstream& CodeGenerator::generateSurfaceTypes(io::sstream& out, ShaderStage const stage) {
     out << '\n';
     switch (stage) {
         case ShaderStage::VERTEX:
@@ -437,7 +435,7 @@ io::sstream& CodeGenerator::generateSurfaceTypes(io::sstream& out, ShaderStage s
     return out;
 }
 
-io::sstream& CodeGenerator::generateSurfaceMain(io::sstream& out, ShaderStage stage) {
+io::sstream& CodeGenerator::generateSurfaceMain(io::sstream& out, ShaderStage const stage) {
     switch (stage) {
         case ShaderStage::VERTEX:
             out << SHADERS_SURFACE_MAIN_VS_DATA;
@@ -452,7 +450,7 @@ io::sstream& CodeGenerator::generateSurfaceMain(io::sstream& out, ShaderStage st
     return out;
 }
 
-io::sstream& CodeGenerator::generatePostProcessMain(io::sstream& out, ShaderStage stage) {
+io::sstream& CodeGenerator::generatePostProcessMain(io::sstream& out, ShaderStage const stage) {
     if (stage == ShaderStage::VERTEX) {
         out << SHADERS_POST_PROCESS_MAIN_VS_DATA;
     } else if (stage == ShaderStage::FRAGMENT) {
@@ -461,42 +459,44 @@ io::sstream& CodeGenerator::generatePostProcessMain(io::sstream& out, ShaderStag
     return out;
 }
 
-io::sstream& CodeGenerator::generateCommonVariable(io::sstream& out, ShaderStage stage,
-        const MaterialBuilder::CustomVariable& variable, size_t index) {
+io::sstream& CodeGenerator::generateCommonVariable(io::sstream& out, ShaderStage const stage,
+        const MaterialBuilder::CustomVariable& variable, const size_t index) {
     auto const& name = variable.name;
     const char* precisionString = getPrecisionQualifier(variable.precision);
     if (!name.empty()) {
         if (stage == ShaderStage::VERTEX) {
             out << "\n#define VARIABLE_CUSTOM" << index << " " << name.c_str() << "\n";
             out << "\n#define VARIABLE_CUSTOM_AT" << index << " variable_" << name.c_str() << "\n";
-            out << "LAYOUT_LOCATION(" << index << ") VARYING " << precisionString << " vec4 variable_" << name.c_str() << ";\n";
+            out << "LAYOUT_LOCATION(" << index << ") SHADING_INTERPOLATION VARYING "
+                << precisionString << " vec4 variable_" << name.c_str() << ";\n";
         } else if (stage == ShaderStage::FRAGMENT) {
             if (!variable.hasPrecision && variable.precision == Precision::DEFAULT) {
                 // for backward compatibility
                 precisionString = "highp";
             }
-            out << "\nLAYOUT_LOCATION(" << index << ") VARYING " << precisionString << " vec4 variable_" << name.c_str() << ";\n";
+            out << "\nLAYOUT_LOCATION(" << index << ") SHADING_INTERPOLATION VARYING "
+                << precisionString << " vec4 variable_" << name.c_str() << ";\n";
         }
     }
     return out;
 }
 
-io::sstream& CodeGenerator::generateSurfaceShaderInputs(io::sstream& out, ShaderStage stage,
-        const AttributeBitset& attributes, Interpolation interpolation,
-        MaterialBuilder::PushConstantList const& pushConstants) const {
+io::sstream& CodeGenerator::generateSurfaceShaderInputs(io::sstream& out, ShaderStage const stage,
+        const AttributeBitset& attributes, Interpolation const interpolation,
+        MaterialBuilder::PushConstantList const& pushConstants, uint32_t const pushConstantOffset) const {
     auto const& attributeDatabase = MaterialBuilder::getAttributeDatabase();
 
     const char* shading = getInterpolationQualifier(interpolation);
     out << "#define SHADING_INTERPOLATION " << shading << "\n";
 
     out << "\n";
-    attributes.forEachSetBit([&out, &attributeDatabase](size_t i) {
-        generateDefine(out, attributeDatabase[i].getDefineName().c_str(), true);
+    attributes.forEachSetBit([&out, &attributeDatabase](size_t const i) {
+        generateDefine(out, attributeDatabase[i].getDefineName().c_str());
     });
 
     if (stage == ShaderStage::VERTEX) {
         out << "\n";
-        attributes.forEachSetBit([&out, &attributeDatabase, this](size_t i) {
+        attributes.forEachSetBit([&out, &attributeDatabase, this](size_t const i) {
             auto const& attribute = attributeDatabase[i];
             assert_invariant( i == attribute.location );
             if (mTargetLanguage == TargetLanguage::SPIRV ||
@@ -509,18 +509,18 @@ io::sstream& CodeGenerator::generateSurfaceShaderInputs(io::sstream& out, Shader
         });
 
         out << "\n";
-        generatePushConstants(out, pushConstants, attributes.size());
     }
+    generatePushConstants(out, pushConstants, attributes.size(), pushConstantOffset);
 
     out << "\n";
     out << SHADERS_SURFACE_VARYINGS_GLSL_DATA;
     return out;
 }
 
-io::sstream& CodeGenerator::generateOutput(io::sstream& out, ShaderStage stage,
-        const CString& name, size_t index,
-        MaterialBuilder::VariableQualifier qualifier,
-        MaterialBuilder::Precision precision,
+io::sstream& CodeGenerator::generateOutput(io::sstream& out, ShaderStage const stage,
+        const CString& name, size_t const index,
+        MaterialBuilder::VariableQualifier const qualifier,
+        MaterialBuilder::Precision const precision,
         MaterialBuilder::OutputType outputType) const {
     if (name.empty() || stage == ShaderStage::VERTEX) {
         return out;
@@ -584,7 +584,7 @@ io::sstream& CodeGenerator::generateOutput(io::sstream& out, ShaderStage stage,
 }
 
 
-io::sstream& CodeGenerator::generateSurfaceDepthMain(io::sstream& out, ShaderStage stage) {
+io::sstream& CodeGenerator::generateSurfaceDepthMain(io::sstream& out, ShaderStage const stage) {
     assert(stage != ShaderStage::VERTEX);
     if (stage == ShaderStage::FRAGMENT) {
         out << SHADERS_SURFACE_DEPTH_MAIN_FS_DATA;
@@ -592,8 +592,8 @@ io::sstream& CodeGenerator::generateSurfaceDepthMain(io::sstream& out, ShaderSta
     return out;
 }
 
-const char* CodeGenerator::getUniformPrecisionQualifier(UniformType type, Precision precision,
-        Precision uniformPrecision, Precision defaultPrecision) noexcept {
+const char* CodeGenerator::getUniformPrecisionQualifier(UniformType const type, Precision precision,
+        Precision const uniformPrecision, Precision const defaultPrecision) noexcept {
     if (!hasPrecision(type)) {
         // some types like bool can't have a precision qualifier
         return "";
@@ -612,13 +612,13 @@ const char* CodeGenerator::getUniformPrecisionQualifier(UniformType type, Precis
     return getPrecisionQualifier(precision);
 }
 
-utils::io::sstream& CodeGenerator::generateBuffers(utils::io::sstream& out,
+io::sstream& CodeGenerator::generateBuffers(io::sstream& out,
         MaterialInfo::BufferContainer const& buffers) const {
 
     for (auto const* buffer : buffers) {
 
         // FIXME: we need to get the bindings for the SSBOs and that will depend on the samplers
-        backend::descriptor_binding_t binding = 0;
+        descriptor_binding_t binding = 0;
 
         if (mTargetApi == TargetApi::OPENGL) {
             // For OpenGL, the set is not used bug the binding must be unique.
@@ -630,9 +630,9 @@ utils::io::sstream& CodeGenerator::generateBuffers(utils::io::sstream& out,
     return out;
 }
 
-io::sstream& CodeGenerator::generateUniforms(io::sstream& out, ShaderStage stage,
-        filament::DescriptorSetBindingPoints set,
-        filament::backend::descriptor_binding_t binding,
+io::sstream& CodeGenerator::generateUniforms(io::sstream& out, ShaderStage const stage,
+        DescriptorSetBindingPoints const set,
+        descriptor_binding_t binding,
         const BufferInterfaceBlock& uib) const {
 
     if (mTargetApi == TargetApi::OPENGL) {
@@ -645,7 +645,7 @@ io::sstream& CodeGenerator::generateUniforms(io::sstream& out, ShaderStage stage
 
 io::sstream& CodeGenerator::generateInterfaceFields(io::sstream& out,
         FixedCapacityVector<BufferInterfaceBlock::FieldInfo> const& infos,
-        Precision defaultPrecision) const {
+        Precision const defaultPrecision) const {
     Precision const uniformPrecision = getDefaultUniformPrecision();
 
     for (auto const& info : infos) {
@@ -694,9 +694,9 @@ io::sstream& CodeGenerator::generateUboAsPlainUniforms(io::sstream& out, ShaderS
     return out;
 }
 
-io::sstream& CodeGenerator::generateBufferInterfaceBlock(io::sstream& out, ShaderStage stage,
-        filament::DescriptorSetBindingPoints set,
-        filament::backend::descriptor_binding_t binding,
+io::sstream& CodeGenerator::generateBufferInterfaceBlock(io::sstream& out, ShaderStage const stage,
+        DescriptorSetBindingPoints const set,
+        descriptor_binding_t const binding,
         const BufferInterfaceBlock& uib) const {
     if (uib.isEmptyForFeatureLevel(mFeatureLevel)) {
         return out;
@@ -764,7 +764,7 @@ io::sstream& CodeGenerator::generateBufferInterfaceBlock(io::sstream& out, Shade
     if (uib.getTarget() == BufferInterfaceBlock::Target::SSBO) {
         uint8_t qualifiers = uib.getQualifier();
         while (qualifiers) {
-            uint8_t const mask = 1u << utils::ctz(unsigned(qualifiers));
+            uint8_t const mask = 1u << ctz(unsigned(qualifiers));
             switch (BufferInterfaceBlock::Qualifier(qualifiers & mask)) {
                 case BufferInterfaceBlock::Qualifier::COHERENT:  out << "coherent "; break;
                 case BufferInterfaceBlock::Qualifier::WRITEONLY: out << "writeonly "; break;
@@ -785,9 +785,9 @@ io::sstream& CodeGenerator::generateBufferInterfaceBlock(io::sstream& out, Shade
     return out;
 }
 
-io::sstream& CodeGenerator::generateCommonSamplers(utils::io::sstream& out,
-        filament::DescriptorSetBindingPoints set,
-        filament::SamplerInterfaceBlock::SamplerInfoList const& list) const {
+io::sstream& CodeGenerator::generateCommonSamplers(io::sstream& out,
+        DescriptorSetBindingPoints const set,
+        SamplerInterfaceBlock::SamplerInfoList const& list) const {
     if (list.empty()) {
         return out;
     }
@@ -859,7 +859,7 @@ io::sstream& CodeGenerator::generatePostProcessSubpass(io::sstream& out, Subpass
 }
 
 void CodeGenerator::fixupExternalSamplers(
-        std::string& shader, SamplerInterfaceBlock const& sib, FeatureLevel featureLevel) noexcept {
+        std::string& shader, SamplerInterfaceBlock const& sib, FeatureLevel const featureLevel) noexcept {
     auto const& infos = sib.getSamplerInfoList();
     if (infos.empty()) {
         return;
@@ -902,51 +902,42 @@ void CodeGenerator::fixupExternalSamplers(
 }
 
 
-io::sstream& CodeGenerator::generateDefine(io::sstream& out, const char* name, bool value) {
-    if (value) {
-        out << "#define " << name << "\n";
-    }
+io::sstream& CodeGenerator::generateDefine(io::sstream& out, const char* name) {
+    out << "#define " << name << "\n";
     return out;
 }
 
-io::sstream& CodeGenerator::generateDefine(io::sstream& out, const char* name, uint32_t value) {
+io::sstream& CodeGenerator::generateValueDefine(io::sstream& out, const char* name, uint32_t const value) {
     out << "#define " << name << " " << value << "\n";
     return out;
 }
 
-io::sstream& CodeGenerator::generateDefine(io::sstream& out, const char* name, const char* string) {
+io::sstream& CodeGenerator::generateValueDefine(io::sstream& out, const char* name,
+        const char* string) {
     out << "#define " << name << " " << string << "\n";
     return out;
 }
 
 io::sstream& CodeGenerator::generateIndexedDefine(io::sstream& out, const char* name,
-        uint32_t index, uint32_t value) {
+        uint32_t const index, uint32_t const value) {
     out << "#define " << name << index << " " << value << "\n";
     return out;
 }
 
 struct SpecializationConstantFormatter {
-    std::string operator()(int value) noexcept { return std::to_string(value); }
-    std::string operator()(float value) noexcept { return std::to_string(value); }
-    std::string operator()(bool value) noexcept { return value ? "true" : "false"; }
+    std::string operator()(int const value) noexcept { return std::to_string(value); }
+    std::string operator()(float const value) noexcept { return std::to_string(value); }
+    std::string operator()(bool const value) noexcept { return value ? "true" : "false"; }
 };
 
-utils::io::sstream& CodeGenerator::generateSpecializationConstant(utils::io::sstream& out,
-        const char* name, uint32_t id, std::variant<int, float, bool> value) const {
+io::sstream& CodeGenerator::generateSpecializationConstant(io::sstream& out,
+        const char* name, uint32_t const id, std::variant<int, float, bool> value) const {
 
     std::string const constantString = std::visit(SpecializationConstantFormatter(), value);
 
     static const char* types[] = { "int", "float", "bool" };
 
-    // Spec constants aren't fully supported in Tint,
-    // workaround until https://issues.chromium.org/issues/42250586 is resolved
-    if (mTargetApi == TargetApi::WEBGPU) {
-        std::string const variableName = "FILAMENT_SPEC_CONST_" + std::to_string(id) + "_" + name;
-        out << " const " << types[value.index()] << " " << variableName << " = " << constantString << ";\n";
-        out << types[value.index()] << " " << name << " =  " << variableName << ";\n";
-        return out;
-    }
-    if (mTargetLanguage == MaterialBuilderBase::TargetLanguage::SPIRV) {
+    if (mTargetLanguage == TargetLanguage::SPIRV) {
         out << "layout (constant_id = " << id << ") const "
             << types[value.index()] << " " << name << " = " << constantString << ";\n";
     } else {
@@ -959,8 +950,9 @@ utils::io::sstream& CodeGenerator::generateSpecializationConstant(utils::io::sst
     return out;
 }
 
-utils::io::sstream& CodeGenerator::generatePushConstants(utils::io::sstream& out,
-        MaterialBuilder::PushConstantList const& pushConstants, size_t const layoutLocation) const {
+io::sstream& CodeGenerator::generatePushConstants(io::sstream& out,
+        MaterialBuilder::PushConstantList const& pushConstants, size_t const layoutLocation,
+        uint32_t startOffset) const {
     if (UTILS_UNLIKELY(pushConstants.empty())) {
         return out;
     }
@@ -976,39 +968,22 @@ utils::io::sstream& CodeGenerator::generatePushConstants(utils::io::sstream& out
                 return "float";
         }
     };
-    // This is a workaround for WebGPU not supporting push constants for skinning.
-    // We replace the push constant with a regular constant struct initialized to 0.
-    if (mTargetApi == TargetApi::WEBGPU) {
-        assert_invariant(
-                pushConstants.size() == 1 &&
-                "The current workaround for WebGPU push constants assumes for now that only 1");
-        assert_invariant(pushConstants[0].name == CString("morphingBufferOffset") &&
-                         "The current workaround for WebGPU push constants assumes only the "
-                         "morphingBufferOffset constant is present.");
-        assert_invariant(pushConstants[0].type == ConstantType::INT &&
-                         "The current workaround for WebGPU push constants assumes "
-                         "morphingBufferOffset is an integer type.");
-        out << "struct " << STRUCT_NAME << " {\n";
-        for (auto const& constant: pushConstants) {
-            out << "    " << getType(constant.type) << " " << constant.name.c_str() << ";\n";
-        }
-        out << "};\n";
-        out << "const " << STRUCT_NAME << " " << PUSH_CONSTANT_STRUCT_VAR_NAME << " = "
-            << STRUCT_NAME << "(0);\n";
-        return out;
-    }
-
     bool const outputSpirv =
             mTargetLanguage == TargetLanguage::SPIRV && mTargetApi != TargetApi::OPENGL;
     if (outputSpirv) {
-        out << "layout(push_constant) uniform " << STRUCT_NAME << " {\n ";
+        out << "layout(push_constant) uniform " << STRUCT_NAME << " {\n";
     } else {
         out << "struct " << STRUCT_NAME << " {\n";
     }
 
     for (auto const& constant: pushConstants) {
+        if (outputSpirv && startOffset != 0) {
+            out << "layout(offset=" << startOffset << ") ";
+            startOffset = 0;
+        }
         out << getType(constant.type) << " " << constant.name.c_str() << ";\n";
     }
+
 
     if (outputSpirv) {
         out << "} " << PUSH_CONSTANT_STRUCT_VAR_NAME << ";\n";
@@ -1021,14 +996,14 @@ utils::io::sstream& CodeGenerator::generatePushConstants(utils::io::sstream& out
 }
 
 io::sstream& CodeGenerator::generateMaterialProperty(io::sstream& out,
-        MaterialBuilder::Property property, bool isSet) {
+        MaterialBuilder::Property const property, bool const isSet) {
     if (isSet) {
         out << "#define " << "MATERIAL_HAS_" << getConstantName(property) << "\n";
     }
     return out;
 }
 
-io::sstream& CodeGenerator::generateQualityDefine(io::sstream& out, ShaderQuality quality) const {
+io::sstream& CodeGenerator::generateQualityDefine(io::sstream& out, ShaderQuality const quality) const {
     out << "#define FILAMENT_QUALITY_LOW    0\n";
     out << "#define FILAMENT_QUALITY_NORMAL 1\n";
     out << "#define FILAMENT_QUALITY_HIGH   2\n";
@@ -1058,7 +1033,7 @@ io::sstream& CodeGenerator::generateQualityDefine(io::sstream& out, ShaderQualit
     return out;
 }
 
-io::sstream& CodeGenerator::generateSurfaceCommon(io::sstream& out, ShaderStage stage) {
+io::sstream& CodeGenerator::generateSurfaceCommon(io::sstream& out, ShaderStage const stage) {
     out << SHADERS_COMMON_MATH_GLSL_DATA;
     switch (stage) {
         case ShaderStage::VERTEX:
@@ -1080,7 +1055,7 @@ io::sstream& CodeGenerator::generateSurfaceCommon(io::sstream& out, ShaderStage 
     return out;
 }
 
-io::sstream& CodeGenerator::generatePostProcessCommon(io::sstream& out, ShaderStage stage) {
+io::sstream& CodeGenerator::generatePostProcessCommon(io::sstream& out, ShaderStage const stage) {
     out << SHADERS_COMMON_MATH_GLSL_DATA;
     if (stage == ShaderStage::VERTEX) {
     } else if (stage == ShaderStage::FRAGMENT) {
@@ -1090,7 +1065,7 @@ io::sstream& CodeGenerator::generatePostProcessCommon(io::sstream& out, ShaderSt
     return out;
 }
 
-io::sstream& CodeGenerator::generateSurfaceFog(io::sstream& out, ShaderStage stage) {
+io::sstream& CodeGenerator::generateSurfaceFog(io::sstream& out, ShaderStage const stage) {
     if (stage == ShaderStage::VERTEX) {
     } else if (stage == ShaderStage::FRAGMENT) {
         out << SHADERS_SURFACE_FOG_FS_DATA;
@@ -1098,7 +1073,7 @@ io::sstream& CodeGenerator::generateSurfaceFog(io::sstream& out, ShaderStage sta
     return out;
 }
 
-io::sstream& CodeGenerator::generateSurfaceMaterial(io::sstream& out, ShaderStage stage) {
+io::sstream& CodeGenerator::generateSurfaceMaterial(io::sstream& out, ShaderStage const stage) {
     if (stage == ShaderStage::VERTEX) {
         out << SHADERS_SURFACE_MATERIAL_INPUTS_VS_DATA;
     } else if (stage == ShaderStage::FRAGMENT) {
@@ -1107,7 +1082,7 @@ io::sstream& CodeGenerator::generateSurfaceMaterial(io::sstream& out, ShaderStag
     return out;
 }
 
-io::sstream& CodeGenerator::generatePostProcessInputs(io::sstream& out, ShaderStage stage) {
+io::sstream& CodeGenerator::generatePostProcessInputs(io::sstream& out, ShaderStage const stage) {
     if (stage == ShaderStage::VERTEX) {
         out << SHADERS_POST_PROCESS_INPUTS_VS_DATA;
     } else if (stage == ShaderStage::FRAGMENT) {
@@ -1116,7 +1091,7 @@ io::sstream& CodeGenerator::generatePostProcessInputs(io::sstream& out, ShaderSt
     return out;
 }
 
-io::sstream& CodeGenerator::generatePostProcessGetters(io::sstream& out, ShaderStage stage) {
+io::sstream& CodeGenerator::generatePostProcessGetters(io::sstream& out, ShaderStage const stage) {
     out << SHADERS_COMMON_GETTERS_GLSL_DATA;
     if (stage == ShaderStage::VERTEX) {
         out << SHADERS_POST_PROCESS_GETTERS_VS_DATA;
@@ -1125,7 +1100,7 @@ io::sstream& CodeGenerator::generatePostProcessGetters(io::sstream& out, ShaderS
     return out;
 }
 
-io::sstream& CodeGenerator::generateSurfaceGetters(io::sstream& out, ShaderStage stage) {
+io::sstream& CodeGenerator::generateSurfaceGetters(io::sstream& out, ShaderStage const stage) {
     out << SHADERS_COMMON_GETTERS_GLSL_DATA;
     switch (stage) {
         case ShaderStage::VERTEX:
@@ -1141,18 +1116,18 @@ io::sstream& CodeGenerator::generateSurfaceGetters(io::sstream& out, ShaderStage
     return out;
 }
 
-io::sstream& CodeGenerator::generateSurfaceParameters(io::sstream& out, ShaderStage stage) {
+io::sstream& CodeGenerator::generateSurfaceParameters(io::sstream& out, ShaderStage const stage) {
     if (stage == ShaderStage::FRAGMENT) {
         out << SHADERS_SURFACE_SHADING_PARAMETERS_FS_DATA;
     }
     return out;
 }
 
-io::sstream& CodeGenerator::generateSurfaceLit(io::sstream& out, ShaderStage stage,
-        filament::Variant variant, Shading shading, bool customSurfaceShading) {
+io::sstream& CodeGenerator::generateSurfaceLit(io::sstream& out, ShaderStage const stage,
+        bool const hasShadowing, Shading const shading, bool const customSurfaceShading) {
     if (stage == ShaderStage::FRAGMENT) {
         out << SHADERS_SURFACE_LIGHTING_FS_DATA;
-        if (filament::Variant::isShadowReceiverVariant(variant)) {
+        if (hasShadowing) {
             out << SHADERS_SURFACE_SHADOWING_FS_DATA;
         }
 
@@ -1183,24 +1158,18 @@ io::sstream& CodeGenerator::generateSurfaceLit(io::sstream& out, ShaderStage sta
 
         out << SHADERS_SURFACE_AMBIENT_OCCLUSION_FS_DATA;
         out << SHADERS_SURFACE_LIGHT_INDIRECT_FS_DATA;
-
-        if (variant.hasDirectionalLighting()) {
-            out << SHADERS_SURFACE_LIGHT_DIRECTIONAL_FS_DATA;
-        }
-        if (variant.hasDynamicLighting()) {
-            out << SHADERS_SURFACE_LIGHT_PUNCTUAL_FS_DATA;
-        }
-
+        out << SHADERS_SURFACE_LIGHT_DIRECTIONAL_FS_DATA;
+        out << SHADERS_SURFACE_LIGHT_PUNCTUAL_FS_DATA;
         out << SHADERS_SURFACE_SHADING_LIT_FS_DATA;
     }
     return out;
 }
 
-io::sstream& CodeGenerator::generateSurfaceUnlit(io::sstream& out, ShaderStage stage,
-        filament::Variant variant, bool hasShadowMultiplier) {
+io::sstream& CodeGenerator::generateSurfaceUnlit(io::sstream& out, ShaderStage const stage,
+        bool const hasShadowing, bool const hasShadowMultiplier) {
     if (stage == ShaderStage::FRAGMENT) {
         if (hasShadowMultiplier) {
-            if (filament::Variant::isShadowReceiverVariant(variant)) {
+            if (hasShadowing) {
                 out << SHADERS_SURFACE_SHADOWING_FS_DATA;
             }
         }
@@ -1209,8 +1178,8 @@ io::sstream& CodeGenerator::generateSurfaceUnlit(io::sstream& out, ShaderStage s
     return out;
 }
 
-io::sstream& CodeGenerator::generateSurfaceReflections(utils::io::sstream& out,
-        ShaderStage stage) {
+io::sstream& CodeGenerator::generateSurfaceReflections(io::sstream& out,
+        ShaderStage const stage) {
     if (stage == ShaderStage::FRAGMENT) {
         out << SHADERS_SURFACE_LIGHTING_FS_DATA;
         out << SHADERS_SURFACE_LIGHT_REFLECTIONS_FS_DATA;
@@ -1220,7 +1189,7 @@ io::sstream& CodeGenerator::generateSurfaceReflections(utils::io::sstream& out,
 }
 
 /* static */
-char const* CodeGenerator::getConstantName(MaterialBuilder::Property property) noexcept {
+char const* CodeGenerator::getConstantName(MaterialBuilder::Property const property) noexcept {
     using Property = MaterialBuilder::Property;
     switch (property) {
         case Property::BASE_COLOR:                  return "BASE_COLOR";
@@ -1248,15 +1217,25 @@ char const* CodeGenerator::getConstantName(MaterialBuilder::Property property) n
         case Property::ABSORPTION:                  return "ABSORPTION";
         case Property::TRANSMISSION:                return "TRANSMISSION";
         case Property::IOR:                         return "IOR";
+        case Property::DISPERSION:                  return "DISPERSION";
         case Property::MICRO_THICKNESS:             return "MICRO_THICKNESS";
         case Property::BENT_NORMAL:                 return "BENT_NORMAL";
         case Property::SPECULAR_FACTOR:             return "SPECULAR_FACTOR";
         case Property::SPECULAR_COLOR_FACTOR:       return "SPECULAR_COLOR_FACTOR";
         case Property::SHADOW_STRENGTH:             return "SHADOW_STRENGTH";
+        case Property::CLIP_SPACE_POSITION:         return "CLIP_SPACE_POSITION";
+        case Property::SECOND_ROUGHNESS:            return "SECOND_ROUGHNESS";
+        case Property::SECOND_ROUGHNESS_WEIGHT:     return "SECOND_ROUGHNESS_WEIGHT";
+        case Property::IRIDESCENCE:                 return "IRIDESCENCE";
+        case Property::IRIDESCENCE_IOR:             return "IRIDESCENCE_IOR";
+        case Property::IRIDESCENCE_THICKNESS:       return "IRIDESCENCE_THICKNESS";
+        case Property::RETROREFLECTION:             return "RETROREFLECTION";
+        case Property::DIFFUSE_TRANSMISSION:        return "DIFFUSE_TRANSMISSION";
+        case Property::DIFFUSE_TRANSMISSION_COLOR:  return "DIFFUSE_TRANSMISSION_COLOR";
     }
 }
 
-char const* CodeGenerator::getTypeName(UniformType type) noexcept {
+char const* CodeGenerator::getTypeName(UniformType const type) noexcept {
     switch (type) {
         case UniformType::BOOL:   return "bool";
         case UniformType::BOOL2:  return "bvec2";
@@ -1288,17 +1267,25 @@ char const* CodeGenerator::getUniformTypeName(BufferInterfaceBlock::FieldInfo co
     }
 }
 
-char const* CodeGenerator::getOutputTypeName(MaterialBuilder::OutputType type) noexcept {
+char const* CodeGenerator::getOutputTypeName(MaterialBuilder::OutputType const type) noexcept {
     switch (type) {
         case MaterialBuilder::OutputType::FLOAT:  return "float";
         case MaterialBuilder::OutputType::FLOAT2: return "vec2";
         case MaterialBuilder::OutputType::FLOAT3: return "vec3";
         case MaterialBuilder::OutputType::FLOAT4: return "vec4";
+        case MaterialBuilder::OutputType::INT:    return "int";
+        case MaterialBuilder::OutputType::INT2:   return "ivec2";
+        case MaterialBuilder::OutputType::INT3:   return "ivec3";
+        case MaterialBuilder::OutputType::INT4:   return "ivec4";
+        case MaterialBuilder::OutputType::UINT:   return "uint";
+        case MaterialBuilder::OutputType::UINT2:  return "uvec2";
+        case MaterialBuilder::OutputType::UINT3:  return "uvec3";
+        case MaterialBuilder::OutputType::UINT4:  return "uvec4";
     }
 }
 
-char const* CodeGenerator::getSamplerTypeName(SamplerType type, SamplerFormat format,
-        bool multisample) const noexcept {
+char const* CodeGenerator::getSamplerTypeName(SamplerType const type, SamplerFormat const format,
+        bool const multisample) const noexcept {
     switch (type) {
         case SamplerType::SAMPLER_2D:
             switch (format) {
@@ -1345,7 +1332,7 @@ char const* CodeGenerator::getSamplerTypeName(SamplerType type, SamplerFormat fo
     }
 }
 
-char const* CodeGenerator::getInterpolationQualifier(Interpolation interpolation) noexcept {
+char const* CodeGenerator::getInterpolationQualifier(Interpolation const interpolation) noexcept {
     switch (interpolation) {
         case Interpolation::SMOOTH: return "";
         case Interpolation::FLAT:   return "flat ";
@@ -1353,7 +1340,7 @@ char const* CodeGenerator::getInterpolationQualifier(Interpolation interpolation
 }
 
 /* static */
-char const* CodeGenerator::getPrecisionQualifier(Precision precision) noexcept {
+char const* CodeGenerator::getPrecisionQualifier(Precision const precision) noexcept {
     switch (precision) {
         case Precision::LOW:     return "lowp";
         case Precision::MEDIUM:  return "mediump";
@@ -1363,7 +1350,7 @@ char const* CodeGenerator::getPrecisionQualifier(Precision precision) noexcept {
 }
 
 /* static */
-bool CodeGenerator::hasPrecision(BufferInterfaceBlock::Type type) noexcept {
+bool CodeGenerator::hasPrecision(BufferInterfaceBlock::Type const type) noexcept {
     switch (type) {
         case UniformType::BOOL:
         case UniformType::BOOL2:

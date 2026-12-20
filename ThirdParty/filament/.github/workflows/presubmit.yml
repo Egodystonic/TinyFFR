@@ -1,4 +1,4 @@
-name: Presubmit
+name: 'Presubmit CI'
 
 on:
   push:
@@ -8,218 +8,1003 @@ on:
     branches:
       - main
 
+# This will cancel in-flight runs when there is an update to a PR
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+# The conditional 'if' on each job skips presubmit jobs when:
+# 1. A commit is pushed to main and is cryptographically "verified" (e.g., a GitHub UI
+#    squash-and-merge that already passed presubmit during the Pull Request phase), or
+# 2. The PR / commit only modifies files that do not affect that specific job, as classified by
+#    the 'check-verification' gate job.
+#
+# Skipping individual jobs via job-level 'if' conditions (rather than workflow-level 'paths'
+# filters) ensures GitHub reports each skipped job as 'skipped', which satisfies branch protection
+# required status checks instead of leaving them pending.
+
+permissions:
+  contents: read
+  pull-requests: read
+
 jobs:
+  check-verification:
+    runs-on: ubuntu-latest
+    outputs:
+      skip: ${{ steps.check.outputs.skip }}
+      build-mac: ${{ steps.check.outputs.build-mac }}
+      build-linux: ${{ steps.check.outputs.build-linux }}
+      build-windows: ${{ steps.check.outputs.build-windows }}
+      build-android: ${{ steps.check.outputs.build-android }}
+      build-ios: ${{ steps.check.outputs.build-ios }}
+      build-web: ${{ steps.check.outputs.build-web }}
+      renderdiff-config: ${{ steps.check.outputs.renderdiff-config }}
+      renderdiff-run: ${{ steps.check.outputs.renderdiff-run }}
+      renderdiff-platforms: ${{ steps.check.outputs.renderdiff-platforms }}
+      renderdiff-accept: ${{ steps.check.outputs.renderdiff-accept }}
+      renderdiff-golden-branch: ${{ steps.check.outputs.renderdiff-golden-branch }}
+      code-correctness: ${{ steps.check.outputs.code-correctness }}
+      check-headers: ${{ steps.check.outputs.check-headers }}
+      test-backend: ${{ steps.check.outputs.test-backend }}
+      test-backend-metal: ${{ steps.check.outputs.test-backend-metal }}
+    steps:
+      - name: Check commit verification and classify changed paths
+        id: check
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8.0.0
+        with:
+          script: |
+            const RUN_ALL_LABEL = 'run all presubmits';
+            const { owner, repo } = context.repo;
+            let changedFiles = null;
+            let pushCommitMessage = '';
+
+            if (context.eventName === 'push') {
+              const { data } = await github.rest.repos.getCommit({
+                owner,
+                repo,
+                ref: context.sha,
+              });
+              if (data.commit.verification.verified) {
+                core.setOutput('skip', 'true');
+                core.setOutput('renderdiff-platforms', JSON.stringify(['desktop', 'web']));
+                core.setOutput('renderdiff-accept', 'false');
+                core.setOutput('renderdiff-golden-branch', 'main');
+                return;
+              }
+              pushCommitMessage = data.commit.message || '';
+              // GitHub's getCommit API caps the files list at 300 entries. If the commit
+              // touches fewer than 300 files and is not a file-less merge, we can classify
+              // its exact path list; otherwise fall back to running all jobs.
+              if (Array.isArray(data.files) && data.files.length > 0 && data.files.length < 300) {
+                changedFiles = data.files.map(f => f.filename);
+              }
+            } else if (context.eventName === 'pull_request') {
+              const pull_number = context.payload.pull_request.number;
+              const payloadLabels = (context.payload.pull_request.labels || []).map(l => l.name);
+              let runAll = payloadLabels.includes(RUN_ALL_LABEL);
+              if (!runAll) {
+                const { data: liveLabels } = await github.rest.issues.listLabelsOnIssue({
+                  owner,
+                  repo,
+                  issue_number: pull_number,
+                });
+                runAll = liveLabels.some(l => l.name === RUN_ALL_LABEL);
+              }
+              if (runAll) {
+                console.log(
+                  `PR #${pull_number} has the '${RUN_ALL_LABEL}' label. Enabling all presubmit jobs.`
+                );
+              } else {
+                const files = await github.paginate(github.rest.pulls.listFiles, {
+                  owner,
+                  repo,
+                  pull_number,
+                  per_page: 100,
+                });
+                changedFiles = files.map(f => f.filename);
+              }
+            }
+
+            const globCache = new Map();
+            function globToRegExp(glob) {
+              let cached = globCache.get(glob);
+              if (cached) return cached;
+              let re = '^';
+              let inBraces = 0;
+              for (let i = 0; i < glob.length; i++) {
+                const c = glob[i];
+                if (c === '*') {
+                  if (glob[i + 1] === '*') {
+                    if (glob[i + 2] === '/') {
+                      re += '(?:.+/)?';
+                      i += 2;
+                    } else {
+                      re += '.*';
+                      i += 1;
+                    }
+                  } else {
+                    re += '[^/]*';
+                  }
+                } else if (c === '?') {
+                  re += '[^/]';
+                } else if (c === '{') {
+                  inBraces++;
+                  re += '(?:';
+                } else if (c === '}' && inBraces > 0) {
+                  inBraces--;
+                  re += ')';
+                } else if (c === ',' && inBraces > 0) {
+                  re += '|';
+                } else if ('\\.+$^()[]|'.includes(c)) {
+                  re += '\\' + c;
+                } else {
+                  re += c;
+                }
+              }
+              re += '$';
+              cached = new RegExp(re);
+              globCache.set(glob, cached);
+              return cached;
+            }
+
+            function matchesGlob(file, patterns) {
+              return patterns.some(p => globToRegExp(p).test(file));
+            }
+
+            // Inert files that never affect any presubmit build or test job.
+            // Stripping these first ensures that required edits like NEW_RELEASE_NOTES.md
+            // or documentation updates do not force unrelated platform builds to run.
+            const INERT_GLOBS = [
+              '**/*.md',
+              '.clang-format',
+              '.cursorrules',
+              '.dir-locals.el',
+              '.editorconfig',
+              '.gitignore',
+              'LICENSE',
+              '{art,docs,docs_src,ide,skills}/**',
+              '.github/workflows/{auto-close-restricted-paths,cocopods-deploy,codeql,npm-deploy,postsubmit*,release,renderdiff-goldens,status-*}.yml',
+            ];
+
+            function isInertFile(file) {
+              return matchesGlob(file, INERT_GLOBS);
+            }
+
+            const jobs = {
+              'build-mac': false,
+              'build-linux': false,
+              'build-windows': false,
+              'build-android': false,
+              'build-ios': false,
+              'build-web': false,
+              'renderdiff-config': false,
+              'renderdiff-desktop': false,
+              'renderdiff-web': false,
+              'code-correctness': false,
+              'check-headers': false,
+              'test-backend': false,
+              'test-backend-metal': false,
+            };
+
+            // Enables all jobs. Pass includeCheckHeaders = false for third_party/ fallback
+            // files so they do not trigger 'check-headers' while preserving an earlier true;
+            // the changedFiles === null fallback calls enableAll() with the default true.
+            function enableAll(includeCheckHeaders = true) {
+              for (const key of Object.keys(jobs)) {
+                // Skip rather than setting false so a prior non-third_party C/C++ file's true stands.
+                if (key === 'check-headers' && !includeCheckHeaders) continue;
+                jobs[key] = true;
+              }
+            }
+
+            function classifyFile(file) {
+              // third_party/ is exempt; the Check - header organization step filters
+              // third_party/ per file.
+              if (!file.startsWith('third_party/') && matchesGlob(file, ['**/*.{c,cpp,h,hpp}'])) {
+                jobs['check-headers'] = true;
+              }
+
+              // Android-isolated files (plus renderdiff schema validation for default_test.json)
+              if (file === 'android/samples/sample-render-validation/src/main/assets/default_test.json') {
+                jobs['build-android'] = true;
+                jobs['renderdiff-config'] = true;
+                return;
+              }
+              if (matchesGlob(file, [
+                'android/**',
+                'build/android/**',
+                'build/toolchain-*-linux-android.cmake',
+                'filament/backend/**/*Android*',
+                'filament/backend/**/VirtualMachineEnv.*',
+                'libs/utils/**/android/**',
+                'libs/filamentapp/**/*Android*',
+              ])) {
+                jobs['build-android'] = true;
+                return;
+              }
+
+              // iOS-isolated files (checked before Apple-shared *Cocoa* globs)
+              if (matchesGlob(file, [
+                'ios/**',
+                'build/ios/**',
+                'third_party/clang/{iOS,usage_ios_*}.cmake',
+                'filament/backend/**/*CocoaTouch*',
+              ])) {
+                jobs['build-ios'] = true;
+                return;
+              }
+
+              // macOS-only build scripts and backend test files
+              if (matchesGlob(file, ['build/mac/**'])) {
+                jobs['build-mac'] = true;
+                return;
+              }
+
+              // Apple-isolated files (macOS + iOS + Metal backend)
+              if (matchesGlob(file, [
+                '.github/actions/mac-prereq/**',
+                'build/common/get-ninja.sh',
+                'test/check-metal-shaders/**',
+                'filament/backend/src/metal/**',
+                'filament/backend/**/*{Metal,Apple,Cocoa}*',
+                'libs/utils/**/darwin/**',
+                'libs/{bluegl,bluevk,filamentapp}/**/*{Apple,Cocoa,Darwin}*',
+              ])) {
+                jobs['build-mac'] = true;
+                jobs['build-ios'] = true;
+                jobs['test-backend-metal'] = true;
+                return;
+              }
+
+              // Windows-isolated files
+              if (matchesGlob(file, [
+                'build/windows/**',
+                'filament/backend/**/*{Windows,WGL}*',
+                'libs/utils/**/win32/**',
+                'libs/{bluegl,bluevk,filamentapp}/**/*{Windows,win32}*',
+              ])) {
+                jobs['build-windows'] = true;
+                return;
+              }
+
+              // Web/WASM-isolated files
+              if (matchesGlob(file, [
+                'web/**',
+                'build/web/**',
+                'build/common/get-emscripten.sh',
+                '.github/actions/web-prereq/**',
+                'filament/backend/**/*{WebGL,Wasm}*',
+                'libs/utils/**/web/**',
+                'libs/filamentapp/**/*{Wasm,Emscripten,Html}*',
+                'libs/filamentapp/src/display_managers/web/**',
+              ])) {
+                jobs['build-web'] = true;
+                jobs['renderdiff-config'] = true;
+                jobs['renderdiff-web'] = true;
+                return;
+              }
+
+              // Linux-isolated build scripts and platform sources
+              if (matchesGlob(file, ['build/linux/{build,ci-common}.sh'])) {
+                jobs['build-linux'] = true;
+                return;
+              }
+              if (matchesGlob(file, [
+                'filament/backend/**/*Linux*',
+                'libs/{bluegl,filamentapp}/**/*Linux*',
+              ])) {
+                jobs['build-linux'] = true;
+                jobs['renderdiff-config'] = true;
+                jobs['renderdiff-desktop'] = true;
+                jobs['code-correctness'] = true;
+                jobs['test-backend'] = true;
+                return;
+              }
+
+              // Shared WebGPU backend & Dawn (only compiled where -W is passed in presubmit)
+              if (matchesGlob(file, [
+                'filament/backend/src/webgpu/**',
+                'filament/backend/**/*WebGPU*',
+                'third_party/dawn/**',
+              ])) {
+                jobs['build-linux'] = true;
+                jobs['build-web'] = true;
+                jobs['renderdiff-config'] = true;
+                jobs['renderdiff-desktop'] = true;
+                jobs['renderdiff-web'] = true;
+                jobs['code-correctness'] = true;
+                jobs['test-backend'] = true;
+                return;
+              }
+
+              // Renderdiff suite & glTF asset helpers
+              if (matchesGlob(file, ['test/renderdiff/{src/test_schema.py,tests/sample.json}'])) {
+                jobs['renderdiff-config'] = true;
+                return;
+              }
+              if (matchesGlob(file, [
+                '{test/renderdiff,test/render-validation,.github/actions/renderdiff,.github/actions/get-gltf-assets}/**',
+                'build/common/get-gltf-sample-assets.sh',
+              ])) {
+                jobs['renderdiff-config'] = true;
+                jobs['renderdiff-desktop'] = true;
+                jobs['renderdiff-web'] = true;
+                return;
+              }
+              if (matchesGlob(file, ['tools/diffimg/**'])) {
+                jobs['build-mac'] = true;
+                jobs['build-linux'] = true;
+                jobs['build-windows'] = true;
+                jobs['code-correctness'] = true;
+                jobs['renderdiff-config'] = true;
+                jobs['renderdiff-desktop'] = true;
+                jobs['renderdiff-web'] = true;
+                return;
+              }
+
+              // Mesa & Vulkan SDK CI actions (used only by Linux backend tests and desktop renderdiff)
+              if (matchesGlob(file, [
+                '.github/actions/get-{mesa,vulkan-sdk}/**',
+                'build/common/get-{mesa,vulkan-sdk}.sh',
+              ])) {
+                jobs['test-backend'] = true;
+                jobs['renderdiff-config'] = true;
+                jobs['renderdiff-desktop'] = true;
+                return;
+              }
+
+              // Backend test harness & sources
+              if (matchesGlob(file, ['test/backend/**'])) {
+                jobs['test-backend'] = true;
+                jobs['test-backend-metal'] = true;
+                return;
+              }
+              if (matchesGlob(file, ['filament/backend/test/**'])) {
+                jobs['build-mac'] = true;
+                jobs['build-linux'] = true;
+                jobs['code-correctness'] = true;
+                jobs['test-backend'] = true;
+                jobs['test-backend-metal'] = true;
+                if (file === 'filament/backend/test/test_ThreadPriorityOverride.cpp') {
+                  jobs['build-android'] = true;
+                }
+                return;
+              }
+
+              // Code correctness, header organization, and unit test suites
+              if (matchesGlob(file, [
+                'test/code-correctness/check-headers.sh',
+                'tools/reorganize-headers/**',
+              ])) {
+                jobs['check-headers'] = true;
+                return;
+              }
+              if (file === 'test/code-correctness/headers-inclusion.sh') {
+                jobs['build-linux'] = true;
+                return;
+              }
+              if (matchesGlob(file, ['test/{code-correctness,filament-unit-test}/**'])) {
+                jobs['code-correctness'] = true;
+                return;
+              }
+              if (matchesGlob(file, [
+                'filament/test/**',
+                '{libs,tools}/*/test/**',
+                '{libs,tools}/*/tests/**',
+              ])) {
+                jobs['build-mac'] = true;
+                jobs['build-linux'] = true;
+                jobs['build-windows'] = true;
+                jobs['code-correctness'] = true;
+                return;
+              }
+
+              // Desktop/Android samples and sample assets (excluded from default iOS, WASM,
+              // code-correctness unit tests, and backend test builds)
+              if (matchesGlob(file, ['{samples,assets}/**'])) {
+                jobs['build-mac'] = true;
+                jobs['build-linux'] = true;
+                jobs['build-windows'] = true;
+                jobs['build-android'] = true;
+                jobs['renderdiff-config'] = true;
+                jobs['renderdiff-desktop'] = true;
+                jobs['renderdiff-web'] = true;
+                return;
+              }
+
+              // Host tools: only tools built or exercised by unit tests need code-correctness.
+              if (matchesGlob(file, [
+                'tools/**',
+              ])) {
+                jobs['build-mac'] = true;
+                jobs['build-linux'] = true;
+                jobs['build-windows'] = true;
+                if (matchesGlob(file, ['tools/{cmgen,glslminifier,matc,resgen,uberz}/**'])) {
+                  jobs['code-correctness'] = true;
+                }
+                return;
+              }
+
+              // Unmatched third_party/ files still enable all build/test jobs, but skip
+              // 'check-headers' because third_party/ is exempt (preserving any prior true).
+              enableAll(!file.startsWith('third_party/'));
+            }
+
+            if (changedFiles === null) {
+              // File list unavailable; enable every job including 'check-headers'.
+              enableAll();
+            } else {
+              const activeFiles = changedFiles.filter(f => !isInertFile(f));
+              for (const file of activeFiles) {
+                classifyFile(file);
+              }
+            }
+
+            const renderdiffPlatforms = [];
+            if (jobs['renderdiff-desktop']) renderdiffPlatforms.push('desktop');
+            if (jobs['renderdiff-web']) renderdiffPlatforms.push('web');
+            const renderdiffRun = renderdiffPlatforms.length > 0;
+
+            // Parse RDIFF_ACCEPT_NEW_GOLDENS and RDIFF_BRANCH here (matching
+            // test/renderdiff/src/commit_msg.py) so test-renderdiff-platform can start immediately
+            // without waiting on a separate VM + checkout in renderdiff-config.
+            let renderdiffAccept = false;
+            let renderdiffGoldenBranch = 'main';
+            if (renderdiffRun || jobs['renderdiff-config']) {
+              let commitBodyText = pushCommitMessage;
+              if (context.eventName === 'pull_request') {
+                const pull_number = context.payload.pull_request.number;
+                const prCommits = await github.paginate(github.rest.pulls.listCommits, {
+                  owner,
+                  repo,
+                  pull_number,
+                  per_page: 100,
+                });
+                commitBodyText = prCommits
+                  .filter(c => (c.parents || []).length <= 1)
+                  .reverse()
+                  .map(c => c.commit.message || '')
+                  .join('\n\n');
+              }
+              const descLines = commitBodyText.split(/\r?\n/).slice(2).map(l => l.trim());
+              while (descLines.length > 0 && descLines[0].length === 0) {
+                descLines.shift();
+              }
+              renderdiffAccept = descLines.some(l => /^RDIFF_ACCEPT_NEW_GOLDENS$/.test(l));
+              for (const l of descLines) {
+                const m = l.match(/^RDIFF_BRANCH\s?=\s?([a-zA-Z0-9\s\-\/]+)/);
+                if (m) {
+                  renderdiffGoldenBranch = m[1].replace(/\s+/g, '') || 'main';
+                  break;
+                }
+              }
+            }
+
+            for (const [key, val] of Object.entries(jobs)) {
+              if (key === 'renderdiff-desktop' || key === 'renderdiff-web') continue;
+              core.setOutput(key, val ? 'true' : 'false');
+            }
+            core.setOutput('renderdiff-run', renderdiffRun ? 'true' : 'false');
+            core.setOutput('renderdiff-accept', renderdiffAccept ? 'true' : 'false');
+            core.setOutput('renderdiff-golden-branch', renderdiffGoldenBranch);
+            // Always emit a non-empty JSON array so GitHub Actions matrix evaluation
+            // never fails on an empty vector when test-renderdiff-platform is skipped.
+            core.setOutput(
+              'renderdiff-platforms',
+              JSON.stringify(renderdiffRun ? renderdiffPlatforms : ['desktop', 'web'])
+            );
+
   build-desktop-mac:
     name: build-mac
-    runs-on: macos-14-xlarge
+    runs-on: 'macos-15-xlarge'
+    timeout-minutes: 45
+    needs: [check-verification]
+    if: >
+      always() && !cancelled() && !needs.check-verification.outputs.skip
+      && needs.check-verification.outputs.build-mac == 'true'
     steps:
-      - uses: actions/checkout@v4.1.6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
+          persist-credentials: false
       - uses: ./.github/actions/mac-prereq
+      - uses: ./.github/actions/ccache
+        with:
+          config: desktop
       - name: Run build script
         run: |
           cd build/mac && printf "y" | ./build.sh presubmit
-      - name: Test material parser
-        run: |
-          out/cmake-release/filament/test/test_material_parser
+      - uses: ./.github/actions/ccache-stats
+        if: ${{ !cancelled() }}
 
   build-desktop-linux:
     name: build-linux
-    runs-on: 'ubuntu-24.04-16core'
+    runs-on: 'arm-ubuntu-24.04-16core'
+    timeout-minutes: 45
+    needs: [check-verification]
+    if: >
+      always() && !cancelled() && !needs.check-verification.outputs.skip
+      && needs.check-verification.outputs.build-linux == 'true'
     steps:
-      - uses: actions/checkout@v4.1.6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          fetch-depth: 0
+          fetch-depth: 1
+          persist-credentials: false
       - uses: ./.github/actions/linux-prereq
+      - uses: ./.github/actions/ccache
+        with:
+          config: desktop-release
       - name: Run build script
         run: |
           cd build/linux && printf "y" | ./build.sh presubmit
-      - name: Test material parser
+      - name: Test - material parser
         run: |
           out/cmake-release/filament/test/test_material_parser
+      # From the former build-wgsl-webgpu job. build/linux/build.sh passes -W, so the release tree
+      # already has the WebGPU backend and the WGSL code path in filamat.
+      - name: Test - WGSL material compiler
+        run: out/cmake-release/libs/filamat/test_filamat --gtest_filter=MaterialCompiler.Wgsl*
+      # Verify public header self-containment from the already-built release tree rather than
+      # compiling a duplicate release tree inside test-code-correctness.
+      - name: Check - public header inclusion
+        run: |
+          ninja -C out/cmake-release install
+          bash test/code-correctness/headers-inclusion.sh out/release/filament/include
+      - uses: ./.github/actions/ccache-stats
+        if: ${{ !cancelled() }}
 
   build-windows:
     name: build-windows
-    runs-on: windows-2022-32core
+    runs-on: 'windows-2022'
+    needs: [check-verification]
+    if: >
+      always() && !cancelled() && !needs.check-verification.outputs.skip
+      && needs.check-verification.outputs.build-windows == 'true'
     steps:
-      - uses: actions/checkout@v4.1.6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/ccache
+        with:
+          config: desktop
       - name: Run build script
         run: |
           build\windows\build-github.bat presubmit
         shell: cmd
+      - uses: ./.github/actions/ccache-stats
+        if: ${{ !cancelled() }}
 
   build-android:
     name: build-android
-    runs-on: 'ubuntu-24.04-16core'
+    runs-on: 'ubuntu-24.04-8core'
+    timeout-minutes: 45
+    needs: [check-verification]
+    if: >
+      always() && !cancelled() && !needs.check-verification.outputs.skip
+      && needs.check-verification.outputs.build-android == 'true'
     steps:
-      - uses: actions/checkout@v4.1.6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
+          persist-credentials: false
       - uses: ./.github/actions/linux-prereq
-      - uses: actions/setup-java@v3
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5.7.0
         with:
           distribution: 'temurin'
-          java-version: '17'
+          java-version: '21'
+      # Restore only; the postsubmit ccache-android job is the writer. It covers the two host tool
+      # passes and the aarch64 tree, but not the gradle externalNativeBuild modules, which
+      # configure their own CMakeLists and never see the launcher the root one installs.
+      - uses: ./.github/actions/ccache
+        with:
+          config: android-arm64-release
       - name: Run build script
         # Only build 1 64 bit target during presubmit to cut down build times during presubmit
         # Continuous builds will build everything
         run: |
-          cd build/android && printf "y" | ./build.sh presubmit arm64-v8a
+          pushd .
+          cd build/android && printf "y" | ./build.sh presubmit-with-archive arm64-v8a
+          popd
+      - uses: ./.github/actions/ccache-stats
+        if: ${{ !cancelled() }}
+      - id: get_commit_msg
+        uses: ./.github/actions/get-commit-msg
+      - name: Check artifact sizes
+        env:
+          OUTPUTS_HASHES: ${{ steps.get_commit_msg.outputs.hashes }}
+        run: |
+          python3 test/sizeguard/dump_artifact_size.py out/*.aar > current_size.json
+          BYPASS_ARG=""
+          if python3 test/sizeguard/check_bypass.py ${OUTPUTS_HASHES}; then
+              BYPASS_ARG="--bypass"
+          fi
+          python3 test/sizeguard/check_size.py current_size.json \
+              --target-branch origin/main \
+              --threshold 20480 \
+              --artifacts filament-android-release.aar/jni/arm64-v8a/libfilament-jni.so \
+              $BYPASS_ARG || { echo "To bypass this failure, please add SIZEGUARD_BYPASS to your *commit* message on a line by itself."; exit 1; }
 
   build-ios:
     name: build-iOS
-    runs-on: macos-14-xlarge
+    runs-on: 'macos-15-xlarge'
+    timeout-minutes: 45
+    needs: [check-verification]
+    if: >
+      always() && !cancelled() && !needs.check-verification.outputs.skip
+      && needs.check-verification.outputs.build-ios == 'true'
     steps:
-      - uses: actions/checkout@v4.1.6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
+          persist-credentials: false
       - uses: ./.github/actions/mac-prereq
+      - name: Select Xcode 16.4
+        run: sudo xcode-select -s /Applications/Xcode_16.4.app/Contents/Developer
+      # Restore only; the postsubmit build-ios job is the writer. It selects the same Xcode, which
+      # matters because CCACHE_COMPILERCHECK hashes the compiler binary.
+      - uses: ./.github/actions/ccache
+        with:
+          config: ios
       - name: Run build script
         run: |
           cd build/ios && printf "y" | ./build.sh presubmit
+      - uses: ./.github/actions/ccache-stats
+        if: ${{ !cancelled() }}
+      # Not covered by the cache: build-samples.sh drives xcodebuild against the hand-written
+      # projects under ios/samples, which CMake never generates.
       - name: Build iOS samples
         run: |
           cd build/ios && ./build-samples.sh presubmit
 
   build-web:
     name: build-web
-    runs-on: 'ubuntu-24.04-16core'
+    runs-on: 'arm-ubuntu-24.04-16core'
+    timeout-minutes: 45
+    needs: [check-verification]
+    if: >
+      always() && !cancelled() && !needs.check-verification.outputs.skip
+      && needs.check-verification.outputs.build-web == 'true'
     steps:
-      - uses: actions/checkout@v4.1.6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
+          persist-credentials: false
       - uses: ./.github/actions/linux-prereq
       - uses: ./.github/actions/web-prereq
+      # Restore only; the postsubmit build-web job is the writer. Its "continuous" build adds a
+      # debug WASM pass on top of what this job compiles and is otherwise flag-identical.
+      #
+      # After web-prereq, which is what puts GITHUB_EMSDK_VERSION in the environment, and which
+      # must also have placed emsdk at its fixed workspace path before anything hashes the
+      # compiler. The version belongs in the key because em++ is a launcher stub that execs
+      # em++.py: CCACHE_COMPILERCHECK=content hashes the stub, which does not change when
+      # emscripten does. Keying on the pinned version is what makes a bump of
+      # build/common/versions start from an empty cache rather than serve objects the previous
+      # toolchain produced.
+      - uses: ./.github/actions/ccache
+        with:
+          config: web-emsdk-${{ env.GITHUB_EMSDK_VERSION }}
       - name: Run build script
         run: |
           cd build/web && printf "y" | ./build.sh presubmit
+      - uses: ./.github/actions/ccache-stats
+        if: ${{ !cancelled() }}
 
-  validate-docs:
-    name: validate-docs
-    runs-on: 'ubuntu-24.04-4core'
+  # Fast schema validation for renderdiff JSON suites. Commit-message tags (RDIFF_BRANCH and
+  # RDIFF_ACCEPT_NEW_GOLDENS) are parsed directly in check-verification so test-renderdiff-platform
+  # can start immediately in parallel with this job instead of waiting on its checkout.
+  renderdiff-config:
+    name: renderdiff-config
+    runs-on: 'ubuntu-24.04'
+    needs: [check-verification]
+    if: >
+      always() && !cancelled() && !needs.check-verification.outputs.skip
+      && needs.check-verification.outputs.renderdiff-config == 'true'
     steps:
-      - uses: actions/checkout@v4.1.6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          fetch-depth: 0
-      - id: get_commit_msg
-        uses: ./.github/actions/get-commit-msg
-      - name: Check for manual edits to /docs
+          fetch-depth: 1
+          persist-credentials: false
+      # Needed by the validation below, not by this job's own logic: a gltf_test names its models
+      # by bare name and the parser resolves each one against model_search_paths on disk, so a
+      # tree without the downloaded assets reports every model in gltf/ as missing. This is a
+      # cache restore of a key the renderdiff job shares, so it costs a download only when that
+      # job would have had to download too.
+      - uses: ./.github/actions/get-gltf-assets
+      - name: Validate renderdiff test schemas
         run: |
-          bash docs_src/build/presubmit_check.sh ${{ steps.get_commit_msg.outputs.hash }}
+          python3 test/renderdiff/src/test_schema.py \
+              test/renderdiff/tests/presubmit.json \
+              test/renderdiff/tests/sample.json \
+              android/samples/sample-render-validation/src/main/assets/default_test.json
+        shell: bash
 
+  # Renders the suite and compares it against the goldens in filament-assets.
+  #
+  # ARM Linux rather than macOS. This used to run on macos-15-xlarge, where 15 of its 26 minutes
+  # were an uncached debug build, because no macOS job warms a cache for these flags. Here it
+  # restores desktop-renderdiff from the postsubmit warmer, on a runner tier that costs a fraction
+  # of the macOS one. The goldens are generated on this same runner label; macOS renders are still
+  # produced by the postsubmit test-renderdiff-mac job, but nothing compares them.
+  #
+  # One leg per platform. Desktop renders natively against mesa; web builds wasm and drives a
+  # headless browser. Goldens are kept separately per platform, so the legs never compare against
+  # each other.
+  #
+  # The job has no explicit name. GitHub then names the legs after the matrix value, and a job
+  # skipped by its if is listed under the bare job id instead of an unexpanded matrix expression.
+  # The required check is test-renderdiff below, which gates on these legs.
+  test-renderdiff-platform:
+    strategy:
+      # A desktop regression should not hide a web regression, or vice versa.
+      fail-fast: false
+      matrix:
+        platform: ${{ fromJson(needs.check-verification.outputs.renderdiff-platforms) }}
+    runs-on: 'arm-ubuntu-24.04-16core'
+    # The web leg additionally builds wasm and renders through a software rasterizer in a browser,
+    # which is substantially slower than rendering natively.
+    timeout-minutes: ${{ matrix.platform == 'web' && 90 || 45 }}
+    needs: [check-verification]
+    if: >
+      always() && !cancelled() && !needs.check-verification.outputs.skip
+      && needs.check-verification.outputs.renderdiff-run == 'true'
+      && needs.check-verification.outputs.renderdiff-accept != 'true'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+      - uses: ./.github/actions/renderdiff
+        with:
+          compare: 'true'
+          golden-branch: ${{ needs.check-verification.outputs.renderdiff-golden-branch }}
+          # The web build restores the cache the postsubmit build-web job writes, which also runs
+          # this leg's build through generate.sh --build-only; the renderdiff action appends the
+          # emsdk version.
+          ccache-config: ${{ matrix.platform == 'web' && 'web-emsdk' || 'desktop-renderdiff' }}
+          platform: ${{ matrix.platform }}
+      # Uploaded even when the comparison failed, which is exactly when the images are wanted.
+      # Retained long enough to still be there when a golden regression is traced back, months
+      # later, to the run that introduced it. These are also the images the golden bootstrap
+      # procedure in test/renderdiff/README.md picks up.
+      #
+      # Artifact names must be unique across the matrix, so each leg uploads its own and
+      # test-renderdiff below combines them.
+      - name: Upload renderdiff output
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: ${{ !cancelled() }}
+        with:
+          name: presubmit-renderdiff-result-${{ matrix.platform }}
+          path: ./out/renderdiff
+          retention-days: 100
+
+  # The required check. It passes when RDIFF_ACCEPT_NEW_GOLDENS skipped rendering, and otherwise
+  # only when every platform leg passed.
+  #
+  # It also merges the legs' outputs into the single presubmit-renderdiff-result artifact, because
+  # tools outside this repository (filament-rdiff-server) expect a run to have exactly one
+  # renderdiff artifact. Each leg downloads only its own platform's goldens, so the trees merge
+  # cleanly without uploading duplicate golden sets.
   test-renderdiff:
     name: test-renderdiff
-    runs-on: macos-14-xlarge
+    runs-on: 'ubuntu-24.04'
+    needs: [check-verification, renderdiff-config, test-renderdiff-platform]
+    if: >
+      always() && !cancelled() && !needs.check-verification.outputs.skip
+      && needs.check-verification.outputs.renderdiff-config == 'true'
     steps:
-      - uses: actions/checkout@v4.1.6
-        with:
-          fetch-depth: 0
-      - uses: ./.github/actions/mac-prereq
-      - uses: ./.github/actions/get-gltf-assets
-      - uses: ./.github/actions/get-mesa
-      - uses: ./.github/actions/get-vulkan-sdk
-      - id: get_commit_msg
-        uses: ./.github/actions/get-commit-msg
-      - name: Prerequisites
-        run: |
-          pip install tifffile numpy
-          # Must have at least clang-16 for a webgpu/dawn build.
-          sudo xcode-select -s /Applications/Xcode_16.2.app/Contents/Developer
-        shell: bash
-      - name: Render and compare
-        id: render_compare
-        env:
-          COMMIT_MESSAGE: ${{ steps.get_commit_msg.outputs.msg }}
-        run: |
-          TEST_DIR=test/renderdiff
-          source ${TEST_DIR}/src/preamble.sh
-          set -eux
-          GOLDEN_BRANCH=$(echo "${COMMIT_MESSAGE}" | python3 ${TEST_DIR}/src/commit_msg.py)
-          bash ${TEST_DIR}/generate.sh
-          python3 ${TEST_DIR}/src/golden_manager.py \
-                  --branch=${GOLDEN_BRANCH} \
-                  --output=${GOLDEN_OUTPUT_DIR}
-
-          # Note that we need to upload the output even if comparison fails, so we undo `set -eux`
-          set +eux
-
-          python3 ${TEST_DIR}/src/compare.py \
-              --src=${GOLDEN_OUTPUT_DIR} \
-              --dest=${RENDER_OUTPUT_DIR} \
-              --out=${DIFF_OUTPUT_DIR} 2>&1 | tee compare_output.txt
-
-          if grep "Failed" compare_output.txt > /dev/null; then
-             DELIMITER="EOF_FILE_CONTENT_$(date +%s)" # Using timestamp to make it more unique
-             echo "err<<$DELIMITER" >> "$GITHUB_OUTPUT"
-             cat compare_output.txt >> "$GITHUB_OUTPUT"
-             echo "$DELIMITER" >> "$GITHUB_OUTPUT"
-          fi
-        shell: bash
-      - uses: actions/upload-artifact@v4
+      - name: Merge renderdiff output
+        if: needs.test-renderdiff-platform.result != 'skipped'
+        uses: actions/upload-artifact/merge@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: presubmit-renderdiff-result
-          path: ./out/renderdiff
-      - name: Compare result
+          pattern: presubmit-renderdiff-result-*
+          delete-merged: true
+          retention-days: 100
+      - name: Check the platform legs
+        if: ${{ !cancelled() }}
+        env:
+          CONFIG: ${{ needs.renderdiff-config.result }}
+          ACCEPT: ${{ needs.check-verification.outputs.renderdiff-accept }}
+          RENDER_RUN: ${{ needs.check-verification.outputs.renderdiff-run }}
+          LEGS: ${{ needs.test-renderdiff-platform.result }}
         run: |
-          ERROR_STR="${{ steps.render_compare.outputs.err }}"
-          if [ -n "${ERROR_STR}" ]; then
-              echo "${ERROR_STR}"
-              exit 1
+          if [[ "${CONFIG}" == success && "${ACCEPT}" == true ]]; then
+            echo "RDIFF_ACCEPT_NEW_GOLDENS is set; rendering was skipped."
+            exit 0
           fi
-
-  validate-wgsl-webgpu:
-    name: validate-wgsl-webgpu
-    runs-on: 'ubuntu-24.04-16core'
-    steps:
-      - uses: actions/checkout@v4.1.6
-        with:
-          fetch-depth: 0
-      - uses: ./.github/actions/linux-prereq
-      - name: Run build script
-        run: ./build.sh -W debug test_filamat filament gltf_viewer
-      - name: Run test
-        run: ./out/cmake-debug/libs/filamat/test_filamat --gtest_filter=MaterialCompiler.Wgsl*
+          if [[ "${CONFIG}" == success && "${RENDER_RUN}" != true ]]; then
+            echo "Only renderdiff schema validation was required; rendering was skipped."
+            exit 0
+          fi
+          echo "renderdiff-config: ${CONFIG}, test-renderdiff-platform: ${LEGS}"
+          [[ "${CONFIG}" == success && "${LEGS}" == success ]]
+        shell: bash
 
   test-code-correctness:
     name: test-code-correctness
-    runs-on: 'macos-14-xlarge'
+    runs-on: 'arm-ubuntu-24.04-16core'
+    timeout-minutes: 60
+    needs: [check-verification]
+    if: >
+      always() && !cancelled() && !needs.check-verification.outputs.skip
+      && (needs.check-verification.outputs.code-correctness == 'true'
+          || needs.check-verification.outputs.check-headers == 'true')
     steps:
-      - uses: actions/checkout@v4.1.6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
-      - uses: ./.github/actions/mac-prereq
-      - name: Install clang-tidy and deps
+          persist-credentials: false
+      - name: Get commit message
+        id: get_commit_msg
+        if: needs.check-verification.outputs.check-headers == 'true'
+        uses: ./.github/actions/get-commit-msg
+      # Run header organization before installing Linux packages or restoring compiler caches:
+      # it needs only Python 3 and fails within seconds on misordered includes, and when a PR only
+      # touches non-Linux C/C++ files (e.g. Android JNI), the rest of this job is skipped entirely.
+      - name: Check - header organization
+        if: needs.check-verification.outputs.check-headers == 'true'
+        env:
+          COMMIT_MESSAGE: ${{ steps.get_commit_msg.outputs.msg }}
+          GIHUB_SHA: ${{ github.sha }}
         run: |
-          pip install pyyaml
-          brew install llvm@${GITHUB_LLVM_VERSION}
-          sudo ln -s "$(brew --prefix llvm)@${GITHUB_LLVM_VERSION}/bin/clang-tidy" "/usr/local/bin/clang-tidy"
+          FILES=()
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            DIFF_CMD=(
+              git diff -z --name-only --diff-filter=d
+              "${{ github.event.pull_request.base.sha }}"
+              "${{ github.event.pull_request.head.sha }}"
+              --
+            )
+          else
+            DIFF_CMD=(
+              git diff-tree --no-commit-id -z --name-only --diff-filter=d -r
+              "${GITHUB_SHA}"
+              --
+            )
+          fi
+          TMP_FILES=$(mktemp)
+          trap 'rm -f "$TMP_FILES"' EXIT
+          "${DIFF_CMD[@]}" > "$TMP_FILES" || exit $?
+          while IFS= read -r -d '' file; do
+            if [[ "$file" != third_party/* ]]; then
+              FILES+=("$file")
+            fi
+          done < "$TMP_FILES"
+          if [ ${#FILES[@]} -gt 0 ]; then
+            bash test/code-correctness/check-headers.sh "${FILES[@]}"
+          else
+            echo "No files to check."
+          fi
+      - uses: ./.github/actions/linux-prereq
+        if: needs.check-verification.outputs.code-correctness == 'true'
+      - uses: ./.github/actions/ccache
+        if: needs.check-verification.outputs.code-correctness == 'true'
+        with:
+          config: desktop-asan-debug
       - name: Run build script
+        if: needs.check-verification.outputs.code-correctness == 'true'
         # We need to build before clang-tidy can run analysis
         run: |
-          # This will build for all three desktop backends on mac
-          ./build.sh -p desktop debug gltf_viewer
-      - name: Run test
-        run: bash test/code-correctness/test.sh
+          # -b enables ASAN and UBSAN (Address and Undefined Behavior Sanitizers) for the debug build.
+          # -d and -t compile matdbg and fgviewer, which build.sh otherwise always disables, so this
+          # is the only presubmit build that covers them. Their servers only start when
+          # FILAMENT_MATDBG_PORT or FILAMENT_FGVIEWER_PORT is set, so the unit tests below, which
+          # run against this tree, behave the same. Build only matdbg, fgviewer, and the unit test
+          # binaries listed in test_list.txt (skipping ~35 sample binaries); the postsubmit
+          # desktop-asan-debug warmer runs this exact command.
+          ./build.sh -b -d -t -p desktop debug matdbg fgviewer $(bash test/filament-unit-test/test.sh --list-targets)
+      - uses: ./.github/actions/ccache-stats
+        if: ${{ !cancelled() && needs.check-verification.outputs.code-correctness == 'true' }}
+      - name: Check - clang-tidy (exception escape)
+        if: needs.check-verification.outputs.code-correctness == 'true'
+        run: |
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            CHANGED_LIST=$(mktemp)
+            git diff -z --name-only --diff-filter=d ${{ github.event.pull_request.base.sha }} ${{ github.event.pull_request.head.sha }} > "${CHANGED_LIST}"
+            bash test/code-correctness/clang-tidy-proxy.sh --changed_files_file "${CHANGED_LIST}"
+            rm -f "${CHANGED_LIST}"
+          else
+            bash test/code-correctness/clang-tidy-proxy.sh
+          fi
+      - name: Check - Filament unit tests
+        if: needs.check-verification.outputs.code-correctness == 'true'
+        run: |
+          bash test/filament-unit-test/test.sh
 
   test-backend:
     name: test-backend
-    runs-on: macos-14-xlarge
+    runs-on: 'arm-ubuntu-24.04-16core'
+    timeout-minutes: 45
+    needs: [check-verification]
+    if: >
+      always() && !cancelled() && !needs.check-verification.outputs.skip
+      && needs.check-verification.outputs.test-backend == 'true'
     steps:
-      - uses: actions/checkout@v4.1.6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          fetch-depth: 0
-      - uses: ./.github/actions/mac-prereq
+          fetch-depth: 1
+          persist-credentials: false
+      - uses: ./.github/actions/linux-prereq
       - uses: ./.github/actions/get-mesa
-      - uses: ./.github/actions/get-vulkan-sdk
-      - name: Prerequisites
-        run: |
-          # Must have at least clang-16 for a webgpu/dawn build.
-          sudo xcode-select -s /Applications/Xcode_16.2.app/Contents/Developer
-        shell: bash
+      # Deliberately after get-mesa: meson picks ccache up automatically when it is on PATH, so
+      # configuring CCACHE_DIR any earlier would let a Mesa rebuild (which only happens when the
+      # Mesa cache misses) spend this job's cache budget on Mesa objects that no other job wants.
+      # The asan objects this job needs come from the postsubmit ccache-arm-linux warmer.
+      - uses: ./.github/actions/ccache
+        with:
+          config: desktop-backend-test
       - name: Run backend tests
         shell: bash
         run: |
           bash test/backend/test.sh
+      - uses: ./.github/actions/ccache-stats
+        if: ${{ !cancelled() }}
+
+  # The Metal half of the backend suite. Separated because Metal only exists on macOS, and the two
+  # share no build. No GPU-enabled one is needed. The hosted macOS runners expose an "Apple
+  # Paravirtual device" through Apple's Virtualization framework.
+  test-backend-metal:
+    name: test-backend-metal
+    runs-on: 'macos-15'
+    timeout-minutes: 60
+    needs: [check-verification]
+    if: >
+      always() && !cancelled() && !needs.check-verification.outputs.skip
+      && needs.check-verification.outputs.test-backend-metal == 'true'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/mac-prereq
+      # Deliberately no xcode-select here. The writer of this cache, postsubmit build-mac, uses the
+      # image's default Xcode, and CCACHE_COMPILERCHECK hashes the compiler binary, so selecting a
+      # different one would miss on every object.
+      - uses: ./.github/actions/ccache
+        with:
+          config: desktop
+      - name: Run Metal backend tests
+        shell: bash
+        run: |
+          bash test/backend/test.sh --backend=metal
+      - uses: ./.github/actions/ccache-stats
+        if: ${{ !cancelled() }}
+
+  # A single gate over the backend suites, so that branch protection can require one check rather
+  # than one per backend. The results are inspected explicitly because a job that declares `needs`
+  # is skipped when a dependency fails, and GitHub reports a skipped required check as a successful
+  # one. A skipped dependency is accepted because that is how the verified-commit convention
+  # documented above disables presubmit for a push to main.
+  test-backend-all:
+    name: test-backend-all
+    runs-on: 'ubuntu-24.04'
+    needs: [check-verification, test-backend, test-backend-metal]
+    if: >
+      always() && !cancelled() && !needs.check-verification.outputs.skip
+      && (needs.check-verification.outputs.test-backend == 'true'
+          || needs.check-verification.outputs.test-backend-metal == 'true')
+    steps:
+      - name: Check the backend job results
+        shell: bash
+        # Read through the environment rather than interpolating into the script body, so that the
+        # values cannot be parsed as shell.
+        env:
+          TEST_BACKEND: ${{ needs.test-backend.result }}
+          TEST_BACKEND_METAL: ${{ needs.test-backend-metal.result }}
+        run: |
+          echo "test-backend:       ${TEST_BACKEND}"
+          echo "test-backend-metal: ${TEST_BACKEND_METAL}"
+          FAILED=0
+          for RESULT in "${TEST_BACKEND}" "${TEST_BACKEND_METAL}"; do
+            case "${RESULT}" in
+              success|skipped) ;;
+              *) FAILED=1 ;;
+            esac
+          done
+          if [ "${FAILED}" -ne 0 ]; then
+            echo "::error::A backend job did not pass. See the per-job results above, and the job" \
+                 "itself for the failure."
+            exit 1
+          fi

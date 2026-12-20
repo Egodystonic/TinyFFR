@@ -28,30 +28,29 @@
 #include <algorithm>
 
 #include "absl/types/span.h"  // TODO(343500108): Use std::span when we have C++20.
-#include "dawn/common/StringViewUtils.h"
-#include "dawn/wire/SupportedFeatures.h"
-#include "dawn/wire/server/ObjectStorage.h"
-#include "dawn/wire/server/Server.h"
+#include "src/dawn/common/StringViewUtils.h"
+#include "src/dawn/wire/SupportedFeatures.h"
+#include "src/dawn/wire/server/ObjectStorage.h"
+#include "src/dawn/wire/server/Server.h"
 
 namespace dawn::wire::server {
 
 WireResult Server::DoInstanceRequestAdapter(Known<WGPUInstance> instance,
-                                            ObjectHandle eventManager,
                                             WGPUFuture future,
                                             ObjectHandle adapterHandle,
                                             const WGPURequestAdapterOptions* options) {
     Reserved<WGPUAdapter> adapter;
-    WIRE_TRY(Objects<WGPUAdapter>().Allocate(&adapter, adapterHandle, AllocationState::Reserved));
+    WIRE_TRY(Allocate(&adapter, adapterHandle, AllocationState::Reserved));
 
     auto userdata = MakeUserdata<RequestAdapterUserdata>();
-    userdata->eventManager = eventManager;
+    userdata->instanceId = instance.id;
     userdata->future = future;
-    userdata->adapterObjectId = adapter.id;
+    userdata->adapter = adapter.AsHandle();
 
-    mProcs.instanceRequestAdapter(
+    mProcs->instanceRequestAdapter(
         instance->handle, options,
-        {nullptr, WGPUCallbackMode_AllowSpontaneous,
-         ForwardToServer<&Server::OnRequestAdapterCallback>, userdata.release(), nullptr});
+        MakeCallbackInfo<WGPURequestAdapterCallbackInfo, &Server::OnRequestAdapterCallback,
+                         WGPUCallbackMode_AllowSpontaneous>(userdata.release()));
     return WireResult::Success;
 }
 
@@ -60,7 +59,7 @@ void Server::OnRequestAdapterCallback(RequestAdapterUserdata* data,
                                       WGPUAdapter adapter,
                                       WGPUStringView message) {
     ReturnInstanceRequestAdapterCallbackCmd cmd = {};
-    cmd.eventManager = data->eventManager;
+    cmd.instanceId = data->instanceId;
     cmd.future = data->future;
     cmd.status = status;
     cmd.message = message;
@@ -72,7 +71,7 @@ void Server::OnRequestAdapterCallback(RequestAdapterUserdata* data,
     }
 
     // Assign the handle and allocated status if the adapter is created successfully.
-    if (FillReservation(data->adapterObjectId, adapter) == WireResult::FatalError) {
+    if (FillReservation(data->adapter, adapter) == WireResult::FatalError) {
         cmd.status = WGPURequestAdapterStatus_CallbackCancelled;
         cmd.message = ToOutputStringView("Destroyed before request was fulfilled.");
         SerializeCommand(cmd);
@@ -81,9 +80,10 @@ void Server::OnRequestAdapterCallback(RequestAdapterUserdata* data,
 
     // Query and report the adapter supported features.
     FreeMembers<WGPUSupportedFeatures> supportedFeatures(mProcs);
-    mProcs.adapterGetFeatures(adapter, &supportedFeatures);
-    cmd.featuresCount = supportedFeatures.featureCount;
-    cmd.features = supportedFeatures.features;
+    mProcs->adapterGetFeatures(adapter, &supportedFeatures);
+    // SAFETY: WebGPU API guarantees that the returned features are valid.
+    cmd.features = DAWN_UNSAFE_BUFFERS(
+        Span<const WGPUFeatureName>(supportedFeatures.features, supportedFeatures.featureCount));
 
     // Query and report the adapter info.
     FreeMembers<WGPUAdapterInfo> info(mProcs);
@@ -92,7 +92,7 @@ void Server::OnRequestAdapterCallback(RequestAdapterUserdata* data,
     // Query AdapterPropertiesMemoryHeaps if the feature is supported.
     FreeMembers<WGPUAdapterPropertiesMemoryHeaps> memoryHeapProperties(mProcs);
     memoryHeapProperties.chain.sType = WGPUSType_AdapterPropertiesMemoryHeaps;
-    if (mProcs.adapterHasFeature(adapter, WGPUFeatureName_AdapterPropertiesMemoryHeaps)) {
+    if (mProcs->adapterHasFeature(adapter, WGPUFeatureName_AdapterPropertiesMemoryHeaps)) {
         *propertiesChain = &memoryHeapProperties.chain;
         propertiesChain = &(*propertiesChain)->next;
     }
@@ -100,7 +100,7 @@ void Server::OnRequestAdapterCallback(RequestAdapterUserdata* data,
     // Query AdapterPropertiesD3D if the feature is supported.
     WGPUAdapterPropertiesD3D d3dProperties = {};
     d3dProperties.chain.sType = WGPUSType_AdapterPropertiesD3D;
-    if (mProcs.adapterHasFeature(adapter, WGPUFeatureName_AdapterPropertiesD3D)) {
+    if (mProcs->adapterHasFeature(adapter, WGPUFeatureName_AdapterPropertiesD3D)) {
         *propertiesChain = &d3dProperties.chain;
         propertiesChain = &(*propertiesChain)->next;
     }
@@ -108,7 +108,7 @@ void Server::OnRequestAdapterCallback(RequestAdapterUserdata* data,
     // Query AdapterPropertiesVk if the feature is supported.
     WGPUAdapterPropertiesVk vkProperties = {};
     vkProperties.chain.sType = WGPUSType_AdapterPropertiesVk;
-    if (mProcs.adapterHasFeature(adapter, WGPUFeatureName_AdapterPropertiesVk)) {
+    if (mProcs->adapterHasFeature(adapter, WGPUFeatureName_AdapterPropertiesVk)) {
         *propertiesChain = &vkProperties.chain;
         propertiesChain = &(*propertiesChain)->next;
     }
@@ -117,7 +117,7 @@ void Server::OnRequestAdapterCallback(RequestAdapterUserdata* data,
     FreeMembers<WGPUAdapterPropertiesSubgroupMatrixConfigs> subgroupMatrixConfigs(mProcs);
     // WGPUAdapterPropertiesSubgroupMatrixConfigs subgroupMatrixConfigs{};
     subgroupMatrixConfigs.chain.sType = WGPUSType_AdapterPropertiesSubgroupMatrixConfigs;
-    if (mProcs.adapterHasFeature(adapter, WGPUFeatureName_ChromiumExperimentalSubgroupMatrix)) {
+    if (mProcs->adapterHasFeature(adapter, WGPUFeatureName_ChromiumExperimentalSubgroupMatrix)) {
         *propertiesChain = &subgroupMatrixConfigs.chain;
         propertiesChain = &(*propertiesChain)->next;
     }
@@ -127,7 +127,7 @@ void Server::OnRequestAdapterCallback(RequestAdapterUserdata* data,
     *propertiesChain = &powerProperties.chain;
     propertiesChain = &(*propertiesChain)->next;
 
-    mProcs.adapterGetInfo(adapter, &info);
+    mProcs->adapterGetInfo(adapter, &info);
     cmd.info = &info;
 
     // Query and report the adapter limits, including all known extension limits.
@@ -142,7 +142,7 @@ void Server::OnRequestAdapterCallback(RequestAdapterUserdata* data,
         WGPU_DAWN_TEXEL_COPY_BUFFER_ROW_ALIGNMENT_LIMITS_INIT;
     compatLimits.chain.next = &texelCopyBufferRowAlignmentLimits.chain;
 
-    mProcs.adapterGetLimits(adapter, &limits);
+    mProcs->adapterGetLimits(adapter, &limits);
     cmd.limits = &limits;
 
     SerializeCommand(cmd);

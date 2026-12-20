@@ -34,6 +34,8 @@
 //                       Do not modify this file directly
 ////////////////////////////////////////////////////////////////////////////////
 
+// clang-format off
+
 #include "src/tint/lang/core/enums.h"
 
 namespace tint::core {
@@ -124,8 +126,7 @@ std::string_view ToString(AddressSpace value) {
 
 /// ParseInterpolationSampling parses a InterpolationSampling from a string.
 /// @param str the string to parse
-/// @returns the parsed enum, or InterpolationSampling::kUndefined if the string could not be
-/// parsed.
+/// @returns the parsed enum, or InterpolationSampling::kUndefined if the string could not be parsed.
 InterpolationSampling ParseInterpolationSampling(std::string_view str) {
     if (str == "center") {
         return InterpolationSampling::kCenter;
@@ -187,6 +188,30 @@ std::string_view ToString(InterpolationType value) {
             return "linear";
         case InterpolationType::kPerspective:
             return "perspective";
+    }
+    return "<unknown>";
+}
+
+/// ParseMajorness parses a Majorness from a string.
+/// @param str the string to parse
+/// @returns the parsed enum, or Majorness::kUndefined if the string could not be parsed.
+Majorness ParseMajorness(std::string_view str) {
+    if (str == "col_major") {
+        return Majorness::kColMajor;
+    }
+    if (str == "row_major") {
+        return Majorness::kRowMajor;
+    }
+    return Majorness::kUndefined;
+}
+std::string_view ToString(Majorness value) {
+    switch (value) {
+        case Majorness::kUndefined:
+            return "undefined";
+        case Majorness::kColMajor:
+            return "col_major";
+        case Majorness::kRowMajor:
+            return "row_major";
     }
     return "<unknown>";
 }
@@ -528,6 +553,9 @@ BuiltinType ParseBuiltinType(std::string_view str) {
     if (str == "bool") {
         return BuiltinType::kBool;
     }
+    if (str == "buffer") {
+        return BuiltinType::kBuffer;
+    }
     if (str == "f16") {
         return BuiltinType::kF16;
     }
@@ -696,6 +724,9 @@ BuiltinType ParseBuiltinType(std::string_view str) {
     if (str == "texture_storage_3d") {
         return BuiltinType::kTextureStorage3D;
     }
+    if (str == "u16") {
+        return BuiltinType::kU16;
+    }
     if (str == "u32") {
         return BuiltinType::kU32;
     }
@@ -813,6 +844,8 @@ std::string_view ToString(BuiltinType value) {
             return "binding_array";
         case BuiltinType::kBool:
             return "bool";
+        case BuiltinType::kBuffer:
+            return "buffer";
         case BuiltinType::kF16:
             return "f16";
         case BuiltinType::kF32:
@@ -925,6 +958,8 @@ std::string_view ToString(BuiltinType value) {
             return "texture_storage_2d_array";
         case BuiltinType::kTextureStorage3D:
             return "texture_storage_3d";
+        case BuiltinType::kU16:
+            return "u16";
         case BuiltinType::kU32:
             return "u32";
         case BuiltinType::kU8:
@@ -982,6 +1017,9 @@ BuiltinValue ParseBuiltinValue(std::string_view str) {
     if (str == "global_invocation_id") {
         return BuiltinValue::kGlobalInvocationId;
     }
+    if (str == "global_invocation_index") {
+        return BuiltinValue::kGlobalInvocationIndex;
+    }
     if (str == "instance_index") {
         return BuiltinValue::kInstanceIndex;
     }
@@ -991,14 +1029,17 @@ BuiltinValue ParseBuiltinValue(std::string_view str) {
     if (str == "local_invocation_index") {
         return BuiltinValue::kLocalInvocationIndex;
     }
+    if (str == "num_subgroups") {
+        return BuiltinValue::kNumSubgroups;
+    }
     if (str == "num_workgroups") {
         return BuiltinValue::kNumWorkgroups;
     }
     if (str == "position") {
         return BuiltinValue::kPosition;
     }
-    if (str == "primitive_id") {
-        return BuiltinValue::kPrimitiveId;
+    if (str == "primitive_index") {
+        return BuiltinValue::kPrimitiveIndex;
     }
     if (str == "sample_index") {
         return BuiltinValue::kSampleIndex;
@@ -1021,6 +1062,9 @@ BuiltinValue ParseBuiltinValue(std::string_view str) {
     if (str == "workgroup_id") {
         return BuiltinValue::kWorkgroupId;
     }
+    if (str == "workgroup_index") {
+        return BuiltinValue::kWorkgroupIndex;
+    }
     return BuiltinValue::kUndefined;
 }
 std::string_view ToString(BuiltinValue value) {
@@ -1041,18 +1085,22 @@ std::string_view ToString(BuiltinValue value) {
             return "front_facing";
         case BuiltinValue::kGlobalInvocationId:
             return "global_invocation_id";
+        case BuiltinValue::kGlobalInvocationIndex:
+            return "global_invocation_index";
         case BuiltinValue::kInstanceIndex:
             return "instance_index";
         case BuiltinValue::kLocalInvocationId:
             return "local_invocation_id";
         case BuiltinValue::kLocalInvocationIndex:
             return "local_invocation_index";
+        case BuiltinValue::kNumSubgroups:
+            return "num_subgroups";
         case BuiltinValue::kNumWorkgroups:
             return "num_workgroups";
         case BuiltinValue::kPosition:
             return "position";
-        case BuiltinValue::kPrimitiveId:
-            return "primitive_id";
+        case BuiltinValue::kPrimitiveIndex:
+            return "primitive_index";
         case BuiltinValue::kSampleIndex:
             return "sample_index";
         case BuiltinValue::kSampleMask:
@@ -1067,6 +1115,32 @@ std::string_view ToString(BuiltinValue value) {
             return "vertex_index";
         case BuiltinValue::kWorkgroupId:
             return "workgroup_id";
+        case BuiltinValue::kWorkgroupIndex:
+            return "workgroup_index";
+    }
+    return "<unknown>";
+}
+
+/// ParseBuiltinDepthMode parses a BuiltinDepthMode from a string.
+/// @param str the string to parse
+/// @returns the parsed enum, or BuiltinDepthMode::kUndefined if the string could not be parsed.
+BuiltinDepthMode ParseBuiltinDepthMode(std::string_view str) {
+    if (str == "greater") {
+        return BuiltinDepthMode::kGreater;
+    }
+    if (str == "less") {
+        return BuiltinDepthMode::kLess;
+    }
+    return BuiltinDepthMode::kUndefined;
+}
+std::string_view ToString(BuiltinDepthMode value) {
+    switch (value) {
+        case BuiltinDepthMode::kUndefined:
+            return "undefined";
+        case BuiltinDepthMode::kGreater:
+            return "greater";
+        case BuiltinDepthMode::kLess:
+            return "less";
     }
     return "<unknown>";
 }
@@ -1123,6 +1197,9 @@ Attribute ParseAttribute(std::string_view str) {
     if (str == "size") {
         return Attribute::kSize;
     }
+    if (str == "subgroup_size") {
+        return Attribute::kSubgroupSize;
+    }
     if (str == "vertex") {
         return Attribute::kVertex;
     }
@@ -1167,6 +1244,8 @@ std::string_view ToString(Attribute value) {
             return "must_use";
         case Attribute::kSize:
             return "size";
+        case Attribute::kSubgroupSize:
+            return "subgroup_size";
         case Attribute::kVertex:
             return "vertex";
         case Attribute::kWorkgroupSize:
@@ -1177,6 +1256,8 @@ std::string_view ToString(Attribute value) {
 
 std::string_view ToString(ParameterUsage usage) {
     switch (usage) {
+        case ParameterUsage::kColMajor:
+            return "col_major";
         case ParameterUsage::kNone:
             return "none";
         case ParameterUsage::kArrayIndex:
@@ -1229,6 +1310,8 @@ std::string_view ToString(ParameterUsage usage) {
             return "image";
         case ParameterUsage::kImageOperands:
             return "image_operands";
+        case ParameterUsage::kIndex:
+            return "index";
         case ParameterUsage::kInputAttachment:
             return "input_attachment";
         case ParameterUsage::kInsert:
@@ -1239,6 +1322,8 @@ std::string_view ToString(ParameterUsage usage) {
             return "location";
         case ParameterUsage::kLod:
             return "lod";
+        case ParameterUsage::kM:
+            return "m";
         case ParameterUsage::kMask:
             return "mask";
         case ParameterUsage::kNumLevels:
@@ -1251,6 +1336,8 @@ std::string_view ToString(ParameterUsage usage) {
             return "refz";
         case ParameterUsage::kResult:
             return "result";
+        case ParameterUsage::kS:
+            return "s";
         case ParameterUsage::kSample:
             return "sample";
         case ParameterUsage::kSampleIndex:
@@ -1263,6 +1350,8 @@ std::string_view ToString(ParameterUsage usage) {
             return "scope";
         case ParameterUsage::kSourceLaneIndex:
             return "sourceLaneIndex";
+        case ParameterUsage::kStride:
+            return "stride";
         case ParameterUsage::kTexel:
             return "texel";
         case ParameterUsage::kTexture:
@@ -1326,6 +1415,9 @@ BuiltinFn ParseBuiltinFn(std::string_view name) {
     }
     if (name == "atanh") {
         return BuiltinFn::kAtanh;
+    }
+    if (name == "bitcast") {
+        return BuiltinFn::kBitcast;
     }
     if (name == "ceil") {
         return BuiltinFn::kCeil;
@@ -1531,9 +1623,6 @@ BuiltinFn ParseBuiltinFn(std::string_view name) {
     if (name == "step") {
         return BuiltinFn::kStep;
     }
-    if (name == "storageBarrier") {
-        return BuiltinFn::kStorageBarrier;
-    }
     if (name == "tan") {
         return BuiltinFn::kTan;
     }
@@ -1566,6 +1655,12 @@ BuiltinFn ParseBuiltinFn(std::string_view name) {
     }
     if (name == "unpack4xU8") {
         return BuiltinFn::kUnpack4XU8;
+    }
+    if (name == "addSat") {
+        return BuiltinFn::kAddSat;
+    }
+    if (name == "storageBarrier") {
+        return BuiltinFn::kStorageBarrier;
     }
     if (name == "workgroupBarrier") {
         return BuiltinFn::kWorkgroupBarrier;
@@ -1654,6 +1749,12 @@ BuiltinFn ParseBuiltinFn(std::string_view name) {
     if (name == "atomicCompareExchangeWeak") {
         return BuiltinFn::kAtomicCompareExchangeWeak;
     }
+    if (name == "atomicStoreMax") {
+        return BuiltinFn::kAtomicStoreMax;
+    }
+    if (name == "atomicStoreMin") {
+        return BuiltinFn::kAtomicStoreMin;
+    }
     if (name == "subgroupBallot") {
         return BuiltinFn::kSubgroupBallot;
     }
@@ -1741,8 +1842,32 @@ BuiltinFn ParseBuiltinFn(std::string_view name) {
     if (name == "subgroupMatrixMultiplyAccumulate") {
         return BuiltinFn::kSubgroupMatrixMultiplyAccumulate;
     }
+    if (name == "subgroupMatrixScalarAdd") {
+        return BuiltinFn::kSubgroupMatrixScalarAdd;
+    }
+    if (name == "subgroupMatrixScalarSubtract") {
+        return BuiltinFn::kSubgroupMatrixScalarSubtract;
+    }
+    if (name == "subgroupMatrixScalarMultiply") {
+        return BuiltinFn::kSubgroupMatrixScalarMultiply;
+    }
+    if (name == "bufferView") {
+        return BuiltinFn::kBufferView;
+    }
+    if (name == "bufferArrayView") {
+        return BuiltinFn::kBufferArrayView;
+    }
+    if (name == "bufferLength") {
+        return BuiltinFn::kBufferLength;
+    }
     if (name == "print") {
         return BuiltinFn::kPrint;
+    }
+    if (name == "hasResource") {
+        return BuiltinFn::kHasResource;
+    }
+    if (name == "getResource") {
+        return BuiltinFn::kGetResource;
     }
     return BuiltinFn::kNone;
 }
@@ -1773,6 +1898,8 @@ const char* str(BuiltinFn i) {
             return "atan2";
         case BuiltinFn::kAtanh:
             return "atanh";
+        case BuiltinFn::kBitcast:
+            return "bitcast";
         case BuiltinFn::kCeil:
             return "ceil";
         case BuiltinFn::kClamp:
@@ -1909,8 +2036,6 @@ const char* str(BuiltinFn i) {
             return "sqrt";
         case BuiltinFn::kStep:
             return "step";
-        case BuiltinFn::kStorageBarrier:
-            return "storageBarrier";
         case BuiltinFn::kTan:
             return "tan";
         case BuiltinFn::kTanh:
@@ -1933,6 +2058,10 @@ const char* str(BuiltinFn i) {
             return "unpack4xI8";
         case BuiltinFn::kUnpack4XU8:
             return "unpack4xU8";
+        case BuiltinFn::kAddSat:
+            return "addSat";
+        case BuiltinFn::kStorageBarrier:
+            return "storageBarrier";
         case BuiltinFn::kWorkgroupBarrier:
             return "workgroupBarrier";
         case BuiltinFn::kTextureBarrier:
@@ -1991,6 +2120,10 @@ const char* str(BuiltinFn i) {
             return "atomicExchange";
         case BuiltinFn::kAtomicCompareExchangeWeak:
             return "atomicCompareExchangeWeak";
+        case BuiltinFn::kAtomicStoreMax:
+            return "atomicStoreMax";
+        case BuiltinFn::kAtomicStoreMin:
+            return "atomicStoreMin";
         case BuiltinFn::kSubgroupBallot:
             return "subgroupBallot";
         case BuiltinFn::kSubgroupElect:
@@ -2049,24 +2182,26 @@ const char* str(BuiltinFn i) {
             return "subgroupMatrixMultiply";
         case BuiltinFn::kSubgroupMatrixMultiplyAccumulate:
             return "subgroupMatrixMultiplyAccumulate";
+        case BuiltinFn::kSubgroupMatrixScalarAdd:
+            return "subgroupMatrixScalarAdd";
+        case BuiltinFn::kSubgroupMatrixScalarSubtract:
+            return "subgroupMatrixScalarSubtract";
+        case BuiltinFn::kSubgroupMatrixScalarMultiply:
+            return "subgroupMatrixScalarMultiply";
+        case BuiltinFn::kBufferView:
+            return "bufferView";
+        case BuiltinFn::kBufferArrayView:
+            return "bufferArrayView";
+        case BuiltinFn::kBufferLength:
+            return "bufferLength";
         case BuiltinFn::kPrint:
             return "print";
+        case BuiltinFn::kHasResource:
+            return "hasResource";
+        case BuiltinFn::kGetResource:
+            return "getResource";
     }
     return "<unknown>";
-}
-
-bool IsCoarseDerivative(BuiltinFn f) {
-    return f == BuiltinFn::kDpdxCoarse || f == BuiltinFn::kDpdyCoarse ||
-           f == BuiltinFn::kFwidthCoarse;
-}
-
-bool IsFineDerivative(BuiltinFn f) {
-    return f == BuiltinFn::kDpdxFine || f == BuiltinFn::kDpdyFine || f == BuiltinFn::kFwidthFine;
-}
-
-bool IsDerivative(BuiltinFn f) {
-    return f == BuiltinFn::kDpdx || f == BuiltinFn::kDpdy || f == BuiltinFn::kFwidth ||
-           IsCoarseDerivative(f) || IsFineDerivative(f);
 }
 
 bool IsTexture(BuiltinFn f) {
@@ -2085,40 +2220,18 @@ bool IsTexture(BuiltinFn f) {
 }
 
 bool IsImageQuery(BuiltinFn f) {
-    return f == BuiltinFn::kTextureDimensions || f == BuiltinFn::kTextureNumLayers ||
-           f == BuiltinFn::kTextureNumLevels || f == BuiltinFn::kTextureNumSamples;
-}
-
-bool IsDataPacking(BuiltinFn f) {
-    return f == BuiltinFn::kPack4X8Snorm || f == BuiltinFn::kPack4X8Unorm ||
-           f == BuiltinFn::kPack2X16Snorm || f == BuiltinFn::kPack2X16Unorm ||
-           f == BuiltinFn::kPack2X16Float;
-}
-
-bool IsDataUnpacking(BuiltinFn f) {
-    return f == BuiltinFn::kUnpack4X8Snorm || f == BuiltinFn::kUnpack4X8Unorm ||
-           f == BuiltinFn::kUnpack2X16Snorm || f == BuiltinFn::kUnpack2X16Unorm ||
-           f == BuiltinFn::kUnpack2X16Float;
-}
-
-bool IsBarrier(BuiltinFn f) {
-    return f == BuiltinFn::kWorkgroupBarrier || f == BuiltinFn::kStorageBarrier ||
-           f == BuiltinFn::kTextureBarrier;
+    return f == BuiltinFn::kTextureDimensions ||
+           f == BuiltinFn::kTextureNumLayers || f == BuiltinFn::kTextureNumLevels ||
+           f == BuiltinFn::kTextureNumSamples;
 }
 
 bool IsAtomic(BuiltinFn f) {
     return f == BuiltinFn::kAtomicLoad || f == BuiltinFn::kAtomicStore ||
-           f == BuiltinFn::kAtomicAdd || f == BuiltinFn::kAtomicSub || f == BuiltinFn::kAtomicMax ||
-           f == BuiltinFn::kAtomicMin || f == BuiltinFn::kAtomicAnd || f == BuiltinFn::kAtomicOr ||
+           f == BuiltinFn::kAtomicAdd || f == BuiltinFn::kAtomicSub ||
+           f == BuiltinFn::kAtomicMax || f == BuiltinFn::kAtomicMin ||
+           f == BuiltinFn::kAtomicAnd || f == BuiltinFn::kAtomicOr ||
            f == BuiltinFn::kAtomicXor || f == BuiltinFn::kAtomicExchange ||
            f == BuiltinFn::kAtomicCompareExchangeWeak;
-}
-
-bool IsPacked4x8IntegerDotProductBuiltin(BuiltinFn f) {
-    return f == BuiltinFn::kDot4I8Packed || f == BuiltinFn::kDot4U8Packed ||
-           f == BuiltinFn::kPack4XI8 || f == BuiltinFn::kPack4XU8 ||
-           f == BuiltinFn::kPack4XI8Clamp || f == BuiltinFn::kPack4XU8Clamp ||
-           f == BuiltinFn::kUnpack4XI8 || f == BuiltinFn::kUnpack4XU8;
 }
 
 bool IsSubgroup(BuiltinFn f) {
@@ -2175,3 +2288,5 @@ bool HasSideEffects(BuiltinFn f) {
 }
 
 }  // namespace tint::core
+
+// clang-format on

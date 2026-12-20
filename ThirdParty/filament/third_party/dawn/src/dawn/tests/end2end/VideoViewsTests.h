@@ -32,7 +32,7 @@
 #include <memory>
 #include <vector>
 
-#include "dawn/tests/DawnTest.h"
+#include "src/dawn/tests/DawnTest.h"
 
 namespace dawn {
 
@@ -47,8 +47,7 @@ class VideoViewsTestBackend {
 
     virtual ~VideoViewsTestBackend();
 
-    virtual void OnSetUp(const wgpu::Device& device) = 0;
-    virtual void OnTearDown() {}
+    virtual bool Initialize(const wgpu::Device& device) = 0;
 
     class PlatformTexture {
       public:
@@ -128,8 +127,7 @@ class VideoViewsTestsBase : public DawnTestWithParams<Params> {
     bool IsMultiPlanarFormatNv16Supported() const;
     bool IsMultiPlanarFormatNv24Supported() const;
     bool IsMultiPlanarFormatNv12aSupported() const;
-    bool IsUnorm16TextureFormatsSupported() const;
-    bool IsSnorm16TextureFormatsSupported() const;
+    bool IsUnorm16FormatsForExternalTextureSupported() const;
     wgpu::ShaderModule GetTestVertexShaderModule() const;
     wgpu::TextureFormat GetFormat() const;
     wgpu::TextureFormat GetPlaneFormat(int plane) const;
@@ -143,8 +141,7 @@ class VideoViewsTestsBase : public DawnTestWithParams<Params> {
     bool mIsMultiPlanarFormatNv16Supported = false;
     bool mIsMultiPlanarFormatNv24Supported = false;
     bool mIsMultiPlanarFormatNv12aSupported = false;
-    bool mIsUnorm16TextureFormatsSupported = false;
-    bool mIsSnorm16TextureFormatsSupported = false;
+    bool mIsUnorm16FormatsForExternalTextureSupported = false;
 };
 
 }  // namespace dawn

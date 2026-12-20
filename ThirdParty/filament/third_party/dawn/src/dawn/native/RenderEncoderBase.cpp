@@ -25,21 +25,23 @@
 // OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-#include "dawn/native/RenderEncoderBase.h"
+#include "src/dawn/native/RenderEncoderBase.h"
 
 #include <math.h>
+
 #include <cstring>
 #include <utility>
 
-#include "dawn/common/Constants.h"
-#include "dawn/native/BindGroup.h"
-#include "dawn/native/Buffer.h"
-#include "dawn/native/CommandEncoder.h"
-#include "dawn/native/CommandValidation.h"
-#include "dawn/native/Commands.h"
-#include "dawn/native/Device.h"
-#include "dawn/native/RenderPipeline.h"
 #include "dawn/native/ValidationUtils_autogen.h"
+#include "src/dawn/common/Constants.h"
+#include "src/dawn/native/BindGroup.h"
+#include "src/dawn/native/Buffer.h"
+#include "src/dawn/native/CommandEncoder.h"
+#include "src/dawn/native/CommandValidation.h"
+#include "src/dawn/native/Commands.h"
+#include "src/dawn/native/Device.h"
+#include "src/dawn/native/RenderPipeline.h"
+#include "src/utils/compiler.h"
 
 namespace dawn::native {
 
@@ -67,30 +69,30 @@ RenderEncoderBase::RenderEncoderBase(DeviceBase* device,
       mDisableBaseVertex(device->IsToggleEnabled(Toggle::DisableBaseVertex)),
       mDisableBaseInstance(device->IsToggleEnabled(Toggle::DisableBaseInstance)) {}
 
-void RenderEncoderBase::DestroyImpl() {
+void RenderEncoderBase::DestroyImpl(DestroyReason reason) {
     // Remove reference to the attachment state so that we don't have lingering references to
     // it preventing it from being uncached in the device.
     mAttachmentState = nullptr;
 }
 
 const AttachmentState* RenderEncoderBase::GetAttachmentState() const {
-    DAWN_ASSERT(!IsError());
-    DAWN_ASSERT(mAttachmentState != nullptr);
+    DAWN_CHECK(!IsError());
+    DAWN_CHECK(mAttachmentState != nullptr);
     return mAttachmentState.Get();
 }
 
 bool RenderEncoderBase::IsDepthReadOnly() const {
-    DAWN_ASSERT(!IsError());
+    DAWN_CHECK(!IsError());
     return mDepthReadOnly;
 }
 
 bool RenderEncoderBase::IsStencilReadOnly() const {
-    DAWN_ASSERT(!IsError());
+    DAWN_CHECK(!IsError());
     return mStencilReadOnly;
 }
 
 uint64_t RenderEncoderBase::GetDrawCount() const {
-    DAWN_ASSERT(!IsError());
+    DAWN_CHECK(!IsError());
     return mDrawCount;
 }
 
@@ -223,7 +225,8 @@ void RenderEncoderBase::APIDrawIndirect(BufferBase* indirectBuffer, uint64_t ind
             bool duplicateBaseVertexInstance =
                 GetDevice()->ShouldDuplicateParametersForDrawIndirect(
                     mCommandBufferState.GetRenderPipeline());
-            if (IsValidationEnabled() || duplicateBaseVertexInstance) {
+            if (NeedsIndirectGPUValidation() &&
+                (IsValidationEnabled() || duplicateBaseVertexInstance)) {
                 // Later, EncodeIndirectDrawValidationCommands will allocate a scratch storage
                 // buffer which will store the validated or duplicated indirect data. The buffer
                 // and offset will be updated to point to it.
@@ -285,8 +288,9 @@ void RenderEncoderBase::APIDrawIndexedIndirect(BufferBase* indirectBuffer,
                     mCommandBufferState.GetRenderPipeline());
             bool applyIndexBufferOffsetToFirstIndex =
                 GetDevice()->ShouldApplyIndexBufferOffsetToFirstIndex();
-            if (IsValidationEnabled() || duplicateBaseVertexInstance ||
-                applyIndexBufferOffsetToFirstIndex) {
+            if (NeedsIndirectGPUValidation() &&
+                (IsValidationEnabled() || duplicateBaseVertexInstance ||
+                 applyIndexBufferOffsetToFirstIndex)) {
                 // Later, EncodeIndirectDrawValidationCommands will allocate a scratch storage
                 // buffer which will store the validated or duplicated indirect data. The buffer
                 // and offset will be updated to point to it.
@@ -397,8 +401,9 @@ void RenderEncoderBase::APIMultiDrawIndirect(BufferBase* indirectBuffer,
                 mCommandBufferState.GetRenderPipeline()->GetPrimitiveTopology(),
                 duplicateBaseVertexInstance, cmd);
 
-            if (GetDevice()->IsValidationEnabled() ||
-                GetDevice()->MayRequireDuplicationOfIndirectParameters()) {
+            if (NeedsIndirectGPUValidation() &&
+                (IsValidationEnabled() ||
+                 GetDevice()->MayRequireDuplicationOfIndirectParameters())) {
                 // We only set usage as `kIndirectBufferForFrontendValidation` because
                 // `indirectBuffer` may not be used as an indirect buffer. The usage of
                 // `indirectBuffer` may be updated in `EncodeIndirectDrawValidationCommands()` in
@@ -506,8 +511,9 @@ void RenderEncoderBase::APIMultiDrawIndexedIndirect(BufferBase* indirectBuffer,
                 mCommandBufferState.GetRenderPipeline()->GetPrimitiveTopology(),
                 duplicateBaseVertexInstance, cmd);
 
-            if (GetDevice()->IsValidationEnabled() ||
-                GetDevice()->MayRequireDuplicationOfIndirectParameters()) {
+            if (NeedsIndirectGPUValidation() &&
+                (IsValidationEnabled() ||
+                 GetDevice()->MayRequireDuplicationOfIndirectParameters())) {
                 // We only set usage as `kIndirectBufferForFrontendValidation` because
                 // `indirectBuffer` may not be used as an indirect buffer. The usage of
                 // `indirectBuffer` may be updated in `EncodeIndirectDrawValidationCommands()` in
@@ -557,6 +563,10 @@ void RenderEncoderBase::APISetPipeline(RenderPipelineBase* pipeline) {
 
             mCommandBufferState.SetRenderPipeline(pipeline);
 
+            if (pipeline->UsesFramebufferFetch()) {
+                mUsageTracker.MarkFramebufferFetchUsed();
+            }
+
             SetRenderPipelineCmd* cmd =
                 allocator->Allocate<SetRenderPipelineCmd>(Command::SetRenderPipeline);
             cmd->pipeline = pipeline;
@@ -605,7 +615,7 @@ void RenderEncoderBase::APISetIndexBuffer(BufferBase* buffer,
                 }
             } else {
                 if (size == wgpu::kWholeSize) {
-                    DAWN_ASSERT(buffer->GetSize() >= offset);
+                    DAWN_CHECK(buffer->GetSize() >= offset);
                     size = buffer->GetSize() - offset;
                 }
             }
@@ -668,7 +678,7 @@ void RenderEncoderBase::APISetVertexBuffer(uint32_t slot,
                 }
             } else {
                 if (size == wgpu::kWholeSize && buffer != nullptr) {
-                    DAWN_ASSERT(buffer->GetSize() >= offset);
+                    DAWN_CHECK(buffer->GetSize() >= offset);
                     size = buffer->GetSize() - offset;
                 }
             }
@@ -695,32 +705,43 @@ void RenderEncoderBase::APISetVertexBuffer(uint32_t slot,
 
 void RenderEncoderBase::APISetBindGroup(uint32_t groupIndexIn,
                                         BindGroupBase* group,
-                                        uint32_t dynamicOffsetCount,
-                                        const uint32_t* dynamicOffsets) {
+                                        ityp::span<BindingIndex, const uint32_t> dynamicOffsets) {
     mEncodingContext->TryEncode(
         this,
         [&](CommandAllocator* allocator) -> MaybeError {
             BindGroupIndex groupIndex(groupIndexIn);
 
             if (IsValidationEnabled()) {
-                DAWN_TRY(
-                    ValidateSetBindGroup(groupIndex, group, dynamicOffsetCount, dynamicOffsets));
+                DAWN_TRY(ValidateSetBindGroup(groupIndex, group, dynamicOffsets));
             }
 
             if (group == nullptr) {
                 mCommandBufferState.UnsetBindGroup(groupIndex);
             } else {
-                RecordSetBindGroup(allocator, groupIndex, group, dynamicOffsetCount,
-                                   dynamicOffsets);
-                mCommandBufferState.SetBindGroup(groupIndex, group, dynamicOffsetCount,
-                                                 dynamicOffsets);
+                RecordSetBindGroup(allocator, groupIndex, group, dynamicOffsets);
+                mCommandBufferState.SetBindGroup(groupIndex, group, dynamicOffsets);
                 mUsageTracker.AddBindGroup(group);
             }
 
             return {};
         },
         "encoding %s.SetBindGroup(%u, %s, %u, ...).", this, groupIndexIn, group,
-        dynamicOffsetCount);
+        dynamicOffsets.size());
+}
+
+void RenderEncoderBase::APISetImmediates(uint32_t offset, Span<const std::byte> data) {
+    mEncodingContext->TryEncode(
+        this,
+        [&](CommandAllocator* allocator) -> MaybeError {
+            if (IsValidationEnabled()) {
+                DAWN_TRY(ValidateSetImmediates(offset, data.size()));
+            }
+
+            RecordSetImmediates(allocator, offset, data);
+            mCommandBufferState.SetImmediateData(offset, data.size());
+            return {};
+        },
+        "encoding %s.SetImmediates(%u, %u, ...).", this, offset, data.size());
 }
 
 }  // namespace dawn::native

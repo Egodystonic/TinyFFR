@@ -16,8 +16,8 @@
 
 #include "DriverBase.h"
 
-#include "private/backend/Driver.h"
-#include "private/backend/CommandStream.h"
+#include <private/backend/CommandStream.h>
+#include <private/backend/Driver.h>
 
 #include <backend/AcquiredImage.h>
 #include <backend/BufferDescriptor.h>
@@ -25,10 +25,13 @@
 
 #include <private/utils/Tracing.h>
 
-#include <utils/Logger.h>
 #include <utils/compiler.h>
 #include <utils/debug.h>
+#include <utils/JobSystem.h>
+#include <utils/Logger.h>
+#include <utils/Mutex.h>
 #include <utils/ostream.h>
+#include <utils/Panic.h>
 
 #include <math/half.h>
 #include <math/vec2.h>
@@ -47,29 +50,45 @@ using namespace filament::math;
 
 namespace filament::backend {
 
-DriverBase::DriverBase() noexcept {
+namespace {
+
+// Debug-only ceiling on purgeAll()'s drain rounds. Legitimate chains are a couple of hops deep
+// (e.g., countdownCallback -> user callback), so anything close to this is a callback rescheduling
+// itself.
+UTILS_UNUSED_IN_RELEASE constexpr size_t MAX_PURGE_ROUNDS = 256;
+
+} // anonymous namespace
+
+DriverBase::DriverBase(const Platform::DriverConfig& driverConfig) noexcept
+    : mDriverConfig(driverConfig) {
     if constexpr (UTILS_HAS_THREADING) {
         // This thread services user callbacks
         mServiceThread = std::thread([this]() {
+            JobSystem::setThreadName("ServiceThread");
+            decltype(mServiceThreadCallbackQueue) callbacks;
             do {
                 auto& serviceThreadCondition = mServiceThreadCondition;
                 auto& serviceThreadCallbackQueue = mServiceThreadCallbackQueue;
 
                 // wait for some callbacks to dispatch
-                std::unique_lock<std::mutex> lock(mServiceThreadLock);
+                UniqueLock lock(mServiceThreadLock);
                 while (serviceThreadCallbackQueue.empty() && !mExitRequested) {
                     serviceThreadCondition.wait(lock);
                 }
-                if (mExitRequested) {
+                // Exit only after the queue is drained. Abandoning callbacks would strand callers
+                // waiting on a completion that never arrives (e.g. FEngine defers freeing an
+                // asynchronous object until its creation callback settles it).
+                if (mExitRequested && serviceThreadCallbackQueue.empty()) {
                     break;
                 }
                 // move the callbacks to a temporary vector
-                auto callbacks(std::move(serviceThreadCallbackQueue));
+                callbacks.swap(serviceThreadCallbackQueue);
                 lock.unlock();
                 // and make sure to call them without our lock held
                 for (auto[handler, callback, user]: callbacks) {
                     handler->post(user, callback);
                 }
+                callbacks.clear();
             } while (true);
         });
     }
@@ -77,14 +96,8 @@ DriverBase::DriverBase() noexcept {
 
 DriverBase::~DriverBase() noexcept {
     assert_invariant(mCallbacks.empty());
-    assert_invariant(mServiceThreadCallbackQueue.empty());
     if constexpr (UTILS_HAS_THREADING) {
-        // quit our service thread
-        std::unique_lock<std::mutex> lock(mServiceThreadLock);
-        mExitRequested = true;
-        mServiceThreadCondition.notify_one();
-        lock.unlock();
-        mServiceThread.join();
+        stopServiceThread();
     }
 }
 
@@ -110,22 +123,53 @@ void DriverBase::CallbackData::release(CallbackData* data) {
 
 void DriverBase::scheduleCallback(CallbackHandler* handler, void* user, CallbackHandler::Callback callback) {
     if (handler && UTILS_HAS_THREADING) {
-        std::lock_guard<std::mutex> const lock(mServiceThreadLock);
-        mServiceThreadCallbackQueue.emplace_back(handler, callback, user);
-        mServiceThreadCondition.notify_one();
+        {
+            LockGuard const lock(mServiceThreadLock);
+            if (!mExitRequested) {
+                mServiceThreadCallbackQueue.emplace_back(handler, callback, user);
+                mServiceThreadCondition.notify_one();
+                return;
+            }
+        }
+        // Once exit is requested the ServiceThread may already be gone, so dispatch here. Release
+        // the lock first because CountdownCallbackHandler::post() calls back into this function
+        // and the lock is not recursive.
+        handler->post(user, callback);
     } else {
-        std::lock_guard<std::mutex> const lock(mPurgeLock);
+        LockGuard const lock(mPurgeLock);
         mCallbacks.emplace_back(user, callback);
     }
 }
 
-void DriverBase::purge() noexcept {
+bool DriverBase::dispatchQueuedCallbacks() noexcept {
     decltype(mCallbacks) callbacks;
-    std::unique_lock<std::mutex> lock(mPurgeLock);
-    std::swap(callbacks, mCallbacks);
-    lock.unlock(); // don't remove this, it ensures callbacks are called without lock held
+    {
+        LockGuard const lock(mPurgeLock);
+        if (mCallbacks.empty()) {
+            return false;
+        }
+        std::swap(callbacks, mCallbacks);
+    }
+    // the scope above matters: it ensures callbacks are called without the lock held
     for (auto& item : callbacks) {
         item.second(item.first);
+    }
+    return true;
+}
+
+void DriverBase::purge() noexcept {
+    dispatchQueuedCallbacks();
+}
+
+void DriverBase::purgeAll() noexcept {
+    // Unlike purge(), this keeps going until the queue stays empty, because a callback is allowed
+    // to schedule another one: with no ServiceThread, CountdownCallbackHandler::countdownCallback
+    // lands here and schedules the user callback from inside this loop.
+    UTILS_UNUSED_IN_RELEASE size_t rounds = 0;
+    while (dispatchQueuedCallbacks()) {
+        // A callback that reschedules itself unconditionally would spin here forever.
+        // Assert failure here indicates a bug.
+        assert_invariant(++rounds < MAX_PURGE_ROUNDS);
     }
 }
 
@@ -181,6 +225,28 @@ void DriverBase::debugCommandEnd(CommandStream* cmds, bool synchronous,
     }
 }
 
+#if UTILS_HAS_THREADING
+void DriverBase::stopServiceThread() noexcept {
+    if (!mServiceThread.joinable()) {
+        return;
+    }
+
+    {
+        LockGuard const lock(mServiceThreadLock);
+        mExitRequested = true;
+    }
+    mServiceThreadCondition.notify_one();
+    mServiceThread.join();
+
+#ifndef NDEBUG
+    {
+        LockGuard const lock(mServiceThreadLock);
+        assert_invariant(mServiceThreadCallbackQueue.empty());
+    }
+#endif
+}
+#endif
+
 size_t Driver::getElementTypeSize(ElementType type) noexcept {
     switch (type) {
         case ElementType::BYTE:     return sizeof(int8_t);
@@ -210,6 +276,7 @@ size_t Driver::getElementTypeSize(ElementType type) noexcept {
         case ElementType::HALF3:    return sizeof(half3);
         case ElementType::HALF4:    return sizeof(half4);
     }
+    return 0;
 }
 
 // ------------------------------------------------------------------------------------------------

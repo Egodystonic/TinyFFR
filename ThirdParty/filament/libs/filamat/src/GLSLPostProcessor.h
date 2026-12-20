@@ -17,20 +17,19 @@
 #ifndef TNT_GLSLPOSTPROCESSOR_H
 #define TNT_GLSLPOSTPROCESSOR_H
 
-#include <filamat/MaterialBuilder.h>    // for MaterialBuilder:: enums
-
-#include <private/filament/Variant.h>
-#include <private/filament/SamplerInterfaceBlock.h>
-
 #include "ShaderMinifier.h"
 
-#include <spirv-tools/optimizer.hpp>
+#include <private/filament/SamplerInterfaceBlock.h>
+#include <private/filament/Variant.h>
 
-#include <ShaderLang.h>
+#include <filamat/MaterialBuilder.h>    // for MaterialBuilder:: enums
 
 #include <backend/DriverEnums.h>
 
 #include <utils/FixedCapacityVector.h>
+
+#include <ShaderLang.h>
+#include <spirv-tools/optimizer.hpp>
 
 #include <memory>
 #include <optional>
@@ -45,7 +44,7 @@ using SibVector = utils::FixedCapacityVector<BindingPointAndSib>;
 
 using DescriptorInfo = std::tuple<
         utils::CString,
-        filament::backend::DescriptorSetLayoutBinding,
+        filament::backend::DescriptorSetLayoutDescriptor,
         std::optional<filament::SamplerInterfaceBlock::SamplerInfo>>;
 using DescriptorSetInfo = utils::FixedCapacityVector<DescriptorInfo>;
 using DescriptorSets = std::array<DescriptorSetInfo, filament::backend::MAX_DESCRIPTOR_SET_COUNT>;
@@ -94,7 +93,15 @@ public:
             bool useFramebufferFetch, const DescriptorSets& descriptorSets,
             const ShaderMinifier* minifier);
 
-    static bool spirvToWgsl(SpirvBlob* spirv, std::string* outWsl);
+    // Descriptor set and binding of a sampler declared as SAMPLER_EXTERNAL.
+    struct ExternalSamplerBinding {
+        filament::backend::descriptor_set_t set;
+        filament::backend::descriptor_binding_t binding;
+    };
+
+    // The external samplers are emitted as `texture_external` in the WGSL output.
+    static bool spirvToWgsl(SpirvBlob* spirv, std::string* outWsl,
+            std::vector<ExternalSamplerBinding> const& externalSamplers = {});
 
 private:
     struct InternalConfig {
@@ -129,9 +136,8 @@ private:
 
     static void registerPerformancePasses(spvtools::Optimizer& optimizer, Config const& config);
 
-    static void optimizeSpirv(OptimizerPtr optimizer, SpirvBlob &spirv);
-
-    static void rebindImageSamplerForWGSL(std::vector<uint32_t>& spirv);
+    static void optimizeSpirv(OptimizerPtr optimizer, SpirvBlob &spirv,
+            bool canonicalizeIds = true);
 
     void fixupClipDistance(SpirvBlob& spirv, GLSLPostProcessor::Config const& config) const;
 

@@ -28,21 +28,27 @@
 #ifndef SRC_DAWN_NATIVE_WEBGPU_COMMANDBUFFERWGPU_H_
 #define SRC_DAWN_NATIVE_WEBGPU_COMMANDBUFFERWGPU_H_
 
-#include "dawn/native/CommandBuffer.h"
-
-#include "dawn/native/webgpu/Forward.h"
+#include "src/dawn/native/CommandBuffer.h"
+#include "src/dawn/native/webgpu/Forward.h"
+#include "src/dawn/native/webgpu/RecordableObject.h"
 
 namespace dawn::native::webgpu {
 
-class CommandBuffer final : public CommandBufferBase {
+class CaptureContext;
+class CommandBuffer final : public CommandBufferBase, public RecordableObject {
   public:
     static Ref<CommandBuffer> Create(CommandEncoder* encoder,
                                      const CommandBufferDescriptor* descriptor);
 
-    WGPUCommandBuffer Encode();
+    ResultOrError<WGPUCommandBuffer> Encode();
+    MaybeError Capture(CaptureContext& captureContext);
+
+    MaybeError AddReferenced(CaptureContext& captureContext) override;
+    MaybeError CaptureCreationParameters(CaptureContext& context) override;
 
   private:
     CommandBuffer(CommandEncoder* encoder, const CommandBufferDescriptor* descriptor);
+    void SetLabelImpl() override;
 };
 
 }  // namespace dawn::native::webgpu

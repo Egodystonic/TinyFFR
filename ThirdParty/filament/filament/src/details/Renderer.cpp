@@ -22,14 +22,17 @@
 #include "PostProcessManager.h"
 #include "RendererUtils.h"
 #include "RenderPass.h"
-#include "ResourceAllocator.h"
+#include "TextureCache.h"
 
 #include "details/Engine.h"
 #include "details/Fence.h"
+#include "details/MaterialInstance.h"
 #include "details/Scene.h"
 #include "details/SwapChain.h"
+#include "details/Texture.h"
 #include "details/View.h"
 
+#include "ds/MotionVectorsDescriptorSet.h"
 #include "ds/StructureDescriptorSet.h"
 
 #include "fg/FrameGraph.h"
@@ -40,44 +43,45 @@
 #include <private/filament/EngineEnums.h>
 #include <private/filament/Variant.h>
 
-#include <private/utils/Tracing.h>
-
 #include <filament/Camera.h>
 #include <filament/Fence.h>
+#include <filament/FrameHistoryStream.h>
 #include <filament/Options.h>
 #include <filament/Renderer.h>
 
-#include <backend/DriverEnums.h>
 #include <backend/DriverApiForward.h>
+#include <backend/DriverEnums.h>
 #include <backend/Handle.h>
 #include <backend/PixelBufferDescriptor.h>
 
-#include <math/vec2.h>
-#include <math/vec3.h>
-#include <math/mat4.h>
+#include <private/utils/Tracing.h>
 
-#include <utils/architecture.h>
 #include <utils/Allocator.h>
+#include <utils/architecture.h>
 #include <utils/bitset.h>
+#include <utils/compiler.h>
+#include <utils/debug.h>
 #include <utils/JobSystem.h>
 #include <utils/Logger.h>
 #include <utils/Panic.h>
-#include <utils/compiler.h>
-#include <utils/debug.h>
+
+#include <math/mat4.h>
+#include <math/vec2.h>
+#include <math/vec3.h>
 
 #include <algorithm>
-#include <cmath>
 #include <chrono>
 #include <limits>
 #include <memory>
+#include <thread>
 #include <utility>
-
-#include <stddef.h>
-#include <stdint.h>
 
 #ifdef __ANDROID__
 #include <sys/system_properties.h>
 #endif
+
+#include <stddef.h>
+#include <stdint.h>
 
 // this helps visualize what dynamic-scaling is doing
 #define DEBUG_DYNAMIC_SCALING false
@@ -94,12 +98,20 @@ FRenderer::FRenderer(FEngine& engine) :
         mFrameSkipper(),
         mRenderTargetHandle(engine.getDefaultRenderTarget()),
         mFrameInfoManager(engine, engine.getDriverApi()),
+#if FILAMENT_LOG_FRAME_INFO
+        mFrameHistoryStream(this),
+#endif
         mHdrTranslucent(TextureFormat::RGBA16F),
         mHdrQualityMedium(TextureFormat::R11F_G11F_B10F),
         mHdrQualityHigh(TextureFormat::RGB16F),
+        mFeatureLevel(FeatureLevel::FEATURE_LEVEL_0),
         mIsRGB8Supported(false),
+        mIsFrameBufferFetchSupported(false),
+        mIsFrameBufferFetchMultiSampleSupported(false),
+        mIsAutoDepthResolveSupported(false),
+        mIsPresentationTimeSupported(false),
         mUserEpoch(engine.getEngineEpoch()),
-        mResourceAllocator(std::make_unique<ResourceAllocator>(
+        mResourceAllocator(std::make_unique<TextureCache>(
                 engine.getSharedResourceAllocatorDisposer(),
                 engine.getConfig(),
                 engine.getDriverApi()))
@@ -111,6 +123,23 @@ FRenderer::FRenderer(FEngine& engine) :
             &engine.debug.renderer.disable_buffer_padding);
     debugRegistry.registerProperty("d.renderer.disable_subpasses",
             &engine.debug.renderer.disable_subpasses);
+    // Motion vectors debug view: displays the full motion vectors (reconstructed from the depth
+    // buffer and the object motion vectors), or only the object motion vectors
+    // ("objectMotionVectors") with _object_only, of the Views that have motion vectors active, over
+    // a dimmed grayscale image of the View:
+    //  - the hue is the screen-space direction of the motion, from the previous position to the
+    //    current one: red is right, chartreuse up, cyan left and violet down;
+    //  - the brightness is the length of the motion, in fractions of the viewport per frame,
+    //    multiplied by _scale and saturated to 1; the image shows through where it's dark;
+    //  - pixels without a valid previous position (|v| >= 1) are a black and white checkerboard.
+    // The colors are the same on all backends. Note that the object motion vectors are in the
+    // previous frame's render-target UV space, which differs only with dynamic resolution.
+    debugRegistry.registerProperty("d.renderer.display_motion_vectors",
+            &engine.debug.renderer.display_motion_vectors);
+    debugRegistry.registerProperty("d.renderer.display_motion_vectors_scale",
+            &engine.debug.renderer.display_motion_vectors_scale);
+    debugRegistry.registerProperty("d.renderer.display_motion_vectors_object_only",
+            &engine.debug.renderer.display_motion_vectors_object_only);
     debugRegistry.registerProperty("d.shadowmap.display_shadow_texture",
             &engine.debug.shadowmap.display_shadow_texture);
     debugRegistry.registerProperty("d.shadowmap.display_shadow_texture_scale",
@@ -132,7 +161,12 @@ FRenderer::FRenderer(FEngine& engine) :
 
     DriverApi& driver = engine.getDriverApi();
 
+    mFeatureLevel = driver.getFeatureLevel();
     mIsRGB8Supported = driver.isRenderTargetFormatSupported(TextureFormat::RGB8);
+    mIsFrameBufferFetchSupported = driver.isFrameBufferFetchSupported();
+    mIsFrameBufferFetchMultiSampleSupported = driver.isFrameBufferFetchMultiSampleSupported();
+    mIsAutoDepthResolveSupported = driver.isAutoDepthResolveSupported();
+    mIsPresentationTimeSupported = driver.isPresentationTimeSupported();
 
     // our default HDR translucent format, fallback to LDR if not supported by the backend
     if (!driver.isRenderTargetFormatSupported(TextureFormat::RGBA16F)) {
@@ -190,8 +224,18 @@ void FRenderer::terminate(FEngine& engine) {
     mResourceAllocator->terminate();
 }
 
-void FRenderer::resetUserTime() {
-    mUserEpoch = std::chrono::steady_clock::now();
+void FRenderer::setMaterialTimeEpoch(int64_t const monotonic_clock_ns) {
+    setMaterialTimeEpoch(std::chrono::steady_clock::time_point(std::chrono::nanoseconds(monotonic_clock_ns)));
+}
+
+void FRenderer::setMaterialTimeEpoch(std::chrono::steady_clock::time_point const monotonic_clock) {
+    mUserEpoch = monotonic_clock;
+}
+
+void FRenderer::pauseRenderThread(uint64_t const duration_ns) {
+    mEngine.getDriverApi().queueCommand([duration_ns]() {
+        std::this_thread::sleep_for(std::chrono::nanoseconds(duration_ns));
+    });
 }
 
 TextureFormat FRenderer::getHdrFormat(const FView& view, bool const translucent) const noexcept {
@@ -243,9 +287,41 @@ void FRenderer::initializeClearFlags() noexcept {
     mClearFlags = getClearFlags();
 }
 
-void FRenderer::setPresentationTime(int64_t const monotonic_clock_ns) const {
-    FEngine::DriverApi& driver = mEngine.getDriverApi();
-    driver.setPresentationTime(monotonic_clock_ns);
+void FRenderer::setPresentationTime(int64_t const monotonic_clock_ns) noexcept {
+    using namespace std::chrono;
+    setPresentationTime(steady_clock::time_point(nanoseconds(monotonic_clock_ns)));
+}
+
+void FRenderer::setPresentationTime(
+        std::chrono::steady_clock::time_point const monotonic_clock) noexcept {
+    // Backends and platforms that can't honor a presentation time never enter paced mode; we
+    // drop the request here so that beginFrame() doesn't see a presentation time at all.
+    if (UTILS_UNLIKELY(!mIsPresentationTimeSupported ||
+                       mEngine.debug.renderer.disable_set_presentation_time)) {
+        return;
+    }
+    mPresentationTime = monotonic_clock;
+}
+
+void FRenderer::setDesiredPresentationTime(int64_t const monotonic_clock_ns) noexcept {
+    using namespace std::chrono;
+    mDesiredPresentationTime = steady_clock::time_point(nanoseconds(monotonic_clock_ns));
+}
+
+void FRenderer::setDesiredPresentationTime(std::chrono::steady_clock::time_point const monotonic_clock) noexcept {
+    mDesiredPresentationTime = monotonic_clock;
+}
+
+void FRenderer::setRenderingDeadline(int64_t const monotonic_clock_ns) noexcept {
+    setRenderingDeadline(std::chrono::steady_clock::time_point(std::chrono::nanoseconds(monotonic_clock_ns)));
+}
+
+void FRenderer::setRenderingDeadline(std::chrono::steady_clock::time_point const monotonic_clock) noexcept {
+    mRenderingDeadline = monotonic_clock;
+}
+
+void FRenderer::setFrameScheduleTime(std::chrono::steady_clock::time_point const time) noexcept {
+    mFrameScheduleTime = time;
 }
 
 void FRenderer::setVsyncTime(uint64_t const steadyClockTimeNano) noexcept {
@@ -262,47 +338,111 @@ std::pair<float, float2> FRenderer::prepareUpscaler(float2 const scale,
     }
     if (taaOptions.enabled) {
         bias += taaOptions.lodBias;
-        if (taaOptions.upscaling) {
-            derivativesScale = 0.5f;
+        if (taaOptions.upscaling > 1.0f) {
+            // Rasterization happens at render resolution while the frame is presented at
+            // `upscaling` times that, so the texture footprint per rasterized pixel is
+            // `upscaling` times the footprint per presented pixel -- one mip too blurry per
+            // doubling. This is the same term dynamic resolution applies above, for the same
+            // reason, and it is a correctness term rather than a sharpening one.
+            //
+            // derivativesScale below does NOT cover it: that scales the normal derivatives
+            // geometric specular antialiasing filters over (see normalFiltering() in
+            // surface_shading_lit.fs), which has nothing to do with mip selection.
+            bias -= std::log2(taaOptions.upscaling);
+            derivativesScale = 1.0f / taaOptions.upscaling;
         }
     }
     return { bias, derivativesScale };
 }
 
-void FRenderer::skipFrame(uint64_t vsyncSteadyClockTimeNano) {
+FRenderer::SkipFramePolicy FRenderer::getSkipFramePolicy(SkipFrameHint const hint) noexcept {
+    switch (hint) {
+        case SkipFrameHint::IDLE:
+            return {
+                .cachePolicy = TextureCache::CachePolicy::AGE,
+                .skipFlags = backend::SkipFrameFlags::NONE,
+            };
+        case SkipFrameHint::SPURIOUS:
+            return {
+                .cachePolicy = TextureCache::CachePolicy::KEEP,
+                .skipFlags = backend::SkipFrameFlags::KEEP_CACHES,
+            };
+        case SkipFrameHint::DISPLAY_STUFFED:
+            return {
+                .cachePolicy = TextureCache::CachePolicy::KEEP,
+                .skipFlags = backend::SkipFrameFlags::KEEP_CACHES |
+                             backend::SkipFrameFlags::DEFER_ASYNC_WORK,
+            };
+        case SkipFrameHint::RECLAIM_MEMORY:
+            return {
+                .cachePolicy = TextureCache::CachePolicy::EVICT_ALL,
+                .skipFlags = backend::SkipFrameFlags::EVICT_CACHES,
+            };
+    }
+    return {
+        .cachePolicy = TextureCache::CachePolicy::AGE,
+        .skipFlags = backend::SkipFrameFlags::NONE,
+    };
+}
+
+void FRenderer::skipFrame(uint64_t const vsyncSteadyClockTimeNano, SkipFrameHint const hint) {
     FILAMENT_TRACING_CALL(FILAMENT_TRACING_CATEGORY_FILAMENT);
 
     FILAMENT_CHECK_PRECONDITION(!mSwapChain) <<
             "skipFrame() can't be called between beginFrame() and endFrame()";
 
     if (!vsyncSteadyClockTimeNano) {
-        vsyncSteadyClockTimeNano = mVsyncSteadyClockTimeNano;
         mVsyncSteadyClockTimeNano = 0;
     }
+
+    mFrameId++;
+    FILAMENT_TRACING_FRAME_ID(FILAMENT_TRACING_CATEGORY_FILAMENT, mFrameId);
 
     FEngine& engine = mEngine;
     FEngine::DriverApi& driver = engine.getDriverApi();
 
     mFrameInfoManager.updateUserHistory(nullptr, driver);
 
-    // Gives the backend a chance to execute periodic tasks. This must be called before
-    // the frame skipper.
-    driver.tick();
+    SkipFramePolicy const policy = getSkipFramePolicy(hint);
 
-    // do this before engine.flush()
-    mResourceAllocator->gc(true);
+    // Run TextureCache GC before driver.skipFrame() and engine.flush() so any destroyTexture()
+    // commands enter the command stream before the backend executes its handle/cache GC.
+    mResourceAllocator->gc(policy.cachePolicy);
+
+    driver.skipFrame(policy.skipFlags);
 
     engine.flush();     // flush command stream
 
-    // Run the component managers' GC
-    auto& js = engine.getJobSystem();
-    js.runAndWait(jobs::createJob(js, nullptr, &FEngine::gc, &engine)); // gc all managers
+    // Run GC
+    engine.gc();
+
+    mFrameSkipper.frameSkipped();
+}
+
+bool FRenderer::hasGpuFallenBehind() const noexcept {
+    if (UTILS_VERY_UNLIKELY(mEngine.hasExceptionBeenRethrown())) {
+        return false;
+    }
+    FEngine& engine = mEngine;
+    FEngine::DriverApi& driver = engine.getDriverApi();
+    return !mFrameSkipper.shouldRenderFrame(driver);
 }
 
 bool FRenderer::shouldRenderFrame() const noexcept {
+    if (UTILS_VERY_UNLIKELY(mEngine.hasExceptionBeenRethrown())) {
+        return false;
+    }
     FEngine& engine = mEngine;
     FEngine::DriverApi& driver = engine.getDriverApi();
-    return mFrameSkipper.shouldRenderFrame(driver);
+    bool const renderFrame = mFrameSkipper.shouldRenderFrame(driver);
+    if (renderFrame && engine.features.engine.skip_frame_when_cpu_ahead_of_display) {
+        auto history = mFrameInfoManager.getFrameInfoHistorySlice();
+        if (mBufferStuffingDetector.shouldSkipFrame(history, mLastSubmittedFrameId)) {
+            DLOG(INFO) << "skip frame " << mFrameId << " because of buffer stuffing";
+            return false;
+        }
+    }
+    return renderFrame;
 }
 
 // === Begin TinyFFR Alteration ===
@@ -341,39 +481,53 @@ bool FRenderer::waitForFrameLatency(uint64_t const timeoutNanoseconds) {
 // === End TinyFFR Alteration ===
 
 bool FRenderer::beginFrame(FSwapChain* swapChain, uint64_t vsyncSteadyClockTimeNano) {
-    assert_invariant(swapChain);
+    FILAMENT_CHECK_PRECONDITION(swapChain) << "swapChain cannot be null.";
 
-    FILAMENT_TRACING_CALL(FILAMENT_TRACING_CATEGORY_FILAMENT);
+    FILAMENT_TRACING_CALL(FILAMENT_TRACING_CATEGORY_FILAMENT, "frameId", (mFrameId + 1));
 
-#if 0 && defined(__ANDROID__)
-    char scratch[PROP_VALUE_MAX + 1];
-    int length = __system_property_get("debug.filament.protected", scratch);
-    if (swapChain && length > 0) {
-        uint64_t flags = swapChain->getFlags();
-        bool value = bool(atoi(scratch));
-        if (value) {
-            flags |= SwapChain::CONFIG_PROTECTED_CONTENT;
+    if (UTILS_VERY_UNLIKELY(mEngine.hasExceptionBeenRethrown())) {
+        return false;
+    }
+
+#if FILAMENT_LOG_FRAME_INFO
+    for (auto fi : mFrameHistoryStream.getNewFrames()) {
+        if (fi) {
+            LOG(INFO)
+                    << fi->frameId << ", "
+                    << fi->vsync << ", "
+                    << fi->displayPresentInterval << ", "
+                    << fi->gpuFrameDuration << ", "
+                    << (fi->frameScheduleTime - fi->vsync) << ", "
+                    << (fi->beginFrame - fi->vsync) << ", "
+                    << (fi->endFrame - fi->vsync) << ", "
+                    << (fi->backendBeginFrame - fi->vsync) << ", "
+                    << (fi->backendEndFrame - fi->vsync) << ", "
+                    << (fi->gpuFrameComplete - fi->vsync) << ", "
+                    << ((fi->displayPresent > 0) ? (fi->displayPresent - fi->vsync) : -1) << ", "
+                    << ((fi->presentDeadline > 0) ? (fi->presentDeadline - fi->vsync) : -1) << ", "
+                    << ((fi->expectedPresentLatency > 0) ? (fi->expectedPresentLatency) : -1)
+                    ;
         } else {
-            flags &= ~SwapChain::CONFIG_PROTECTED_CONTENT;
+            LOG(INFO) << fi.getMissingId();
         }
-        swapChain->recreateWithNewFlags(mEngine, flags);
     }
 #endif
+
+    mEngine.propagateBackendException();
 
     if (!vsyncSteadyClockTimeNano) {
         vsyncSteadyClockTimeNano = mVsyncSteadyClockTimeNano;
         mVsyncSteadyClockTimeNano = 0;
     }
 
+    mFrameId++;
+    FILAMENT_TRACING_FRAME_ID(FILAMENT_TRACING_CATEGORY_FILAMENT, mFrameId);
+
     // get the timestamp as soon as possible
     using namespace std::chrono;
     const steady_clock::time_point now{ steady_clock::now() };
     const steady_clock::time_point userVsync{ steady_clock::duration(vsyncSteadyClockTimeNano) };
     const time_point appVsync(vsyncSteadyClockTimeNano ? userVsync : now);
-
-    mFrameId++;
-
-    FILAMENT_TRACING_FRAME_ID(FILAMENT_TRACING_CATEGORY_FILAMENT, mFrameId);
 
     FEngine& engine = mEngine;
     FEngine::DriverApi& driver = engine.getDriverApi();
@@ -382,12 +536,6 @@ bool FRenderer::beginFrame(FSwapChain* swapChain, uint64_t vsyncSteadyClockTimeN
     if (UTILS_UNLIKELY(engine.debug.renderer.doFrameCapture)) {
         driver.startCapture();
     }
-
-    // latch the frame time
-    std::chrono::duration<double> const time(appVsync - mUserEpoch);
-    float const h = float(time.count());
-    float const l = float(time.count() - h);
-    mShaderUserTime = { h, l, 0, 0 };
 
     mPreviousRenderTargets.clear();
 
@@ -422,19 +570,47 @@ bool FRenderer::beginFrame(FSwapChain* swapChain, uint64_t vsyncSteadyClockTimeN
                         1'000'000'000.0 / mDisplayInfo.refreshRate),
                 mFrameId);
 
+        auto const presentationTime = mPresentationTime;
+        auto const desiredPresentationTime = mDesiredPresentationTime;
+        auto const renderingDeadline = mRenderingDeadline;
+        mPresentationTime = {};
+        mDesiredPresentationTime = {};
+        mRenderingDeadline = {};
+
+        if (presentationTime.time_since_epoch().count()) {
+            // setPresentationTime() is a no-op if the backend doesn't support it, so the
+            // presentation time can only be set if it is supported.
+            assert_invariant(mIsPresentationTimeSupported);
+            driver.setPresentationTime(std::chrono::duration_cast<nanoseconds>(
+                    presentationTime.time_since_epoch()).count());
+        }
+
+        auto const shaderTimePoint = desiredPresentationTime.time_since_epoch().count() > 0 ?
+                desiredPresentationTime : appVsync;
+        std::chrono::duration<double> const time(shaderTimePoint - mUserEpoch);
+        float const h = float(time.count());
+        float const l = float(time.count() - h);
+        mShaderUserTime = { h, l, 0, 0 };
+
         // This need to occur after the backend beginFrame() because some backends need to start
         // a command buffer before creating a fence.
 
         mFrameInfoManager.updateUserHistory(swapChain, driver);
         mFrameInfoManager.beginFrame(swapChain, driver, {
             .historySize = mFrameRateOptions.history
-        }, mFrameId, appVsync);
+        }, mFrameId, appVsync, renderingDeadline, desiredPresentationTime, mFrameScheduleTime);
+        mFrameScheduleTime = {};
+
+        mLastSubmittedFrameId = mFrameId;
 
         // ask the engine to do what it needs to (e.g. updates light buffer, materials...)
-        engine.prepare();
+        engine.prepare(driver);
     };
 
-    if (mFrameSkipper.shouldRenderFrame(driver)) {
+    // mPresentationTime is only ever set when the backend supports it, so we can't be in paced
+    // mode on a backend or platform that ignores the presentation time.
+    bool const isPacedMode = mPresentationTime.time_since_epoch().count() != 0;
+    if (isPacedMode || shouldRenderFrame()) {
         // if beginFrame() returns true, we are expecting a call to endFrame(),
         // so do the beginFrame work right now, instead of requiring a call to render()
         beginFrameInternal();
@@ -452,11 +628,16 @@ bool FRenderer::beginFrame(FSwapChain* swapChain, uint64_t vsyncSteadyClockTimeN
     // we need to flush in this case, to make sure the tick() call is executed at some point
     engine.flush();
 
+    // we cannot detect more until we reach at least this frame
+    mBufferStuffingDetector.setLastFrameId(mLastSubmittedFrameId);
+    mFrameSkipper.frameSkipped();
     return false;
 }
 
 void FRenderer::endFrame() {
     FILAMENT_TRACING_CALL(FILAMENT_TRACING_CATEGORY_FILAMENT);
+
+    mEngine.propagateBackendException();
 
     if (UTILS_UNLIKELY(mBeginFrameInternal)) {
         mBeginFrameInternal();
@@ -500,9 +681,8 @@ void FRenderer::endFrame() {
 
     engine.flush();     // flush command stream
 
-    // Run the component managers' GC
-    auto& js = engine.getJobSystem();
-    js.runAndWait(jobs::createJob(js, nullptr, &FEngine::gc, &engine)); // gc all managers
+    // Run GC
+    engine.gc();
 }
 
 void FRenderer::readPixels(
@@ -553,7 +733,7 @@ void FRenderer::copyFrame(FSwapChain* dstSwapChain, filament::Viewport const& ds
     // Clear color to black if the CLEAR flag is set.
     if (flags & CLEAR) {
         RenderPassParams params = {};
-        params.clearColor = {0.f, 0.f, 0.f, 1.f};
+        params.clearColor = ClearColorValue{ 0.f, 0.f, 0.f, 1.f };
         params.flags.clear = TargetBufferFlags::COLOR;
         params.flags.discardStart = TargetBufferFlags::ALL;
         params.flags.discardEnd = TargetBufferFlags::NONE;
@@ -599,9 +779,10 @@ void FRenderer::renderStandaloneView(FView const* view) {
 
         // ask the engine to do what it needs to (e.g. updates light buffer, materials...)
         FEngine& engine = mEngine;
-        engine.prepare();
-
         FEngine::DriverApi& driver = engine.getDriverApi();
+
+        engine.prepare(driver);
+
         driver.beginFrame(
                 steady_clock::now().time_since_epoch().count(),
                 mDisplayInfo.refreshRate == 0.0 ? 0 : int64_t(
@@ -610,7 +791,7 @@ void FRenderer::renderStandaloneView(FView const* view) {
         // because we don't have a "present" call, we use flush so the driver can submit
         // the command buffer; we do this before driver.endFrame() to mimic what would
         // happen with Renderer::beginFrame/endFrame.
-        renderInternal(view, true);
+        renderInternal(driver, view, true);
 
         engine.submitFrame();
 
@@ -618,13 +799,15 @@ void FRenderer::renderStandaloneView(FView const* view) {
 
         // engine.flush() has already been called by renderInternal(), but we need an extra one
         // for endFrame() above. This operation in actually not too heavy, it just kicks the
-        // driver thread, which is mostlikely already running.
+        // driver thread, which is most likely already running.
         engine.flush();
     }
 }
 
 void FRenderer::render(FView const* view) {
     FILAMENT_TRACING_CALL(FILAMENT_TRACING_CATEGORY_FILAMENT);
+
+    mEngine.propagateBackendException();
 
     if (UTILS_UNLIKELY(mBeginFrameInternal)) {
         // This is unlikely to happen, the user should not call render() if we returned false from
@@ -637,29 +820,30 @@ void FRenderer::render(FView const* view) {
     assert_invariant(mSwapChain);
 
     if (UTILS_LIKELY(view && view->getScene() && view->hasCamera())) {
-        renderInternal(view, false);
+        renderInternal(mEngine.getDriverApi(), view, false);
     }
 }
 
-void FRenderer::renderInternal(FView const* view, bool flush) {
+void FRenderer::renderInternal(DriverApi& driver, FView const* view, bool const flush) {
     FEngine& engine = mEngine;
 
     FILAMENT_CHECK_PRECONDITION(!view->hasPostProcessPass() ||
-                                engine.hasFeatureLevel(FeatureLevel::FEATURE_LEVEL_1))
+            engine.hasFeatureLevel(FeatureLevel::FEATURE_LEVEL_1))
                     << "post-processing is not supported at FEATURE_LEVEL_0";
 
     // per-renderpass data
-    RootArenaScope rootArenaScope(engine.getPerRenderPassArena());
+    auto& arena = engine.getPerRenderPassArena();
+    ArenaScope const scope(arena);
 
     // create a root job so no other job can escape
     JobSystem& js = engine.getJobSystem();
     auto *rootJob = js.setRootJob(js.createJob());
 
     // execute the render pass
-    renderJob(rootArenaScope, const_cast<FView&>(*view));
+    renderJob(driver, arena, const_cast<FView&>(*view));
 
     if (flush) {
-        engine.getDriverApi().flush();
+        driver.flush();
     }
 
     // make sure to flush the command buffer
@@ -669,10 +853,9 @@ void FRenderer::renderInternal(FView const* view, bool flush) {
     js.runAndWait(rootJob);
 }
 
-void FRenderer::renderJob(RootArenaScope& rootArenaScope, FView& view) {
+void FRenderer::renderJob(DriverApi& driver, LinearAllocatorArena& arena, FView& view) {
     FEngine& engine = mEngine;
     JobSystem& js = engine.getJobSystem();
-    FEngine::DriverApi& driver = engine.getDriverApi();
     PostProcessManager& ppm = engine.getPostProcessManager();
     ppm.resetForRender();
     ppm.setFrameUniforms(driver, view.getFrameUniforms());
@@ -682,6 +865,7 @@ void FRenderer::renderJob(RootArenaScope& rootArenaScope, FView& view) {
 
     bool hasPostProcess = view.hasPostProcessPass();
     bool hasScreenSpaceRefraction = false;
+    bool isScreenSpaceRefractionEnabled = view.isScreenSpaceRefractionEnabled();
     bool hasColorGrading = hasPostProcess;
     bool hasDithering = view.getDithering() == Dithering::TEMPORAL;
     bool hasFXAA = view.getAntiAliasing() == AntiAliasing::FXAA;
@@ -693,7 +877,6 @@ void FRenderer::renderJob(RootArenaScope& rootArenaScope, FView& view) {
     auto aoOptions = view.getAmbientOcclusionOptions();
     auto taaOptions = view.getTemporalAntiAliasingOptions();
     auto vignetteOptions = view.getVignetteOptions();
-    auto colorGrading = view.getColorGrading();
     auto ssReflectionsOptions = view.getScreenSpaceReflectionsOptions();
     auto guardBandOptions = view.getGuardBandOptions();
     const bool isRenderingMultiview = view.hasStereo() &&
@@ -703,6 +886,8 @@ void FRenderer::renderJob(RootArenaScope& rootArenaScope, FView& view) {
     if (isRenderingMultiview) {
         hasPostProcess = false;
         msaaOptions.enabled = false;
+        ssReflectionsOptions.enabled = false;
+        isScreenSpaceRefractionEnabled = false;
 
         // Picking is not supported for multiview rendering. Clear any pending picking queries.
         view.clearPickingQueries();
@@ -720,16 +905,15 @@ void FRenderer::renderJob(RootArenaScope& rootArenaScope, FView& view) {
         hasFXAA = false;
         scale = 1.0f;
     } else {
-        // This configures post-process materials by setting constant parameters
+        // Note: the TAA material is configured after FView::prepare(), see below.
         if (taaOptions.enabled) {
-            ppm.configureTemporalAntiAliasingMaterial(taaOptions);
-            if (taaOptions.upscaling) {
+            if (taaOptions.upscaling > 1.0f) {
                 // for now TAA upscaling is incompatible with regular dsr
                 dsrOptions.enabled = false;
                 // also, upscaling doesn't work well with quater-resolution SSAO
                 aoOptions.resolution = 1.0;
                 // Currently we only support a fixed TAA upscaling ratio
-                scale = 0.5f;
+                scale = 1.0f / taaOptions.upscaling;
             }
         }
     }
@@ -757,11 +941,11 @@ void FRenderer::renderJob(RootArenaScope& rootArenaScope, FView& view) {
     const PostProcessManager::ColorGradingConfig colorGradingConfig{
             .asSubpass =
                     isSubpassPossible &&
-                    driver.isFrameBufferFetchSupported() &&
+                    mIsFrameBufferFetchSupported &&
                     !engine.debug.renderer.disable_subpasses,
             .customResolve =
                     msaaSampleCount > 1 &&
-                    driver.isFrameBufferFetchMultiSampleSupported() &&
+                    mIsFrameBufferFetchMultiSampleSupported &&
                     msaaOptions.customResolve &&
                     hasColorGrading &&
                     !engine.debug.renderer.disable_subpasses,
@@ -788,6 +972,8 @@ void FRenderer::renderJob(RootArenaScope& rootArenaScope, FView& view) {
     if (svp.empty()) {
         return;
     }
+
+    FColorGrading const* const colorGrading = hasColorGrading ? view.getColorGrading() : nullptr;
 
     // xvp is the viewport relative to svp containing the "interesting" rendering
     filament::Viewport xvp = svp;
@@ -816,14 +1002,14 @@ void FRenderer::renderJob(RootArenaScope& rootArenaScope, FView& view) {
         //       Without post-processing, we usually draw directly into
         //       the SwapChain, and we might want to keep it this way.
 
-        auto round = [](uint32_t const x) {
+        auto ceil16 = [](uint32_t const x) {
             constexpr uint32_t rounding = 16u;
             return (x + (rounding - 1u)) & ~(rounding - 1u);
         };
 
         // compute the new rendering width and height, multiple of 16.
-        const float width  = float(round(svp.width )) + 2.0f * guardBand;
-        const float height = float(round(svp.height)) + 2.0f * guardBand;
+        const float width  = float(ceil16(svp.width )) + 2.0f * guardBand;
+        const float height = float(ceil16(svp.height)) + 2.0f * guardBand;
 
         // scale the field-of-view up, so it covers exactly the extra pixels
         const float3 clipSpaceScaling{
@@ -859,11 +1045,29 @@ void FRenderer::renderJob(RootArenaScope& rootArenaScope, FView& view) {
         xvp.bottom = int32_t(guardBand);
     }
 
+    // The taaCameraInfo is the taa-jittered cameraInfo. It must be used for the color pass.
+    // TODO: what's unclear is whether it should be used for other passes (e.g. SSR, DoF,
+    //       structure). For now it's only used for the color pass, but should revisit.
+    auto taaCameraInfo = cameraInfo;
+    if (UTILS_UNLIKELY(taaOptions.enabled)) {
+        // Apply the TAA jitter to everything after the structure pass, starting with the color pass.
+        ppm.TaaJitterCamera(svp, taaOptions, view.getFrameHistory(),
+                &FrameHistoryEntry::taa, &taaCameraInfo);
+    }
+
     /*
      * Frame graph
      */
-    FrameGraph fg(*mResourceAllocator,
+    FrameGraph fg(arena, FRAMEGRAPH_ARENA_SIZE,
+        *mResourceAllocator,
         isProtectedContent ? FrameGraph::Mode::PROTECTED : FrameGraph::Mode::UNPROTECTED);
+
+#if FILAMENT_ENABLE_FGVIEWER
+    if (UTILS_LIKELY(engine.debug.fgviewer)) {
+        fg.setFgviewerData(engine.debug.fgviewer, &view);
+    }
+#endif
+
     auto& blackboard = fg.getBlackboard();
 
     PostProcessManager::ScreenSpaceRefConfig const ssrConfig = PostProcessManager::prepareMipmapSSR(
@@ -877,7 +1081,7 @@ void FRenderer::renderJob(RootArenaScope& rootArenaScope, FView& view) {
      */
 
     auto [bias, derivativeScale] = prepareUpscaler(scale, taaOptions, dsrOptions);
-    view.prepare(engine, driver, rootArenaScope, svp, cameraInfo, getShaderUserTime(), needsAlphaChannel);
+    view.prepare(engine, driver, arena, svp, taaCameraInfo, getShaderUserTime(), needsAlphaChannel);
     view.prepareLodBias(bias, derivativeScale);
     view.prepareSSAO(aoOptions);
     view.prepareSSR(engine, cameraInfo, ssrConfig.lodOffset, ssReflectionsOptions);
@@ -911,16 +1115,55 @@ void FRenderer::renderJob(RootArenaScope& rootArenaScope, FView& view) {
         ds.prepareMaterialGlobals(view.getMaterialGlobals());
     }
 
+    // This configures post-process materials by setting constant parameters. This must happen
+    // after FView::prepare(), which latches the motion vectors state for this frame.
+    if (taaOptions.enabled) {
+        ppm.configureTemporalAntiAliasingMaterial(driver, taaOptions,
+                view.isMotionVectorsActive());
+    }
+
+    /*
+     * Motion vectors: record this render's camera, and update the PER_VIEW UBO of the object
+     * motion vectors pass. It's never updated again after this point.
+     */
+
+    bool hasObjectMotionVectorsPass = false;
+    if (view.isMotionVectorsActive()) {
+        FrameHistory& frameHistory = view.getFrameHistory();
+        auto const& previous = frameHistory.getPrevious().motionVectors;
+
+        // The unjittered clip-from-user-world matrix, which is also TAA's projection.
+        frameHistory.getCurrent().motionVectors = {
+                .projection = cameraInfo.projection * cameraInfo.getUserViewMatrix(),
+                .clipTransform = cameraInfo.clipTransform,
+                .valid = true };
+
+        // Without a previous render, or when nothing moved, the object motion vectors are all
+        // zero, so the pass is skipped.
+        hasObjectMotionVectorsPass = previous.valid && view.hasMovingRenderables();
+        if (hasObjectMotionVectorsPass) {
+            MotionVectorsDescriptorSet& ds = ppm.getMotionVectorsDescriptorSet();
+            // The coverage must match the color pass's depth buffer, which TAA samples, so this
+            // uses the jittered camera and the same viewport as the color pass.
+            ds.prepareCamera(engine, taaCameraInfo);
+            ds.prepareTime(engine, getShaderUserTime());
+            ds.prepareViewport(svp, xvp);
+            ds.prepareLodBias(bias, derivativeScale);
+            ds.prepareMaterialGlobals(view.getMaterialGlobals());
+            // the previous projection, re-expressed in this frame's shader world space
+            ds.prepareMotionVectors(
+                    mat4f{ previous.projection * inverse(cameraInfo.worldTransform) });
+        }
+    }
+
     /*
      * Allocate command buffer
      */
 
-    FScene& scene = *view.getScene();
-
     // Allocate some space for our commands in the per-frame Arena, and use that space as
     // an Arena for commands. All this space is released when we exit this method.
     size_t const perFrameCommandsSize = engine.getPerFrameCommandsSize();
-    void* const arenaBegin = rootArenaScope.allocate(perFrameCommandsSize, CACHELINE_SIZE);
+    void* const arenaBegin = arena.alloc(perFrameCommandsSize, CACHELINE_SIZE);
     void* const arenaEnd = pointermath::add(arenaBegin, perFrameCommandsSize);
 
     // This arena *must* stay valid until all commands have been processed
@@ -929,18 +1172,22 @@ void FRenderer::renderJob(RootArenaScope& rootArenaScope, FView& view) {
     RenderPass::RenderFlags renderFlags = 0;
     if (view.hasShadowing())                renderFlags |= RenderPass::HAS_SHADOWING;
     if (view.isFrontFaceWindingInverted())  renderFlags |= RenderPass::HAS_INVERSE_FRONT_FACES;
+    if (UTILS_UNLIKELY(view.hasFog() && engine.features.material.enable_fog_as_postprocess)) {
+        renderFlags |= RenderPass::HAS_FOG_AS_POSTPROCESS;
+    }
 
     RenderPassBuilder passBuilder(commandArena);
     passBuilder.renderFlags(renderFlags);
 
+    DynamicSpecConstKey specKey{0};
+    specKey.setDynamicLighting(view.hasDynamicLighting());
+    specKey.setExtraDirectionalLights(view.hasExtraDirectionalLights());
+    specKey.setDirectionalLighting(view.hasDirectionalLighting());
+    specKey.setFog(view.hasFog());
+    passBuilder.dynamicSpecConstKey(specKey);
+
     Variant variant;
-    variant.setDirectionalLighting(view.hasDirectionalLighting());
-    variant.setDynamicLighting(view.hasDynamicLighting());
-    variant.setFog(view.hasFog());
-    // The VSM bit has a different meaning for STANDARD_VARIANT (as opposed to DEPTH_VARIANT),
-    // In the STANDARD_VARIANT case, we are *using* the shadow-map, and the VSM only decides which
-    // type of sampler is used (samplerShadow or sampler2D).
-    variant.setVsm(view.hasShadowing() && view.getShadowType() != ShadowType::PCF);
+    variant.setShadowSampler2D(view.getShadowType() != ShadowType::PCF);
     variant.setStereo(view.hasStereo());
 
     /*
@@ -949,12 +1196,9 @@ void FRenderer::renderJob(RootArenaScope& rootArenaScope, FView& view) {
 
     if (view.needsShadowMap()) {
         Variant shadowVariant(Variant::DEPTH_VARIANT);
-        // The VSM bit has a different meaning for DEPTH_VARIANT (as opposed to STANDARD_VARIANT),
-        // In the DEPTH_VARIANT case, we are *generating* the shadow-map, and some computations
-        // are handled differently. In addition, the color buffer is used.
-        shadowVariant.setVsm(view.getShadowType() == ShadowType::VSM);
+        shadowVariant.setDepthMoments(view.hasVSM() || view.hasPCSS());
 
-        auto shadows = view.renderShadowMaps(engine, fg, cameraInfo, mShaderUserTime,
+        auto shadows = view.renderShadowMaps(engine, fg, cameraInfo, getShaderUserTime(),
                 RenderPassBuilder{ commandArena }
                     .renderFlags(renderFlags)
                     .variant(shadowVariant));
@@ -977,7 +1221,7 @@ void FRenderer::renderJob(RootArenaScope& rootArenaScope, FView& view) {
     //        into a temporary buffer (common case), the clearColor is color-graded. A problem
     //        arises when transparent views are used, in this case the clear color is not
     //        color-graded.
-    const float4 clearColor = mClearOptions.clearColor;
+    const ClearColorValue clearColor = mClearOptions.clearColor;
 
     const uint8_t clearStencil = mClearOptions.clearStencil;
     const TargetBufferFlags clearFlags = mClearFlags;
@@ -1027,23 +1271,22 @@ void FRenderer::renderJob(RootArenaScope& rootArenaScope, FView& view) {
             .clearFlags = getClearFlags(),
             .clearColor = clearColor,
             .clearStencil = clearStencil,
-            .hasContactShadows = scene.hasContactShadows(),
+            .hasContactShadows = view.hasContactShadows(),
             // at this point we don't know if we have refraction, but that's handled later
             .hasScreenSpaceReflectionsOrRefractions = ssReflectionsOptions.enabled,
-            .enabledStencilBuffer = view.isStencilBufferEnabled()
+            .enabledStencilBuffer = view.isStencilBufferEnabled(),
+            .featureLevel = mFeatureLevel,
+            .isAutoDepthResolveSupported = mIsAutoDepthResolveSupported,
+            .fogAsPostProcess = view.hasFog() && engine.features.material.enable_fog_as_postprocess,
     };
 
     /*
      * Depth + Color passes
      */
 
-    // updatePrimitivesLod must be run before appendCommands and once for each set
-    // of RenderPass::setCamera / RenderPass::setGeometry calls.
-    FView::updatePrimitivesLod(scene.getRenderableData(),
-            engine, cameraInfo, view.getVisibleRenderables());
 
     passBuilder.camera(cameraInfo.getPosition(), cameraInfo.getForwardVector());
-    passBuilder.geometry(scene.getRenderableData(), view.getVisibleRenderables());
+    passBuilder.geometry(view.getRenderableData(), view.getVisibleRenderables());
 
     // --------------------------------------------------------------------------------------------
     // structure pass -- automatically culled if not used
@@ -1082,25 +1325,14 @@ void FRenderer::renderJob(RootArenaScope& rootArenaScope, FView& view) {
                     builder.declareRenderPass("Picking Resolve Target", {
                             .attachments = { .color = { data.picking }}
                     });
+                    // This pass' output is the result of the picking query (via readPixels),
+                    // which exists outside the FrameGraph. So it needs to declare a side effect.
                     builder.sideEffect();
                 },
-                [=, &view](FrameGraphResources const& resources,
-                        auto const&, DriverApi& driver) mutable {
+                [=, &view](FrameGraphResources const& resources, auto&, DriverApi& driver) mutable {
                     auto [target, params] = resources.getRenderPassInfo();
                     view.executePickingQueries(driver, target, scale * aoOptions.resolution);
                 });
-    }
-
-    // Store this frame's camera projection in the frame history.
-    // TODO: We do this after we're configured the structure and ssao passes;
-    //       but I'm not 100% sure this should be done before or after.
-    if (UTILS_UNLIKELY(taaOptions.enabled)) {
-        // Apply the TAA jitter to everything after the structure pass, starting with the color pass.
-        ppm.TaaJitterCamera(svp, taaOptions, view.getFrameHistory(),
-                &FrameHistoryEntry::taa, &cameraInfo);
-
-        // this just re-set the color pass UBO content
-        view.prepareCamera(engine, cameraInfo);
     }
 
     // --------------------------------------------------------------------------------------------
@@ -1117,7 +1349,7 @@ void FRenderer::renderJob(RootArenaScope& rootArenaScope, FView& view) {
 
     if (ssReflectionsOptions.enabled) {
         auto reflections = ppm.ssr(fg, passBuilder,
-                view.getFrameHistory(), structure,
+                view.getFrameHistory(), view.getFrameUniforms(), structure,
                 { .width = svp.width, .height = svp.height });
 
         if (UTILS_LIKELY(reflections)) {
@@ -1128,7 +1360,58 @@ void FRenderer::renderJob(RootArenaScope& rootArenaScope, FView& view) {
     }
 
     // --------------------------------------------------------------------------------------------
+    // Prepare Color passes
+
+    FrameGraphTexture::Descriptor const colorBufferDesc = [&] {
+        FrameGraphTexture::Descriptor desc{
+            .width = config.physicalViewport.width,
+            .height = config.physicalViewport.height,
+            .format = config.hdrFormat
+        };
+        // Set the depth to the number of layers if we're rendering multiview.
+        if (isRenderingMultiview) {
+            desc.depth = engine.getConfig().stereoscopicEyeCount;
+            desc.type = SamplerType::SAMPLER_2D_ARRAY;
+        }
+        return desc;
+    }();
+
+    // a non-drawing pass to prepare everything that need to be before the color passes execute
+    fg.addPass<FrameGraph::Empty>("Prepare Color Passes",
+            [](FrameGraph::Builder& builder) {
+                // FIXME: use a dummy resource instead
+                builder.sideEffect();
+            },
+            [=, &arena, &js, &view, &ppm](auto&, auto&, DriverApi& driver) {
+                // prepare color grading as subpass material
+                if (colorGradingConfig.asSubpass) {
+                    ppm.colorGradingPrepareSubpass(driver,
+                            colorGrading, colorGradingConfig, vignetteOptions,
+                            colorBufferDesc.width, colorBufferDesc.height);
+                } else if (colorGradingConfig.customResolve) {
+                    ppm.customResolvePrepareSubpass(driver,
+                            PostProcessManager::CustomResolveOp::COMPRESS);
+                }
+
+                if (view.getChannelDepthClearMask().any()) {
+                    Variant::type_t variant = isRenderingMultiview ? Variant::STE : 0;
+                    ppm.clearAncillaryBuffersPrepare(driver, variant);
+                }
+
+                // We use a framegraph pass to wait for froxelization to finish (so it can be done
+                // in parallel with .compile()
+                if (auto sync = view.getFroxelizerSync()) {
+                    js.waitAndRelease(sync);
+                    view.commitFroxels(driver, arena);
+                }
+            });
+
+    // --------------------------------------------------------------------------------------------
     // Color passes
+
+    // Save the base RenderPassBuilder before mutating it for the color pass, so the object motion
+    // vectors pass can use it without the color pass's custom commands and descriptor sets.
+    RenderPassBuilder motionVectorsPassBuilder = passBuilder;
 
     // This one doesn't need to be a FrameGraph pass because it always happens by construction
     // (i.e. it won't be culled, unless everything is culled), so no need to complexify things.
@@ -1143,18 +1426,74 @@ void FRenderer::renderJob(RootArenaScope& rootArenaScope, FView& view) {
     // TODO: don't generate this command if there are no content in this channel or if it's the
     //       first channel.
     bitset32 const channelDepthClearMask = view.getChannelDepthClearMask();
+    if (channelDepthClearMask.any() && hasObjectMotionVectorsPass) {
+        motionVectorsPassBuilder.commandTypeFlags(
+                RenderPass::CommandTypeFlags::MOTION_VECTORS_CHANNEL_DEPTH_CLEAR);
+    }
     channelDepthClearMask.forEachSetBit([&](size_t const channel) {
         passBuilder.customCommand(channel,
             RenderPass::Pass::DEPTH,
             RenderPass::CustomCommand::PROLOGUE,
-            0, [&ppm, &driver] {
-                ppm.clearAncillaryBuffers(driver, TargetBufferFlags::DEPTH);
+            0, [&ppm, &driver, &view, isRenderingMultiview] {
+                // set the per-view descriptor set (always unlit, no ssr, no fog, no vsm)
+                // === Begin TinyFFR Alteration ===
+                auto const& colorPassDescriptorSet = view.getColorPassDescriptorSet();
+                bool const useVsmDescriptorSetLayout = colorPassDescriptorSet.isVSM();
+                auto const& ds = colorPassDescriptorSet[ColorPassDescriptorSet::getIndex(false, false, false)];
+                // === End TinyFFR Alteration ===
+                ds.bind(driver, DescriptorSetBindingPoints::PER_VIEW);
+
+                Variant::type_t variant = isRenderingMultiview ? Variant::STE : 0;
+                // === Begin TinyFFR Alteration ===
+                ppm.clearAncillaryBuffers(driver, TargetBufferFlags::DEPTH, variant, useVsmDescriptorSetLayout);
+                // === End TinyFFR Alteration ===
             });
+        if (hasObjectMotionVectorsPass) {
+            motionVectorsPassBuilder.customCommand(channel,
+                RenderPass::Pass::DEPTH,
+                RenderPass::CustomCommand::PROLOGUE,
+                0, [&ppm, &driver, &view] {
+                    // set the per-view descriptor set (always unlit, no ssr, no fog, no vsm)
+                    // === Begin TinyFFR Alteration ===
+                    auto const& colorPassDescriptorSet = view.getColorPassDescriptorSet();
+                    bool const useVsmDescriptorSetLayout = colorPassDescriptorSet.isVSM();
+                    auto const& ds = colorPassDescriptorSet[ColorPassDescriptorSet::getIndex(false, false, false)];
+                    // === End TinyFFR Alteration ===
+                    ds.bind(driver, DescriptorSetBindingPoints::PER_VIEW);
+
+                    // === Begin TinyFFR Alteration ===
+                    ppm.clearAncillaryBuffers(driver, TargetBufferFlags::DEPTH, 0, useVsmDescriptorSetLayout);
+                    // === End TinyFFR Alteration ===
+
+                    // restore the motion vectors per-view descriptor set for subsequent draws
+                    ppm.getMotionVectorsDescriptorSet().bind(driver);
+                });
+        }
     });
 
     // color-grading as subpass is done either by the color pass or the TAA pass if any
     auto colorGradingConfigForColor = colorGradingConfig;
     colorGradingConfigForColor.asSubpass = colorGradingConfigForColor.asSubpass && !taaOptions.enabled;
+
+    if (config.fogAsPostProcess) {
+        // append for command at the end of the opaque pass
+
+        passBuilder.customCommand(CONFIG_RENDERPASS_CHANNEL_COUNT - 1, // should be user defined
+                RenderPass::Pass::COLOR,
+                RenderPass::CustomCommand::EPILOGUE,
+                0, [&ppm, &driver, &view]() {
+                    // set the per-view descriptor set (always unlit, no ssr, no fog, no vsm)
+                    // === Begin TinyFFR Alteration ===
+                    auto const& colorPassDescriptorSet = view.getColorPassDescriptorSet();
+                    bool const useVsmDescriptorSetLayout = colorPassDescriptorSet.isVSM();
+                    auto const& ds = colorPassDescriptorSet[ColorPassDescriptorSet::getIndex(false, false, false)];
+                    // === End TinyFFR Alteration ===
+                    ds.bind(driver, DescriptorSetBindingPoints::PER_VIEW);
+                    // === Begin TinyFFR Alteration ===
+                    ppm.fog(driver, useVsmDescriptorSetLayout);
+                    // === End TinyFFR Alteration ===
+                });
+    }
 
     if (colorGradingConfigForColor.asSubpass) {
         // append color grading subpass after all other passes
@@ -1180,17 +1519,16 @@ void FRenderer::renderJob(RootArenaScope& rootArenaScope, FView& view) {
     // RenderPass::IS_INSTANCED_STEREOSCOPIC only applies to the color pass
     if (view.hasStereo() &&
         engine.getConfig().stereoscopicType == StereoscopicType::INSTANCED) {
-        renderFlags |= RenderPass::IS_INSTANCED_STEREOSCOPIC;
-        passBuilder.renderFlags(renderFlags);
+        passBuilder.renderFlags(renderFlags | RenderPass::IS_INSTANCED_STEREOSCOPIC);
     }
 
     // create the pass, which generates all its commands (this is a heavy operation)
     RenderPass const pass{ passBuilder.build(engine, driver) };
 
     // now that we have the commands we can figure out if we have refraction commands
-    auto* const firstRefractionCommand = [&view](RenderPass const& pass) {
+    auto* const firstRefractionCommand = [isScreenSpaceRefractionEnabled](RenderPass const& pass) {
         RenderPass::Command const* p = nullptr;
-        if (UTILS_UNLIKELY(view.isScreenSpaceRefractionEnabled() && !pass.empty())) {
+        if (UTILS_UNLIKELY(isScreenSpaceRefractionEnabled && !pass.empty())) {
             p = RendererUtils::getFirstRefractionCommand(pass);
         }
         return p;
@@ -1204,48 +1542,19 @@ void FRenderer::renderJob(RootArenaScope& rootArenaScope, FView& view) {
     // FIXME: we probably should take the dynamic scaling into account too
     // if MSAA is enabled, we end-up rendering in an intermediate buffer. This is the only case where
     // "!hasPostProcess" doesn't guarantee rendering into the swapchain.
+    // === Begin TinyFFR Alteration ===
     const bool useIntermediateBuffer = hasPostProcess || msaaOptions.enabled ||
             ssReflectionsOptions.enabled || hasScreenSpaceRefraction ||
+            blendModeTranslucent ||
             (isRenderingMultiview && engine.debug.stereo.
             combine_multiview_images);
+    // === End TinyFFR Alteration ===
 
     // this is slightly ugly, but conceptually `pass` is const; it's just that we can't set
     // the scissor viewport during construction
     const_cast<RenderPass&>(pass).setScissorViewport(useIntermediateBuffer ? xvp : vp);
 
-    FrameGraphTexture::Descriptor colorBufferDesc = {
-            .width = config.physicalViewport.width,
-            .height = config.physicalViewport.height,
-            .format = config.hdrFormat
-    };
-
-    // Set the depth to the number of layers if we're rendering multiview.
-    if (isRenderingMultiview) {
-        colorBufferDesc.depth = engine.getConfig().stereoscopicEyeCount;
-        colorBufferDesc.type = SamplerType::SAMPLER_2D_ARRAY;
-    }
-
-    // a non-drawing pass to prepare everything that need to be before the color passes execute
-    fg.addTrivialSideEffectPass("Prepare Color Passes",
-            [=, &js, &view, &ppm](DriverApi& driver) {
-                // prepare color grading as subpass material
-                if (colorGradingConfig.asSubpass) {
-                    ppm.colorGradingPrepareSubpass(driver,
-                            colorGrading, colorGradingConfig, vignetteOptions,
-                            colorBufferDesc.width, colorBufferDesc.height);
-                } else if (colorGradingConfig.customResolve) {
-                    ppm.customResolvePrepareSubpass(driver,
-                            PostProcessManager::CustomResolveOp::COMPRESS);
-                }
-
-                // We use a framegraph pass to wait for froxelization to finish (so it can be done
-                // in parallel with .compile()
-                if (auto sync = view.getFroxelizerSync()) {
-                    js.waitAndRelease(sync);
-                    view.commitFroxels(driver);
-                }
-            }
-    );
+    const_cast<RenderPass&>(pass).finalize(engine, driver);
 
     // the color pass itself + color-grading as subpass if needed
     auto colorPassOutput = RendererUtils::colorPass(fg, "Color Pass", mEngine, view, {
@@ -1263,10 +1572,9 @@ void FRenderer::renderJob(RootArenaScope& rootArenaScope, FView& view) {
                         .shadows = blackboard.get<FrameGraphTexture>("shadows"),
                         .ssao = blackboard.get<FrameGraphTexture>("ssao"),
                         .ssr = ssrConfig.ssr,
-                        .structure = structure
-                },
-                config, ssrConfig, colorGradingConfigForColor,
-                pass, firstRefractionCommand);
+                .structure = structure
+            }, config, ssrConfig, colorGradingConfigForColor,
+             pass, firstRefractionCommand);
     }
 
     if (colorGradingConfig.customResolve) {
@@ -1277,10 +1585,6 @@ void FRenderer::renderJob(RootArenaScope& rootArenaScope, FView& view) {
         //       subpass) here because it's more convenient.
         colorPassOutput.linearColor =
                 ppm.customResolveUncompressPass(fg, colorPassOutput.linearColor);
-    }
-
-    if (view.getChannelDepthClearMask().any()) {
-        ppm.clearAncillaryBuffersPrepare(driver);
     }
 
     // export the color buffer if screen-space reflections are enabled
@@ -1299,8 +1603,7 @@ void FRenderer::renderJob(RootArenaScope& rootArenaScope, FView& view) {
 
                     // we can't use colorPassOutput here because it could be tonemapped
                     data.history = builder.sample(colorPassOutput.linearColor); // FIXME: an access must be declared for detach(), why?
-                }, [&view, projection](FrameGraphResources const& resources, auto const& data,
-                        DriverApi&) {
+                }, [&view, projection](FrameGraphResources const& resources, auto const& data) {
                     auto& history = view.getFrameHistory();
                     auto& current = history.getCurrent();
                     current.ssr.projection = projection;
@@ -1323,10 +1626,49 @@ void FRenderer::renderJob(RootArenaScope& rootArenaScope, FView& view) {
     // In practice, this is used on Vulkan and older Metal devices.
     auto depth = ppm.resolve(fg, "Resolved Depth Buffer", colorPassOutput.depth, { .levels = 1 });
 
+    // The depth and object motion vectors have the layout of the color pass's buffers (for the
+    // debug view, before TAA's upscaling changes svp and xvp).
+    filament::Viewport const motionVectorsSvp = svp;
+    filament::Viewport const motionVectorsXvp = xvp;
+
+    // --------------------------------------------------------------------------------------------
+    // Object motion vectors pass -- automatically culled if not used
+
+    if (view.isMotionVectorsActive()) {
+        FrameGraphId<FrameGraphTexture> objectMotionVectors;
+        if (hasObjectMotionVectorsPass) {
+            // Reuse the color pass's depth buffer unless MSAA is enabled (where resolved depth
+            // takes sample 0's sub-pixel depth rather than the pixel center's depth) or a channel
+            // clears the depth buffer mid-pass.
+            auto const motionVectorsDepth = msaaSampleCount == 1 && channelDepthClearMask.none() ?
+                    colorPassOutput.depth : FrameGraphId<FrameGraphTexture>{};
+            objectMotionVectors = ppm.motionVectors(fg, motionVectorsPassBuilder, renderFlags,
+                    motionVectorsDepth, svp, xvp);
+        } else {
+            // Nothing moved, or there is no previous render: the zero texture means that there
+            // is no object motion.
+            objectMotionVectors = fg.import("Object Motion Vectors (none)", {
+                    .width = 1, .height = 1, .format = TextureFormat::RGBA8
+            }, FrameGraphTexture::Usage::SAMPLEABLE,
+                    FrameGraphTexture{ .handle = engine.getZeroTexture() });
+        }
+        // See PostProcessManager::motionVectors() for the contents of this texture.
+        blackboard["objectMotionVectors"] = objectMotionVectors;
+
+        // for testing only
+        auto const& readback = view.getMotionVectorsReadback();
+        if (UTILS_UNLIKELY(readback.texture)) {
+            ppm.readbackMotionVectors(fg, objectMotionVectors, hasObjectMotionVectorsPass, xvp,
+                    readback.texture->getHwHandle(), {
+                            uint32_t(readback.texture->getWidth()),
+                            uint32_t(readback.texture->getHeight()) });
+        }
+    }
+
     // Debug: CSM visualisation
     if (UTILS_UNLIKELY(engine.debug.shadowmap.visualize_cascades &&
                        view.hasShadowing() && view.hasDirectionalLighting())) {
-        input = ppm.debugShadowCascades(fg, input, depth);
+        input = ppm.debugShadowCascades(fg, view.getShadowMapManager(), input, depth);
     }
 
     // TODO: DoF should be applied here, before TAA -- but if we do this it'll result in a lot of
@@ -1336,16 +1678,30 @@ void FRenderer::renderJob(RootArenaScope& rootArenaScope, FView& view) {
 
     // TAA for color pass
     if (taaOptions.enabled) {
-        input = ppm.taa(fg, input, depth, view.getFrameHistory(), &FrameHistoryEntry::taa,
+        // null unless a visible renderable moved while motion vectors are active
+        auto const objectMotionVectors = hasObjectMotionVectorsPass ?
+                blackboard.get<FrameGraphTexture>("objectMotionVectors") :
+                FrameGraphId<FrameGraphTexture>{};
+        input = ppm.taa(fg, input, depth, objectMotionVectors, xvp, vp,
+                view.getFrameHistory(), &FrameHistoryEntry::taa,
                 taaOptions, colorGradingConfig);
-        if (taaOptions.upscaling) {
+        if (taaOptions.upscaling > 1.0f) {
             scale = 1.0f;
             scaled = false;
+
+            // xvp = vp;
+            // xvp.left = xvp.bottom = 0;
+            // svp = xvp;
+
             UTILS_UNUSED_IN_RELEASE auto const& inputDesc = fg.getDescriptor(input);
             svp.width = inputDesc.width;
             svp.height = inputDesc.height;
-            xvp.width *= 2;
-            xvp.height *= 2;
+            // FIXME: this rounds xvp incorrectly
+
+            xvp.left   *= taaOptions.upscaling;
+            xvp.bottom *= taaOptions.upscaling;
+            xvp.width  *= taaOptions.upscaling;
+            xvp.height *= taaOptions.upscaling;
         }
     }
 
@@ -1483,11 +1839,36 @@ void FRenderer::renderJob(RootArenaScope& rootArenaScope, FView& view) {
                     colorGradingConfig.asSubpass ||
                     hasScreenSpaceRefraction ||
                     ssReflectionsOptions.enabled))) {
-            input = ppm.blit(fg, blendModeTranslucent, input, xvp, {
-                            .width = vp.width, .height = vp.height,
-                            .format = colorGradingConfig.ldrFormat },
-                    SamplerMagFilter::NEAREST, SamplerMinFilter::NEAREST);
+#ifdef FILAMENT_ENABLE_MULTIVIEW
+            if (isRenderingMultiview && !engine.debug.stereo.combine_multiview_images) {
+                // blit() reads and writes a single layer, so multiview needs a blit that copies
+                // every eye's layer. Multiview has no post-processing, so `input` matches `vp`.
+                assert_invariant(xvp == svp);
+                input = ppm.blitMultiview(fg, blendModeTranslucent, input, {
+                                .width = vp.width, .height = vp.height,
+                                .depth = engine.getConfig().stereoscopicEyeCount,
+                                .type = SamplerType::SAMPLER_2D_ARRAY,
+                                .format = colorGradingConfig.ldrFormat },
+                        view.getColorPassDescriptorSet());
+            } else
+#endif
+            {
+                input = ppm.blit(fg, blendModeTranslucent, input, xvp, {
+                                .width = vp.width, .height = vp.height,
+                                .format = colorGradingConfig.ldrFormat },
+                        SamplerMagFilter::NEAREST, SamplerMinFilter::NEAREST);
+            }
         }
+    }
+
+    // Debug: motion vectors visualization, see FRenderer::FRenderer()
+    if (UTILS_UNLIKELY(engine.debug.renderer.display_motion_vectors &&
+                       view.isMotionVectorsActive())) {
+        auto const objectMotionVectors = blackboard.get<FrameGraphTexture>("objectMotionVectors");
+        input = ppm.debugDisplayMotionVectors(fg, input, depth, objectMotionVectors,
+                motionVectorsSvp, motionVectorsXvp, view.getFrameHistory(),
+                engine.debug.renderer.display_motion_vectors_object_only,
+                engine.debug.renderer.display_motion_vectors_scale);
     }
 
     if (UTILS_UNLIKELY(engine.debug.shadowmap.display_shadow_texture)) {
@@ -1504,28 +1885,24 @@ void FRenderer::renderJob(RootArenaScope& rootArenaScope, FView& view) {
 //    fg.forwardResource(fgViewRenderTarget, debug ? debug : input);
 
     fg.forwardResource(fgViewRenderTarget, input);
-
     fg.present(fgViewRenderTarget);
 
     fg.compile();
-
-#if FILAMENT_ENABLE_FGVIEWER
-    fgviewer::DebugServer* fgviewerServer = engine.debug.fgviewerServer;
-    if (UTILS_LIKELY(fgviewerServer)) {
-        fgviewerServer->update(view.getViewHandle(), fg.getFrameGraphInfo(view.getName()));
-    }
-#endif
 
     //utils::io::sstream graphviz;
     //fg.export_graphviz(graphviz, view.getName());
     //DLOG(INFO) << graphviz.c_str();
 
-    fg.execute(driver);
+    fg.execute(driver, view.getName());
 
     // save the current history entry and destroy the oldest entry
     view.commitFrameHistory(engine);
+    view.finish(arena);
 
     recordHighWatermark(commandArena.getListener().getHighWatermark());
+
+    // return the memory used for commandArena to the main arena
+    arena.free(arenaBegin, perFrameCommandsSize);
 }
 
 } // namespace filament

@@ -61,25 +61,26 @@ struct State {
 
     /// Process the module.
     void Process() {
-        Vector<core::ir::Bitcast*, 4> bitcast_worklist{};
+        Vector<core::ir::CoreBuiltinCall*, 4> bitcast_worklist{};
         for (auto* inst : ir.Instructions()) {
-            if (auto* bitcast = inst->As<core::ir::Bitcast>()) {
+            auto* bitcast = inst->As<core::ir::CoreBuiltinCall>();
+            if (bitcast && bitcast->Func() == core::BuiltinFn::kBitcast) {
                 bitcast_worklist.Push(bitcast);
                 continue;
             }
         }
 
         for (auto* bitcast : bitcast_worklist) {
-            auto* src_type = bitcast->Val()->Type();
+            auto* src_type = bitcast->Args()[0]->Type();
             auto* dst_type = bitcast->Result()->Type();
             auto* dst_deepest = dst_type->DeepestElement();
 
             if (src_type == dst_type) {
                 ReplaceBitcastWithValue(bitcast);
-            } else if (src_type->DeepestElement()->Is<core::type::F16>()) {
-                ReplaceBitcastWithFromF16Polyfill(bitcast);
-            } else if (dst_deepest->Is<core::type::F16>()) {
-                ReplaceBitcastWithToF16Polyfill(bitcast);
+            } else if (src_type->DeepestElement()->Size() == 2) {
+                ReplaceBitcastWithFrom16BitPolyfill(bitcast);
+            } else if (dst_deepest->Size() == 2) {
+                ReplaceBitcastWithTo16BitPolyfill(bitcast);
             } else if (src_type->DeepestElement()->Is<core::type::F32>()) {
                 ReplaceBitcastFromF32(bitcast);
             } else if (dst_type->DeepestElement()->Is<core::type::F32>()) {
@@ -90,8 +91,8 @@ struct State {
         }
     }
 
-    void ReplaceBitcastWithValue(core::ir::Bitcast* bitcast) {
-        bitcast->Result()->ReplaceAllUsesWith(bitcast->Val());
+    void ReplaceBitcastWithValue(core::ir::CoreBuiltinCall* bitcast) {
+        bitcast->Result()->ReplaceAllUsesWith(bitcast->Args()[0]);
         bitcast->Destroy();
     }
 
@@ -108,12 +109,13 @@ struct State {
         return b.Call<glsl::ir::BuiltinCall>(result_type, fn, val)->Result();
     }
 
-    void ReplaceBitcastFromF32(core::ir::Bitcast* bitcast) {
+    void ReplaceBitcastFromF32(core::ir::CoreBuiltinCall* bitcast) {
         auto* dst_type = bitcast->Result()->Type();
         auto* dst_deepest = dst_type->DeepestElement();
 
         b.InsertBefore(bitcast, [&] {
-            auto* bc = CreateBitcastFromF32(dst_deepest, bitcast->Result()->Type(), bitcast->Val());
+            auto* bc =
+                CreateBitcastFromF32(dst_deepest, bitcast->Result()->Type(), bitcast->Args()[0]);
             bitcast->Result()->ReplaceAllUsesWith(bc);
         });
         bitcast->Destroy();
@@ -132,28 +134,29 @@ struct State {
         return b.Call<glsl::ir::BuiltinCall>(dst_type, fn, val)->Result();
     }
 
-    void ReplaceBitcastToF32(core::ir::Bitcast* bitcast) {
-        auto* src_type = bitcast->Val()->Type();
+    void ReplaceBitcastToF32(core::ir::CoreBuiltinCall* bitcast) {
+        auto* src_type = bitcast->Args()[0]->Type();
         auto* src_deepest = src_type->DeepestElement();
 
         b.InsertBefore(bitcast, [&] {
-            auto* bc = CreateBitcastToF32(src_deepest, bitcast->Result()->Type(), bitcast->Val());
+            auto* bc =
+                CreateBitcastToF32(src_deepest, bitcast->Result()->Type(), bitcast->Args()[0]);
             bitcast->Result()->ReplaceAllUsesWith(bc);
         });
         bitcast->Destroy();
     }
 
-    void ReplaceBitcast(core::ir::Bitcast* bitcast) {
+    void ReplaceBitcast(core::ir::CoreBuiltinCall* bitcast) {
         b.InsertBefore(bitcast,
-                       [&] { b.ConvertWithResult(bitcast->DetachResult(), bitcast->Val()); });
+                       [&] { b.ConvertWithResult(bitcast->DetachResult(), bitcast->Args()[0]); });
         bitcast->Destroy();
     }
 
-    core::ir::Function* CreateBitcastFromF16(const core::type::Type* src_type,
-                                             const core::type::Type* dst_type) {
+    core::ir::Function* CreateBitcastFrom16Bit(const core::type::Type* src_type,
+                                               const core::type::Type* dst_type) {
         return bitcast_funcs_.GetOrAdd(
             BitcastType{{src_type, dst_type}}, [&]() -> core::ir::Function* {
-                TINT_ASSERT(src_type->Is<core::type::Vector>());
+                TINT_IR_ASSERT(ir, src_type->Is<core::type::Vector>());
 
                 // Generate a helper function that performs the following (in GLSL):
                 //
@@ -162,7 +165,7 @@ struct State {
                 //   return ivec2(r);
                 // }
 
-                auto fn_name = b.ir.symbols.New("tint_bitcast_from_f16").Name();
+                auto fn_name = b.ir.symbols.New("tint_bitcast_from_16bit").Name();
 
                 auto* f = b.Function(fn_name, dst_type);
                 auto* src = b.FunctionParam("src", src_type);
@@ -171,21 +174,31 @@ struct State {
                 b.Append(f->Block(), [&] {
                     auto* src_vec = src_type->As<core::type::Vector>();
 
+                    // If we're starting with u16, it is easier to bitcast to f16 and use the
+                    // packing functions.
+                    core::ir::Value* input = src;
+                    if (src_type->DeepestElement()->Is<core::type::U16>()) {
+                        input = b.Call<glsl::ir::BuiltinCall>(ty.MatchWidth(ty.f16(), src_type),
+                                                              glsl::BuiltinFn::kUint16BitsToFloat16,
+                                                              src)
+                                    ->Result();
+                    }
+
                     core::ir::Value* packed = nullptr;
                     if (src_vec->Width() == 2) {
-                        packed = b.Call<glsl::ir::BuiltinCall>(ty.u32(),
-                                                               glsl::BuiltinFn::kPackFloat2X16, src)
+                        packed = b.Call<glsl::ir::BuiltinCall>(
+                                      ty.u32(), glsl::BuiltinFn::kPackFloat2X16, input)
                                      ->Result();
                     } else if (src_vec->Width() == 4) {
                         auto* left =
                             b.Call<glsl::ir::BuiltinCall>(ty.u32(), glsl::BuiltinFn::kPackFloat2X16,
-                                                          b.Swizzle(ty.vec2<f16>(), src, {0, 1}));
+                                                          b.Swizzle(ty.vec2h(), input, {0, 1}));
                         auto* right =
                             b.Call<glsl::ir::BuiltinCall>(ty.u32(), glsl::BuiltinFn::kPackFloat2X16,
-                                                          b.Swizzle(ty.vec2<f16>(), src, {2, 3}));
-                        packed = b.Construct(ty.vec2<u32>(), left, right)->Result();
+                                                          b.Swizzle(ty.vec2h(), input, {2, 3}));
+                        packed = b.Construct(ty.vec2u(), left, right)->Result();
                     } else {
-                        TINT_UNREACHABLE();
+                        TINT_IR_UNREACHABLE(ir);
                     }
 
                     if (dst_type->DeepestElement()->Is<core::type::F32>()) {
@@ -201,21 +214,33 @@ struct State {
             });
     }
 
-    void ReplaceBitcastWithFromF16Polyfill(core::ir::Bitcast* bitcast) {
-        auto* src_type = bitcast->Val()->Type();
+    void ReplaceBitcastWithFrom16BitPolyfill(core::ir::CoreBuiltinCall* bitcast) {
+        auto* src_type = bitcast->Args()[0]->Type();
         auto* dst_type = bitcast->Result()->Type();
 
-        auto* f = CreateBitcastFromF16(src_type, dst_type);
+        if (src_type->DeepestElement()->Size() == dst_type->DeepestElement()->Size()) {
+            BuiltinFn fn = dst_type->DeepestElement()->Is<core::type::F16>()
+                               ? BuiltinFn::kUint16BitsToFloat16
+                               : BuiltinFn::kFloat16BitsToUint16;
+            b.InsertBefore(bitcast, [&] {
+                b.CallWithResult<glsl::ir::BuiltinCall>(bitcast->DetachResult(), fn,
+                                                        bitcast->Args()[0]);
+            });
+            bitcast->Destroy();
+            return;
+        }
+
+        auto* f = CreateBitcastFrom16Bit(src_type, dst_type);
         b.InsertBefore(bitcast,
                        [&] { b.CallWithResult(bitcast->DetachResult(), f, bitcast->Args()[0]); });
         bitcast->Destroy();
     }
 
-    core::ir::Function* CreateBitcastToF16(const core::type::Type* src_type,
-                                           const core::type::Type* dst_type) {
+    core::ir::Function* CreateBitcastTo16Bit(const core::type::Type* src_type,
+                                             const core::type::Type* dst_type) {
         return bitcast_funcs_.GetOrAdd(
             BitcastType{{src_type, dst_type}}, [&]() -> core::ir::Function* {
-                TINT_ASSERT(dst_type->Is<core::type::Vector>());
+                TINT_IR_ASSERT(ir, dst_type->Is<core::type::Vector>());
 
                 // Generate a helper function that performs the following (in GLSL):
                 //
@@ -226,7 +251,9 @@ struct State {
                 //   return f16vec4(v_xy.x, v_xy.y, v_zw.x, v_zw.y);
                 // }
 
-                auto fn_name = b.ir.symbols.New("tint_bitcast_to_f16").Name();
+                auto fn_name = b.ir.symbols.New("tint_bitcast_to_16bit").Name();
+
+                auto* dst_f16_type = ty.MatchWidth(ty.f16(), dst_type);
 
                 auto* f = b.Function(fn_name, dst_type);
                 auto* src = b.FunctionParam("src", src_type);
@@ -244,16 +271,22 @@ struct State {
                     core::ir::Value* val = nullptr;
                     if (conv->Type()->Is<core::type::Vector>()) {
                         auto* left = b.Call<glsl::ir::BuiltinCall>(
-                            ty.vec2<f16>(), glsl::BuiltinFn::kUnpackFloat2X16,
+                            ty.vec2h(), glsl::BuiltinFn::kUnpackFloat2X16,
                             b.Swizzle(ty.u32(), conv, {0}));
                         auto* right = b.Call<glsl::ir::BuiltinCall>(
-                            ty.vec2<f16>(), glsl::BuiltinFn::kUnpackFloat2X16,
+                            ty.vec2h(), glsl::BuiltinFn::kUnpackFloat2X16,
                             b.Swizzle(ty.u32(), conv, {1}));
 
-                        val = b.Construct(dst_type, left, right)->Result();
+                        val = b.Construct(dst_f16_type, left, right)->Result();
                     } else {
-                        val = b.Call<glsl::ir::BuiltinCall>(ty.vec2<f16>(),
+                        val = b.Call<glsl::ir::BuiltinCall>(ty.vec2h(),
                                                             glsl::BuiltinFn::kUnpackFloat2X16, conv)
+                                  ->Result();
+                    }
+
+                    if (dst_type != dst_f16_type) {
+                        val = b.Call<glsl::ir::BuiltinCall>(
+                                   dst_type, glsl::BuiltinFn::kFloat16BitsToUint16, val)
                                   ->Result();
                     }
                     b.Return(f, val);
@@ -262,11 +295,15 @@ struct State {
             });
     }
 
-    void ReplaceBitcastWithToF16Polyfill(core::ir::Bitcast* bitcast) {
-        auto* src_type = bitcast->Val()->Type();
+    void ReplaceBitcastWithTo16BitPolyfill(core::ir::CoreBuiltinCall* bitcast) {
+        auto* src_type = bitcast->Args()[0]->Type();
         auto* dst_type = bitcast->Result()->Type();
 
-        auto* f = CreateBitcastToF16(src_type, dst_type);
+        // 16-bit to 16-bit casts should be handled by ReplaceBitcastWithFrom16BitPolyFill
+        TINT_IR_ASSERT(ir,
+                       src_type->DeepestElement()->Size() != dst_type->DeepestElement()->Size());
+
+        auto* f = CreateBitcastTo16Bit(src_type, dst_type);
         b.InsertBefore(bitcast,
                        [&] { b.CallWithResult(bitcast->DetachResult(), f, bitcast->Args()[0]); });
         bitcast->Destroy();
@@ -276,13 +313,7 @@ struct State {
 }  // namespace
 
 Result<SuccessType> BitcastPolyfill(core::ir::Module& ir) {
-    auto result = ValidateAndDumpIfNeeded(
-        ir, "glsl.BitcastPolyfill",
-        core::ir::Capabilities{core::ir::Capability::kAllowHandleVarsWithoutBindings,
-                               core::ir::Capability::kAllowDuplicateBindings});
-    if (result != Success) {
-        return result.Failure();
-    }
+    AssertValid(ir, "before glsl.BitcastPolyfill");
 
     State{ir}.Process();
 

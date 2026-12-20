@@ -32,6 +32,7 @@
 #include <utility>
 
 #include "partition_alloc/pointers/raw_ptr.h"
+#include "src/utils/compiler.h"
 
 namespace dawn {
 
@@ -54,7 +55,7 @@ class EnumerateRange final {
         bool operator!=(const Iterator& other) const { return !(*this == other); }
         Iterator& operator++() {
             mIndex++;
-            mValue++;
+            DAWN_UNSAFE_TODO(mValue++);
             return *this;
         }
         std::pair<Index, Value&> operator*() const { return {mIndex, *mValue}; }
@@ -78,6 +79,13 @@ template <typename T,
           typename Index = decltype(std::declval<T>().size()),
           typename Value = std::remove_pointer_t<decltype(std::declval<T>().data())>>
 EnumerateRange<Index, Value> Enumerate(T& v) {
+    return {v.size(), v.data()};
+}
+
+template <typename T,
+          typename Index = decltype(std::declval<T>().size()),
+          typename Value = std::remove_pointer_t<decltype(std::declval<T>().data())>>
+EnumerateRange<Index, Value> Enumerate(T&& v) {
     return {v.size(), v.data()};
 }
 }  // namespace dawn

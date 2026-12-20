@@ -20,10 +20,15 @@
 #include "VulkanBuffer.h"
 #include "VulkanContext.h"
 #include "VulkanMemory.h"
+
 #include "memory/Resource.h"
 #include "memory/ResourceManager.h"
 
 #include <map>
+
+namespace test {
+struct SkipFrameTestPeer;
+} // namespace test
 
 namespace filament::backend {
 
@@ -44,11 +49,15 @@ public:
     // Evicts old unused `VulkanGpuBuffer` and bumps the current frame number
     void gc() noexcept;
 
+    // Destroys all unused pooled `VulkanGpuBuffer` entries immediately.
+    void evictAll() noexcept;
+
     // Destroys all unused `VulkanGpuBuffer`.
     // This should be called while the context's VkDevice is still alive.
     void terminate() noexcept;
 
 private:
+    friend struct ::test::SkipFrameTestPeer;
     struct UnusedGpuBuffer {
         uint64_t lastAccessed;
         VulkanGpuBuffer const* gpuBuffer;

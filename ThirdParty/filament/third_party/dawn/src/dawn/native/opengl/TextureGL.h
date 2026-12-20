@@ -28,14 +28,14 @@
 #ifndef SRC_DAWN_NATIVE_OPENGL_TEXTUREGL_H_
 #define SRC_DAWN_NATIVE_OPENGL_TEXTUREGL_H_
 
-#include "dawn/native/Texture.h"
-
-#include "dawn/native/opengl/opengl_platform.h"
+#include "src/dawn/native/Texture.h"
+#include "src/dawn/native/opengl/opengl_platform.h"
 
 namespace dawn::native::opengl {
 
 class Device;
 struct GLFormat;
+struct OpenGLFunctions;
 class SharedTextureMemory;
 
 enum class OwnsHandle : uint8_t {
@@ -56,21 +56,27 @@ class Texture final : public TextureBase {
             GLuint handle,
             OwnsHandle ownsHandle);
 
-    GLuint GetHandle() const;
+    GLuint GetTextureHandle() const;
+    GLuint GetRenderbufferHandle() const;
     GLenum GetGLTarget() const;
     const GLFormat& GetGLFormat() const;
 
-    MaybeError EnsureSubresourceContentInitialized(const SubresourceRange& range);
+    MaybeError EnsureSubresourceContentInitialized(const OpenGLFunctions& gl,
+                                                   const SubresourceRange& range);
 
     MaybeError SynchronizeTextureBeforeUse();
+    bool IsRenderbuffer() const;
 
   private:
     ~Texture() override;
 
-    void DestroyImpl() override;
-    MaybeError ClearTexture(const SubresourceRange& range, TextureBase::ClearValue clearValue);
+    void DestroyImpl(DestroyReason reason) override;
+    MaybeError ClearTexture(const OpenGLFunctions& gl,
+                            const SubresourceRange& range,
+                            TextureBase::ClearValue clearValue);
 
-    GLuint mHandle;
+    GLuint mTextureHandle;
+    GLuint mRenderbufferHandle;
     OwnsHandle mOwnsHandle = OwnsHandle::No;
     GLenum mTarget;
 };
@@ -81,22 +87,24 @@ class TextureView final : public TextureViewBase {
         TextureBase* texture,
         const UnpackedPtr<TextureViewDescriptor>& descriptor);
 
-    GLuint GetHandle() const;
+    GLuint GetTextureHandle() const;
+    GLuint GetRenderbufferHandle() const;
     GLenum GetGLTarget() const;
-    MaybeError BindToFramebuffer(GLenum target, GLenum attachment, GLuint depthLayer = 0);
+    MaybeError BindToFramebuffer(const OpenGLFunctions& gl,
+                                 GLenum target,
+                                 GLenum attachment,
+                                 GLuint layer = 0,
+                                 std::optional<uint32_t> passSampleCount = std::nullopt);
 
   private:
-    TextureView(TextureBase* texture,
-                const UnpackedPtr<TextureViewDescriptor>& descriptor,
-                GLuint handle,
-                OwnsHandle ownsHandle);
+    TextureView(TextureBase* texture, const UnpackedPtr<TextureViewDescriptor>& descriptor);
 
     ~TextureView() override;
-    void DestroyImpl() override;
+    void DestroyImpl(DestroyReason reason) override;
     GLenum GetInternalFormat() const;
 
-    // TODO(crbug.com/dawn/1355): Delete this handle on texture destroy.
-    GLuint mHandle;
+    GLuint mTextureHandle;
+    GLuint mRenderbufferHandle;
     GLenum mTarget;
     OwnsHandle mOwnsHandle = OwnsHandle::No;
 };

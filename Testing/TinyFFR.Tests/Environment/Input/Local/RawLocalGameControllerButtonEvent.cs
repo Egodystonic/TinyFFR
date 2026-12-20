@@ -17,7 +17,7 @@ class RawLocalGameControllerButtonEventTest {
 	public void TearDownTest() { }
 
 	[Test]
-	public void ShouldBeCorrectStructSize() => AssertStructLayout<RawLocalGameControllerButtonEvent>(16);
+	public void ShouldBeCorrectStructSize() => Assert.AreEqual(Unsafe.SizeOf<nuint>() + 8, Unsafe.SizeOf<RawLocalGameControllerButtonEvent>());
 
 	[Test]
 	public void ShouldCorrectlyLayOutFields() {

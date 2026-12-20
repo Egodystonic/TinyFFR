@@ -18,6 +18,8 @@
 
 #include <zstd.h>
 
+#include <stdint.h>
+
 namespace filamat {
 
 namespace {
@@ -35,7 +37,7 @@ int toZstdCompressionLevel(CompressedStringChunk::CompressionLevel compressionLe
 
 void CompressedStringChunk::flatten(filamat::Flattener& f) {
     const size_t bufferBound = ZSTD_compressBound(mString.size());
-    std::vector<std::uint8_t> compressed(bufferBound);
+    std::vector<uint8_t> compressed(bufferBound);
 
     const size_t compressedSize = ZSTD_compress(
             compressed.data(), compressed.size(),

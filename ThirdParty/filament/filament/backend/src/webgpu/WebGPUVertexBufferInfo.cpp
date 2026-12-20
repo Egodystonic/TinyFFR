@@ -16,9 +16,10 @@
 
 #include "WebGPUVertexBufferInfo.h"
 
-#include "WebGPUConstants.h"
-
 #include "DriverBase.h"
+
+#include "webgpu/utils/VertexHelper.h"
+
 #include <backend/DriverEnums.h>
 
 #include <utils/Panic.h>
@@ -33,163 +34,6 @@
 namespace filament::backend {
 
 namespace {
-
-[[nodiscard]] wgpu::VertexFormat getVertexFormat(const ElementType type, const bool normalized,
-        const bool integer) {
-    using VertexFormat = wgpu::VertexFormat;
-    if (normalized) {
-        switch (type) {
-            // Single Component Types
-            case ElementType::BYTE:    return VertexFormat::Snorm8;
-            case ElementType::UBYTE:   return VertexFormat::Unorm8;
-            case ElementType::SHORT:   return VertexFormat::Snorm16;
-            case ElementType::USHORT:  return VertexFormat::Unorm16;
-            // Two Component Types
-            case ElementType::BYTE2:   return VertexFormat::Snorm8x2;
-            case ElementType::UBYTE2:  return VertexFormat::Unorm8x2;
-            case ElementType::SHORT2:  return VertexFormat::Snorm16x2;
-            case ElementType::USHORT2: return VertexFormat::Unorm16x2;
-            // Three Component Types
-            // There is no vertex format type for 3 byte data in webgpu. Use
-            // 4 byte signed normalized type and ignore the last byte.
-            // TODO: This is to be verified.
-            case ElementType::BYTE3:
-                FWGPU_LOGW
-                        << "Requested Filament vertex format BYTE3 (normalized) but getting "
-                           "wgpu::VertexFormat::Snorm8x4 (no direct mapping in wgpu for x3 byte)";
-                return VertexFormat::Snorm8x4; // NOT MINSPEC
-            case ElementType::UBYTE3:
-                FWGPU_LOGW
-                        << "Requested Filament vertex format UBYTE3 (normalized) but getting "
-                           "wgpu::VertexFormat::Unorm8x4 (no direct mapping in wgpu for x3 byte)";
-                return VertexFormat::Unorm8x4; // NOT MINSPEC
-            case ElementType::SHORT3:
-                FWGPU_LOGW << "Requested Filament vertex format SHORT3 (normalized) but getting "
-                              "wgpu::VertexFormat::Snorm16x4 (no direct mapping in wgpu for x3 "
-                              "half/short)";
-                return VertexFormat::Snorm16x4; // NOT MINSPEC
-            case ElementType::USHORT3:
-                FWGPU_LOGW << "Requested Filament vertex format USHORT3 (normalized) but getting "
-                              "wgpu::VertexFormat::Unorm16x4 (no direct mapping in wgpu for x3 "
-                              "half/short)";
-                return VertexFormat::Unorm16x4; // NOT MINSPEC
-            // Four Component Types
-            case ElementType::BYTE4:   return VertexFormat::Snorm8x4;
-            case ElementType::UBYTE4:  return VertexFormat::Unorm8x4;
-            case ElementType::SHORT4:  return VertexFormat::Snorm16x4;
-            case ElementType::USHORT4: return VertexFormat::Unorm16x4;
-            default:
-                PANIC_POSTCONDITION("Normalized format (%d enum value) does not exist in webgpu.",
-                        type);
-                return VertexFormat::Float32x3;
-        }
-    }
-    switch (type) {
-        // Single Component Types
-        // There is no direct alternative for SSCALED in webgpu. Convert them to Float32 directly.
-        // This will result in increased memory on the cpu side.
-        // TODO: Is Float16 acceptable instead with some potential accuracy errors?
-        case ElementType::BYTE:
-            if (integer) return VertexFormat::Sint8;
-            FWGPU_LOGW << "Requested Filament vertex format BYTE (float) but getting "
-                          "wgpu::VertexFormat::Float16 (no direct mapping in wgpu for 8 bit float)";
-            return wgpu::VertexFormat::Float16;
-        case ElementType::UBYTE:
-            if (integer) return VertexFormat::Uint8;
-            FWGPU_LOGW << "Requested Filament vertex format UBYTE (float) but getting "
-                          "wgpu::VertexFormat::Float16 (no direct mapping in wgpu for 8 bit float)";
-            return VertexFormat::Float16;
-        case ElementType::SHORT:
-            if (integer) return VertexFormat::Sint16;
-            FWGPU_LOGW << "Requested Filament vertex format SHORT (float) and getting "
-                          "wgpu::VertexFormat::Float16 (potential loss of precision?)";
-            return VertexFormat ::Float16;
-        case ElementType::USHORT:
-            if (integer) return VertexFormat::Uint16;
-            FWGPU_LOGW << "Requested Filament vertex format USHORT (float) and getting "
-                          "wgpu::VertexFormat::Float16 (potential loss of precision?)";
-            return VertexFormat::Float16;
-        case ElementType::HALF:    return VertexFormat::Float16;
-        case ElementType::INT:     return VertexFormat::Sint32;
-        case ElementType::UINT:    return VertexFormat::Uint32;
-        case ElementType::FLOAT:   return VertexFormat::Float32;
-        // Two Component Types
-        case ElementType::BYTE2:
-            if (integer) return VertexFormat::Sint8x2;
-            FWGPU_LOGW
-                    << "Requested Filament vertex format BYTE2 (float) but getting "
-                       "wgpu::VertexFormat::Float16x2 (no direct mapping in wgpu for 8 bit float)";
-            return VertexFormat::Float16x2;
-        case ElementType::UBYTE2:
-            if (integer) return VertexFormat::Uint8x2;
-            FWGPU_LOGW
-                    << "Requested Filament vertex format UBYTE2 (float) but getting "
-                       "wgpu::VertexFormat::Float16x2 (no direct mapping in wgpu for 8 bit float)";
-            return VertexFormat::Float16x2;
-        case ElementType::SHORT2:
-            if (integer) return VertexFormat::Sint16x2;
-            FWGPU_LOGW << "Requested Filament vertex format SHORT2 (float) but getting "
-                          "wgpu::VertexFormat::Float16x2 (potential loss of precision?)";
-            return VertexFormat::Float16x2;
-        case ElementType::USHORT2:
-            if (integer) return VertexFormat::Uint16x2;
-            FWGPU_LOGW << "Requested Filament vertex format USHORT2 (float) but getting "
-                          "wgpu::VertexFormat::Float16x2 (potential loss of precision?)";
-            return VertexFormat::Float16x2;
-        case ElementType::HALF2:   return VertexFormat::Float16x2;
-        case ElementType::FLOAT2:  return VertexFormat::Float32x2;
-        // Three Component Types
-        case ElementType::BYTE3:
-            FWGPU_LOGW << "Requested Filament vertex format BYTE3 but getting "
-                          "wgpu::VertexFormat::Sint8x4 (no direct mapping in wgpu for x3 byte)";
-            return VertexFormat::Sint8x4; // NOT MINSPEC
-        case ElementType::UBYTE3:
-            FWGPU_LOGW << "Requested Filament vertex format UBYTE3 but getting "
-                          "wgpu::VertexFormat::Uint8x4 (no direct mapping in wgpu for x3 byte)";
-            return VertexFormat::Uint8x4; // NOT MINSPEC
-        case ElementType::SHORT3:
-            FWGPU_LOGW
-                    << "Requested Filament vertex format SHORT3 but getting "
-                       "wgpu::VertexFormat::Sint16x4 (no direct mapping in wgpu for x3 half/short)";
-            return VertexFormat::Sint16x4; // NOT MINSPEC
-        case ElementType::USHORT3:
-            FWGPU_LOGW
-                    << "Requested Filament vertex format USHORT3 but getting "
-                       "wgpu::VertexFormat::Uint16x4 (no direct mapping in wgpu for x3 half/short)";
-            return VertexFormat::Uint16x4; // NOT MINSPEC
-        case ElementType::HALF3:
-            FWGPU_LOGW
-                    << "Requested Filament vertex format HALF3 but getting "
-                       "wgpu::VertexFormat::Float16x4 (no direct mapping in wgpu for x3 half/short)";
-            return VertexFormat::Float16x4; // NOT MINSPEC
-        case ElementType::FLOAT3:  return VertexFormat::Float32x3;
-        // Four Component Types
-        case ElementType::BYTE4:
-            if (integer) return VertexFormat::Sint8x4;
-            FWGPU_LOGW
-                    << "Requested Filament vertex format BYTE4 (float) but getting "
-                       "wgpu::VertexFormat::Float16x4 (no direct mapping in wgpu for 8 bit float)";
-            return VertexFormat::Float16x4;
-        case ElementType::UBYTE4:
-            if (integer) return VertexFormat::Uint8x4;
-            FWGPU_LOGW
-                    << "Requested Filament vertex format UBYTE4 (float) but getting "
-                       "wgpu::VertexFormat::Float16x4 (no direct mapping in wgpu for 8 bit float)";
-            return VertexFormat::Float16x4;
-        case ElementType::SHORT4:
-            if (integer) return VertexFormat::Sint16x4;
-            FWGPU_LOGW << "Requested Filament vertex format SHORT4 (float) but getting "
-                          "wgpu::VertexFormat::Float16x4 (potential loss of precision?)";
-            return VertexFormat::Float16x4;
-        case ElementType::USHORT4:
-            if (integer) return VertexFormat::Uint16x4;
-            FWGPU_LOGW << "Requested Filament vertex format USHORT4 (float) but getting "
-                          "wgpu::VertexFormat::Float16x4 (potential loss of precision?)";
-            return VertexFormat::Float16x4;
-        case ElementType::HALF4:   return VertexFormat::Float16x4;
-        case ElementType::FLOAT4:  return VertexFormat::Float32x4;
-    }
-}
 
 constexpr uint32_t INVALID_SLOT_INDEX = MAX_VERTEX_BUFFER_COUNT;
 
@@ -209,12 +53,15 @@ struct AttributeInfo final {
  * attributes provided by Filament, as well as populates the outAttributeInfos, which associates
  * attributes to slots.
  *
+ * Each slot also gets a repack plan (see webgpuutils::VertexSlotRepack). The vertex buffer layouts
+ * and attributes always describe the WebGPU layout from that plan, which differs from the source
+ * layout when the source formats, offsets or stride are not directly usable by WebGPU. In that
+ * case WebGPUBufferObject converts the source data when it is attached to a vertex buffer.
+ *
  * NOTE: At this point, the vertex buffer layouts do not have attribute information. That needs
  *       to get updated in a subsequent step
  *
  * @param attributes Input vertex attribute information from Filament
- * @param attributeCount The expected number of "used" vertex attributes from Filament, the number
- * of attributes associated with a vertex buffer
  * @param deviceMaxVertexBuffers The device's limit of vertex buffers
  * @param outWebGPUSlotBindingInfos The WebGPU slot bindings to be used by the WebGPU driver to set
  * vertex buffers in the WebGPU API.
@@ -223,44 +70,37 @@ struct AttributeInfo final {
  * be done after this function.
  * @param outAttributeInfos Information about all the vertex attributes to be used, actually
  * associated with a vertex buffer, and the slot each one belongs
+ * @param outActualAttributeCount The number of entries populated in outAttributeInfos
  */
 void createBufferLayoutsBindingSlotsAndAttributeInfos(AttributeArray const& attributes,
-        const uint8_t attributeCount, const uint32_t deviceMaxVertexBuffers,
+        const uint32_t deviceMaxVertexBuffers,
         std::vector<WebGPUVertexBufferInfo::WebGPUSlotBindingInfo>& outWebGPUSlotBindingInfos,
         std::vector<wgpu::VertexBufferLayout>& outVertexBufferLayouts,
-        std::array<AttributeInfo, MAX_VERTEX_ATTRIBUTE_COUNT>& outAttributeInfos) {
+        std::array<AttributeInfo, MAX_VERTEX_ATTRIBUTE_COUNT>& outAttributeInfos,
+        uint8_t& outActualAttributeCount) {
     uint8_t currentWebGPUSlotIndex = 0;
     uint8_t currentAttributeIndex = 0;
     outVertexBufferLayouts.reserve(MAX_VERTEX_BUFFER_COUNT);
     outWebGPUSlotBindingInfos.reserve(outVertexBufferLayouts.capacity());
+
+    // Pass 1: assign every used attribute to a WebGPU slot, based on its source buffer, stride
+    // and offset.
+    std::array<uint8_t, MAX_VERTEX_ATTRIBUTE_COUNT> attributeSlots{};
+    attributeSlots.fill(INVALID_SLOT_INDEX);
+    // Find a valid attribute to use as a dummy for unused slots (typically POSITION at index 0)
+    uint32_t dummyAttributeIndex = MAX_VERTEX_ATTRIBUTE_COUNT;
     for (uint32_t attributeIndex = 0; attributeIndex < attributes.size(); ++attributeIndex) {
-        const auto& attribute = attributes[attributeIndex];
+        Attribute const& attribute = attributes[attributeIndex];
         if (attribute.buffer == Attribute::BUFFER_UNUSED) {
-            // We ignore "unused" attributes, ones not associated with a buffer. If a shader
-            // references such an attribute we have a bug one way or another. Either the API/CPU
-            // will produce an error (best case scenario), where an attribute is referenced in the
-            // shader but not provided by the backend API (CPU-side), or the shader would be getting
-            // junk/undefined data from the GPU, since we do not have a valid buffer of data to
-            // provide to the shader/GPU.
             continue;
         }
-        const bool isInteger = attribute.flags & Attribute::FLAG_INTEGER_TARGET;
-        const bool isNormalized = attribute.flags & Attribute::FLAG_NORMALIZED;
-        const wgpu::VertexFormat vertexFormat =
-                getVertexFormat(attribute.type, isNormalized, isInteger);
+        if (dummyAttributeIndex == MAX_VERTEX_ATTRIBUTE_COUNT) {
+            dummyAttributeIndex = attributeIndex;
+        }
         uint8_t existingSlot = INVALID_SLOT_INDEX;
         for (uint32_t slot = 0; slot < currentWebGPUSlotIndex; slot++) {
             WebGPUVertexBufferInfo::WebGPUSlotBindingInfo const& info =
                     outWebGPUSlotBindingInfos[slot];
-            // We consider attributes to be in the same slot/layout only if they belong to the
-            // same buffer and are interleaved; they cannot belong to separate partitions in the
-            // same buffer, for example.
-            // For the attributes to be interleaved, the stride must match (among other things).
-            // The attribute offset being less than the slot's/layout's buffer offset indicates
-            // that it is in a separate partition before this slot/layout, thus not part of it.
-            // The difference from the attribute's offset and this slot's/layout's buffer offset
-            // being greater than the stride indicates it is in a separate partition after this
-            // slot/layout, thus not part of it.
             if (info.sourceBufferIndex == attribute.buffer && info.stride == attribute.stride &&
                     attribute.offset >= info.bufferOffset &&
                     ((attribute.offset - info.bufferOffset) < attribute.stride)) {
@@ -269,37 +109,99 @@ void createBufferLayoutsBindingSlotsAndAttributeInfos(AttributeArray const& attr
             }
         }
         if (existingSlot == INVALID_SLOT_INDEX) {
-            // New combination, use a new WebGPU slot
             FILAMENT_CHECK_PRECONDITION(currentWebGPUSlotIndex < MAX_VERTEX_BUFFER_COUNT &&
                                         currentWebGPUSlotIndex < deviceMaxVertexBuffers)
                     << "Number of vertex buffer layouts must not exceed MAX_VERTEX_BUFFER_COUNT ("
                     << MAX_VERTEX_BUFFER_COUNT << ") or the device limit ("
                     << deviceMaxVertexBuffers << ")";
             existingSlot = currentWebGPUSlotIndex++;
-            outWebGPUSlotBindingInfos.push_back({
-                .sourceBufferIndex = attribute.buffer,
+            outWebGPUSlotBindingInfos.push_back({ .sourceBufferIndex = attribute.buffer,
                 .bufferOffset = attribute.offset,
                 .stride = attribute.stride });
-            // we need to have a vertex buffer layout for each slot
-            outVertexBufferLayouts.push_back({
-                .stepMode = wgpu::VertexStepMode::Vertex,
-                .arrayStride = attribute.stride
-                // we do not know attributeCount or attributes at this time. We get those
-                // in a subsequent pass over the attributeInfos we collect in this loop.
-            });
+            outVertexBufferLayouts.push_back({ .stepMode = wgpu::VertexStepMode::Vertex });
         }
-        // we don't use a designated initializer here because certain compilers can't handle it
-        outAttributeInfos[currentAttributeIndex++] = AttributeInfo(
-                existingSlot,
-                {
-                    .format = vertexFormat,
-                    .offset =
-                            attribute.offset - outWebGPUSlotBindingInfos[existingSlot].bufferOffset,
+        attributeSlots[attributeIndex] = existingSlot;
+    }
+
+    // Pass 2: compute the WebGPU layout of every slot, converting formats, offsets and the stride
+    // where the source layout is not directly usable.
+    std::array<uint32_t, MAX_VERTEX_ATTRIBUTE_COUNT> dstOffsets{};
+    std::array<wgpu::VertexFormat, MAX_VERTEX_ATTRIBUTE_COUNT> dstFormats{};
+    for (uint8_t slot = 0; slot < currentWebGPUSlotIndex; ++slot) {
+        WebGPUVertexBufferInfo::WebGPUSlotBindingInfo& info = outWebGPUSlotBindingInfos[slot];
+        std::array<webgpuutils::VertexSlotAttribute, MAX_VERTEX_ATTRIBUTE_COUNT> slotAttributes{};
+        std::array<uint32_t, MAX_VERTEX_ATTRIBUTE_COUNT> slotAttributeIndices{};
+        size_t slotAttributeCount = 0;
+        for (uint32_t attributeIndex = 0; attributeIndex < attributes.size(); ++attributeIndex) {
+            if (attributeSlots[attributeIndex] != slot) {
+                continue;
+            }
+            Attribute const& attribute = attributes[attributeIndex];
+            slotAttributeIndices[slotAttributeCount] = attributeIndex;
+            slotAttributes[slotAttributeCount++] = {
+                .srcOffset = attribute.offset - info.bufferOffset,
+                .type = attribute.type,
+                .flags = attribute.flags,
+            };
+        }
+        info.repack = webgpuutils::computeSlotRepack(info.stride,
+                { slotAttributes.data(), slotAttributeCount });
+        for (size_t i = 0; i < slotAttributeCount; ++i) {
+            dstOffsets[slotAttributeIndices[i]] = info.repack.attributes[i].dstOffset;
+            dstFormats[slotAttributeIndices[i]] = info.repack.attributes[i].format;
+        }
+        outVertexBufferLayouts[slot].arrayStride = info.repack.dstStride;
+    }
+
+    /*
+     * WebGPU Strict Validation Workaround:
+     *
+     * 1. Completeness: WebGPU requires ALL shader-declared attributes to exist in the Pipeline's
+     *    VertexState, even if unused by a specific mesh variant (e.g., BONE_WEIGHTS).
+     * 2. Stride Boundary: Offset + Format_Size <= arrayStride.
+     *
+     * If we omit an unused attribute, WebGPU crashes (violates 1).
+     * If we pad it as Float32x4 (16 bytes) into Slot 0 (e.g., Position, stride 12), WebGPU crashes
+     * (violates 2):
+     *
+     *   [ Slot 0 Stride: 12 bytes ]
+     *   |-------POSITION--------|
+     *   |------ BONE_WEIGHTS (Float32x4 = 16b) -----| <-- OVERFLOWS STRIDE!
+     *
+     * FIX: We alias unused attributes into Slot 0 as a 4-byte format (Float32 or Uint32).
+     *
+     *   [ Slot 0 Stride: 12 bytes ]
+     *   |-------POSITION--------|
+     *   |-BONE-| <-- (Float32 = 4b) Safely fits inside the 12-byte stride!
+     *
+     * WebGPU safely promotes the 4-byte Float32 into a WGSL vec4<f32> as (x, 0.0, 0.0, 1.0).
+     */
+    // Pass 3: emit the WebGPU attributes, aliasing unused ones into the dummy attribute's slot.
+    for (uint32_t attributeIndex = 0; attributeIndex < attributes.size(); ++attributeIndex) {
+        Attribute const& attribute = attributes[attributeIndex];
+        if (attribute.buffer == Attribute::BUFFER_UNUSED) {
+            if (dummyAttributeIndex == MAX_VERTEX_ATTRIBUTE_COUNT) {
+                continue;
+            }
+            // HACK: Re-use the dummy buffer for disabled attributes to satisfy WebGPU validation.
+            // Filament's shaders expect vec4 or uvec4. We provide a dummy format. Offset 0 always
+            // fits a 4-byte format, since WebGPU strides are multiples of 4.
+            const bool isInteger = attribute.flags & Attribute::FLAG_INTEGER_TARGET;
+            outAttributeInfos[currentAttributeIndex++] =
+                    AttributeInfo(attributeSlots[dummyAttributeIndex],
+                            { .format = isInteger ? wgpu::VertexFormat::Uint8x4
+                                                  : wgpu::VertexFormat::Unorm8x4,
+                                .offset = 0,
+                                .shaderLocation = attributeIndex });
+            continue;
+        }
+        outAttributeInfos[currentAttributeIndex++] = AttributeInfo(attributeSlots[attributeIndex],
+                { .format = dstFormats[attributeIndex],
+                    .offset = dstOffsets[attributeIndex],
                     .shaderLocation = attributeIndex });
     }
-    FILAMENT_CHECK_POSTCONDITION(currentAttributeIndex == attributeCount)
-            << "Using " << currentAttributeIndex << " attributes, but " << attributeCount
-            << " where indicated.";
+
+    outActualAttributeCount = currentAttributeIndex;
     outVertexBufferLayouts.shrink_to_fit();
     outWebGPUSlotBindingInfos.shrink_to_fit();
 }
@@ -316,21 +218,21 @@ WebGPUVertexBufferInfo::WebGPUVertexBufferInfo(const uint8_t bufferCount,
             << ") exceeds Filament's MAX_VERTEX_ATTRIBUTE_COUNT limit ("
             << MAX_VERTEX_ATTRIBUTE_COUNT << ") and/or the device's limit ("
             << deviceLimits.maxVertexAttributes << ")";
-    mVertexAttributes.reserve(attributeCount);
+    mVertexAttributes.reserve(MAX_VERTEX_ATTRIBUTE_COUNT); // Reserve max as we might add dummies
     if (attributeCount == 0) {
         mVertexBufferLayouts.resize(0);
         mWebGPUSlotBindingInfos.resize(0);
         return; // should not be possible, but being defensive. nothing to do otherwise
     }
     std::array<AttributeInfo, MAX_VERTEX_ATTRIBUTE_COUNT> attributeInfos{};
-    createBufferLayoutsBindingSlotsAndAttributeInfos(attributes, attributeCount,
-            deviceLimits.maxVertexBuffers, mWebGPUSlotBindingInfos, mVertexBufferLayouts,
-            attributeInfos);
+    uint8_t actualAttributeCount = 0;
+    createBufferLayoutsBindingSlotsAndAttributeInfos(attributes, deviceLimits.maxVertexBuffers,
+            mWebGPUSlotBindingInfos, mVertexBufferLayouts, attributeInfos, actualAttributeCount);
     // sort attribute infos by increasing slot (by increasing offset within each slot).
     // We do this to ensure that attributes for the same slot/layout are contiguous in
     // the vector, so the vertex buffer layout associated with these contiguous attributes
     // can directly reference them in the mVertexAttributes vector below.
-    std::sort(attributeInfos.data(), attributeInfos.data() + attributeCount,
+    std::sort(attributeInfos.data(), attributeInfos.data() + actualAttributeCount,
             [](AttributeInfo const& first, AttributeInfo const& second) {
                 if (first.slot < second.slot) {
                     return true;
@@ -344,7 +246,7 @@ WebGPUVertexBufferInfo::WebGPUVertexBufferInfo(const uint8_t bufferCount,
             });
     // populate mVertexAttributes and update mVertexBufferLayouts to reference the correct
     // attributes in it (which will be contiguous in memory as ensured by the sorting above)...
-    for (uint32_t attributeIndex = 0; attributeIndex < attributeCount; ++attributeIndex) {
+    for (uint32_t attributeIndex = 0; attributeIndex < actualAttributeCount; ++attributeIndex) {
         AttributeInfo const& info = attributeInfos[attributeIndex];
         mVertexAttributes.push_back(info.attribute);
         if (mVertexBufferLayouts[info.slot].attributeCount == 0) {

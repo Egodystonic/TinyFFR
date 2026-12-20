@@ -15,18 +15,19 @@
  */
 
 #include "fg/FrameGraph.h"
-#include "fg/details/PassNode.h"
-#include "fg/details/Resource.h"
-#include "fg/details/ResourceNode.h"
-#include "fg/details/DependencyGraph.h"
 
 #include "FrameGraphId.h"
 #include "FrameGraphPass.h"
 #include "FrameGraphRenderPass.h"
 #include "FrameGraphTexture.h"
-#include "ResourceAllocator.h"
 
-#include "details/Engine.h"
+#include "details/View.h"
+
+#include "fg/details/DependencyGraph.h"
+#include "fg/details/PassNode.h"
+#include "fg/details/Resource.h"
+#include "fg/details/ResourceCreationContext.h"
+#include "fg/details/ResourceNode.h"
 
 #include <backend/DriverEnums.h>
 #include <backend/Handle.h>
@@ -35,15 +36,18 @@
 
 #include <utils/compiler.h>
 #include <utils/CString.h>
-#include <utils/StaticString.h>
 #include <utils/debug.h>
 #include <utils/ostream.h>
 #include <utils/Panic.h>
+#include <utils/sstream.h>
+#include <utils/StaticString.h>
 
 #include <algorithm>
 #include <functional>
 
+#include <stddef.h>
 #include <stdint.h>
+#include <string.h>
 
 namespace filament {
 
@@ -75,36 +79,56 @@ FrameGraphId<FrameGraphTexture> FrameGraph::Builder::declareRenderPass(
     return color;
 }
 
+void FrameGraph::Builder::reserveRenderTargets(size_t const count) noexcept {
+    static_cast<RenderPassNode*>(mPassNode)->reserveRenderTargets(count);
+}
+
 // ------------------------------------------------------------------------------------------------
 
-FrameGraph::FrameGraph(ResourceAllocatorInterface& resourceAllocator, Mode const mode)
+
+FrameGraph::FrameGraph(
+        LinearAllocatorArena& arena, size_t size,
+        TextureCacheInterface& resourceAllocator,
+        Mode const mode)
         : mResourceAllocator(resourceAllocator),
-          mArena("FrameGraph Arena", 262144),
+          mArena("FrameGraph Arena", {arena, size}),
+          mGraph(mArena),
           mMode(mode),
           mResourceSlots(mArena),
           mResources(mArena),
           mResourceNodes(mArena),
           mPassNodes(mArena)
 {
-    mResourceSlots.reserve(256);
-    mResources.reserve(256);
-    mResourceNodes.reserve(256);
-    mPassNodes.reserve(64);
+    mResourceSlots.reserve(512);
+    mResources.reserve(512);
+    mResourceNodes.reserve(512);
+    mPassNodes.reserve(128);
 }
+
+#if FILAMENT_ENABLE_FGVIEWER
+void FrameGraph::setFgviewerData(FgviewerManager* fgviewer, FView const* view) {
+    mFgviewer = fgviewer;
+    mView = view;
+}
+#endif
+
 
 UTILS_NOINLINE
 void FrameGraph::destroyInternal() noexcept {
     // the order of destruction is important here
-    LinearAllocatorArena& arena = mArena;
-    std::for_each(mPassNodes.begin(), mPassNodes.end(), [&arena](auto item) {
+    auto& arena = mArena;
+    std::for_each(mPassNodes.begin(), mPassNodes.end(), [&arena](PassNode* item) {
+        arena.destroy(item, item->getSize());
+    });
+    std::for_each(mResourceNodes.begin(), mResourceNodes.end(), [&arena](ResourceNode* item) {
         arena.destroy(item);
     });
-    std::for_each(mResourceNodes.begin(), mResourceNodes.end(), [&arena](auto item) {
-        arena.destroy(item);
+    std::for_each(mResources.begin(), mResources.end(), [&arena](VirtualResource* item) {
+        arena.destroy(item, item->getSize());
     });
-    std::for_each(mResources.begin(), mResources.end(), [&arena](auto item) {
-        arena.destroy(item);
-    });
+    mPassNodes.clear();
+    mResourceNodes.clear();
+    mResources.clear();
 }
 
 FrameGraph::~FrameGraph() noexcept {
@@ -113,20 +137,26 @@ FrameGraph::~FrameGraph() noexcept {
 
 void FrameGraph::reset() noexcept {
     destroyInternal();
-    mPassNodes.clear();
-    mResourceNodes.clear();
-    mResources.clear();
     mResourceSlots.clear();
+    mGraph.clear();
 }
 
 FrameGraph& FrameGraph::compile() noexcept {
 
     FILAMENT_TRACING_CALL(FILAMENT_TRACING_CATEGORY_FILAMENT);
 
+#if FILAMENT_ENABLE_FGVIEWER
+    // Add passes for reading back textures
+    if (UTILS_LIKELY(mFgviewer && mView)) {
+        mFgviewer->addReadbacksToFramegraph(*this, mView->getRenderTargetHandle(),
+                mView->getViewHandle());
+    }
+#endif
+
     DependencyGraph& dependencyGraph = mGraph;
 
     // first we cull unreachable nodes
-    dependencyGraph.cull();
+    dependencyGraph.cull(mArena);
 
     /*
      * update the reference counter of the resource themselves and
@@ -145,23 +175,20 @@ FrameGraph& FrameGraph::compile() noexcept {
         first++;
         assert_invariant(!passNode->isCulled());
 
-
-        auto const& reads = dependencyGraph.getIncomingEdges(passNode);
-        for (auto const& edge : reads) {
+        dependencyGraph.forEachIncomingEdge(passNode, [&](DependencyGraph::Edge const* edge) {
             // all incoming edges should be valid by construction
             assert_invariant(dependencyGraph.isEdgeValid(edge));
-            auto pNode = static_cast<ResourceNode*>(dependencyGraph.getNode(edge->from));
+            auto const pNode = static_cast<ResourceNode*>(dependencyGraph.getNode(edge->from));
             passNode->registerResource(pNode->resourceHandle);
-        }
+        });
 
-        auto const& writes = dependencyGraph.getOutgoingEdges(passNode);
-        for (auto const& edge : writes) {
+        dependencyGraph.forEachOutgoingEdge(passNode, [&](DependencyGraph::Edge const* edge) {
             // An outgoing edge might be invalid if the node it points to has been culled
             // but because we are not culled, and we're a pass we add a reference to
             // the resource we are writing to.
-            auto pNode = static_cast<ResourceNode*>(dependencyGraph.getNode(edge->to));
+            auto const pNode = static_cast<ResourceNode*>(dependencyGraph.getNode(edge->to));
             passNode->registerResource(pNode->resourceHandle);
-        }
+        });
 
         passNode->resolve();
     }
@@ -176,6 +203,29 @@ FrameGraph& FrameGraph::compile() noexcept {
             if (pFirst && pLast) {
                 assert_invariant(!pFirst->isCulled());
                 assert_invariant(!pLast->isCulled());
+                pFirst->devirtualizeCount++;
+                pLast->destroyCount++;
+            }
+        }
+    }
+
+    for (auto* pPass : mPassNodes) {
+        if (!pPass->isCulled()) {
+            if (pPass->devirtualizeCount) {
+                pPass->devirtualize.reserve(pPass->devirtualize.size() + pPass->devirtualizeCount);
+            }
+            if (pPass->destroyCount) {
+                pPass->destroy.reserve(pPass->destroy.size() + pPass->destroyCount);
+            }
+        }
+    }
+
+    for (auto* pResource : mResources) {
+        VirtualResource* resource = pResource;
+        if (resource->refcount) {
+            PassNode* pFirst = resource->first;
+            PassNode* pLast = resource->last;
+            if (pFirst && pLast) {
                 pFirst->devirtualize.push_back(resource);
                 pLast->destroy.push_back(resource);
             }
@@ -185,7 +235,7 @@ FrameGraph& FrameGraph::compile() noexcept {
     /*
      * Resolve Usage bits
      */
-    for (auto& pNode : mResourceNodes) {
+    for (auto const& pNode : mResourceNodes) {
         // we can't use isCulled() here because some culled resource are still active
         // we could use "getResource(pNode->resourceHandle)->refcount" but that's expensive.
         // We also can't remove or reorder this array, as handles are indices to it.
@@ -193,17 +243,32 @@ FrameGraph& FrameGraph::compile() noexcept {
         pNode->resolveResourceUsage(dependencyGraph);
     }
 
+#if FILAMENT_ENABLE_FGVIEWER
+    if (UTILS_LIKELY(mFgviewer && mView)) {
+        mFgviewer->framegraphUpdated(*this, *mView);
+    }
+#endif
     return *this;
 }
 
-void FrameGraph::execute(backend::DriverApi& driver) noexcept {
+void FrameGraph::execute(backend::DriverApi& driver, const char* name) noexcept {
 
     bool const useProtectedMemory = mMode == Mode::PROTECTED;
     auto const& passNodes = mPassNodes;
-    auto& resourceAllocator = mResourceAllocator;
+
+    ResourceCreationContext const context{ *this, driver, useProtectedMemory };
 
     FILAMENT_TRACING_NAME(FILAMENT_TRACING_CATEGORY_FILAMENT, "FrameGraph");
-    driver.pushGroupMarker("FrameGraph");
+    if (name && name[0]) {
+        // The marker string is consumed asynchronously by the driver thread, so copy it into
+        // the command stream to guarantee its lifetime.
+        size_t const size = strlen(name) + 1;
+        char* const marker = driver.allocatePod<char>(size);
+        memcpy(marker, name, size);
+        driver.pushGroupMarker(marker);
+    } else {
+        driver.pushGroupMarker("FrameGraph");
+    }
 
     auto first = passNodes.begin();
     const auto activePassNodesEnd = mActivePassNodesEnd;
@@ -218,7 +283,7 @@ void FrameGraph::execute(backend::DriverApi& driver) noexcept {
         // devirtualize resourcesList
         for (VirtualResource* resource : node->devirtualize) {
             assert_invariant(resource->first == node);
-            resource->devirtualize(resourceAllocator, useProtectedMemory);
+            resource->devirtualize(context);
         }
 
         // call execute
@@ -228,15 +293,22 @@ void FrameGraph::execute(backend::DriverApi& driver) noexcept {
         // destroy concrete resources
         for (VirtualResource* resource : node->destroy) {
             assert_invariant(resource->last == node);
-            resource->destroy(resourceAllocator);
+            resource->destroy(context);
         }
         driver.popGroupMarker();
     }
     driver.popGroupMarker();
+
+#if FILAMENT_ENABLE_FGVIEWER
+    if (UTILS_LIKELY(mFgviewer)) {
+        mFgviewer->framegraphExecuted();
+    }
+#endif
 }
 
 void FrameGraph::addPresentPass(const std::function<void(Builder&)>& setup) noexcept {
     PresentPassNode* node = mArena.make<PresentPassNode>(*this);
+    assert_invariant(node);
     mPassNodes.push_back(node);
     Builder builder(*this, node);
     setup(builder);
@@ -246,6 +318,7 @@ void FrameGraph::addPresentPass(const std::function<void(Builder&)>& setup) noex
 FrameGraph::Builder FrameGraph::addPassInternal(char const* name, FrameGraphPassBase* base) noexcept {
     // record in our pass list and create the builder
     PassNode* node = mArena.make<RenderPassNode>(*this, name, base);
+    assert_invariant(node);
     base->setNode(node);
     mPassNodes.push_back(node);
     return { *this, node };
@@ -260,6 +333,7 @@ FrameGraphHandle FrameGraph::createNewVersion(FrameGraphHandle handle) noexcept 
     slot.version = ++handle.version;    // increase the parent's version
     slot.nid = (ResourceSlot::Index)mResourceNodes.size();   // create the new parent node
     ResourceNode* newNode = mArena.make<ResourceNode>(*this, handle, parent);
+    assert_invariant(newNode);
     mResourceNodes.push_back(newNode);
     return handle;
 }
@@ -272,6 +346,7 @@ ResourceNode* FrameGraph::createNewVersionForSubresourceIfNeeded(ResourceNode* n
         slot.sid = slot.nid; // record the current ResourceNode of the parent
         slot.nid = (ResourceSlot::Index)mResourceNodes.size();   // create the new parent node
         node = mArena.make<ResourceNode>(*this, node->resourceHandle, node->getParentHandle());
+        assert_invariant(node);
         mResourceNodes.push_back(node);
     }
     return node;
@@ -289,6 +364,7 @@ FrameGraphHandle FrameGraph::addSubResourceInternal(FrameGraphHandle parent,
     slot.nid = (ResourceSlot::Index)mResourceNodes.size();
     mResources.push_back(resource);
     ResourceNode* pNode = mArena.make<ResourceNode>(*this, handle, parent);
+    assert_invariant(pNode);
     mResourceNodes.push_back(pNode);
     return handle;
 }
@@ -441,7 +517,7 @@ FrameGraphHandle FrameGraph::forwardResourceInternal(FrameGraphHandle const reso
 
 FrameGraphId<FrameGraphTexture> FrameGraph::import(utils::StaticString name,
         FrameGraphRenderPass::ImportDescriptor const& desc,
-        backend::Handle<backend::HwRenderTarget> target) {
+        backend::Handle<backend::HwRenderTarget> target) noexcept {
     // create a resource that represents the imported render target
     VirtualResource* vresource =
             mArena.make<ImportedRenderTarget>(name,
@@ -449,10 +525,11 @@ FrameGraphId<FrameGraphTexture> FrameGraph::import(utils::StaticString name,
                             .width = desc.viewport.width,
                             .height = desc.viewport.height
                     }, desc, target);
+    assert_invariant(vresource);
     return FrameGraphId<FrameGraphTexture>(addResourceInternal(vresource));
 }
 
-bool FrameGraph::isValid(FrameGraphHandle const handle) const {
+bool FrameGraph::isValid(FrameGraphHandle const handle) const noexcept {
     // Code below is written this way so that we can set breakpoints easily.
     if (!handle.isInitialized()) {
         return false;
@@ -475,15 +552,15 @@ bool FrameGraph::isCulled(FrameGraphPassBase const& pass) const noexcept {
 }
 
 bool FrameGraph::isAcyclic() const noexcept {
-    return mGraph.isAcyclic();
+    return mGraph.isAcyclic(mArena);
 }
 
 void FrameGraph::export_graphviz(utils::io::ostream& out, char const* name) const noexcept {
-    mGraph.export_graphviz(out, name);
+    mGraph.export_graphviz(mArena, out, name);
 }
 
-fgviewer::FrameGraphInfo FrameGraph::getFrameGraphInfo(const char *viewName) const {
 #if FILAMENT_ENABLE_FGVIEWER
+fgviewer::FrameGraphInfo FrameGraph::getFrameGraphInfo(const char* viewName) const {
     fgviewer::FrameGraphInfo info{utils::CString(viewName)};
     std::vector<fgviewer::FrameGraphInfo::Pass> passes;
 
@@ -493,40 +570,48 @@ fgviewer::FrameGraphInfo FrameGraph::getFrameGraphInfo(const char *viewName) con
         PassNode *const pass = *first;
         ++first;
 
+        auto const nameStrView = std::string_view(pass->getName());
+        if (nameStrView == fgviewer::READBACK_PASS_NAME ||
+                nameStrView == fgviewer::RESOLVED_MONITOR_PASS_NAME) {
+            continue;
+        }
+
         assert_invariant(!pass->isCulled());
         std::vector<fgviewer::ResourceId> reads;
-        auto const &readEdges = mGraph.getIncomingEdges(pass);
-        for (auto const &edge: readEdges) {
+        mGraph.forEachIncomingEdge(pass, [&](DependencyGraph::Edge const* edge) {
             // all incoming edges should be valid by construction
             assert_invariant(mGraph.isEdgeValid(edge));
             auto resourceNode = static_cast<const ResourceNode*>(mGraph.getNode(edge->from));
             assert_invariant(resourceNode);
-            if (resourceNode->getRefCount() == 0)
-                continue;
-
-            reads.push_back(resourceNode->resourceHandle.index);
-        }
+            if (resourceNode->getRefCount() != 0) {
+                reads.push_back(resourceNode->resourceHandle.index);
+            }
+        });
 
         std::vector<fgviewer::ResourceId> writes;
-        auto const &writeEdges = mGraph.getOutgoingEdges(pass);
-        for (auto const &edge: writeEdges) {
+        mGraph.forEachOutgoingEdge(pass, [&](DependencyGraph::Edge const* edge) {
             // It is possible that the node we're writing to has been culled.
             // In this case we'd like to ignore the edge.
-            if (!mGraph.isEdgeValid(edge)) {
-                continue;
+            if (mGraph.isEdgeValid(edge)) {
+                auto resourceNode = static_cast<const ResourceNode*>(mGraph.getNode(edge->to));
+                assert_invariant(resourceNode);
+                if (resourceNode->getRefCount() != 0) {
+                    writes.push_back(resourceNode->resourceHandle.index);
+                }
             }
-            auto resourceNode = static_cast<const ResourceNode*>(mGraph.getNode(edge->to));
-            assert_invariant(resourceNode);
-            if (resourceNode->getRefCount() == 0)
-                continue;
-            writes.push_back(resourceNode->resourceHandle.index);
-        }
-        passes.emplace_back(utils::CString(pass->getName()),
-            std::move(reads), std::move(writes));
+        });
+        passes.emplace_back(pass->getId(), utils::CString(pass->getName()),
+            std::move(reads), std::move(writes), pass->getRenderTargetInfo());
     }
 
     std::unordered_map<fgviewer::ResourceId, fgviewer::FrameGraphInfo::Resource> resources;
-    for (const auto &resourceNode: mResourceNodes) {
+    for (const auto& resourceNode: mResourceNodes) {
+        auto const nameStrView = std::string_view(resourceNode->getName());
+        if (nameStrView == fgviewer::READBACK_PASS_NAME ||
+                nameStrView == fgviewer::RESOLVED_MONITOR_PASS_NAME) {
+            continue;
+        }
+
         const FrameGraphHandle resourceHandle = resourceNode->resourceHandle;
         if (resources.find(resourceHandle.index) != resources.end())
             continue;
@@ -576,13 +661,61 @@ fgviewer::FrameGraphInfo FrameGraph::getFrameGraphInfo(const char *viewName) con
     info.setGraphvizData(utils::CString(out.c_str()));
 
     return info;
-#else
-    return fgviewer::FrameGraphInfo();
+}
 #endif
+
+#if FILAMENT_ENABLE_FGVIEWER
+
+FrameGraphId<FrameGraphTexture> FrameGraph::getTextureByIdName(uint32_t id,
+        const char* name) const {
+    // 1. Try the fast path: check if the requested ID matches the expected name.
+    if (id < mResourceSlots.size()) {
+        auto const& slot = mResourceSlots[id];
+        if (slot.rid > 0) {
+            VirtualResource const* resource = mResources[slot.rid];
+            if (resource && strcmp(resource->name.c_str(), name) == 0) {
+                FrameGraphHandle handle;
+                handle.index = (uint16_t) id;
+                handle.version = slot.version;
+                return FrameGraphId<FrameGraphTexture>(handle);
+            }
+        }
+    }
+
+    // 2. Slow path fallback: graph shifts across frames, so the ID might be invalid.
+    // Search all resource slots for a matching name.
+    for (size_t i = 1; i < mResourceSlots.size(); ++i) {
+        auto const& slot = mResourceSlots[i];
+        if (slot.rid > 0) {
+            VirtualResource const* resource = mResources[slot.rid];
+            if (resource && strcmp(resource->name.c_str(), name) == 0) {
+                FrameGraphHandle handle;
+                handle.index = (uint16_t) i;
+                handle.version = slot.version;
+                return FrameGraphId<FrameGraphTexture>(handle);
+            }
+        }
+    }
+
+    return {};
 }
 
+void FrameGraph::dumpResources() const {
+    for (size_t i = 1; i < mResourceSlots.size(); ++i) {
+        auto const& slot = mResourceSlots[i];
+        if (slot.rid > 0) {
+            VirtualResource const* resource = mResources[slot.rid];
+            if (resource) {
+                fprintf(stderr, "[fgviewer]   Slot %zu rid %u: \"%s\"\n", i, (uint32_t) slot.rid,
+                        resource->name.c_str());
+            }
+        }
+    }
+}
+#endif
 
 // ------------------------------------------------------------------------------------------------
+
 
 /*
  * Explicit template instantiation for FrameGraphTexture which is a known type,

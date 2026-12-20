@@ -72,7 +72,7 @@ current assignee.
 * Run **clang-format** on your changes to maintain consistent formatting
   * There are `.clang-format` files present in the repository to define
     clang-format settings which are found and used automatically by clang-format.
-  * **clang-format** binaries are available from the LLVM orginization, here:
+  * **clang-format** binaries are available from the LLVM organization, here:
     [LLVM](https://clang.llvm.org/).
     Our CI system currently uses clang-format version 16 to
     check that the lines of code you have changed are formatted properly.
@@ -143,6 +143,17 @@ and testing your changes. More details can be found in [BUILD.md](BUILD.md#gener
 
 You will be prompted with a one-time "click-through" CLA dialog as part of
 submitting your pull request or other contribution to GitHub.
+
+### **AI-Assisted Contributions**
+
+By submitting a Contribution to this repository, you additionally represent
+that, to the extent any of Your Contributions were developed with the
+assistance of artificial intelligence tools or AI-generated code, You have
+exercised sufficient review, judgment, and creative direction over such tools
+and resulting material to reasonably consider it Your original creation, and
+You are not aware of any third-party license, intellectual property claim, or
+other restriction arising from such use that is associated with any part of
+Your Contribution or use thereof.
 
 ### License and Copyrights
 

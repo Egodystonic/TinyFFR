@@ -25,20 +25,21 @@
 // OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-#include "dawn/utils/WGPUHelpers.h"
+#include "src/dawn/utils/WGPUHelpers.h"
 
 #include <algorithm>
 #include <cstring>
-#include <iomanip>
-#include <mutex>
 #include <queue>
-#include <sstream>
 
 #include "absl/container/flat_hash_map.h"
-#include "dawn/common/Constants.h"
-#include "dawn/common/Log.h"
-#include "dawn/common/Numeric.h"
+#include "src/dawn/common/Constants.h"
+#include "src/utils/numeric.h"
+#include "src/utils/platform.h"
 
+#if !DAWN_PLATFORM_IS(EMSCRIPTEN)
+#include "src/dawn/common/ExternalTextureParams.h"
+#endif  // !DAWN_PLATFORM_IS(EMSCRIPTEN)
+//
 namespace dawn::utils {
 
 wgpu::ShaderModule CreateShaderModule(const wgpu::Device& device, const char* source) {
@@ -55,9 +56,11 @@ wgpu::ShaderModule CreateShaderModule(const wgpu::Device& device, const std::str
 
 wgpu::Buffer CreateBufferFromData(const wgpu::Device& device,
                                   const void* data,
-                                  uint64_t size,
-                                  wgpu::BufferUsage usage) {
+                                  size_t size,
+                                  wgpu::BufferUsage usage,
+                                  std::string_view label) {
     wgpu::BufferDescriptor descriptor;
+    descriptor.label = label;
     descriptor.size = size;
     descriptor.usage = usage | wgpu::BufferUsage::CopyDst;
     wgpu::Buffer buffer = device.CreateBuffer(&descriptor);
@@ -72,7 +75,7 @@ ComboRenderPassDescriptor::ComboRenderPassDescriptor(
     for (uint32_t i = 0; i < kMaxColorAttachments; ++i) {
         cColorAttachments[i].loadOp = wgpu::LoadOp::Clear;
         cColorAttachments[i].storeOp = wgpu::StoreOp::Store;
-        cColorAttachments[i].clearValue = {0.0f, 0.0f, 0.0f, 0.0f};
+        cColorAttachments[i].clearValue = {0.0, 0.0, 0.0, 0.0};
     }
 
     cDepthStencilAttachmentInfo.depthClearValue = 1.0f;
@@ -140,12 +143,7 @@ void ComboRenderPassDescriptor::UnsetDepthStencilLoadStoreOpsForFormat(wgpu::Tex
     }
 }
 
-BasicRenderPass::BasicRenderPass()
-    : width(0),
-      height(0),
-      color(nullptr),
-      colorFormat(wgpu::TextureFormat::RGBA8Unorm),
-      renderPassInfo() {}
+BasicRenderPass::BasicRenderPass() = default;
 
 BasicRenderPass::BasicRenderPass(uint32_t texWidth,
                                  uint32_t texHeight,
@@ -213,7 +211,8 @@ wgpu::TexelCopyBufferLayout CreateTexelCopyBufferLayout(uint64_t offset,
 }
 
 wgpu::PipelineLayout MakeBasicPipelineLayout(const wgpu::Device& device,
-                                             const wgpu::BindGroupLayout* bindGroupLayout) {
+                                             const wgpu::BindGroupLayout* bindGroupLayout,
+                                             uint32_t immediateDataByteSize) {
     wgpu::PipelineLayoutDescriptor descriptor;
     if (bindGroupLayout != nullptr) {
         descriptor.bindGroupLayoutCount = 1;
@@ -222,14 +221,19 @@ wgpu::PipelineLayout MakeBasicPipelineLayout(const wgpu::Device& device,
         descriptor.bindGroupLayoutCount = 0;
         descriptor.bindGroupLayouts = nullptr;
     }
+
+    descriptor.immediateSize = immediateDataByteSize;
+
     return device.CreatePipelineLayout(&descriptor);
 }
 
 wgpu::PipelineLayout MakePipelineLayout(const wgpu::Device& device,
-                                        std::vector<wgpu::BindGroupLayout> bgls) {
+                                        std::vector<wgpu::BindGroupLayout> bgls,
+                                        uint32_t immediateSize) {
     wgpu::PipelineLayoutDescriptor descriptor;
     descriptor.bindGroupLayoutCount = uint32_t(bgls.size());
     descriptor.bindGroupLayouts = bgls.data();
+    descriptor.immediateSize = immediateSize;
     return device.CreatePipelineLayout(&descriptor);
 }
 
@@ -295,7 +299,6 @@ BindingLayoutEntryInitializationHelper::BindingLayoutEntryInitializationHelper(
     storageTexture.viewDimension = textureViewDimension;
 }
 
-#ifndef __EMSCRIPTEN__
 // ExternalTextureBindingLayout never contains data, so just make one that can be reused instead
 // of declaring a new one every time it's needed.
 wgpu::ExternalTextureBindingLayout kExternalTextureBindingLayout = {};
@@ -315,7 +318,28 @@ BindingInitializationHelper::BindingInitializationHelper(
     : binding(binding) {
     externalTextureBindingEntry.externalTexture = externalTexture;
 }
-#endif  // __EMSCRIPTEN__
+
+#if !DAWN_PLATFORM_IS(EMSCRIPTEN)
+wgpu::TexelBufferBindingLayout kTexelBufferBindingLayout = {};
+
+BindingLayoutEntryInitializationHelper::BindingLayoutEntryInitializationHelper(
+    uint32_t entryBinding,
+    wgpu::ShaderStage entryVisibility,
+    wgpu::TexelBufferBindingLayout* bindingLayout) {
+    binding = entryBinding;
+    visibility = entryVisibility;
+    nextInChain = bindingLayout;
+}
+#endif  // !DAWN_PLATFORM_IS(EMSCRIPTEN)
+
+#if !DAWN_PLATFORM_IS(EMSCRIPTEN)
+BindingInitializationHelper::BindingInitializationHelper(
+    uint32_t binding,
+    const wgpu::TexelBufferView& texelBufferView)
+    : binding(binding) {
+    texelBufferBindingEntry.texelBufferView = texelBufferView;
+}
+#endif  // !DAWN_PLATFORM_IS(EMSCRIPTEN)
 
 BindingLayoutEntryInitializationHelper::BindingLayoutEntryInitializationHelper(
     const wgpu::BindGroupLayoutEntry& entry)
@@ -349,11 +373,24 @@ wgpu::BindGroupEntry BindingInitializationHelper::GetAsBinding() const {
     result.buffer = buffer;
     result.offset = offset;
     result.size = size;
-#ifndef __EMSCRIPTEN__
+
     if (externalTextureBindingEntry.externalTexture != nullptr) {
+        // Similarly to texel buffers, external textures have their layout
+        // specified on the bind group layout entry. Chain only the binding entry
+        // here.
+        externalTextureBindingEntry.nextInChain = result.nextInChain;
         result.nextInChain = &externalTextureBindingEntry;
     }
-#endif  // __EMSCRIPTEN__
+#if !DAWN_PLATFORM_IS(EMSCRIPTEN)
+    if (texelBufferBindingEntry.texelBufferView != nullptr) {
+        // Insert the texel buffer binding entry at the head of the chain while
+        // preserving any existing chained structures on `result`. The layout is
+        // specified on the bind group *layout* entry, so no TexelBufferBindingLayout
+        // should be chained here.
+        texelBufferBindingEntry.nextInChain = result.nextInChain;
+        result.nextInChain = &texelBufferBindingEntry;
+    }
+#endif  // !DAWN_PLATFORM_IS(EMSCRIPTEN)
 
     return result;
 }
@@ -375,43 +412,25 @@ wgpu::BindGroup MakeBindGroup(
     return device.CreateBindGroup(&descriptor);
 }
 
-ColorSpaceConversionInfo GetYUVBT709ToRGBSRGBColorSpaceConversionInfo() {
-    ColorSpaceConversionInfo info;
-    info.yuvToRgbConversionMatrix = {1.164384f, 0.0f,       1.792741f,  -0.972945f,
-                                     1.164384f, -0.213249f, -0.532909f, 0.301483f,
-                                     1.164384f, 2.112402f,  0.0f,       -1.133402f};
-    info.gamutConversionMatrix = {1.0f, 0.0f, 0.0f,  //
-                                  0.0f, 1.0f, 0.0f,  //
-                                  0.0f, 0.0f, 1.0f};
-    info.srcTransferFunctionParameters = {2.2, 1.0 / 1.099, 0.099 / 1.099, 1 / 4.5, 0.081,
-                                          0.0, 0.0};
-    info.dstTransferFunctionParameters = {1 / 2.4, 1.137119, 0.0, 12.92, 0.0031308, -0.055, 0.0};
-    return info;
+#if !DAWN_PLATFORM_IS(EMSCRIPTEN)
+wgpu::ExternalTexture MakePassthroughExternalTexture(const wgpu::Device& device,
+                                                     const wgpu::Texture& plane0,
+                                                     const wgpu::Texture& plane1) {
+    ExternalTextureColorSpaceParams noopConversion = GetNoopColorSpaceParams();
+    wgpu::ExternalTextureDescriptor etDesc = {
+        .plane0 = plane0.CreateView(),
+        .plane1 = plane1 ? plane1.CreateView() : nullptr,
+        .cropOrigin = {0, 0},
+        .cropSize = {plane0.GetWidth(), plane0.GetHeight()},
+        .apparentSize = {plane0.GetWidth(), plane0.GetHeight()},
+        .yuvToRgbConversionMatrix = noopConversion.yuvToRgbConversionMatrix.data(),
+        .srcTransferFunctionParameters = noopConversion.srcTransferFunction.data(),
+        .dstTransferFunctionParameters = noopConversion.dstTransferFunction.data(),
+        .gamutConversionMatrix = noopConversion.gamutConversionMatrix.data(),
+    };
+    return device.CreateExternalTexture(&etDesc);
 }
-
-ColorSpaceConversionInfo GetNoopRGBColorSpaceConversionInfo() {
-    ColorSpaceConversionInfo info;
-
-    // YUV to RGB is not used as the data is RGB.
-    info.yuvToRgbConversionMatrix = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
-    // Identity gamut conversion matrix.
-    info.gamutConversionMatrix = {1.0f, 0.0f, 0.0f,  //
-                                  0.0f, 1.0f, 0.0f,  //
-                                  0.0f, 0.0f, 1.0f};
-
-    // Set A = G = 1 and everything else to 0 to turn the code below into pow(x, 1) which is x
-    //
-    //    if (abs(v) < params.D) {
-    //        return sign(v) * (params.C * abs(v) + params.F);
-    //    }
-    //    return pow(A * x + B, G) + E
-    //
-    // Note that for some reason the order of the data is G A B C D E F
-    info.srcTransferFunctionParameters = {1, 1, 0, 0, 0, 0, 0};
-    info.dstTransferFunctionParameters = {1, 1, 0, 0, 0, 0, 0};
-
-    return info;
-}
+#endif  // !DAWN_PLATFORM_IS(EMSCRIPTEN)
 
 bool BackendRequiresCompat(wgpu::BackendType backend) {
     switch (backend) {
@@ -434,6 +453,12 @@ const absl::flat_hash_map<wgpu::FeatureName, absl::flat_hash_set<wgpu::FeatureNa
     kImplicitlyEnabledFeaturesMap = {
         {wgpu::FeatureName::TextureFormatsTier1, {wgpu::FeatureName::RG11B10UfloatRenderable}},
         {wgpu::FeatureName::TextureFormatsTier2, {wgpu::FeatureName::TextureFormatsTier1}},
+        {wgpu::FeatureName::SubgroupSizeControl, {wgpu::FeatureName::Subgroups}},
+        {wgpu::FeatureName::ChromiumExperimentalSubgroupMatrix, {wgpu::FeatureName::Subgroups}},
+#if !DAWN_PLATFORM_IS(EMSCRIPTEN)
+        {wgpu::FeatureName::BufferMapExtendedUsages,
+         {wgpu::FeatureName::BufferMapWriteExtendedUsages}},
+#endif  // !DAWN_PLATFORM_IS(EMSCRIPTEN)
         // Add other implicit enabling rules here
 };
 

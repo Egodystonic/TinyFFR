@@ -25,24 +25,27 @@
 // OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-#include "dawn/native/WaitListEvent.h"
+#include "src/dawn/native/WaitListEvent.h"
 
 #include <array>
 
-#include "dawn/common/Ref.h"
+#include "src/dawn/common/Ref.h"
 
 namespace dawn::native {
 
-WaitListEvent::WaitListEvent() = default;
+WaitListEvent::WaitListEvent(uint64_t requiredSignalCount)
+    : mRemainingSignalCount(requiredSignalCount) {}
 WaitListEvent::~WaitListEvent() = default;
 
 bool WaitListEvent::IsSignaled() const {
-    return mSignaled.load(std::memory_order_acquire);
+    return mRemainingSignalCount.load(std::memory_order_acquire) == 0;
 }
 
 void WaitListEvent::Signal() {
-    std::lock_guard<std::mutex> lock(mMutex);
-    if (!mSignaled.exchange(true, std::memory_order_release)) {
+    uint64_t prevSignalCount = mRemainingSignalCount.fetch_sub(1, std::memory_order_release);
+    DAWN_ASSERT(prevSignalCount != 0);
+    if (prevSignalCount == 1) {
+        std::lock_guard<std::mutex> lock(mMutex);
         for (SyncWaiter* w : std::move(mSyncWaiters)) {
             {
                 std::lock_guard<std::mutex> waiterLock(w->mutex);

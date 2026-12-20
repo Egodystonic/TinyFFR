@@ -16,15 +16,15 @@
 
 #include "RenderPass.h"
 
+#include "compact.h"
 #include "RenderPrimitive.h"
 #include "ShadowMap.h"
-#include "SharedHandle.h"
+
+#include "components/RenderableManager.h"
 
 #include "details/Material.h"
 #include "details/MaterialInstance.h"
 #include "details/View.h"
-
-#include "components/RenderableManager.h"
 
 #include <private/filament/EngineEnums.h>
 #include <private/filament/UibStructs.h>
@@ -32,27 +32,32 @@
 
 #include <filament/MaterialEnums.h>
 
+#include <private/backend/CircularBuffer.h>
+#include <private/backend/CommandStream.h>
+
+#include <backend/BufferDescriptor.h>
 #include <backend/DriverApiForward.h>
 #include <backend/DriverEnums.h>
 #include <backend/Handle.h>
 #include <backend/PipelineState.h>
 
-#include "private/backend/CircularBuffer.h"
-#include "private/backend/CommandStream.h"
-
 #include <private/utils/Tracing.h>
 
+#include <utils/compiler.h>
+#include <utils/debug.h>
 #include <utils/JobSystem.h>
+#include <utils/Logger.h>
+#include <utils/memalign.h>
 #include <utils/Panic.h>
 #include <utils/Range.h>
 #include <utils/Slice.h>
-#include <utils/compiler.h>
-#include <utils/debug.h>
 
 #include <algorithm>
 #include <functional>
+#include <iterator>
 #include <limits>
 #include <utility>
+#include <vector>
 
 #include <stddef.h>
 #include <stdint.h>
@@ -80,21 +85,20 @@ RenderPassBuilder& RenderPassBuilder::customCommand(
     return *this;
 }
 
-RenderPass RenderPassBuilder::build(FEngine const& engine, DriverApi& driver) const {
+RenderPass RenderPassBuilder::build(FEngine const& engine, backend::DriverApi& driver) const {
     assert_invariant(mRenderableSoa);
     return RenderPass{ engine, driver, *this };
 }
 
 // ------------------------------------------------------------------------------------------------
 
-void RenderPass::BufferObjectHandleDeleter::operator()(BufferObjectHandle handle) noexcept {
+void RenderPass::BufferObjectHandleDeleter::operator()(BufferObjectHandle handle) const noexcept {
     if (handle) { // this is common case
         driver.get().destroyBufferObject(handle);
     }
 }
 
-void RenderPass::DescriptorSetHandleDeleter::operator()(
-        DescriptorSetHandle handle) noexcept {
+void RenderPass::DescriptorSetHandleDeleter::operator()(DescriptorSetHandle handle) const noexcept {
     if (handle) { // this is common case
         driver.get().destroyDescriptorSet(handle);
     }
@@ -102,7 +106,7 @@ void RenderPass::DescriptorSetHandleDeleter::operator()(
 
 // ------------------------------------------------------------------------------------------------
 
-RenderPass::RenderPass(FEngine const& engine, DriverApi& driver,
+RenderPass::RenderPass(FEngine const& engine, backend::DriverApi& driver,
         RenderPassBuilder const& builder) noexcept
         : mRenderableSoa(*builder.mRenderableSoa),
           mColorPassDescriptorSet(builder.mColorPassDescriptorSet) {
@@ -136,12 +140,13 @@ RenderPass::RenderPass(FEngine const& engine, DriverApi& driver,
         }
     }
 
-    appendCommands(engine, { commandBegin, commandCount },
+    appendCommands(engine, driver, { commandBegin, commandCount },
             builder.mVisibleRenderables,
             builder.mCommandTypeFlags,
             builder.mFlags,
             builder.mVisibilityMask,
             builder.mVariant,
+            builder.mDynamicSpecConstKey,
             builder.mCameraPosition,
             builder.mCameraForwardVector);
 
@@ -163,9 +168,7 @@ RenderPass::RenderPass(FEngine const& engine, DriverApi& driver,
             stereoscopicEyeCount *= engine.getConfig().stereoscopicEyeCount;
         }
         commandEnd = resize(builder.mArena,
-                instanceify(driver,
-                        engine.getPerRenderableDescriptorSetLayout().getHandle(),
-                        commandBegin, commandEnd, stereoscopicEyeCount));
+                instanceify(commandBegin, commandEnd, stereoscopicEyeCount));
     }
 
     // these are `const` from this point on...
@@ -181,13 +184,14 @@ RenderPass::Command* RenderPass::resize(Arena& arena, Command* const last) noexc
     return last;
 }
 
-void RenderPass::appendCommands(FEngine const& engine,
+void RenderPass::appendCommands(FEngine const& engine, backend::DriverApi& driver,
         Slice<Command> commands,
         Range<uint32_t> const visibleRenderables,
         CommandTypeFlags const commandTypeFlags,
         RenderFlags const renderFlags,
         FScene::VisibleMaskType const visibilityMask,
         Variant const variant,
+        DynamicSpecConstKey const specKey,
         float3 const cameraPosition,
         float3 const cameraForwardVector) const noexcept {
     FILAMENT_TRACING_CALL(FILAMENT_TRACING_CATEGORY_FILAMENT);
@@ -215,12 +219,12 @@ void RenderPass::appendCommands(FEngine const& engine,
     auto stereoscopicEyeCount = engine.getConfig().stereoscopicEyeCount;
 
     auto work = [commandTypeFlags, curr, &soa,
-                 variant, renderFlags, visibilityMask,
+                 variant, specKey, renderFlags, visibilityMask,
                  cameraPosition, cameraForwardVector, stereoscopicEyeCount]
             (uint32_t const startIndex, uint32_t const indexCount) {
         generateCommands(commandTypeFlags, curr,
                 soa, { startIndex, startIndex + indexCount },
-                variant, renderFlags, visibilityMask,
+                variant, specKey, renderFlags, visibilityMask,
                 cameraPosition, cameraForwardVector, stereoscopicEyeCount);
     };
 
@@ -242,15 +246,15 @@ void RenderPass::appendCommands(FEngine const& engine,
     // This must be done from the main thread.
     for (Command const* first = curr, *last = curr + commandCount ; first != last ; ++first) {
         if (UTILS_LIKELY((first->key & CUSTOM_MASK) == uint64_t(CustomCommand::PASS))) {
-            auto ma = first->info.mi->getMaterial();
-            ma->prepareProgram(first->info.materialVariant, CompilerPriorityQueue::CRITICAL);
+            first->info.mi->prepareProgram(driver, first->info.materialVariant,
+                    first->info.dynamicSpecConstKey, CompilerPriorityQueue::CRITICAL);
         }
     }
 }
 
 void RenderPass::appendCustomCommand(Command* commands,
         uint8_t channel, Pass pass, CustomCommand custom, uint32_t const order,
-        Executor::CustomCommandFn command) {
+        Executor::CustomCommandFn command) const {
 
     assert_invariant((uint64_t(order) << CUSTOM_ORDER_SHIFT) <=  CUSTOM_ORDER_MASK);
 
@@ -283,8 +287,7 @@ RenderPass::Command* RenderPass::sortCommands(
     return last;
 }
 
-RenderPass::Command* RenderPass::instanceify(DriverApi& driver,
-        DescriptorSetLayoutHandle perRenderableDescriptorSetLayoutHandle,
+RenderPass::Command* RenderPass::instanceify(
         Command* curr, Command* const last,
         int32_t const eyeCount) const noexcept {
     FILAMENT_TRACING_NAME(FILAMENT_TRACING_CATEGORY_FILAMENT, "instanceify");
@@ -298,147 +301,169 @@ RenderPass::Command* RenderPass::instanceify(DriverApi& driver,
     // hash of those parameters.
 
     UTILS_UNUSED uint32_t drawCallsSavedCount = 0;
-
-    Command* firstSentinel = nullptr;
-    PerRenderableData const* uboData = nullptr;
-    PerRenderableData* stagingBuffer = nullptr;
-    uint32_t stagingBufferSize = 0;
     uint32_t instancedPrimitiveOffset = 0;
-    size_t const count = last - curr;
+    size_t const count = std::distance(curr, last);
+    std::vector<uint32_t> instancedIndices;
 
-    // TODO: for the case of instancing we could actually use 128 instead of 64 instances
-    constexpr size_t maxInstanceCount = CONFIG_MAX_INSTANCES;
+    auto equivalent = [](Command const& lhs, Command const& rhs) {
+        // This predicate must also filter out commands that are not eligible for auto-instancing.
+        // Hybrid-instanced commands are excluded even when their instanceCount is 1, because
+        // their info.index refers to the InstanceBuffer's slots in the per-renderable UBO, not to
+        // an entry of the scene's UBO SoA (which is what the processor below reads from).
+        // Commands using an `instanced` material are excluded because such shaders read
+        // objectUniforms.data[0] for non-hybrid draws (see surface_instancing.glsl), so all
+        // merged instances would use the first renderable's data.
+        if (UTILS_UNLIKELY(lhs.info.hasSkinning || lhs.info.hasMorphing ||
+                lhs.info.hasHybridInstancing || lhs.info.hasInstancedMaterial ||
+                lhs.info.instanceCount > 1)) {
+            return false;
+        }
+        if (UTILS_UNLIKELY(rhs.info.hasSkinning || rhs.info.hasMorphing ||
+                rhs.info.hasHybridInstancing || rhs.info.hasInstancedMaterial ||
+                rhs.info.instanceCount > 1)) {
+            return false;
+        }
+        // Now check for equality
+        return lhs.info.mi == rhs.info.mi &&
+               lhs.info.rph == rhs.info.rph &&
+               lhs.info.vbih == rhs.info.vbih &&
+               lhs.info.offset == rhs.info.offset &&
+               lhs.info.count == rhs.info.count &&
+               lhs.info.rasterState == rhs.info.rasterState &&
+               lhs.info.materialVariant == rhs.info.materialVariant &&
+               lhs.info.dynamicSpecConstKey == rhs.info.dynamicSpecConstKey;
+    };
 
-    while (curr != last) {
-        // Currently, if we have skinning or morphing, we can't use auto instancing. This is
-        // because the morphing/skinning data for comparison is not easily accessible; and also
-        // because we're assuming that the per-renderable descriptor-set only has the
-        // OBJECT_UNIFORMS descriptor active (i.e. the skinning/morphing descriptors are unused).
-        // We also can't use auto-instancing if manual- or hybrid- instancing is used.
-        // TODO: support auto-instancing for skinning/morphing
-        Command const* e = curr + 1;
-        if (UTILS_LIKELY(
-                !curr->info.hasSkinning && !curr->info.hasMorphing &&
-                 curr->info.instanceCount <= 1))
-        {
-            assert_invariant(!curr->info.hasHybridInstancing);
-            // we can't have nice things! No more than maxInstanceCount due to UBO size limits
-            e = std::find_if_not(curr, std::min(last, curr + maxInstanceCount),
-                    [lhs = *curr](Command const& rhs) {
-                        // primitives must be identical to be instanced
-                        // Currently, instancing doesn't support skinning/morphing.
-                        return lhs.info.mi == rhs.info.mi &&
-                               lhs.info.rph == rhs.info.rph &&
-                               lhs.info.vbih == rhs.info.vbih &&
-                               lhs.info.indexOffset == rhs.info.indexOffset &&
-                               lhs.info.indexCount == rhs.info.indexCount &&
-                               lhs.info.rasterState == rhs.info.rasterState;
-                    });
+    auto processor = [eyeCount, count,
+            &instancedPrimitiveOffset, &drawCallsSavedCount, &instancedIndices,
+            &descriptorSetPatch = mInstancingDescriptorSetPatch]
+            (Command* const dst, Command* const begin, Command* const end) mutable {
+
+        uint32_t const instanceCount = std::distance(begin, end);
+        drawCallsSavedCount += instanceCount - 1;
+
+        if (UTILS_UNLIKELY(instancedIndices.empty())) {
+            instancedIndices.reserve(std::min<size_t>(count, CONFIG_MAX_INSTANCES));
+            descriptorSetPatch.reserve(std::min<size_t>(count / 2, 32));
         }
 
-        uint32_t const instanceCount = e - curr;
-        assert_invariant(instanceCount > 0);
-        assert_invariant(instanceCount <= CONFIG_MAX_INSTANCES);
-
-        if (UTILS_UNLIKELY(instanceCount > 1)) {
-            drawCallsSavedCount += instanceCount - 1;
-
-            // allocate our staging buffer only if needed
-            if (UTILS_UNLIKELY(!stagingBuffer)) {
-                // Create a temporary UBO for holding the per-renderable data of each primitive,
-                // The `curr->info.index` is updated so that this (now instanced) command can
-                // bind the UBO in the right place (where the per-instance data is).
-                // The lifetime of this object is the longest of this RenderPass and all its
-                // executors.
-
-                // create a temporary UBO for instancing
-                mInstancedUboHandle = BufferObjectSharedHandle{
-                        driver.createBufferObject(
-                                count * sizeof(PerRenderableData) + sizeof(PerRenderableUib),
-                                BufferObjectBinding::UNIFORM, BufferUsage::STATIC), driver };
-
-                // TODO: use stream inline buffer for small sizes
-                // TODO: use a pool for larger heap buffers
-                // buffer large enough for all instances data
-                stagingBufferSize = count * sizeof(PerRenderableData);
-                stagingBuffer = static_cast<PerRenderableData*>(malloc(stagingBufferSize));
-                uboData = mRenderableSoa.data<FScene::UBO>();
-                assert_invariant(uboData);
-
-                // We also need a descriptor-set to hold the custom UBO. This works because
-                // we currently assume the descriptor-set only needs to hold this UBO in the
-                // instancing case (it wouldn't be true if we supported skinning/morphing, and
-                // in this case we would need to preserve the default descriptor-set content).
-                // This has the same lifetime as the UBO (see above).
-                mInstancedDescriptorSetHandle = DescriptorSetSharedHandle{
-                        driver.createDescriptorSet(perRenderableDescriptorSetLayoutHandle),
-                        driver
-                };
-                driver.updateDescriptorSetBuffer(mInstancedDescriptorSetHandle,
-                        +PerRenderableBindingPoints::OBJECT_UNIFORMS,
-                        mInstancedUboHandle, 0, sizeof(PerRenderableUib));
-            }
-
-            // copy the ubo data to a staging buffer
-            assert_invariant(instancedPrimitiveOffset + instanceCount
-                             <= stagingBufferSize / sizeof(PerRenderableData));
-            for (uint32_t i = 0; i < instanceCount; i++) {
-                stagingBuffer[instancedPrimitiveOffset + i] = uboData[curr[i].info.index];
-            }
-
-            // make the first command instanced
-            curr[0].info.instanceCount = instanceCount * eyeCount;
-            curr[0].info.index = instancedPrimitiveOffset;
-            curr[0].info.dsh = mInstancedDescriptorSetHandle;
-
-            instancedPrimitiveOffset += instanceCount;
-
-            // cancel commands that are now instances
-            firstSentinel = !firstSentinel ? curr : firstSentinel;
-            for (uint32_t i = 1; i < instanceCount; i++) {
-                curr[i].key = uint64_t(Pass::SENTINEL);
-            }
+        for (uint32_t i = 0; i < instanceCount; i++) {
+            instancedIndices.push_back(begin[i].info.index);
         }
 
-        curr = const_cast<Command*>(e);
+        // Modify the command at its final destination
+        dst->info.instanceCount = instanceCount * eyeCount;
+        dst->info.index = instancedPrimitiveOffset;
+        dst->info.dsh = {}; // this will be filled up in finalize
+        descriptorSetPatch.push_back(dst); // Store the stable iterator
+
+        instancedPrimitiveOffset += instanceCount;
+    };
+
+    auto const end = compact<CONFIG_MAX_INSTANCES>(curr, last, equivalent, processor);
+
+    assert_invariant(instancedPrimitiveOffset == instancedIndices.size());
+    if (UTILS_UNLIKELY(!instancedIndices.empty())) {
+        PerRenderableData const* const uboData = mRenderableSoa.data<FScene::UBO>();
+        assert_invariant(uboData);
+
+        size_t const uploadSize = sizeof(PerRenderableData) * instancedIndices.size();
+        PerRenderableData* const stagingData = static_cast<PerRenderableData*>(
+                utils::aligned_alloc(uploadSize, alignof(PerRenderableData)));
+        assert_invariant(stagingData);
+
+        for (size_t i = 0, n = instancedIndices.size(); i < n; i++) {
+            stagingData[i] = uboData[instancedIndices[i]];
+        }
+
+        assert_invariant(mInstancingStagingBuffer.buffer == nullptr);
+        mInstancingStagingBuffer = BufferDescriptor{
+            stagingData, uploadSize,
+            [](void* const b, size_t, void*) { utils::aligned_free(b); }
+        };
     }
 
-    if (UTILS_UNLIKELY(firstSentinel)) {
-        // DLOG(INFO) << "auto-instancing, saving " << drawCallsSavedCount << " draw calls, out of "
-        //            << count;
-        // we have instanced primitives
-        // copy our instanced ubo data
-        driver.updateBufferObjectUnsynchronized(mInstancedUboHandle, {
-                stagingBuffer, sizeof(PerRenderableData) * instancedPrimitiveOffset,
-                +[](void* buffer, size_t, void*) {
-                    free(buffer);
-                }
-        }, 0);
-
-        stagingBuffer = nullptr;
-
-        // remove all the canceled commands
-        auto const lastCommand = std::remove_if(firstSentinel, last, [](auto const& command) {
-            return command.key == uint64_t(Pass::SENTINEL);
-        });
-
-        return lastCommand;
-    }
-
-    assert_invariant(stagingBuffer == nullptr);
-    return last;
+    // if (mInstancingStagingBuffer.buffer != nullptr) {
+    //     slog.d << "auto-instancing, saving " << drawCallsSavedCount << " draw calls, out of "
+    //             << count << io::endl;
+    // }
+    return end;
 }
 
+
+void RenderPass::finalize(FEngine const& engine, DriverApi& driver) {
+    static_assert(sizeof(PerRenderableUib) == CONFIG_MAX_INSTANCES * sizeof(PerRenderableData),
+            "PerRenderableUib size must match CONFIG_MAX_INSTANCES * sizeof(PerRenderableData)");
+
+    mFinalized = true;
+    if (UTILS_UNLIKELY(mInstancingStagingBuffer.buffer != nullptr)) {
+        assert_invariant(!mInstancingDescriptorSetPatch.empty());
+
+        // Every patched instanced command binds mInstancedDescriptorSetHandle with a dynamic
+        // offset of `curr->info.index * sizeof(PerRenderableData)` and a bound range of
+        // `sizeof(PerRenderableUib)`. Since mInstancingDescriptorSetPatch is ordered by
+        // increasing `info.index`, `maxDynamicOffset + sizeof(PerRenderableUib)` is the exact
+        // minimum UBO size that keeps every dynamic bind in-bounds across all backends.
+        size_t const maxDynamicOffset =
+                size_t(mInstancingDescriptorSetPatch.back()->info.index) *
+                sizeof(PerRenderableData);
+        size_t const uboSize = maxDynamicOffset + sizeof(PerRenderableUib);
+        assert_invariant(mInstancingStagingBuffer.size <= uboSize);
+
+        // Create a temporary UBO for holding the per-renderable data of each primitive,
+        // The `curr->info.index` is updated so that this (now instanced) command can
+        // bind the UBO in the right place (where the per-instance data is).
+        // The lifetime of this object is the longest of this RenderPass and all its
+        // executors.
+
+        // create a temporary UBO for instancing
+        mInstancedUboHandle = BufferObjectSharedHandle{
+            driver.createBufferObject(uboSize,
+                    BufferObjectBinding::UNIFORM, BufferUsage::STATIC), driver };
+
+        // We also need a descriptor-set to hold the custom UBO. This works because
+        // we currently assume the descriptor-set only needs to hold this UBO in the
+        // instancing case (it wouldn't be true if we supported skinning/morphing, and
+        // in this case we would need to preserve the default descriptor-set content).
+        // This has the same lifetime as the UBO (see above).
+
+        mInstancedDescriptorSetHandle = DescriptorSetSharedHandle{
+            driver.createDescriptorSet(engine.getPerRenderableDescriptorSetLayout().getHandle()),
+            driver };
+
+        driver.updateDescriptorSetBuffer(mInstancedDescriptorSetHandle,
+                +PerRenderableBindingPoints::OBJECT_UNIFORMS,
+                mInstancedUboHandle, 0, sizeof(PerRenderableUib));
+
+        driver.updateBufferObjectUnsynchronized(
+                mInstancedUboHandle, std::move(mInstancingStagingBuffer), 0);
+
+        // patch the commands with the descriptor set
+        for (Command* const curr : mInstancingDescriptorSetPatch) {
+            assert_invariant(curr[0].info.instanceCount > 1);
+            assert_invariant(!curr[0].info.dsh);
+            curr[0].info.dsh = mInstancedDescriptorSetHandle;
+        }
+        // The patch list is no longer needed, but this RenderPass outlives the frame's
+        // FrameGraph execution. Swap with a temporary to release the heap storage now;
+        // clear() or `= {}` (initializer_list assignment) would both retain the capacity.
+        std::vector<Command*>{}.swap(mInstancingDescriptorSetPatch);
+        assert_invariant(mInstancingStagingBuffer.buffer == nullptr);
+    }
+}
 
 /* static */
 UTILS_ALWAYS_INLINE // This function exists only to make the code more readable. we want it inlined.
 inline              // and we don't need it in the compilation unit
-void RenderPass::setupColorCommand(Command& cmdDraw, Variant variant,
+void RenderPass::setupColorCommand(Command& cmdDraw, Variant variant, DynamicSpecConstKey const specKey,
         FMaterialInstance const* const UTILS_RESTRICT mi,
-        bool const inverseFrontFaces, bool const hasDepthClamp) noexcept {
+        bool const inverseFrontFaces, bool const hasDepthClamp,
+        bool const hasFogAsPostProcess) noexcept {
 
     FMaterial const * const UTILS_RESTRICT ma = mi->getMaterial();
-    variant = Variant::filterVariant(variant, ma->isVariantLit());
+    auto const resolved = ma->getDefinition().resolveProgram(variant, specKey);
+    variant = resolved.variant;
+    DynamicSpecConstKey dynamicSpecConstKey = resolved.specKey;
 
     // Below, we evaluate both commands to avoid a branch
 
@@ -452,16 +477,32 @@ void RenderPass::setupColorCommand(Command& cmdDraw, Variant variant,
     bool const isBlendingCommand = !hasScreenSpaceRefraction &&
             (blendingMode != BlendingMode::OPAQUE && blendingMode != BlendingMode::MASKED);
 
+    // When fog is applied as a post-process, non-blended commands must be drawn without fog.
+    // This must happen before computing the sort key below so that it matches the program
+    // actually used (see LocalProgramCache::filterForGetProgram()).
+    if (UTILS_UNLIKELY(hasFogAsPostProcess && !isBlendingCommand)) {
+        dynamicSpecConstKey.setFog(false);
+    }
+
+    RasterState rasterState = mi->getRasterState();
+
     uint64_t keyDraw = cmdDraw.key;
     keyDraw &= ~(PASS_MASK | BLENDING_MASK | MATERIAL_MASK);
     keyDraw |= uint64_t(hasScreenSpaceRefraction ? Pass::REFRACT : Pass::COLOR);
     keyDraw |= uint64_t(CustomCommand::PASS);
     keyDraw |= mi->getSortingKey(); // already all set-up for direct or'ing
     keyDraw |= makeField(variant.key, MATERIAL_VARIANT_KEY_MASK, MATERIAL_VARIANT_KEY_SHIFT);
-    keyDraw |= makeField(ma->getRasterState().alphaToCoverage, BLENDING_MASK, BLENDING_SHIFT);
+    // The fog and shadow receiver specializations are decided per renderable (see
+    // generateCommands()), so unlike the per-view specialization constants they must participate
+    // in the sort key, otherwise commands using different pipelines would interleave and cause
+    // unnecessary pipeline switches.
+    keyDraw |= makeField(dynamicSpecConstKey.hasFog(), MATERIAL_FOG_MASK, MATERIAL_FOG_SHIFT);
+    keyDraw |= makeField(dynamicSpecConstKey.hasShadowReceiver(),
+            MATERIAL_SHADOW_RECEIVER_MASK, MATERIAL_SHADOW_RECEIVER_SHIFT);
+    keyDraw |= makeField(rasterState.alphaToCoverage, BLENDING_MASK, BLENDING_SHIFT);
 
     cmdDraw.key = isBlendingCommand ? keyBlending : keyDraw;
-    cmdDraw.info.rasterState = ma->getRasterState();
+    cmdDraw.info.rasterState = rasterState;
 
     // for SSR pass, the blending mode of opaques (including MASKED) must be off
     // see Material.cpp.
@@ -472,12 +513,9 @@ void RenderPass::setupColorCommand(Command& cmdDraw, Variant variant,
             BlendFunction::ZERO : cmdDraw.info.rasterState.blendFunctionDstAlpha;
 
     cmdDraw.info.rasterState.inverseFrontFaces = inverseFrontFaces;
-    cmdDraw.info.rasterState.culling = mi->getCullingMode();
-    cmdDraw.info.rasterState.colorWrite = mi->isColorWriteEnabled();
-    cmdDraw.info.rasterState.depthWrite = mi->isDepthWriteEnabled();
-    cmdDraw.info.rasterState.depthFunc = mi->getDepthFunc();
     cmdDraw.info.rasterState.depthClamp = hasDepthClamp;
     cmdDraw.info.materialVariant = variant;
+    cmdDraw.info.dynamicSpecConstKey = dynamicSpecConstKey;
     // we keep "RasterState::colorWrite" to the value set by material (could be disabled)
 }
 
@@ -485,7 +523,7 @@ void RenderPass::setupColorCommand(Command& cmdDraw, Variant variant,
 UTILS_NOINLINE
 void RenderPass::generateCommands(CommandTypeFlags commandTypeFlags, Command* const commands,
         FScene::RenderableSoa const& soa, Range<uint32_t> const range,
-        Variant const variant, RenderFlags const renderFlags,
+        Variant const variant, DynamicSpecConstKey const specKey, RenderFlags const renderFlags,
         FScene::VisibleMaskType const visibilityMask,
         float3 const cameraPosition, float3 const cameraForward,
         uint8_t instancedStereoEyeCount) noexcept {
@@ -505,7 +543,7 @@ void RenderPass::generateCommands(CommandTypeFlags commandTypeFlags, Command* co
     const size_t offsetBegin = FScene::getPrimitiveCount(soa, range.first) * commandsPerPrimitive;
     const size_t offsetEnd   = FScene::getPrimitiveCount(soa, range.last) * commandsPerPrimitive;
     Command* curr = commands + offsetBegin;
-    Command* const last = commands + offsetEnd;
+    Command const* const last = commands + offsetEnd;
 
     /*
      * The switch {} below is to coerce the compiler into generating different versions of
@@ -520,13 +558,13 @@ void RenderPass::generateCommands(CommandTypeFlags commandTypeFlags, Command* co
         case CommandTypeFlags::COLOR:
             curr = generateCommandsImpl<CommandTypeFlags::COLOR>(commandTypeFlags, curr,
                     soa, range,
-                    variant, renderFlags, visibilityMask, cameraPosition, cameraForward,
+                    variant, specKey, renderFlags, visibilityMask, cameraPosition, cameraForward,
                     instancedStereoEyeCount);
             break;
         case CommandTypeFlags::DEPTH:
             curr = generateCommandsImpl<CommandTypeFlags::DEPTH>(commandTypeFlags, curr,
                     soa, range,
-                    variant, renderFlags, visibilityMask, cameraPosition, cameraForward,
+                    variant, specKey, renderFlags, visibilityMask, cameraPosition, cameraForward,
                     instancedStereoEyeCount);
             break;
         default:
@@ -549,7 +587,7 @@ UTILS_NOINLINE
 RenderPass::Command* RenderPass::generateCommandsImpl(CommandTypeFlags extraFlags,
         Command* UTILS_RESTRICT curr,
         FScene::RenderableSoa const& UTILS_RESTRICT soa, Range<uint32_t> range,
-        Variant const variant, RenderFlags renderFlags, FScene::VisibleMaskType visibilityMask,
+        Variant const variant, DynamicSpecConstKey const specKey, RenderFlags renderFlags, FScene::VisibleMaskType visibilityMask,
         float3 cameraPosition, float3 cameraForward, uint8_t instancedStereoEyeCount) noexcept {
 
     constexpr bool isColorPass  = bool(commandTypeFlags & CommandTypeFlags::COLOR);
@@ -565,8 +603,22 @@ RenderPass::Command* RenderPass::generateCommandsImpl(CommandTypeFlags extraFlag
     bool const filterTranslucentObjects =
             bool(extraFlags & CommandTypeFlags::FILTER_TRANSLUCENT_OBJECTS);
 
+    bool const isMotionVectorsPass =
+            bool(extraFlags & CommandTypeFlags::MOTION_VECTORS);
+
+    bool const motionVectorsReuseDepth =
+            bool(extraFlags & CommandTypeFlags::MOTION_VECTORS_REUSE_DEPTH);
+
+    bool const motionVectorsChannelDepthClear =
+            bool(extraFlags & CommandTypeFlags::MOTION_VECTORS_CHANNEL_DEPTH_CLEAR);
+
     bool const hasShadowing =
             renderFlags & HAS_SHADOWING;
+
+    // The motion vectors pass must match the color pass's coverage, so it always uses the regular
+    // culling mode.
+    bool const useShadowCulling =
+            hasShadowing && !isMotionVectorsPass;
 
     bool const viewInverseFrontFaces =
             renderFlags & HAS_INVERSE_FRONT_FACES;
@@ -577,10 +629,17 @@ RenderPass::Command* RenderPass::generateCommandsImpl(CommandTypeFlags extraFlag
     bool const hasDepthClamp =
             renderFlags & HAS_DEPTH_CLAMP;
 
+    bool const hasFogAsPostProcess =
+            renderFlags & HAS_FOG_AS_POSTPROCESS;
+
+    bool const isPickingVariant = Variant::isPickingVariant(variant);
+    bool const depthColorWrite = isPickingVariant || Variant::isDepthMomentsVariant(variant);
+
     float const cameraPositionDotCameraForward = dot(cameraPosition, cameraForward);
 
     auto const* const UTILS_RESTRICT soaWorldAABBCenter = soa.data<FScene::WORLD_AABB_CENTER>();
     auto const* const UTILS_RESTRICT soaVisibility      = soa.data<FScene::VISIBILITY_STATE>();
+    auto const* const UTILS_RESTRICT soaSkinningData    = soa.data<FScene::SKINNING_STATE>();
     auto const* const UTILS_RESTRICT soaPrimitives      = soa.data<FScene::PRIMITIVES>();
     auto const* const UTILS_RESTRICT soaSkinning        = soa.data<FScene::SKINNING_BUFFER>();
     auto const* const UTILS_RESTRICT soaMorphing        = soa.data<FScene::MORPHING_BUFFER>();
@@ -592,9 +651,11 @@ RenderPass::Command* RenderPass::generateCommandsImpl(CommandTypeFlags extraFlag
 
     if constexpr (isDepthPass) {
         cmd.info.materialVariant = variant;
+        cmd.info.dynamicSpecConstKey = DynamicSpecConstKey::filterProgramSpecKey(
+                variant, specKey, MaterialDomain::SURFACE, true);
         cmd.info.rasterState = {};
-        cmd.info.rasterState.colorWrite = Variant::isPickingVariant(variant) || Variant::isVSMVariant(variant);
-        cmd.info.rasterState.depthWrite = true;
+        cmd.info.rasterState.colorWrite = depthColorWrite;
+        cmd.info.rasterState.depthWrite = !motionVectorsReuseDepth;
         cmd.info.rasterState.depthFunc = RasterState::DepthFunc::GE;
         cmd.info.rasterState.alphaToCoverage = false;
         cmd.info.rasterState.depthClamp = hasDepthClamp;
@@ -603,6 +664,9 @@ RenderPass::Command* RenderPass::generateCommandsImpl(CommandTypeFlags extraFlag
     for (uint32_t i = range.first; i < range.last; ++i) {
         // Check if this renderable passes the visibilityMask.
         if (UTILS_UNLIKELY(!(soaVisibilityMask[i] & visibilityMask))) {
+            continue;
+        }
+        if (motionVectorsReuseDepth && UTILS_LIKELY(!soaVisibility[i].motionMoved)) {
             continue;
         }
 
@@ -636,21 +700,12 @@ RenderPass::Command* RenderPass::generateCommandsImpl(CommandTypeFlags extraFlag
 
         // calculate the per-primitive face winding order inversion
         bool const inverseFrontFaces = viewInverseFrontFaces ^ soaVisibility[i].reversedWindingOrder;
-        bool const hasMorphing = soaVisibility[i].morphing;
-        bool const hasSkinning = soaVisibility[i].skinning;
+        bool const hasMorphing = soaSkinningData[i].morphType != RenderableManager::Builder::MorphType::NONE;
+        bool const hasSkinning = soaSkinningData[i].skinning;
         bool const hasSkinningOrMorphing = hasSkinning || hasMorphing;
 
-        // if we are already an SSR variant, the SRE bit is already set
-        static_assert(Variant::SPECIAL_SSR & Variant::SRE);
         Variant renderableVariant{ variant };
-
-        // we can't have SSR and shadowing together by construction
-        bool const isSsrVariant = Variant::isSSRVariant(variant);
-        assert_invariant((isSsrVariant && !hasShadowing) || !isSsrVariant);
-        if (!isSsrVariant) {
-            // set the SRE variant, unless we're in SSR mode
-            renderableVariant.setShadowReceiver(soaVisibility[i].receiveShadows && hasShadowing);
-        }
+        DynamicSpecConstKey renderableSpecKey{ specKey };
 
         renderableVariant.setSkinning(hasSkinningOrMorphing);
 
@@ -658,7 +713,10 @@ RenderPass::Command* RenderPass::generateCommandsImpl(CommandTypeFlags extraFlag
         FRenderableManager::MorphingBindingInfo const& morphing = soaMorphing[i];
 
         if constexpr (isColorPass) {
-            renderableVariant.setFog(soaVisibility[i].fog && Variant::isFogVariant(variant));
+            // We can't have SSR and shadowing together by construction.
+            assert_invariant(!Variant::isSSRVariant(variant) || !hasShadowing);
+            renderableSpecKey.setShadowReceiver(soaVisibility[i].receiveShadows && hasShadowing);
+            renderableSpecKey.setFog(specKey.hasFog() && soaVisibility[i].fog);
             cmd.key = uint64_t(Pass::COLOR);
         } else if constexpr (isDepthPass) {
             cmd.key = uint64_t(Pass::DEPTH);
@@ -692,8 +750,9 @@ RenderPass::Command* RenderPass::generateCommandsImpl(CommandTypeFlags extraFlag
 
         const bool shadowCaster = soaVisibility[i].castShadows & hasShadowing;
         const bool writeDepthForShadowCasters = depthContainsShadowCasters & shadowCaster;
+        const bool renderableMoved = isMotionVectorsPass & soaVisibility[i].motionMoved;
 
-        Slice<const FRenderPrimitive> primitives = soaPrimitives[i];
+        Slice<const FRenderPrimitive> const primitives = soaPrimitives[i];
         /*
          * This is our hot loop. It's written to avoid branches.
          * When modifying this code, always ensure it stays efficient.
@@ -719,17 +778,19 @@ RenderPass::Command* RenderPass::generateCommandsImpl(CommandTypeFlags extraFlag
             cmd.info.mi = mi;
             cmd.info.rph = primitive.getHwHandle();
             cmd.info.vbih = primitive.getVertexBufferInfoHandle();
-            cmd.info.indexOffset = primitive.getIndexOffset();
-            cmd.info.indexCount = primitive.getIndexCount();
+            cmd.info.offset = primitive.getOffset();
+            cmd.info.count = primitive.getCount();
             cmd.info.type = primitive.getPrimitiveType();
+            cmd.info.isIndexed = primitive.isIndexed();
+            cmd.info.hasInstancedMaterial = ma->isInstanced();
             cmd.info.morphingOffset = primitive.getMorphingBufferOffset();
 // FIXME: morphtarget buffer
 //            cmd.info.morphTargetBuffer = morphing.morphTargetBuffer ?
 //                    morphing.morphTargetBuffer->getHwHandle() : SamplerGroupHandle{};
 
             if constexpr (isColorPass) {
-                setupColorCommand(cmd, renderableVariant, mi,
-                        inverseFrontFaces, hasDepthClamp);
+                setupColorCommand(cmd, renderableVariant, renderableSpecKey, mi,
+                        inverseFrontFaces, hasDepthClamp, hasFogAsPostProcess);
                 const bool blendPass = Pass(cmd.key & PASS_MASK) == Pass::BLENDED;
                 if (blendPass) {
                     // TODO: at least for transparent objects, AABB should be per primitive
@@ -811,28 +872,65 @@ RenderPass::Command* RenderPass::generateCommandsImpl(CommandTypeFlags extraFlag
                 curr->key |= select(mi->getCullingMode() == CullingMode::FRONT_AND_BACK);
 
             } else if constexpr (isDepthPass) {
-                const CullingMode cullingMode = hasShadowing ? mi->getShadowCullingMode() : mi->getCullingMode();
+                const CullingMode cullingMode = useShadowCulling ?
+                        mi->getShadowCullingMode() : mi->getCullingMode();
                 const RasterState rs = ma->getRasterState();
                 const TransparencyMode mode = mi->getTransparencyMode();
                 const BlendingMode blendingMode = ma->getBlendingMode();
                 const bool translucent = (blendingMode != BlendingMode::OPAQUE
                         && blendingMode != BlendingMode::MASKED);
-                const bool isPickingVariant = Variant::isPickingVariant(variant);
-
-                cmd.key |= mi->getSortingKey(); // already all set-up for direct or'ing
-                cmd.info.rasterState.culling = cullingMode;
 
                 // FIXME: should writeDepthForShadowCasters take precedence over mi->getDepthWrite()?
-                cmd.info.rasterState.depthWrite = (1 // only keep bit 0
-                        & (mi->isDepthWriteEnabled() | (mode == TransparencyMode::TWO_PASSES_ONE_SIDE)
-                                                     | isPickingVariant)
-                                                   & !(filterTranslucentObjects & translucent)
-                                                   & !(depthFilterAlphaMaskedObjects & rs.alphaToCoverage))
-                                                  | writeDepthForShadowCasters;
+                bool const depthWrite =
+                        (1 // only keep bit 0
+                                & (mi->isDepthWriteEnabled() |
+                                          (mode == TransparencyMode::TWO_PASSES_ONE_SIDE) |
+                                          isPickingVariant) &
+                                !(depthFilterAlphaMaskedObjects & rs.alphaToCoverage)) |
+                        writeDepthForShadowCasters;
+                cmd.info.rasterState.depthWrite = depthWrite & !motionVectorsReuseDepth;
+
+                // In the motion vectors pass, primitives of renderables that moved write their
+                // motion vectors with the MOT variant; when the pass has its own depth buffer, all
+                // others only write depth, as occluders (including materials without a MOT
+                // variant). When a channel clears the depth buffer mid-pass, static renderables
+                // with a MOT variant also write their (zero) motion vectors to overwrite any
+                // previous channel's motion vectors. Note that the dynamic specialization constants
+                // key, computed above for the DEPTH variant, is the same with MOT.
+                bool const mot = isMotionVectorsPass &&
+                        ((renderableMoved | motionVectorsChannelDepthClear) &
+                         ma->hasMotionVectorsVariant());
+                // MOT is (MNT | PCK), and PCK is the picking bit: setting the MOT bits to false
+                // outside of the motion vectors pass would also clear the picking bit (and the
+                // VSM one), silently turning a picking command into a plain depth command that
+                // writes no color, so the picking buffer would never be filled.
+                if (isMotionVectorsPass) {
+                    cmd.info.materialVariant.setMotionVectors(mot);
+                }
+                cmd.info.rasterState.colorWrite = depthColorWrite | mot;
+                cmd.info.rasterState.culling = cullingMode;
+
+                cmd.key &= ~MATERIAL_MASK;
+                cmd.key |= mi->getSortingKey(); // already all set-up for direct or'ing
+                cmd.key |= makeField(cmd.info.materialVariant.key,
+                        MATERIAL_VARIANT_KEY_MASK, MATERIAL_VARIANT_KEY_SHIFT);
 
                 *curr = cmd;
-                // cancel command if both front and back faces are culled
-                curr->key |= select(cullingMode == CullingMode::FRONT_AND_BACK);
+                // cancel command if both front and back faces are culled, if asked to filter
+                // translucent objects, or (in the motion vectors pass) if it doesn't write depth in
+                // the color pass or (when reusing depth) has no motion vectors variant
+                curr->key |= select((cullingMode == CullingMode::FRONT_AND_BACK) |
+                        (filterTranslucentObjects & translucent) |
+                        (isMotionVectorsPass & !depthWrite) |
+                        (motionVectorsReuseDepth & !mot));
+                // in the motion vectors pass, when static occluders are drawn, draw moving
+                // primitives after all static ones, across channels unless a channel clears the
+                // depth buffer (see the key layout). This is applied to curr->key because cmd.key
+                // accumulates bits across the primitives of a renderable.
+                curr->key |= select(!motionVectorsReuseDepth & renderableMoved &
+                        ma->hasMotionVectorsVariant(),
+                        (motionVectorsChannelDepthClear ? CommandKey(0) : CHANNEL_MASK) |
+                        BLENDING_MASK);
             }
 
             ++curr;
@@ -910,6 +1008,10 @@ backend::Viewport RenderPass::Executor::applyScissorViewport(
     s.r = std::min(s.r, maxvali);
     s.t = std::min(s.t, maxvali);
 
+    // If scissor and scissorViewport do not intersect, the result is an empty scissor.
+    s.r = std::max(s.l, s.r);
+    s.t = std::max(s.b, s.t);
+
     assert_invariant(s.r >= s.l && s.t >= s.b);
 
     // convert back to Viewport format
@@ -925,6 +1027,12 @@ void RenderPass::Executor::execute(FEngine const& engine, DriverApi& driver,
 
     size_t const capacity = engine.getMinCommandBufferSize();
     CircularBuffer const& circularBuffer = driver.getCircularBuffer();
+
+    // b/479079631: Log the number of commands in this render pass.
+    size_t const commandCount = last - first;
+    if (Platform* platform = engine.getPlatform(); platform->hasDebugUpdateStatFunc()) {
+        platform->debugUpdateStat("filament.renderer.render_pass.command_count", commandCount);
+    }
 
     if (first != last) {
         FILAMENT_TRACING_VALUE(FILAMENT_TRACING_CATEGORY_FILAMENT, "commandCount", last - first);
@@ -965,35 +1073,36 @@ void RenderPass::Executor::execute(FEngine const& engine, DriverApi& driver,
 
         // Maximum space occupied in the CircularBuffer by a single `Command`. This must be
         // reevaluated when the inner loop below adds DriverApi commands or when we change the
-        // CommandStream protocol. Currently, the maximum is 248 bytes.
+        // CommandStream protocol. Currently, the maximum is 272 bytes.
         // The batch size is calculated by adding the size of all commands that can possibly be
         // emitted per draw call:
         constexpr size_t maxCommandSizeInBytes =
                 sizeof(COMMAND_TYPE(scissor)) +
                 sizeof(COMMAND_TYPE(bindDescriptorSet)) +
-                sizeof(COMMAND_TYPE(bindDescriptorSet)) +
+                sizeof(COMMAND_TYPE(bindDescriptorSet)) + backend::CustomCommand::align(sizeof(NoopCommand) + 4) +
                 sizeof(COMMAND_TYPE(bindPipeline)) +
                 sizeof(COMMAND_TYPE(bindRenderPrimitive)) +
                 sizeof(COMMAND_TYPE(bindDescriptorSet)) + backend::CustomCommand::align(sizeof(NoopCommand) + 8) +
                 sizeof(COMMAND_TYPE(setPushConstant)) +
                 sizeof(COMMAND_TYPE(draw2));
 
+        // Add 20% margin for safety
+        constexpr size_t safeCommandSizeInBytes = maxCommandSizeInBytes + (maxCommandSizeInBytes / 5);
 
         // Number of Commands that can be issued and guaranteed to fit in the current
-        // CircularBuffer allocation. In practice, we'll have tons of headroom especially if
-        // skinning and morphing aren't used. With a 2 MiB buffer (the default) a batch is
-        // 6553 commands (i.e. draw calls).
-        size_t const batchCommandCount = capacity / maxCommandSizeInBytes;
+        // CircularBuffer allocation. With a 2 MiB buffer (the default) a batch is
+        // 6432 commands (i.e. draw calls).
+        size_t const batchCommandCount = capacity / safeCommandSizeInBytes;
         while(first != last) {
             Command const* const batchLast = std::min(first + batchCommandCount, last);
 
             // actual number of commands we need to write (can be smaller than batchCommandCount)
             size_t const commandCount = batchLast - first;
-            size_t const commandSizeInBytes = commandCount * maxCommandSizeInBytes;
+            size_t const commandSizeInBytes = commandCount * safeCommandSizeInBytes;
 
             // check we have enough capacity to write these commandCount commands, if not,
             // request a new CircularBuffer allocation of `capacity` bytes.
-            if (UTILS_UNLIKELY(circularBuffer.getUsed() > capacity - commandSizeInBytes)) {
+            if (UTILS_UNLIKELY(circularBuffer.getUsed() + commandSizeInBytes > capacity)) {
                 // FIXME: eventually we can't flush here because this will be a secondary
                 //        command buffer. We will need another solution for overflows.
                 const_cast<FEngine&>(engine).flush();
@@ -1013,7 +1122,12 @@ void RenderPass::Executor::execute(FEngine const& engine, DriverApi& driver,
                     assert_invariant(index < mCustomCommands.size());
                     pCustomCommands[index]();
                     currentPipeline = {};
-                    currentPrimitiveHandle ={};
+                    currentPrimitiveHandle = {};
+                    currentScissor = {};
+                    if (UTILS_UNLIKELY(hasScissorOverride)) {
+                        currentScissor = mScissor;
+                        driver.scissor(mScissor);
+                    }
                     continue;
                 }
 
@@ -1105,8 +1219,7 @@ void RenderPass::Executor::execute(FEngine const& engine, DriverApi& driver,
                     mi->use(driver, info.materialVariant);
                 }
 
-                assert_invariant(ma);
-                pipeline.program = ma->getProgram(info.materialVariant);
+                pipeline.program = mi->getProgram(info.materialVariant, info.dynamicSpecConstKey);
 
                 if (UTILS_UNLIKELY(memcmp(&pipeline, &currentPipeline, sizeof(PipelineState)) != 0)) {
                     currentPipeline = pipeline;
@@ -1127,12 +1240,21 @@ void RenderPass::Executor::execute(FEngine const& engine, DriverApi& driver,
                         +DescriptorSetBindingPoints::PER_RENDERABLE,
                         {{ offset, info.skinningOffset }, driver});
 
-                if (UTILS_UNLIKELY(info.hasMorphing)) {
+                // Both skinning and morphing share Variant::SKINNING_OR_MORPHING, whose vertex shader
+                // declares pushConstants.morphingBufferOffset; WebGPU requires immediate data to
+                // be populated whenever the bound shader variant references it.
+                if (UTILS_UNLIKELY(info.materialVariant.hasSkinningOrMorphing())) {
                     driver.setPushConstant(ShaderStage::VERTEX,
                             +PushConstantIds::MORPHING_BUFFER_OFFSET, int32_t(info.morphingOffset));
                 }
 
-                driver.draw2(info.indexOffset, info.indexCount, info.instanceCount);
+                if (UTILS_LIKELY(info.isIndexed)) {
+                    // For indexed draws, offset/count carry indexOffset/indexCount.
+                    driver.draw2(info.offset, info.count, info.instanceCount);
+                } else {
+                    // For non-indexed draws, offset/count carry vertexOffset/vertexCount.
+                    driver.drawArrays(info.offset, info.count, info.instanceCount);
+                }
             }
         }
 
@@ -1160,6 +1282,7 @@ RenderPass::Executor::Executor(RenderPass const& pass, Command const* b, Command
     mHasScissorViewport = mScissor != backend::Viewport{ 0, 0, INT32_MAX, INT32_MAX };
     assert_invariant(b >= pass.begin());
     assert_invariant(e <= pass.end());
+    assert_invariant(pass.isFinalized());
 }
 
 RenderPass::Executor::Executor() noexcept

@@ -52,7 +52,6 @@ cc_library(
         ":io",
         "//src/google/protobuf/stubs",
         "@abseil-cpp//absl/log:absl_check",
-        "@abseil-cpp//absl/types:optional",
     ],
 )
 
@@ -61,6 +60,7 @@ cc_test(
     srcs = ["test_zero_copy_stream_test.cc"],
     copts = COPTS,
     deps = [
+        ":io",
         ":test_zero_copy_stream",
         "//src/google/protobuf/stubs",
         "@abseil-cpp//absl/types:optional",
@@ -114,12 +114,10 @@ cc_library(
         "@abseil-cpp//absl/functional:function_ref",
         "@abseil-cpp//absl/log:absl_check",
         "@abseil-cpp//absl/log:absl_log",
-        "@abseil-cpp//absl/meta:type_traits",
         "@abseil-cpp//absl/strings",
         "@abseil-cpp//absl/strings:str_format",
         "@abseil-cpp//absl/types:optional",
         "@abseil-cpp//absl/types:span",
-        "@abseil-cpp//absl/types:variant",
     ],
 )
 
@@ -142,6 +140,7 @@ cc_library(
         "@abseil-cpp//absl/log:absl_check",
         "@abseil-cpp//absl/log:absl_log",
         "@abseil-cpp//absl/strings",
+        "@abseil-cpp//absl/strings:charset",
         "@abseil-cpp//absl/strings:str_format",
     ],
 )
@@ -248,13 +247,6 @@ cc_test(
 ################################################################################
 # Distribution packaging
 ################################################################################
-
-pkg_files(
-    name = "dist_files",
-    srcs = glob(["**/*"]),
-    strip_prefix = strip_prefix.from_root(""),
-    visibility = ["//src:__pkg__"],
-)
 
 filegroup(
     name = "test_srcs",

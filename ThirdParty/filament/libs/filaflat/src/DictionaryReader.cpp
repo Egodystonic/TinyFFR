@@ -16,6 +16,8 @@
 
 #include <filaflat/DictionaryReader.h>
 
+#include "SmolvUtils.h"
+
 #include <filaflat/ChunkContainer.h>
 #include <filaflat/Unflattener.h>
 
@@ -29,6 +31,21 @@
 using namespace filamat;
 
 namespace filaflat {
+
+namespace {
+
+// Each blob is stored as an 8-byte length header followed by its bytes, so a chunk can hold at
+// most one blob per 8 bytes remaining. Counts beyond that should be rejected before reserve(),
+// which allocates the whole array up front.
+bool isBlobCountPlausible(uint32_t const blobCount,
+        uint8_t const* const cursor, uint8_t const* const end) noexcept {
+    if (cursor > end) {
+        return false;
+    }
+    return blobCount <= size_t(end - cursor) / sizeof(uint64_t);
+}
+
+} // anonymous namespace
 
 bool DictionaryReader::unflatten(ChunkContainer const& container,
         ChunkContainer::Type dictionaryTag,
@@ -49,6 +66,9 @@ bool DictionaryReader::unflatten(ChunkContainer const& container,
         if (!unflattener.read(&blobCount)) {
             return false;
         }
+        if (!isBlobCountPlausible(blobCount, unflattener.getCursor(), end)) {
+            return false;
+        }
 
         dictionary.reserve(blobCount);
         for (uint32_t i = 0; i < blobCount; i++) {
@@ -63,15 +83,11 @@ bool DictionaryReader::unflatten(ChunkContainer const& container,
             assert_invariant((intptr_t(compressed) % 8) == 0);
 
 #if defined (FILAMENT_DRIVER_SUPPORTS_VULKAN)
-            size_t spirvSize = smolv::GetDecodedBufferSize(compressed, compressedSize);
-            if (spirvSize == 0) {
+            if (getBoundedSmolvDecodedSize(compressed, compressedSize) == 0 ||
+                    !smolv::Validate(compressed, compressedSize)) {
                 return false;
             }
-            ShaderContent spirv(spirvSize);
-            if (!smolv::Decode(compressed, compressedSize, spirv.data(), spirvSize)) {
-                return false;
-            }
-            dictionary.emplace_back(std::move(spirv));
+            dictionary.emplace_back(reinterpret_cast<uint8_t const*>(compressed), compressedSize);
 #else
             return false;
 #endif
@@ -81,6 +97,9 @@ bool DictionaryReader::unflatten(ChunkContainer const& container,
     } else if (dictionaryTag == ChunkType::DictionaryMetalLibrary) {
         uint32_t blobCount;
         if (!unflattener.read(&blobCount)) {
+            return false;
+        }
+        if (!isBlobCountPlausible(blobCount, unflattener.getCursor(), end)) {
             return false;
         }
 
@@ -93,13 +112,18 @@ bool DictionaryReader::unflatten(ChunkContainer const& container,
             if (!unflattener.read(&data, &dataSize)) {
                 return false;
             }
-            dictionary.emplace_back(dataSize);
-            memcpy(dictionary.back().data(), data, dictionary.back().size());
+            dictionary.emplace_back(reinterpret_cast<uint8_t const*>(data), dataSize);
         }
         return true;
     } else if (dictionaryTag == ChunkType::DictionaryText) {
         uint32_t stringCount = 0;
         if (!unflattener.read(&stringCount)) {
+            return false;
+        }
+        // Reject unreasonably large string counts to prevent OOM from
+        // attacker-controlled material data.
+        static constexpr uint32_t MAX_DICTIONARY_STRING_COUNT = 65536;
+        if (stringCount > MAX_DICTIONARY_STRING_COUNT) {
             return false;
         }
 
@@ -109,10 +133,11 @@ bool DictionaryReader::unflatten(ChunkContainer const& container,
             if (!unflattener.read(&str)) {
                 return false;
             }
-            // BlobDictionary hold binary chunks and does not care if the data holds text, it is
-            // therefore crucial to include the trailing null.
-            dictionary.emplace_back(strlen(str) + 1);
-            memcpy(dictionary.back().data(), str, dictionary.back().size());
+            // BlobDictionary holds views into the chunk buffer and does not care if the data holds
+            // text; Unflattener::read(const char**) advances the cursor to one past the trailing
+            // null terminator, which is included in the slice size.
+            uint8_t const* const strStart = reinterpret_cast<uint8_t const*>(str);
+            dictionary.emplace_back(strStart, size_t(unflattener.getCursor() - strStart));
         }
         return true;
     }

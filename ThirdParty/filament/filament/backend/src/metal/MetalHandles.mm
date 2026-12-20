@@ -17,23 +17,27 @@
 #include "MetalHandles.h"
 
 #include "MetalBlitter.h"
+#include "MetalBufferPool.h"
+#include "MetalDriver.h"
 #include "MetalEnums.h"
 #include "MetalUtils.h"
-#include "MetalBufferPool.h"
 
 #include <filament/SwapChain.h>
 
+#include <private/backend/BackendUtils.h>
+
 #include <backend/DriverEnums.h>
 
-#include "private/backend/BackendUtils.h"
-
-#include <utils/Logger.h>
-#include <utils/Panic.h>
 #include <utils/compiler.h>
 #include <utils/debug.h>
+#include <utils/Logger.h>
+#include <utils/Mutex.h>
+#include <utils/Panic.h>
 #include <utils/trap.h>
 
 #include <math/scalar.h>
+
+#include <memory>
 
 #include <math.h>
 
@@ -115,7 +119,7 @@ MetalSwapChain::MetalSwapChain(
       platform(platform),
       depthStencilFormat(decideDepthStencilFormat(flags)),
       layer(nativeWindow),
-      layerDrawableMutex(std::make_shared<std::mutex>()),
+      layerDrawableMutex(std::make_shared<utils::Mutex>()),
       type(SwapChainType::CAMETALLAYER),
       flags(flags) {
 
@@ -183,9 +187,7 @@ id<MTLTexture> MetalSwapChain::createMultisampledTexture(MetalContext const& con
     descriptor.resourceOptions = MTLResourceStorageModePrivate;
 
     if (context.supportsMemorylessRenderTargets) {
-        if (@available(macOS 11.0, *)) {
-            descriptor.resourceOptions = MTLResourceStorageModeMemoryless;
-        }
+        descriptor.resourceOptions = MTLResourceStorageModeMemoryless;
     }
 
     return [context.device newTextureWithDescriptor:descriptor];
@@ -216,7 +218,7 @@ NSUInteger MetalSwapChain::getSurfaceHeight() const {
 
 
 NSUInteger MetalSwapChain::getSampleCount() const {
-    if (flags & flags & SwapChain::CONFIG_MSAA_4_SAMPLES) {
+    if (flags & SwapChain::CONFIG_MSAA_4_SAMPLES) {
         return 4u;
     }
     return 1u;
@@ -228,7 +230,7 @@ bool MetalSwapChain::isAbandoned() const {
 
 void MetalSwapChain::releaseDrawable() {
     if (drawable) {
-        std::lock_guard<std::mutex> lock(*layerDrawableMutex);
+        utils::LockGuard const lock(*layerDrawableMutex);
         drawable = nil;
     }
 }
@@ -269,6 +271,10 @@ MetalAttachment MetalSwapChain::acquireStencilTexture() {
 }
 
 id<MTLTexture> MetalSwapChain::ensureDepthStencilTexture(uint32_t width, uint32_t height) {
+    // Metal does not allow zero-sized textures, and will abort if we try to
+    // create one ([MTLTextureDescriptorInternal validateWithDevice:]).
+    width = std::max(width, 1u);
+    height = std::max(height, 1u);
     if (UTILS_LIKELY(depthStencilTexture && depthStencilTexture.width == width &&
                      depthStencilTexture.height == height)) {
         return depthStencilTexture;
@@ -331,9 +337,8 @@ void MetalSwapChain::present() {
         if (frameScheduled.callback) {
             scheduleFrameScheduledCallback(timeNs);
         } else  {
-            if (presentationTimeNs) {
-                const CFTimeInterval timeSeconds =
-                        (CFTimeInterval) presentationTimeNs / 1000000000.0;
+            if (timeNs) {
+                const CFTimeInterval timeSeconds = (CFTimeInterval) timeNs / 1000000000.0;
                 [getPendingCommandBuffer(&context) presentDrawable:drawable atTime:timeSeconds];
             } else {
                 [getPendingCommandBuffer(&context) presentDrawable:drawable];
@@ -349,7 +354,7 @@ public:
     PresentDrawableData& operator=(const PresentDrawableData&) = delete;
 
     static PresentDrawableData* create(id<CAMetalDrawable> drawable,
-            std::shared_ptr<std::mutex> drawableMutex, MetalDriver* driver, uint64_t flags,
+            std::shared_ptr<utils::Mutex> drawableMutex, MetalDriver* driver, uint64_t flags,
             int64_t presentationTimeNs) {
         assert_invariant(drawableMutex);
         assert_invariant(driver);
@@ -381,7 +386,7 @@ public:
     }
 
 private:
-    PresentDrawableData(id<CAMetalDrawable> drawable, std::shared_ptr<std::mutex> drawableMutex,
+    PresentDrawableData(id<CAMetalDrawable> drawable, std::shared_ptr<utils::Mutex> drawableMutex,
             MetalDriver* driver, uint64_t flags, int64_t presentationTimeNs)
             : mDrawable(drawable),
               mDrawableMutex(drawableMutex),
@@ -391,7 +396,7 @@ private:
 
     static void cleanupAndDestroy(PresentDrawableData *that) {
         if (that->mDrawable) {
-            std::lock_guard<std::mutex> lock(*(that->mDrawableMutex));
+            utils::LockGuard const lock(*(that->mDrawableMutex));
             that->mDrawable = nil;
         }
         that->mDrawableMutex.reset();
@@ -400,7 +405,7 @@ private:
     }
 
     id<CAMetalDrawable> mDrawable;
-    std::shared_ptr<std::mutex> mDrawableMutex;
+    std::shared_ptr<utils::Mutex> mDrawableMutex;
     MetalDriver* mDriver = nullptr;
     uint64_t mFlags = 0;
     int64_t mPresentationTimeNs = 0;
@@ -420,7 +425,7 @@ void MetalSwapChain::scheduleFrameScheduledCallback(int64_t presentationTimeNs) 
 
     struct Callback {
         Callback(std::shared_ptr<FrameScheduledCallback> callback, id<CAMetalDrawable> drawable,
-                std::shared_ptr<std::mutex> drawableMutex, MetalDriver* driver, uint64_t flags,
+                std::shared_ptr<utils::Mutex> drawableMutex, MetalDriver* driver, uint64_t flags,
                 int64_t presentationTimeNs)
                 : f(callback),
                   data(PresentDrawableData::create(drawable, drawableMutex, driver, flags,
@@ -445,15 +450,22 @@ void MetalSwapChain::scheduleFrameScheduledCallback(int64_t presentationTimeNs) 
                                     context.driver, flags, presentationTimeNs)];
 
     backend::CallbackHandler* handler = frameScheduled.handler;
-    MetalDriver* driver = context.driver;
+    std::weak_ptr<DriverLifetimeTracker> weakDriverLifetime = context.driverLifetimeTracker;
     [getPendingCommandBuffer(&context) addScheduledHandler:^(id<MTLCommandBuffer> cb) {
         Callback* user = static_cast<Callback*>(callback.p);
         [callback reset];
         if (flags & SwapChain::CALLBACK_DEFAULT_USE_METAL_COMPLETION_HANDLER) {
             Callback::func(user);
-        } else {
-            driver->scheduleCallback(handler, user, &Callback::func);
+            return;
         }
+        if (auto driverTracker = weakDriverLifetime.lock()) {
+            utils::LockGuard const lock(driverTracker->mutex);
+            if (driverTracker->driver) {
+                driverTracker->driver->scheduleCallback(handler, user, &Callback::func);
+                return;
+            }
+        }
+        delete user;
     }];
 }
 
@@ -478,11 +490,18 @@ void MetalSwapChain::scheduleFrameCompletedCallback() {
             [[ReleasablePointer alloc] initWithPointer:new Callback(frameCompleted.callback)];
 
     CallbackHandler* handler = frameCompleted.handler;
-    MetalDriver* driver = context.driver;
+    std::weak_ptr<DriverLifetimeTracker> weakDriverLifetime = context.driverLifetimeTracker;
     [getPendingCommandBuffer(&context) addCompletedHandler:^(id<MTLCommandBuffer> cb) {
         Callback* user = static_cast<Callback*>(callback.p);
         [callback reset];
-        driver->scheduleCallback(handler, user, &Callback::func);
+        if (auto driverTracker = weakDriverLifetime.lock()) {
+            utils::LockGuard const lock(driverTracker->mutex);
+            if (driverTracker->driver) {
+                driverTracker->driver->scheduleCallback(handler, user, &Callback::func);
+                return;
+            }
+        }
+        delete user;
     }];
 }
 
@@ -522,7 +541,7 @@ MetalAttachment MetalSwapChain::acquireBaseDrawable() {
     // calling -nextDrawable, or when releasing the last known reference
     // to any CAMetalDrawable returned from a previous -nextDrawable.
     {
-        std::lock_guard<std::mutex> lock(*layerDrawableMutex);
+        utils::LockGuard const lock(*layerDrawableMutex);
         drawable = [layer nextDrawable];
     }
 
@@ -543,17 +562,18 @@ MetalAttachment MetalSwapChain::acquireBaseDrawable() {
 
 
 MetalBufferObject::MetalBufferObject(MetalContext& context, BufferObjectBinding bindingType,
-        BufferUsage usage, uint32_t byteCount)
-        : HwBufferObject(byteCount), buffer(context, bindingType, usage, byteCount) {}
+        BufferUsage usage, uint32_t byteCount, bool async)
+        : HwBufferObject(byteCount, async),
+          buffer(context, bindingType, usage, byteCount) {}
 
-void MetalBufferObject::updateBuffer(
-        void* data, size_t size, uint32_t byteOffset, TagResolver&& getHandleTag) {
-    buffer.copyIntoBuffer(data, size, byteOffset, std::move(getHandleTag));
+void MetalBufferObject::updateBuffer(void* data, size_t size, uint32_t byteOffset,
+        TagResolver&& getHandleTag) {
+    buffer.copyIntoBuffer(nil, data, size, byteOffset, std::move(getHandleTag));
 }
 
-void MetalBufferObject::updateBufferUnsynchronized(
-        void* data, size_t size, uint32_t byteOffset, TagResolver&& getHandleTag) {
-    buffer.copyIntoBufferUnsynchronized(data, size, byteOffset, std::move(getHandleTag));
+void MetalBufferObject::updateBufferUnsynchronized(void* data, size_t size, uint32_t byteOffset,
+        TagResolver&& getHandleTag) {
+    buffer.copyIntoBufferUnsynchronized(nil, data, size, byteOffset, std::move(getHandleTag));
 }
 
 MetalVertexBufferInfo::MetalVertexBufferInfo(MetalContext& context, uint8_t bufferCount,
@@ -630,13 +650,14 @@ MetalVertexBufferInfo::MetalVertexBufferInfo(MetalContext& context, uint8_t buff
 }
 
 MetalVertexBuffer::MetalVertexBuffer(MetalContext& context,
-        uint32_t vertexCount, uint32_t bufferCount, Handle<HwVertexBufferInfo> vbih)
-    : HwVertexBuffer(vertexCount), vbih(vbih), buffers(bufferCount, nullptr) {
+        uint32_t vertexCount, uint32_t bufferCount, Handle<HwVertexBufferInfo> vbih, bool async)
+    : HwVertexBuffer(vertexCount, async), vbih(vbih), buffers(bufferCount, nullptr) {
 }
 
 MetalIndexBuffer::MetalIndexBuffer(MetalContext& context, BufferUsage usage, uint8_t elementSize,
-        uint32_t indexCount) : HwIndexBuffer(elementSize, indexCount),
-        buffer(context, BufferObjectBinding::VERTEX, usage, elementSize * indexCount, true) { }
+        uint32_t indexCount, bool async)
+        : HwIndexBuffer(elementSize, indexCount, async),
+          buffer(context, BufferObjectBinding::VERTEX, usage, elementSize * indexCount, true) {}
 
 MetalProgram::MetalProgram(MetalContext& context, Program&& program) noexcept
     : HwProgram(program.getName()), mContext(context) {
@@ -663,8 +684,9 @@ void MetalProgram::initialize() {
 
 MetalTexture::MetalTexture(MetalContext& context, SamplerType target, uint8_t levels,
         TextureFormat format, uint8_t samples, uint32_t width, uint32_t height, uint32_t depth,
-        TextureUsage usage) noexcept
-    : HwTexture(target, levels, samples, width, height, depth, format, usage), context(context) {
+        TextureUsage usage, bool async) noexcept
+        : HwTexture(target, levels, samples, width, height, depth, format, usage, async),
+          context(context) {
     assert_invariant(target != SamplerType::SAMPLER_EXTERNAL);
 
     devicePixelFormat = decidePixelFormat(&context, format);
@@ -756,7 +778,7 @@ MetalTexture::MetalTexture(MetalContext& context, SamplerType target, uint8_t le
 MetalTexture::MetalTexture(MetalContext& context, MetalTexture const* src, uint8_t baseLevel,
         uint8_t levelCount) noexcept
     : HwTexture(src->target, src->levels, src->samples, src->width, src->height, src->depth,
-              src->format, src->usage),
+              src->format, src->usage, false),
       context(context),
       devicePixelFormat(src->devicePixelFormat),
       externalImage(src->externalImage) {
@@ -765,12 +787,12 @@ MetalTexture::MetalTexture(MetalContext& context, MetalTexture const* src, uint8
 }
 
 MetalTexture::MetalTexture(MetalContext& context, MetalTexture const* src, TextureSwizzle r,
-        TextureSwizzle g, TextureSwizzle b, TextureSwizzle a) noexcept
-    : HwTexture(src->target, src->levels, src->samples, src->width, src->height, src->depth,
-              src->format, src->usage),
-      context(context),
-      devicePixelFormat(src->devicePixelFormat),
-      externalImage(src->externalImage) {
+        TextureSwizzle g, TextureSwizzle b, TextureSwizzle a, bool async) noexcept
+        : HwTexture(src->target, src->levels, src->samples, src->width, src->height, src->depth,
+                  src->format, src->usage, async),
+          context(context),
+          devicePixelFormat(src->devicePixelFormat),
+          externalImage(src->externalImage) {
     texture = src->getMtlTextureForRead();
     if (context.supportsTextureSwizzling) {
         // Even though we've already checked context.supportsTextureSwizzling, we still need to
@@ -786,13 +808,13 @@ MetalTexture::MetalTexture(MetalContext& context, MetalTexture const* src, Textu
 MetalTexture::MetalTexture(MetalContext& context, SamplerType target, uint8_t levels, TextureFormat format,
         uint8_t samples, uint32_t width, uint32_t height, uint32_t depth, TextureUsage usage,
         id<MTLTexture> metalTexture) noexcept
-    : HwTexture(target, levels, samples, width, height, depth, format, usage), context(context) {
+    : HwTexture(target, levels, samples, width, height, depth, format, usage, false), context(context) {
     texture = metalTexture;
 }
 
 MetalTexture::MetalTexture(MetalContext& context, TextureFormat format, uint32_t width,
         uint32_t height, TextureUsage usage, CVPixelBufferRef image) noexcept
-    : HwTexture(SamplerType::SAMPLER_EXTERNAL, 1, 1, width, height, 1, format, usage),
+    : HwTexture(SamplerType::SAMPLER_EXTERNAL, 1, 1, width, height, 1, format, usage, false),
       context(context),
       externalImage(std::make_shared<MetalExternalImage>(
               MetalExternalImage::createFromImage(context, image))) {
@@ -801,7 +823,7 @@ MetalTexture::MetalTexture(MetalContext& context, TextureFormat format, uint32_t
 
 MetalTexture::MetalTexture(MetalContext& context, TextureFormat format, uint32_t width,
         uint32_t height, TextureUsage usage, CVPixelBufferRef image, uint32_t plane) noexcept
-    : HwTexture(SamplerType::SAMPLER_EXTERNAL, 1, 1, width, height, 1, format, usage),
+    : HwTexture(SamplerType::SAMPLER_EXTERNAL, 1, 1, width, height, 1, format, usage, false),
       context(context),
       externalImage(std::make_shared<MetalExternalImage>(
               MetalExternalImage::createFromImagePlane(context, image, plane))) {
@@ -835,6 +857,8 @@ MTLPixelFormat MetalTexture::decidePixelFormat(MetalContext* context, TextureFor
         case TextureFormat::RGB8: return MTLPixelFormatRGBA8Unorm;
         case TextureFormat::SRGB8: return MTLPixelFormatRGBA8Unorm_sRGB;
         case TextureFormat::RGB8_SNORM: return MTLPixelFormatRGBA8Snorm;
+        case TextureFormat::RGB16: return MTLPixelFormatRGBA16Unorm;
+        case TextureFormat::RGB16_SNORM: return MTLPixelFormatRGBA16Snorm;
         case TextureFormat::RGB32F: return MTLPixelFormatRGBA32Float;
         case TextureFormat::RGB16F: return MTLPixelFormatRGBA16Float;
         case TextureFormat::RGB8UI: return MTLPixelFormatRGBA8Uint;
@@ -887,10 +911,25 @@ PixelBufferShape PixelBufferShape::compute(const PixelBufferDescriptor& data,
 
     result.totalBytes = result.bytesPerSlice * depth;
 
+    // The last row's trailing padding is never read, and the frontend does not require it.
+    const size_t rowBytes = width * result.bytesPerPixel;
+    uint32_t lastRowPadding = 0;
+    if (data.type != PixelDataType::COMPRESSED && rowBytes < result.bytesPerRow) {
+        lastRowPadding = result.bytesPerRow - rowBytes;
+    }
+    result.sourceBytes =
+            result.totalBytes > lastRowPadding ? result.totalBytes - lastRowPadding : 0;
+
     return result;
 }
 
-void MetalTexture::loadImage(uint32_t level, MTLRegion region, PixelBufferDescriptor& p) noexcept {
+void MetalTexture::loadImage(id<MTLCommandBuffer> cmdBuffer, uint32_t level, MTLRegion region,
+        PixelBufferDescriptor& p) noexcept {
+    // The frontend skips its size checks for empty regions, and there is nothing to copy.
+    if (region.size.width == 0 || region.size.height == 0 || region.size.depth == 0) {
+        return;
+    }
+
     PixelBufferDescriptor* data = &p;
     PixelBufferDescriptor reshapedData;
     if(reshape(p, reshapedData)) {
@@ -900,7 +939,7 @@ void MetalTexture::loadImage(uint32_t level, MTLRegion region, PixelBufferDescri
     switch (target) {
         case SamplerType::SAMPLER_2D:
         case SamplerType::SAMPLER_3D: {
-            loadSlice(level, region, 0, 0, *data);
+            loadSlice(cmdBuffer, level, region, 0, 0, *data);
             break;
         }
 
@@ -917,7 +956,7 @@ void MetalTexture::loadImage(uint32_t level, MTLRegion region, PixelBufferDescri
 
             uint32_t byteOffset = 0;
             for (uint32_t s = slice; s < slice + sliceCount; s++) {
-                loadSlice(level, region, byteOffset, s, *data);
+                loadSlice(cmdBuffer, level, region, byteOffset, s, *data);
                 byteOffset += shape.bytesPerSlice;
             }
 
@@ -936,12 +975,13 @@ void MetalTexture::generateMipmaps() noexcept {
     [blitEncoder endEncoding];
 }
 
-void MetalTexture::loadSlice(uint32_t level, MTLRegion region, uint32_t byteOffset, uint32_t slice,
-        PixelBufferDescriptor const& data) noexcept {
+void MetalTexture::loadSlice(id<MTLCommandBuffer> cmdBuffer, uint32_t level, MTLRegion region,
+        uint32_t byteOffset, uint32_t slice, PixelBufferDescriptor const& data) noexcept {
     const PixelBufferShape shape = PixelBufferShape::compute(data, format, region.size, byteOffset);
 
-    FILAMENT_CHECK_PRECONDITION(data.size >= shape.totalBytes)
-            << "Expected buffer size of at least " << shape.totalBytes
+    const size_t requiredSize = size_t(shape.sourceOffset) + shape.sourceBytes;
+    FILAMENT_CHECK_PRECONDITION(data.size >= requiredSize)
+            << "Expected buffer size of at least " << requiredSize
             << " but received PixelBufferDescriptor with size " << data.size << ".";
 
     // Earlier versions of iOS don't have the maxBufferLength query, but 256 MB is a safe bet.
@@ -965,20 +1005,20 @@ void MetalTexture::loadSlice(uint32_t level, MTLRegion region, uint32_t byteOffs
     const bool largeUpload = stagingBufferSize > deviceMaxBufferLength;
 
     if (conversionNecessary || largeUpload) {
-        loadWithBlit(level, slice, region, data, shape);
+        loadWithBlit(cmdBuffer, level, slice, region, data, shape);
     } else {
-        loadWithCopyBuffer(level, slice, region, data, shape);
+        loadWithCopyBuffer(cmdBuffer, level, slice, region, data, shape);
     }
 }
 
-void MetalTexture::loadWithCopyBuffer(uint32_t level, uint32_t slice, MTLRegion region,
-        PixelBufferDescriptor const& data, const PixelBufferShape& shape) {
+void MetalTexture::loadWithCopyBuffer(id<MTLCommandBuffer> blitCommandBuffer, uint32_t level,
+        uint32_t slice, MTLRegion region, PixelBufferDescriptor const& data,
+        const PixelBufferShape& shape) {
     const size_t stagingBufferSize = shape.totalBytes;
     auto entry = context.bufferPool->acquireBuffer(stagingBufferSize);
     memcpy(entry->buffer.get().contents,
             static_cast<uint8_t*>(data.buffer) + shape.sourceOffset,
-            stagingBufferSize);
-    id<MTLCommandBuffer> blitCommandBuffer = getPendingCommandBuffer(&context);
+            shape.sourceBytes);
     id<MTLBlitCommandEncoder> blitCommandEncoder = [blitCommandBuffer blitCommandEncoder];
     blitCommandEncoder.label = @"Texture upload buffer blit";
     [blitCommandEncoder copyFromBuffer:entry->buffer.get()
@@ -991,16 +1031,22 @@ void MetalTexture::loadWithCopyBuffer(uint32_t level, uint32_t slice, MTLRegion 
                       destinationLevel:level
                      destinationOrigin:region.origin];
     // We must ensure we only capture a pointer to bufferPool, not "this", as this texture could
-    // be deallocated before the completion handler runs. The MetalBufferPool is guaranteed to
-    // outlive the completion handler.
+    // be deallocated before the completion handler runs. Use DriverLifetimeTracker to ensure the
+    // driver and MetalBufferPool have not been destroyed.
     MetalBufferPool* bufferPool = this->context.bufferPool;
+    std::weak_ptr<DriverLifetimeTracker> weakDriverLifetime = this->context.driverLifetimeTracker;
     [blitCommandBuffer addCompletedHandler:^(id<MTLCommandBuffer> cb) {
-        bufferPool->releaseBuffer(entry);
+        if (auto driverTracker = weakDriverLifetime.lock()) {
+            utils::LockGuard const lock(driverTracker->mutex);
+            if (driverTracker->driver) {
+                bufferPool->releaseBuffer(entry);
+            }
+        }
     }];
     [blitCommandEncoder endEncoding];
 }
 
-void MetalTexture::loadWithBlit(uint32_t level, uint32_t slice, MTLRegion region,
+void MetalTexture::loadWithBlit(id<MTLCommandBuffer> cmdBuffer, uint32_t level, uint32_t slice, MTLRegion region,
         PixelBufferDescriptor const& data, const PixelBufferShape& shape) {
     MTLPixelFormat stagingPixelFormat = getMetalFormat(data.format, data.type);
     MTLTextureDescriptor* descriptor = [MTLTextureDescriptor new];
@@ -1017,6 +1063,7 @@ void MetalTexture::loadWithBlit(uint32_t level, uint32_t slice, MTLRegion region
 #endif
 
     id<MTLTexture> stagingTexture = [context.device newTextureWithDescriptor:descriptor];
+
     // FIXME? Why is this not just `MTLRegion sourceRegion = region;` ?
     MTLRegion sourceRegion = MTLRegionMake3D(0, 0, 0,
             region.size.width, region.size.height, region.size.depth);
@@ -1054,7 +1101,7 @@ void MetalTexture::loadWithBlit(uint32_t level, uint32_t slice, MTLRegion region
     args.destination.slice = slice;
     args.destination.region = region;
     args.destination.texture = destinationTexture;
-    context.blitter->blit(getPendingCommandBuffer(&context), args, "Texture upload blit");
+    context.blitter->blit(cmdBuffer, args, "Texture upload blit");
 }
 
 MetalRenderTarget::MetalRenderTarget(MetalContext* context, uint32_t width, uint32_t height,
@@ -1092,7 +1139,7 @@ MetalRenderTarget::MetalRenderTarget(MetalContext* context, uint32_t width, uint
         // a multisampled sidecar texture and do a resolve automatically.
         if (samples > 1 && texture->samples == 1) {
             auto& sidecar = texture->msaaSidecar;
-            if (!sidecar) {
+            if (!sidecar || sidecar.sampleCount != samples) {
                 sidecar = createMultisampledTexture(mtlTexture.pixelFormat, texture->width,
                         texture->height, samples);
             }
@@ -1123,7 +1170,7 @@ MetalRenderTarget::MetalRenderTarget(MetalContext* context, uint32_t width, uint
         // a multisampled sidecar texture and do a resolve automatically.
         if (samples > 1 && texture->samples == 1) {
             auto& sidecar = texture->msaaSidecar;
-            if (!sidecar) {
+            if (!sidecar || sidecar.sampleCount != samples) {
                 sidecar = createMultisampledTexture(mtlTexture.pixelFormat, texture->width,
                         texture->height, samples);
             }
@@ -1155,7 +1202,7 @@ MetalRenderTarget::MetalRenderTarget(MetalContext* context, uint32_t width, uint
         // a multisampled sidecar texture and do a resolve automatically.
         if (samples > 1 && texture->samples == 1) {
             auto& sidecar = texture->msaaSidecar;
-            if (!sidecar) {
+            if (!sidecar || sidecar.sampleCount != samples) {
                 sidecar = createMultisampledTexture(mtlTexture.pixelFormat, texture->width,
                         texture->height, samples);
             }
@@ -1187,14 +1234,20 @@ void MetalRenderTarget::setUpRenderPassAttachments(MTLRenderPassDescriptor* desc
             continue;
         }
 
+        // For 3D textures, Metal selects the target z-plane via depthPlane; slice must be 0.
+        const bool is3D = attachment.getTexture().textureType == MTLTextureType3D;
         descriptor.colorAttachments[i].texture = attachment.getTexture();
         descriptor.colorAttachments[i].level = attachment.getLevel();
-        descriptor.colorAttachments[i].slice = attachment.getLayer();
+        descriptor.colorAttachments[i].slice = is3D ? 0 : attachment.getLayer();
+        descriptor.colorAttachments[i].depthPlane = is3D ? attachment.getLayer() : 0;
         descriptor.colorAttachments[i].loadAction = getLoadAction(params, getTargetBufferFlagsAt(i));
         descriptor.colorAttachments[i].storeAction = getStoreAction(params,
                 getTargetBufferFlagsAt(i));
-        descriptor.colorAttachments[i].clearColor = MTLClearColorMake(
-                params.clearColor.r, params.clearColor.g, params.clearColor.b, params.clearColor.a);
+        // Metal's MTLClearColor is always 4 doubles. The texture's pixel format determines whether
+        // those doubles are interpreted as floats, signed ints, or unsigned ints. A double has a
+        // 53-bit mantissa, so any int32_t / uint32_t value round-trips exactly.
+        descriptor.colorAttachments[i].clearColor = MTLClearColorMake(params.clearColor[0],
+                params.clearColor[1], params.clearColor[2], params.clearColor[3]);
 
         if (attachment.getMsaaTexture()) {
             // Check that the loadAction is valid for MSAA targets: either DontCare or Clear.
@@ -1209,11 +1262,13 @@ void MetalRenderTarget::setUpRenderPassAttachments(MTLRenderPassDescriptor* desc
             descriptor.colorAttachments[i].texture = attachment.getMsaaTexture();
             descriptor.colorAttachments[i].level = 0;
             descriptor.colorAttachments[i].slice = 0;
+            descriptor.colorAttachments[i].depthPlane = 0;
             const bool discard = any(discardFlags & getTargetBufferFlagsAt(i));
             if (!discard) {
                 descriptor.colorAttachments[i].resolveTexture = attachment.getTexture();
                 descriptor.colorAttachments[i].resolveLevel = attachment.getLevel();
-                descriptor.colorAttachments[i].resolveSlice = attachment.getLayer();
+                descriptor.colorAttachments[i].resolveSlice = is3D ? 0 : attachment.getLayer();
+                descriptor.colorAttachments[i].resolveDepthPlane = is3D ? attachment.getLayer() : 0;
                 descriptor.colorAttachments[i].storeAction = MTLStoreActionMultisampleResolve;
             }
         }
@@ -1371,9 +1426,7 @@ id<MTLTexture> MetalRenderTarget::createMultisampledTexture(MTLPixelFormat forma
     descriptor.resourceOptions = MTLResourceStorageModePrivate;
 
     if (context->supportsMemorylessRenderTargets) {
-        if (@available(macOS 11.0, *)) {
-            descriptor.resourceOptions = MTLResourceStorageModeMemoryless;
-        }
+        descriptor.resourceOptions = MTLResourceStorageModeMemoryless;
     }
 
     return [context->device newTextureWithDescriptor:descriptor];
@@ -1395,53 +1448,84 @@ MetalFence::MetalFence(MetalContext& context) : context(context), value(context.
 
 void MetalFence::encode() {
     if (@available(iOS 12, *)) {
+        // newSharedEvent can very seldomly return nil if the GPU is busy or in a bad state.
         event = [context.device newSharedEvent];
+        if (UTILS_VERY_UNLIKELY(event == nil)) {
+            context.driver->signalFence([&] { state->status = FenceStatus::ERROR; });
+            return;
+        }
         [getPendingCommandBuffer(&context) encodeSignalEvent:event value:value];
 
-        // Using a weak_ptr here because the Fence could be deleted before the block executes.
+        // Using a weak_ptr for the Fence state and driver lifetime because the Fence could be
+        // deleted, or the driver could be shut down, before this block executes asynchronously.
         std::weak_ptr<State> weakState = state;
-        [event notifyListener:context.eventListener atValue:value block:^(id <MTLSharedEvent> o,
-                uint64_t value) {
-            if (auto s = weakState.lock()) {
-                std::lock_guard<std::mutex> guard(s->mutex);
-                s->status = FenceStatus::CONDITION_SATISFIED;
-                s->cv.notify_all();
-            }
-        }];
+        std::weak_ptr<DriverLifetimeTracker> weakDriverLifetime = context.driverLifetimeTracker;
+        [event notifyListener:context.eventListener
+                      atValue:value
+                        block:^(id<MTLSharedEvent> o, uint64_t value) {
+                          auto s = weakState.lock();
+                          // weakDriverLifetime ensures that the Driver is still alive before
+                          // accessing it.
+                          auto lifetime = weakDriverLifetime.lock();
+                          if (s && lifetime) {
+                              utils::LockGuard const lock(lifetime->mutex);
+                              if (lifetime->driver) {
+                                  lifetime->driver->signalFence(
+                                          [&] { s->status = FenceStatus::CONDITION_SATISFIED; });
+                              }
+                          }
+                        }];
     }
 }
 
 void MetalFence::onSignal(MetalFenceSignalBlock block) {
-    [event notifyListener:context.eventListener atValue:value block:block];
+    if (UTILS_VERY_LIKELY(event)) {
+        if (@available(iOS 12, *)) {
+            [event notifyListener:context.eventListener atValue:value block:block];
+        }
+    } else {
+        block(nil, value);
+    }
 }
 
 FenceStatus MetalFence::wait(uint64_t timeoutNs) {
     if (@available(iOS 12, *)) {
         using ns = std::chrono::nanoseconds;
-        std::unique_lock<std::mutex> guard(state->mutex);
-        while (state->status == FenceStatus::TIMEOUT_EXPIRED) {
-            if (timeoutNs == FENCE_WAIT_FOR_EVER) {
-                state->cv.wait(guard);
-            } else if (timeoutNs == 0 ||
-                    state->cv.wait_for(guard, ns(timeoutNs)) == std::cv_status::timeout) {
-                return state->status;
+        FenceStatus result = FenceStatus::TIMEOUT_EXPIRED;
+        auto predicate = [&] {
+            if (state->status != FenceStatus::TIMEOUT_EXPIRED) {
+                result = state->status;
+                return true;
             }
+            return false;
+        };
+
+        FenceStatus status;
+        if (timeoutNs == FENCE_WAIT_FOR_EVER) {
+            status = context.driver->waitForFence(predicate);
+        } else {
+            auto const until = std::chrono::steady_clock::now() + ns(timeoutNs);
+            status = context.driver->waitForFence(predicate, until);
         }
-        return state->status;
+
+        if (status == FenceStatus::ERROR) {
+            return FenceStatus::ERROR;
+        }
+        return result;
     }
     return FenceStatus::ERROR;
 }
 
 void MetalFence::cancel() {
-    std::unique_lock guard(state->mutex);
-    state->status = FenceStatus::ERROR;
-    state->cv.notify_all();
+    context.driver->signalFence([&] {
+        state->status = FenceStatus::ERROR;
+    });
 }
 
 MetalDescriptorSetLayout::MetalDescriptorSetLayout(DescriptorSetLayout&& l) noexcept
     : mLayout(std::move(l)) {
     size_t dynamicBindings = 0;
-    for (const auto& binding : mLayout.bindings) {
+    for (const auto& binding : mLayout.descriptors) {
         if (any(binding.flags & DescriptorFlags::DYNAMIC_OFFSET)) {
             dynamicBindings++;
         }
@@ -1480,7 +1564,7 @@ id<MTLArgumentEncoder> MetalDescriptorSetLayout::getArgumentEncoderSlow(id<MTLDe
                 MTLArgumentDescriptor* bufferArgument = [MTLArgumentDescriptor argumentDescriptor];
                 bufferArgument.index = binding.binding * 2;
                 bufferArgument.dataType = MTLDataTypePointer;
-                bufferArgument.access = MTLArgumentAccessReadOnly;
+                bufferArgument.access = MTLBindingAccessReadOnly;
                 [arguments addObject:bufferArgument];
                 break;
             }
@@ -1518,13 +1602,13 @@ id<MTLArgumentEncoder> MetalDescriptorSetLayout::getArgumentEncoderSlow(id<MTLDe
                     textureType = textureTypes[textureIndex++];
                 }
                 textureArgument.textureType = textureType;
-                textureArgument.access = MTLArgumentAccessReadOnly;
+                textureArgument.access = MTLBindingAccessReadOnly;
                 [arguments addObject:textureArgument];
 
                 MTLArgumentDescriptor* samplerArgument = [MTLArgumentDescriptor argumentDescriptor];
                 samplerArgument.index = binding.binding * 2 + 1;
                 samplerArgument.dataType = MTLDataTypeSampler;
-                textureArgument.access = MTLArgumentAccessReadOnly;
+                samplerArgument.access = MTLBindingAccessReadOnly;
                 [arguments addObject:samplerArgument];
                 break;
             }
@@ -1544,6 +1628,25 @@ MetalDescriptorSet::MetalDescriptorSet(MetalDescriptorSetLayout* layout) noexcep
     : layout(layout) {}
 
 void MetalDescriptorSet::finalize(MetalDriver* driver) {
+#if defined(FILAMENT_APPLETV)
+    // The tvOS floor (17.0) predates none of the stages: variants, and the stage-less
+    // useResource(s) variants are deprecated there (-Werror); always use stages:.
+    [driver->mContext->currentRenderPassEncoder useResource:driver->mContext->emptyBuffer
+                                                      usage:MTLResourceUsageRead
+                                                     stages:MTLRenderStageVertex | MTLRenderStageFragment];
+    [driver->mContext->currentRenderPassEncoder
+            useResource:getOrCreateEmptyTexture(driver->mContext)
+                  usage:MTLResourceUsageRead
+                 stages:MTLRenderStageVertex | MTLRenderStageFragment];
+    [driver->mContext->currentRenderPassEncoder useResources:vertexResources.data()
+                                                       count:vertexResources.size()
+                                                       usage:MTLResourceUsageRead
+                                                      stages:MTLRenderStageVertex];
+    [driver->mContext->currentRenderPassEncoder useResources:fragmentResources.data()
+                                                       count:fragmentResources.size()
+                                                       usage:MTLResourceUsageRead
+                                                      stages:MTLRenderStageFragment];
+#else
     [driver->mContext->currentRenderPassEncoder useResource:driver->mContext->emptyBuffer
                                                       usage:MTLResourceUsageRead];
     [driver->mContext->currentRenderPassEncoder
@@ -1567,6 +1670,7 @@ void MetalDescriptorSet::finalize(MetalDriver* driver) {
                                                            count:fragmentResources.size()
                                                            usage:MTLResourceUsageRead];
     }
+#endif
 }
 
 id<MTLBuffer> MetalDescriptorSet::finalizeAndGetBuffer(MetalDriver* driver, ShaderStage stage) {
@@ -1663,7 +1767,7 @@ id<MTLBuffer> MetalDescriptorSet::finalizeAndGetBuffer(MetalDriver* driver, Shad
             case DescriptorType::SAMPLER_EXTERNAL: {
                 auto found = textures.find(binding.binding);
                 if (found == textures.end()) {
-                    [encoder setTexture:driver->mContext->emptyTexture atIndex:binding.binding * 2];
+                    [encoder setTexture:getOrCreateEmptyTexture(driver->mContext) atIndex:binding.binding * 2];
                     id<MTLSamplerState> sampler =
                             driver->mContext->samplerStateCache.getOrCreateState({});
                     [encoder setSamplerState:sampler atIndex:binding.binding * 2 + 1];

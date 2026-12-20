@@ -15,7 +15,6 @@
  */
 
 #include "details/ColorGrading.h"
-
 #include "details/Engine.h"
 #include "details/Texture.h"
 
@@ -23,20 +22,42 @@
 
 #include "ColorSpaceUtils.h"
 
-#include <filament/ColorSpace.h>
+#include <private/utils/Tracing.h>
 
+#include <filament/ColorGrading.h>
+#include <filament/ColorSpace.h>
+#include <filament/ToneMapper.h>
+
+#include <backend/DriverApiForward.h>
+#include <backend/DriverEnums.h>
+
+#include <utils/FixedCapacityVector.h>
+#include <utils/JobSystem.h>
+#include <utils/Mutex.h>
+#include <utils/Panic.h>
+#include <utils/compiler.h>
+#include <utils/debug.h>
+
+#include <math/half.h>
+#include <math/scalar.h>
+#include <math/mat3.h>
 #include <math/vec2.h>
 #include <math/vec3.h>
 #include <math/vec4.h>
 
-#include <private/utils/Tracing.h>
-
-#include <utils/JobSystem.h>
-#include <utils/Mutex.h>
-
+#include <algorithm>
+#include <cstdint>
 #include <cmath>
 #include <cstdlib>
+#include <limits>
+#include <memory>
 #include <tuple>
+#include <utility>
+
+#if defined(__ARM_NEON)
+#include "ColorGradingNeon.h"
+#include <arm_neon.h>
+#endif
 
 namespace filament {
 
@@ -61,7 +82,7 @@ struct ColorGrading::BuilderDetails {
 #pragma clang diagnostic pop
 #endif
 
-    bool hasAdjustments = false;
+    bool customToneMapper = false;
 
     // Everything below must be part of the == comparison operator
     LutFormat format = LutFormat::INTEGER;
@@ -101,12 +122,20 @@ struct ColorGrading::BuilderDetails {
     // Output color space
     ColorSpace outputColorSpace = Rec709-sRGB-D65;
 
+    // Custom LUT
+    FixedCapacityVector<float3> customLutData;
+    uint8_t customLutDimension = 0;
+
+    ExportCallback exportCallback = nullptr;
+    void* exportUser = nullptr;
+    bool fastMath = true;
+
     bool operator!=(const BuilderDetails &rhs) const {
         return !(rhs == *this);
     }
 
     bool operator==(const BuilderDetails &rhs) const {
-        // Note: Do NOT compare hasAdjustments and toneMapper
+        // Note: Do NOT compare toneMapper
         return format == rhs.format &&
                dimension == rhs.dimension &&
                luminanceScaling == rhs.luminanceScaling &&
@@ -130,7 +159,13 @@ struct ColorGrading::BuilderDetails {
                shadowGamma == rhs.shadowGamma &&
                midPoint == rhs.midPoint &&
                highlightScale == rhs.highlightScale &&
-               outputColorSpace == rhs.outputColorSpace;
+               outputColorSpace == rhs.outputColorSpace &&
+               customLutData == rhs.customLutData &&
+               customLutDimension == rhs.customLutDimension;
+    }
+
+    bool hasAdjustments() const noexcept {
+        return BuilderDetails{} != *this;
     }
 };
 
@@ -176,6 +211,7 @@ ColorGrading::Builder& ColorGrading::Builder::dimensions(uint8_t const dim) noex
 
 ColorGrading::Builder& ColorGrading::Builder::toneMapper(const ToneMapper* toneMapper) noexcept {
     mImpl->toneMapper = toneMapper;
+    mImpl->customToneMapper = toneMapper != nullptr;
     return *this;
 }
 
@@ -272,60 +308,38 @@ ColorGrading::Builder& ColorGrading::Builder::outputColorSpace(
     return *this;
 }
 
-#if defined(__clang__)
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wdeprecated-declarations"
-#endif
-ColorGrading* ColorGrading::Builder::build(Engine& engine) {
-    // We want to see if any of the default adjustment values have been modified
-    // We skip the tonemapping operator on purpose since we always want to apply it
-    BuilderDetails defaults;
-    bool hasAdjustments = defaults != *mImpl;
-    mImpl->hasAdjustments = hasAdjustments;
-
-    // Fallback for clients that still use the deprecated ToneMapping API
-    bool needToneMapper = mImpl->toneMapper == nullptr;
-    if (needToneMapper) {
-        switch (mImpl->toneMapping) {
-            case ToneMapping::LINEAR:
-                mImpl->toneMapper = new LinearToneMapper();
-                break;
-            case ToneMapping::ACES_LEGACY:
-                mImpl->toneMapper = new ACESLegacyToneMapper();
-                break;
-            case ToneMapping::ACES:
-                mImpl->toneMapper = new ACESToneMapper();
-                break;
-            case ToneMapping::FILMIC:
-                mImpl->toneMapper = new FilmicToneMapper();
-                break;
-            case ToneMapping::DISPLAY_RANGE:
-                mImpl->toneMapper = new DisplayRangeToneMapper();
-                break;
-        }
+ColorGrading::Builder& ColorGrading::Builder::customLut(
+        FixedCapacityVector<float3> data, uint8_t const dimension) noexcept {
+    if (UTILS_UNLIKELY(dimension == 0 || data.empty())) {
+        mImpl->customLutData.clear();
+        mImpl->customLutDimension = 0;
+    } else {
+        mImpl->customLutData = std::move(data);
+        mImpl->customLutDimension = dimension;
     }
-
-    FColorGrading* colorGrading = downcast(engine).createColorGrading(*this);
-
-    if (needToneMapper) {
-        delete mImpl->toneMapper;
-        mImpl->toneMapper = nullptr;
-    }
-
-    return colorGrading;
+    return *this;
 }
 
-#if defined(__clang__)
-#pragma clang diagnostic pop
-#endif
+ColorGrading::Builder& ColorGrading::Builder::exportLut(
+        ExportCallback UTILS_NULLABLE const callback, void* UTILS_NULLABLE user) noexcept {
+    mImpl->exportCallback = callback;
+    mImpl->exportUser = user;
+    return *this;
+}
 
-//------------------------------------------------------------------------------
-// Exposure
-//------------------------------------------------------------------------------
+ColorGrading::Builder& ColorGrading::Builder::fastMath(bool const fastMath) noexcept {
+    mImpl->fastMath = fastMath;
+    return *this;
+}
 
-UTILS_ALWAYS_INLINE
-inline float3 adjustExposure(float3 const v, float const exposure) {
-    return v * std::exp2(exposure);
+ColorGrading* ColorGrading::Builder::build(Engine& engine) const {
+    if (UTILS_UNLIKELY(mImpl->customLutDimension != 0 && !mImpl->customLutData.empty())) {
+        FILAMENT_CHECK_PRECONDITION(mImpl->customLutData.size() == 
+                size_t(mImpl->customLutDimension) * mImpl->customLutDimension * mImpl->customLutDimension)
+                << "Custom LUT data size does not match dimension^3";
+    }
+
+    return downcast(engine).createColorGrading(*this);
 }
 
 //------------------------------------------------------------------------------
@@ -353,7 +367,7 @@ inline float3 adjustExposure(float3 const v, float const exposure) {
 // Many thanks to Jasmin Patry for his explanations in "Real-Time Samurai Cinema",
 // SIGGRAPH 2021, and the idea of using log-luminance based on "Maximum Entropy
 // Spectral Modeling Approach to Mesopic Tone Mapping", Rezagholizadeh & Clark, 2013
-float3 scotopicAdaptation(float3 v, float nightAdaptation) noexcept {
+static float3 scotopicAdaptation(float3 v, float nightAdaptation) noexcept {
     // The 4 vectors below are generated by the command line tool rgb-to-lmsr.
     // Together they form a 4x3 matrix that can be used to convert a Rec.709
     // input color to the LMSR (long/medium/short cone + rod receptors) space.
@@ -404,11 +418,11 @@ float3 scotopicAdaptation(float3 v, float nightAdaptation) noexcept {
     // Weighted cone response as described in Cao et al., section 3.3
     // The approximately linear relation defined in the paper is represented here
     // in matrix form to simplify the code
-    constexpr mat3f weightedRodResponse = (K_ / S_) * mat3f{
+    constexpr mat3f weightedRodResponse = (K_ / S_) * (mat3f{
        -(k3 + rw),       p * k3,          p * S_,
         1.0f + k3 * rw, (1.0f - p) * k3, (1.0f - p) * S_,
         0.0f,            1.0f,            0.0f
-    } * mat3f{k} * inverse(mat3f{m});
+    } * mat3f{k} * inverse(mat3f{m}));
 
     // Move to log-luminance, or the EV values as measured by a Minolta Spotmeter F.
     // The relationship is EV = log2(L * 100 / 14), or 2^EV = L / 0.14. We can therefore
@@ -423,14 +437,14 @@ float3 scotopicAdaptation(float3 v, float nightAdaptation) noexcept {
     v *= logExposure;
 
     // Convert the scene color from Rec.709 to LMSR response
-    float4 q{dot(v, L), dot(v, M), dot(v, S), dot(v, R)};
+    float4 const q{dot(v, L), dot(v, M), dot(v, S), dot(v, R)};
     // Regulated signal through the selected pathway (KC in Cao et al.)
-    float3 g = inversesqrt(1.0f + max(float3{0.0f}, (0.33f / m) * (q.rgb + k * q.w)));
+    float3 const g = inversesqrt(1.0f + max(float3{0.0f}, (0.33f / m) * (q.rgb + k * q.w)));
 
     // Compute the incremental effect that rods have in opponent space
-    float3 deltaOpponent = weightedRodResponse * g * q.w * nightAdaptation;
+    float3 const deltaOpponent = weightedRodResponse * g * q.w * nightAdaptation;
     // Photopic response in LMS space
-    float3 qHat = q.rgb + opponent_to_LMS * deltaOpponent;
+    float3 const qHat = q.rgb + opponent_to_LMS * deltaOpponent;
 
     // And finally, back to RGB
     return (LMS_to_RGB * qHat) / logExposure;
@@ -445,21 +459,16 @@ float3 scotopicAdaptation(float3 v, float nightAdaptation) noexcept {
 // the von Kries method, using the CIECAT16 transform.
 // See https://en.wikipedia.org/wiki/Chromatic_adaptation
 // See https://en.wikipedia.org/wiki/CIECAM02#Chromatic_adaptation
-constexpr mat3f adaptationTransform(float2 const whiteBalance) noexcept {
+static constexpr mat3f adaptationTransform(float2 const whiteBalance) noexcept {
     // See Mathematica notebook in docs/math/White Balance.nb
-    float k = whiteBalance.x; // temperature
-    float t = whiteBalance.y; // tint
+    float const k = whiteBalance.x; // temperature
+    float const t = whiteBalance.y; // tint
 
-    float x = ILLUMINANT_D65_xyY[0] - k * (k < 0.0f ? 0.0214f : 0.066f);
-    float y = chromaticityCoordinateIlluminantD(x) + t * 0.066f;
+    float const x = ILLUMINANT_D65_xyY[0] - k * (k < 0.0f ? 0.0214f : 0.066f);
+    float const y = chromaticityCoordinateIlluminantD(x) + t * 0.066f;
 
-    float3 lms = XYZ_to_CIECAT16 * xyY_to_XYZ({x, y, 1.0f});
+    float3 const lms = XYZ_to_CIECAT16 * xyY_to_XYZ({x, y, 1.0f});
     return LMS_CAT16_to_Rec2020 * mat3f{ILLUMINANT_D65_LMS_CAT16 / lms} * Rec2020_to_LMS_CAT16;
-}
-
-UTILS_ALWAYS_INLINE
-inline float3 chromaticAdaptation(float3 const v, mat3f adaptationTransform) {
-    return adaptationTransform * v;
 }
 
 //------------------------------------------------------------------------------
@@ -469,36 +478,36 @@ inline float3 chromaticAdaptation(float3 const v, mat3f adaptationTransform) {
 using ColorTransform = float3(*)(float3);
 
 UTILS_ALWAYS_INLINE
-inline constexpr float3 channelMixer(float3 v, float3 r, float3 g, float3 b) {
+static constexpr float3 channelMixer(float3 v, float3 r, float3 g, float3 b) noexcept {
     return {dot(v, r), dot(v, g), dot(v, b)};
 }
 
 UTILS_ALWAYS_INLINE
-inline constexpr float3 tonalRanges(
+static constexpr float3 tonalRanges(
         float3 v, float3 luminance,
         float3 shadows, float3 midtones, float3 highlights,
         float4 ranges
-) {
+) noexcept {
     // See the Mathematica notebook at docs/math/Shadows Midtones Highlight.nb for
     // details on how the curves were designed. The default curve values are based
     // on the defaults from the "Log" color wheels in DaVinci Resolve.
-    float y = dot(v, luminance);
+    float const y = dot(v, luminance);
 
     // Shadows curve
-    float s = 1.0f - smoothstep(ranges.x, ranges.y, y);
+    float const s = 1.0f - smoothstep(ranges.x, ranges.y, y);
     // Highlights curve
-    float h = smoothstep(ranges.z, ranges.w, y);
+    float const h = smoothstep(ranges.z, ranges.w, y);
     // Mid-tones curves
-    float m = 1.0f - s - h;
+    float const m = 1.0f - s - h;
 
     return v * s * shadows + v * m * midtones + v * h * highlights;
 }
 
 UTILS_ALWAYS_INLINE
-inline float3 colorDecisionList(float3 v, float3 slope, float3 offset, float3 power) {
+static float3 colorDecisionList(float3 v, float3 slope, float3 offset, float3 power) noexcept {
     // Apply the ASC CSL in log space, as defined in S-2016-001
     v = v * slope + offset;
-    float3 pv = pow(v, power);
+    float3 const pv = pow(v, power);
     return float3{
             v.r <= 0.0f ? v.r : pv.r,
             v.g <= 0.0f ? v.g : pv.g,
@@ -507,41 +516,72 @@ inline float3 colorDecisionList(float3 v, float3 slope, float3 offset, float3 po
 }
 
 UTILS_ALWAYS_INLINE
-inline constexpr float3 contrast(float3 const v, float const contrast) {
+static constexpr float3 contrast(float3 const v, float const contrast, float const offset) noexcept {
     // Matches contrast as applied in DaVinci Resolve
-    return MIDDLE_GRAY_ACEScct + contrast * (v - MIDDLE_GRAY_ACEScct);
+    return v * contrast + offset;
 }
 
 UTILS_ALWAYS_INLINE
-inline constexpr float3 saturation(float3 v, float3 luminance, float saturation) {
+static constexpr float3 saturation(float3 v, float3 luminance, float saturation) noexcept {
     const float3 y = dot(v, luminance);
     return y + saturation * (v - y);
 }
 
 UTILS_ALWAYS_INLINE
-inline float3 vibrance(float3 v, float3 luminance, float vibrance) {
-    float r = v.r - max(v.g, v.b);
-    float s = (vibrance - 1.0f) / (1.0f + std::exp(-r * 3.0f)) + 1.0f;
-    float3 l{(1.0f - s) * luminance};
+static float3 vibrance(float3 v, float3 luminance, float vibrance) noexcept {
+    float const  r = v.r - max(v.g, v.b);
+    float const  s = (vibrance - 1.0f) / (1.0f + std::exp(-r * 3.0f)) + 1.0f;
+    float3 const  l{(1.0f - s) * luminance};
     return float3{
         dot(v, l + float3{s, 0.0f, 0.0f}),
         dot(v, l + float3{0.0f, s, 0.0f}),
         dot(v, l + float3{0.0f, 0.0f, s}),
     };
-
 }
 
 UTILS_ALWAYS_INLINE
-inline float3 curves(float3 v, float3 shadowGamma, float3 midPoint, float3 highlightScale) {
+static float3 curves(float3 v, float3 shadowGamma, float3 midPoint, float3 highlightScale, float3 d) noexcept {
     // "Practical HDR and Wide Color Techniques in Gran Turismo SPORT", Uchimura 2018
-    float3 d = 1.0f / (pow(midPoint, shadowGamma - 1.0f));
-    float3 dark = pow(v, shadowGamma) * d;
-    float3 light = highlightScale * (v - midPoint) + midPoint;
+    float3 const  dark = pow(v, shadowGamma) * d;
+    float3 const  light = highlightScale * (v - midPoint) + midPoint;
     return float3{
         v.r <= midPoint.r ? dark.r : light.r,
         v.g <= midPoint.g ? dark.g : light.g,
         v.b <= midPoint.b ? dark.b : light.b,
     };
+}
+
+static float3 applyCustomLut(float3 v, const float3* lut, uint8_t dim) noexcept {
+    float3 const pos = v * float(dim - 1);
+    float3 const pos_floor = floor(pos);
+    float3 const pos_ceil = min(pos_floor + 1.0f, float(dim - 1));
+    float3 const d = pos - pos_floor;
+
+    int3 const i0 = int3(pos_floor);
+    int3 const i1 = int3(pos_ceil);
+
+    auto fetch = [&](int const r, int const g, int const b) {
+        return lut[r + g * dim + b * dim * dim];
+    };
+
+    float3 const c000 = fetch(i0.x, i0.y, i0.z);
+    float3 const c100 = fetch(i1.x, i0.y, i0.z);
+    float3 const c010 = fetch(i0.x, i1.y, i0.z);
+    float3 const c110 = fetch(i1.x, i1.y, i0.z);
+    float3 const c001 = fetch(i0.x, i0.y, i1.z);
+    float3 const c101 = fetch(i1.x, i0.y, i1.z);
+    float3 const c011 = fetch(i0.x, i1.y, i1.z);
+    float3 const c111 = fetch(i1.x, i1.y, i1.z);
+
+    float3 const c00 = c000 * (1.0f - d.x) + c100 * d.x;
+    float3 const c10 = c010 * (1.0f - d.x) + c110 * d.x;
+    float3 const c01 = c001 * (1.0f - d.x) + c101 * d.x;
+    float3 const c11 = c011 * (1.0f - d.x) + c111 * d.x;
+
+    float3 const c0 = c00 * (1.0f - d.y) + c10 * d.y;
+    float3 const c1 = c01 * (1.0f - d.y) + c11 * d.y;
+
+    return c0 * (1.0f - d.z) + c1 * d.z;
 }
 
 //------------------------------------------------------------------------------
@@ -554,28 +594,85 @@ static float3 luminanceScaling(float3 x,
     // Troy Sobotka, 2021, "EVILS - Exposure Value Invariant Luminance Scaling"
     // https://colab.research.google.com/drive/1iPJzNNKR7PynFmsqSnQm3bCZmQ3CvAJ-#scrollTo=psU43hb-BLzB
 
-    float luminanceIn = dot(x, luminanceWeights);
+    float const luminanceIn = dot(x, luminanceWeights);
 
     // TODO: We could optimize for the case of single-channel luminance
-    float luminanceOut = toneMapper(luminanceIn).y;
+    float const luminanceOut = toneMapper(luminanceIn).y;
 
-    float peak = max(x);
-    float3 chromaRatio = max(x / peak, 0.0f);
+    float const peak = max(x);
+    float3 const chromaRatio = max(x / peak, 0.0f);
 
-    float chromaRatioLuminance = dot(chromaRatio, luminanceWeights);
+    float const chromaRatioLuminance = dot(chromaRatio, luminanceWeights);
 
-    float3 maxReserves = 1.0f - chromaRatio;
-    float maxReservesLuminance = dot(maxReserves, luminanceWeights);
+    float3 const maxReserves = 1.0f - chromaRatio;
+    float const maxReservesLuminance = dot(maxReserves, luminanceWeights);
 
-    float luminanceDifference = std::max(luminanceOut - chromaRatioLuminance, 0.0f);
-    float scaledLuminanceDifference =
+    float const luminanceDifference = std::max(luminanceOut - chromaRatioLuminance, 0.0f);
+    float const scaledLuminanceDifference =
             luminanceDifference / std::max(maxReservesLuminance, std::numeric_limits<float>::min());
 
-    float chromaScale = (luminanceOut - luminanceDifference) /
+    float const chromaScale = (luminanceOut - luminanceDifference) /
             std::max(chromaRatioLuminance, std::numeric_limits<float>::min());
 
     return chromaScale * chromaRatio + scaledLuminanceDifference * maxReserves;
 }
+
+#if defined(__ARM_NEON)
+static inline void luminanceScalingNeon(float32x4_t& vr, float32x4_t& vg, float32x4_t& vb,
+        const ToneMapper& toneMapper, float3 const luminanceWeights) noexcept {
+    float32x4_t const w_r = vdupq_n_f32(luminanceWeights.r);
+    float32x4_t const w_g = vdupq_n_f32(luminanceWeights.g);
+    float32x4_t const w_b = vdupq_n_f32(luminanceWeights.b);
+    float32x4_t const zero = vdupq_n_f32(0.0f);
+    float32x4_t const one = vdupq_n_f32(1.0f);
+    float32x4_t const flt_min = vdupq_n_f32(std::numeric_limits<float>::min());
+
+    // luminanceIn = dot(x, luminanceWeights)
+    float32x4_t const luminanceIn = vmlaq_f32(vmlaq_f32(vmulq_f32(vr, w_r), vg, w_g), vb, w_b);
+
+    // luminanceOut = toneMapper(luminanceIn).y
+    float32x4_t tm_r = luminanceIn;
+    float32x4_t tm_g = luminanceIn;
+    float32x4_t tm_b = luminanceIn;
+    toneMapper(tm_r, tm_g, tm_b);
+    float32x4_t const luminanceOut = tm_g;
+
+    // peak = max(x)
+    float32x4_t const peak = vmaxq_f32(vr, vmaxq_f32(vg, vb));
+
+    // chromaRatio = max(x / peak, 0.0f)
+    float32x4_t const safe_peak = vmaxq_f32(peak, flt_min);
+    float32x4_t const cr_r = vmaxq_f32(vdivq_f32(vr, safe_peak), zero);
+    float32x4_t const cr_g = vmaxq_f32(vdivq_f32(vg, safe_peak), zero);
+    float32x4_t const cr_b = vmaxq_f32(vdivq_f32(vb, safe_peak), zero);
+
+    // chromaRatioLuminance = dot(chromaRatio, luminanceWeights)
+    float32x4_t const cr_lum = vmlaq_f32(vmlaq_f32(vmulq_f32(cr_r, w_r), cr_g, w_g), cr_b, w_b);
+
+    // maxReserves = 1.0f - chromaRatio
+    float32x4_t const mr_r = vsubq_f32(one, cr_r);
+    float32x4_t const mr_g = vsubq_f32(one, cr_g);
+    float32x4_t const mr_b = vsubq_f32(one, cr_b);
+
+    // maxReservesLuminance = dot(maxReserves, luminanceWeights)
+    float32x4_t const mr_lum = vmlaq_f32(vmlaq_f32(vmulq_f32(mr_r, w_r), mr_g, w_g), mr_b, w_b);
+
+    // luminanceDifference = max(luminanceOut - chromaRatioLuminance, 0.0f)
+    float32x4_t const lum_diff = vmaxq_f32(vsubq_f32(luminanceOut, cr_lum), zero);
+
+    // scaledLuminanceDifference = luminanceDifference / max(maxReservesLuminance, flt_min)
+    float32x4_t const scaled_lum_diff = vdivq_f32(lum_diff, vmaxq_f32(mr_lum, flt_min));
+
+    // chromaScale = (luminanceOut - luminanceDifference) / max(chromaRatioLuminance, flt_min)
+    float32x4_t const chromaScale = vdivq_f32(vsubq_f32(luminanceOut, lum_diff), vmaxq_f32(cr_lum, flt_min));
+
+    // result = chromaScale * chromaRatio + scaledLuminanceDifference * maxReserves
+    vr = vmlaq_f32(vmulq_f32(chromaScale, cr_r), scaled_lum_diff, mr_r);
+    vg = vmlaq_f32(vmulq_f32(chromaScale, cr_g), scaled_lum_diff, mr_g);
+    vb = vmlaq_f32(vmulq_f32(chromaScale, cr_b), scaled_lum_diff, mr_b);
+}
+#endif
+
 
 //------------------------------------------------------------------------------
 // Quality
@@ -594,6 +691,7 @@ static std::tuple<TextureFormat, PixelDataFormat, PixelDataType> selectLutTextur
         case ColorGrading::LutFormat::FLOAT:
             return { TextureFormat::RGBA16F, PixelDataFormat::RGBA, PixelDataType::HALF };
     }
+    return {};
 }
 
 #if defined(__clang__)
@@ -642,14 +740,23 @@ static ColorTransform selectOETF(const ColorSpace& colorSpace) noexcept {
 // Color grading implementation
 //------------------------------------------------------------------------------
 
-struct Config {
+struct FColorGrading::Config {
     size_t lutDimension{};
     mat3f  adaptationTransform;
     mat3f  colorGradingIn;
     mat3f  colorGradingOut;
     float3 colorGradingLuminance{};
-
     ColorTransform oetf;
+
+    float precomputedLinear[512]{};
+    float3 precomputedInR[512]{};
+    float3 precomputedInG[512]{};
+    float3 precomputedInB[512]{};
+    mat3f combinedInTransform;
+    float3 curvesDenominator{1.0f};
+    float contrastOffset{0.0f};
+    ToneMapper const* toneMapper = nullptr;
+    bool hasAdjustments = false;
 };
 
 // Inside the FColorGrading constructor, TSAN sporadically detects a data race on the config struct;
@@ -661,22 +768,76 @@ FColorGrading::FColorGrading(FEngine& engine, const Builder& builder) {
 
     DriverApi& driver = engine.getDriverApi();
 
+    // We want to see if any of the default adjustment values have been modified
+    // We skip the tonemapping operator on purpose since we always want to apply it
+    bool const hasAdjustments = builder->hasAdjustments();
+
+    // Fallback for clients that still use the deprecated ToneMapping API
+    std::unique_ptr<ToneMapper> fallbackToneMapper;
+    if (UTILS_UNLIKELY(builder->toneMapper == nullptr)) {
+#if defined(__clang__)
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+#endif
+        switch (builder->toneMapping) {
+            case ToneMapping::LINEAR:
+                fallbackToneMapper = std::make_unique<LinearToneMapper>();
+                break;
+            case ToneMapping::ACES_LEGACY:
+                fallbackToneMapper = std::make_unique<ACESLegacyToneMapper>();
+                break;
+            case ToneMapping::ACES:
+                fallbackToneMapper = std::make_unique<ACESToneMapper>();
+                break;
+            case ToneMapping::FILMIC:
+                fallbackToneMapper = std::make_unique<FilmicToneMapper>();
+                break;
+            case ToneMapping::DISPLAY_RANGE:
+                fallbackToneMapper = std::make_unique<DisplayRangeToneMapper>();
+                break;
+        }
+#if defined(__clang__)
+#pragma clang diagnostic pop
+#endif
+    }
+    ToneMapper const* const toneMapper =
+            builder->toneMapper ? builder->toneMapper : fallbackToneMapper.get();
+
     // XXX: The following two conditions also only hold true as long as the input and output color
     // spaces are the same, but we currently don't check that. We must revise these conditions if we
     // ever handle this case.
-    mIsOneDimensional = !builder->hasAdjustments && !builder->luminanceScaling
-            && builder->toneMapper->isOneDimensional()
+    mIsOneDimensional = !hasAdjustments && !builder->luminanceScaling
+            && builder->customLutData.empty()
+            && toneMapper->isOneDimensional()
             && engine.features.engine.color_grading.use_1d_lut;
-    mIsLDR = mIsOneDimensional && builder->toneMapper->isLDR();
+    mIsLDR = mIsOneDimensional && toneMapper->isLDR();
 
-    const Config config = {
-            mIsOneDimensional ? 512u : builder->dimension,
-            adaptationTransform(builder->whiteBalance),
-            selectColorGradingTransformIn(builder->toneMapping),
-            selectColorGradingTransformOut(builder->toneMapping),
-            selectColorGradingLuminance(builder->toneMapping),
-            selectOETF(builder->outputColorSpace),
+    Config config = {
+        mIsOneDimensional ? 512u : builder->dimension,
+        adaptationTransform(builder->whiteBalance),
+        selectColorGradingTransformIn(builder->toneMapping),
+        selectColorGradingTransformOut(builder->toneMapping),
+        selectColorGradingLuminance(builder->toneMapping),
+        selectOETF(builder->outputColorSpace),
     };
+
+    float const expScale = hasAdjustments ? std::exp2(builder->exposure) : 1.0f;
+    for (size_t i = 0; i < config.lutDimension; i++) {
+        float val = float(i) * (1.0f / float(config.lutDimension - 1u));
+        val = LogC_to_linear(float3{val}).x;
+        val = std::max(val, 0.0f);
+        config.precomputedLinear[i] = val * expScale;
+
+        config.precomputedInR[i] = config.colorGradingIn[0] * val;
+        config.precomputedInG[i] = config.colorGradingIn[1] * val;
+        config.precomputedInB[i] = config.colorGradingIn[2] * val;
+    }
+
+    config.combinedInTransform = config.adaptationTransform * config.colorGradingIn;
+    config.curvesDenominator = 1.0f / pow(builder->midPoint, builder->shadowGamma - 1.0f);
+    config.contrastOffset = MIDDLE_GRAY_ACEScct * (1.0f - builder->contrast);
+    config.toneMapper = toneMapper;
+    config.hasAdjustments = hasAdjustments;
 
     mDimension = config.lutDimension;
 
@@ -693,120 +854,62 @@ FColorGrading::FColorGrading(FEngine& engine, const Builder& builder) {
         depth = config.lutDimension;
     }
 
-    size_t lutElementCount = width * height * depth;
-    size_t elementSize = mIsOneDimensional ? sizeof(half) : sizeof(half4);
-    void* data = malloc(lutElementCount * elementSize);
-
     auto [textureFormat, format, type] =
             selectLutTextureParams(builder->format, mIsOneDimensional);
     assert_invariant(FTexture::isTextureFormatSupported(engine, textureFormat));
     assert_invariant(FTexture::validatePixelFormatAndType(textureFormat, format, type));
 
-    void* converted = nullptr;
-    if (type == PixelDataType::UINT_2_10_10_10_REV) {
-        // convert input to UINT_2_10_10_10_REV if needed
-        converted = malloc(lutElementCount * sizeof(uint32_t));
-    }
+    size_t const lutElementCount = size_t(width) * height * depth;
+    assert_invariant(lutElementCount > 0);
+    size_t const elementSize = mIsOneDimensional ? sizeof(half) :
+            (type == PixelDataType::UINT_2_10_10_10_REV ? sizeof(uint32_t) : sizeof(half4));
+    void* const data = malloc(lutElementCount * elementSize);
 
-    auto hdrColorAt = [builder, config](size_t r, size_t g, size_t b) {
-        float3 v = float3{r, g, b} * (1.0f / float(config.lutDimension - 1u));
+#if defined(__ARM_NEON)
+#if defined(__clang__)
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+#endif
+    bool const isSupportedType = type == PixelDataType::UINT_2_10_10_10_REV;
+    // Medium state supports linear or sRGB.
+    bool const isSupportedColorSpace = builder->outputColorSpace == Rec709-sRGB-D65 ||
+                                       builder->outputColorSpace == Rec709-Linear-D65;
 
-        // LogC encoding
-        v = LogC_to_linear(v);
+    bool const isDefaultState = !mIsOneDimensional &&
+                                !hasAdjustments &&
+                                !builder->customToneMapper &&
+                                !builder->luminanceScaling &&
+                                !builder->gamutMapping &&
+                                builder->customLutData.empty() &&
+                                builder->fastMath &&
+                                engine.features.engine.color_grading.use_optimized_default_builder &&
+                                builder->toneMapping == ToneMapping::ACES_LEGACY && 
+                                builder->outputColorSpace == Rec709-sRGB-D65 &&
+                                isSupportedType &&
+                                (config.lutDimension & (config.lutDimension - 1)) == 0 &&
+                                (config.lutDimension * config.lutDimension * config.lutDimension) % 4 == 0;
 
-        // Kill negative values near 0.0f due to imprecision in the log conversion
-        v = max(v, 0.0f);
-
-        if (builder->hasAdjustments) {
-            // Exposure
-            v = adjustExposure(v, builder->exposure);
-
-            // Purkinje shift ("low-light" vision)
-            v = scotopicAdaptation(v, builder->nightAdaptation);
-        }
-
-        // Move to color grading color space
-        v = config.colorGradingIn * v;
-
-        if (builder->hasAdjustments) {
-            // White balance
-            v = chromaticAdaptation(v, config.adaptationTransform);
-
-            // Kill negative values before the next transforms
-            v = max(v, 0.0f);
-
-            // Channel mixer
-            v = channelMixer(v, builder->outRed, builder->outGreen, builder->outBlue);
-
-            // Shadows/mid-tones/highlights
-            v = tonalRanges(v, config.colorGradingLuminance,
-                    builder->shadows, builder->midtones, builder->highlights,
-                    builder->tonalRanges);
-
-            // The adjustments below behave better in log space
-            v = linear_to_LogC(v);
-
-            // ASC CDL
-            v = colorDecisionList(v, builder->slope, builder->offset, builder->power);
-
-            // Contrast in log space
-            v = contrast(v, builder->contrast);
-
-            // Back to linear space
-            v = LogC_to_linear(v);
-
-            // Vibrance in linear space
-            v = vibrance(v, config.colorGradingLuminance, builder->vibrance);
-
-            // Saturation in linear space
-            v = saturation(v, config.colorGradingLuminance, builder->saturation);
-
-            // Kill negative values before curves
-            v = max(v, 0.0f);
-
-            // RGB curves
-            v = curves(v,
-                    builder->shadowGamma, builder->midPoint, builder->highlightScale);
-        }
-
-        // Tone mapping
-        if (builder->luminanceScaling) {
-            v = luminanceScaling(v, *builder->toneMapper, config.colorGradingLuminance);
-        } else {
-            v = (*builder->toneMapper)(v);
-        }
-
-        // Go back to display color space
-        v = config.colorGradingOut * v;
-
-        // Apply gamut mapping
-        if (builder->gamutMapping) {
-            // TODO: This should depend on the output color space
-            v = gamutMapping_sRGB(v);
-        }
-
-        // TODO: We should convert to the output color space if we use a working
-        //       color space that's not sRGB
-        // TODO: Allow the user to customize the output color space
-
-        // We need to clamp for the output transfer function
-        v = saturate(v);
-
-        // Apply OETF
-        v = config.oetf(v);
-
-        return v;
-    };
-
-    //auto now = std::chrono::steady_clock::now();
+    bool const isMediumState = !isDefaultState &&
+                               !mIsOneDimensional &&
+                               builder->fastMath &&
+                               engine.features.engine.color_grading.use_optimized_default_builder &&
+                               isSupportedColorSpace &&
+                               isSupportedType &&
+                               (config.lutDimension & (config.lutDimension - 1)) == 0 &&
+                               (config.lutDimension * config.lutDimension * config.lutDimension) % 4 == 0;
+#if defined(__clang__)
+#pragma clang diagnostic pop
+#endif
+#endif
 
     if (mIsOneDimensional) {
-        half* UTILS_RESTRICT p = (half*) data;
+        // 1D LUT currently always use fp16
+        half* UTILS_RESTRICT p = static_cast<half*>(data);
         if (mIsLDR) {
-            for (size_t rgb = 0; rgb < config.lutDimension; rgb++) {
+            for (uint32_t rgb = 0, c = config.lutDimension; rgb < c; rgb++) {
                 float3 v = float3(rgb) * (1.0f / float(config.lutDimension - 1u));
 
-                v = (*builder->toneMapper)(float3(v));
+                v = (*toneMapper)(float3(v));
 
                 // We need to clamp for the output transfer function
                 v = saturate(v);
@@ -817,63 +920,76 @@ FColorGrading::FColorGrading(FEngine& engine, const Builder& builder) {
                 *p++ = half(v.r);
             }
         } else {
-            for (size_t rgb = 0; rgb < config.lutDimension; rgb++) {
-                *p++ = half(hdrColorAt(rgb, rgb, rgb).r);
+            for (uint32_t rgb = 0, c = config.lutDimension; rgb < c; rgb++) {
+                *p++ = half(hdrColorAt(builder, config, rgb, rgb, rgb).r);
             }
         }
+#if defined(__ARM_NEON)
+    } else if (isDefaultState) {
+        generateDefaultLUTNeon(engine, data, config, builder);
+    } else if (isMediumState) {
+        generateMediumLUTNeon(engine, data, config, builder);
+#endif
     } else {
-        // Multithreadedly generate the tone mapping 3D look-up table using 32 jobs
-        // Slices are 8 KiB (128 cache lines) apart.
-        // This takes about 3-6ms on Android in Release
         JobSystem& js = engine.getJobSystem();
         auto *slices = js.createJob();
-        for (size_t b = 0; b < config.lutDimension; b++) {
-            auto* job = js.createJob(slices,
-                    [data, converted, b, &config, builder, &hdrColorAt](
-                            JobSystem&, JobSystem::Job*) {
-                half4* UTILS_RESTRICT p =
-                        (half4*) data + b * config.lutDimension * config.lutDimension;
-                for (size_t g = 0; g < config.lutDimension; g++) {
-                    for (size_t r = 0; r < config.lutDimension; r++) {
-                        *p++ = half4{hdrColorAt(r, g, b), 0.0f};
-                    }
-                }
+        uint32_t const dim = config.lutDimension;
 
-                if (converted) {
-                    uint32_t* const UTILS_RESTRICT dst = (uint32_t*) converted +
-                            b * config.lutDimension * config.lutDimension;
-                    half4* UTILS_RESTRICT src = (half4*) data +
-                            b * config.lutDimension * config.lutDimension;
-                    // we use a vectorize width of 8 because, on ARMv8 it allows the compiler to
-                    // write eight 32-bits results in one go.
-                    const size_t count = (config.lutDimension * config.lutDimension) & ~0x7u; // tell the compiler that we're a multiple of 8
+        for (uint32_t b = 0; b < dim; b++) {
+            // TOOD: The type=type is due to a c++17 limitation. Can be cleaned up when our
+            // clients fully support c++20.
+            auto work = [data, b, type = type, &config, &builder](JobSystem&, JobSystem::Job*) {
+                FILAMENT_TRACING_NAME(FILAMENT_TRACING_CATEGORY_FILAMENT, "ColorGrading::job");
+                uint32_t const dim = config.lutDimension;
+                uint32_t const sliceCount = dim * dim;
+
+                constexpr uint32_t TILE_SIZE = 64;
+                float4 tile_buffer[TILE_SIZE];
+
+                for (uint32_t tile = 0; tile < sliceCount; tile += TILE_SIZE) {
+                    uint32_t const end = std::min(tile + TILE_SIZE, sliceCount);
+                    for (uint32_t i = tile, j = 0; i < end; ++i, ++j) {
+                        uint32_t const g = i / dim;
+                        uint32_t const r = i % dim;
+                        tile_buffer[j] = hdrColorAt(builder, config, r, g, b);
+                    }
+
+                    if (type == PixelDataType::UINT_2_10_10_10_REV) {
+                        uint32_t* UTILS_RESTRICT const dst = static_cast<uint32_t*>(data) + (b * sliceCount) + tile;
 #if defined(__clang__)
 #pragma clang loop vectorize_width(8)
 #endif
-                    for (size_t i = 0; i < count; ++i) {
-                        float4 v{src[i]};
-                        uint32_t pr = uint32_t(std::floor(v.x * 1023.0f + 0.5f));
-                        uint32_t pg = uint32_t(std::floor(v.y * 1023.0f + 0.5f));
-                        uint32_t pb = uint32_t(std::floor(v.z * 1023.0f + 0.5f));
-                        dst[i] = (pb << 20u) | (pg << 10u) | pr;
+                        for (uint32_t j = 0; j < end - tile; ++j) {
+                            float4 const v = tile_buffer[j];
+                            uint32_t const pr = uint32_t(std::floor(v.x * 1023.0f + 0.5f));
+                            uint32_t const pg = uint32_t(std::floor(v.y * 1023.0f + 0.5f));
+                            uint32_t const pb = uint32_t(std::floor(v.z * 1023.0f + 0.5f));
+                            dst[j] = (pb << 20u) | (pg << 10u) | pr;
+                        }
+                    } else {
+                        half4* UTILS_RESTRICT const dst = static_cast<half4*>(data) + (b * sliceCount) + tile;
+                        for (uint32_t j = 0; j < end - tile; ++j) {
+                            dst[j] = half4{tile_buffer[j]};
+                        }
                     }
                 }
-            });
-            js.run(job);
-        }
+            };
 
-        // TODO: Should we do a runAndRetain() and defer the wait() + texture creation until
-        //       getHwHandle() is invoked?
+            // It doesn't seem to be worth it to spin up the jobsystem for 32^3 LUTs, we do get a benefit
+            // in mobile (e.g. ~6ms to ~4ms), but at the price of spinning all medium cores.
+            // For 64^3 however, we're improving from 112ms to 40ms (Pixel 8)
+            if (UTILS_UNLIKELY(dim > 32)) {
+                auto* job = js.createJob(slices, work);
+                js.run(job);
+            } else {
+                work(js, nullptr);
+            }
+        }
         js.runAndWait(slices);
     }
 
-    //std::chrono::duration<float, std::milli> duration = std::chrono::steady_clock::now() - now;
-    //DLOG(INFO) << "LUT generation time: " << duration.count() << " ms";
-
-    if (converted) {
-        free(data);
-        data = converted;
-        elementSize = sizeof(uint32_t);
+    if (builder->exportCallback) {
+        builder->exportCallback(data, lutElementCount * elementSize, format, type, width, height, depth, builder->exportUser);
     }
 
     // Create texture.
@@ -885,8 +1001,8 @@ FColorGrading::FColorGrading(FEngine& engine, const Builder& builder) {
             width, height, depth,
             PixelBufferDescriptor{
                 data, lutElementCount * elementSize, format, type,
-                        [](void* buffer, size_t, void*) { free(buffer); }
-                        });
+                [](void* buffer, size_t, void*) { free(buffer); }
+            });
 }
 
 FColorGrading::~FColorGrading() noexcept = default;
@@ -895,5 +1011,412 @@ void FColorGrading::terminate(FEngine& engine) {
     DriverApi& driver = engine.getDriverApi();
     driver.destroyTexture(mLutHandle);
 }
+
+float4 FColorGrading::hdrColorAt(Builder const& builder, Config const& config,
+        size_t r, size_t g, size_t b) noexcept {
+
+    float3 v;
+    if (UTILS_UNLIKELY(config.hasAdjustments)) {
+        v = float3{config.precomputedLinear[r], config.precomputedLinear[g], config.precomputedLinear[b]};
+
+        // Purkinje shift ("low-light" vision)
+        v = scotopicAdaptation(v, builder->nightAdaptation);
+
+        // Move to color grading color space and white balance (fused)
+        v = config.combinedInTransform * v;
+
+        // Kill negative values before the next transforms
+        v = max(v, 0.0f);
+
+        // Channel mixer
+        v = channelMixer(v, builder->outRed, builder->outGreen, builder->outBlue);
+
+        // Shadows/mid-tones/highlights
+        v = tonalRanges(v, config.colorGradingLuminance,
+                builder->shadows, builder->midtones, builder->highlights,
+                builder->tonalRanges);
+
+        // The adjustments below behave better in log space
+        v = linear_to_LogC(v);
+
+        // ASC CDL
+        v = colorDecisionList(v, builder->slope, builder->offset, builder->power);
+
+        // Contrast in log space
+        v = contrast(v, builder->contrast, config.contrastOffset);
+
+        // Back to linear space
+        v = LogC_to_linear(v);
+
+        // Vibrance in linear space
+        v = vibrance(v, config.colorGradingLuminance, builder->vibrance);
+
+        // Saturation in linear space
+        v = saturation(v, config.colorGradingLuminance, builder->saturation);
+
+        // Kill negative values before curves
+        v = max(v, 0.0f);
+
+        // RGB curves
+        v = curves(v, builder->shadowGamma, builder->midPoint, builder->highlightScale, config.curvesDenominator);
+    } else {
+        v = config.precomputedInR[r] + config.precomputedInG[g] + config.precomputedInB[b];
+    }
+
+    // Tone mapping
+    if (UTILS_UNLIKELY(builder->luminanceScaling)) {
+        v = luminanceScaling(v, *config.toneMapper, config.colorGradingLuminance);
+    } else {
+        v = (*config.toneMapper)(v);
+    }
+
+    // Go back to display color space
+    v = config.colorGradingOut * v;
+
+    // Apply gamut mapping
+    if (UTILS_UNLIKELY(builder->gamutMapping)) {
+        // TODO: This should depend on the output color space
+        v = gamutMapping_sRGB(v);
+    }
+
+    // TODO: We should convert to the output color space if we use a working color space that's not sRGB
+    // TODO: Allow the user to customize the output color space
+
+    // We need to clamp for the output transfer function
+    v = saturate(v);
+
+    // Apply OETF
+    v = config.oetf(v);
+
+    // Apply custom LUT if provided
+    if (UTILS_UNLIKELY(!builder->customLutData.empty())) {
+        v = applyCustomLut(v, builder->customLutData.data(), builder->customLutDimension);
+    }
+
+    return {v, 0.0f};
+}
+
+#if defined(__ARM_NEON)
+
+void FColorGrading::generateDefaultLUTNeon(FEngine const& engine, void* data,
+        Config const& config, Builder const& builder) noexcept {
+    FILAMENT_TRACING_CALL(FILAMENT_TRACING_CATEGORY_FILAMENT);
+
+    uint32_t const dim = config.lutDimension;
+    assert_invariant((dim & (dim - 1)) == 0); // dim is power of 2
+
+    JobSystem& js = engine.getJobSystem();
+    auto *slices = js.createJob();
+
+    auto const toneMapper = static_cast<const ACESLegacyToneMapper*>(config.toneMapper);
+    for (uint32_t b = 0; b < dim; b++) {
+        auto work = [data, b, &config, toneMapper](JobSystem&, JobSystem::Job*) {
+            FILAMENT_TRACING_NAME(FILAMENT_TRACING_CATEGORY_FILAMENT, "ColorGrading::jobDefaultNeon");
+            uint32_t const dim = config.lutDimension;
+            uint32_t const mask = dim - 1;
+            uint32_t const shift = __builtin_ctz(dim);
+            uint32_t const sliceCount = dim * dim;
+            uint32_t const baseIndex = b << (shift * 2);
+            uint32_t* UTILS_RESTRICT const p = static_cast<uint32_t*>(data) + (b * sliceCount);
+
+            for (uint32_t i = 0; i < sliceCount; i += 4) {
+                uint32_t const i0 = baseIndex + i;
+                uint32_t const i1 = i0 + 1;
+                uint32_t const i2 = i0 + 2;
+                uint32_t const i3 = i0 + 3;
+
+                uint32_t const r0 = i0 & mask;
+                uint32_t const g0 = (i0 >> shift) & mask;
+                uint32_t const b0 = b;
+                uint32_t const r1 = i1 & mask;
+                uint32_t const g1 = (i1 >> shift) & mask;
+                uint32_t const b1 = b;
+                uint32_t const r2 = i2 & mask;
+                uint32_t const g2 = (i2 >> shift) & mask;
+                uint32_t const b2 = b;
+                uint32_t const r3 = i3 & mask;
+                uint32_t const g3 = (i3 >> shift) & mask;
+                uint32_t const b3 = b;
+
+                float3 const v0 = config.precomputedInR[r0] + config.precomputedInG[g0] + config.precomputedInB[b0];
+                float3 const v1 = config.precomputedInR[r1] + config.precomputedInG[g1] + config.precomputedInB[b1];
+                float3 const v2 = config.precomputedInR[r2] + config.precomputedInG[g2] + config.precomputedInB[b2];
+                float3 const v3 = config.precomputedInR[r3] + config.precomputedInG[g3] + config.precomputedInB[b3];
+
+                float32x4_t vr = {v0.r, v1.r, v2.r, v3.r};
+                float32x4_t vg = {v0.g, v1.g, v2.g, v3.g};
+                float32x4_t vb = {v0.b, v1.b, v2.b, v3.b};
+
+                toneMapper->ACESLegacyToneMapper::operator()(vr, vg, vb);
+
+                // config.colorGradingOut
+                float32x4_t cg_r = vmlaq_n_f32(vmlaq_n_f32(vmulq_n_f32(vr, config.colorGradingOut[0][0]), vg, config.colorGradingOut[1][0]), vb, config.colorGradingOut[2][0]);
+                float32x4_t cg_g = vmlaq_n_f32(vmlaq_n_f32(vmulq_n_f32(vr, config.colorGradingOut[0][1]), vg, config.colorGradingOut[1][1]), vb, config.colorGradingOut[2][1]);
+                float32x4_t cg_b = vmlaq_n_f32(vmlaq_n_f32(vmulq_n_f32(vr, config.colorGradingOut[0][2]), vg, config.colorGradingOut[1][2]), vb, config.colorGradingOut[2][2]);
+
+                // saturate
+                cg_r = vmaxq_f32(vminq_f32(cg_r, vdupq_n_f32(1.0f)), vdupq_n_f32(0.0f));
+                cg_g = vmaxq_f32(vminq_f32(cg_g, vdupq_n_f32(1.0f)), vdupq_n_f32(0.0f));
+                cg_b = vmaxq_f32(vminq_f32(cg_b, vdupq_n_f32(1.0f)), vdupq_n_f32(0.0f));
+
+                v_oetf_sRGB(cg_r, cg_g, cg_b);
+
+                uint32x4_t const r_int = vcvtnq_u32_f32(vmulq_n_f32(cg_r, 1023.0f));
+                uint32x4_t const g_int = vcvtnq_u32_f32(vmulq_n_f32(cg_g, 1023.0f));
+                uint32x4_t const b_int = vcvtnq_u32_f32(vmulq_n_f32(cg_b, 1023.0f));
+
+                uint32x4_t const packed = vorrq_u32(vorrq_u32(vshlq_n_u32(b_int, 20), vshlq_n_u32(g_int, 10)), r_int);
+                vst1q_u32(p + i, packed);
+            }
+        };
+
+        if (UTILS_UNLIKELY(dim > 32)) {
+            auto* job = js.createJob(slices, work);
+            js.run(job);
+        } else {
+            work(js, nullptr);
+        }
+    }
+    js.runAndWait(slices);
+}
+
+UTILS_NOINLINE
+void FColorGrading::generateMediumLUTNeon(FEngine const& engine, void* data, Config const& config, Builder const& builder) noexcept {
+    FILAMENT_TRACING_CALL(FILAMENT_TRACING_CATEGORY_FILAMENT);
+
+    bool const isSrgb = (builder->outputColorSpace == Rec709-sRGB-D65);
+    uint32_t const dim = config.lutDimension;
+    assert_invariant((dim & (dim - 1)) == 0); // dim is power of 2
+
+    JobSystem& js = engine.getJobSystem();
+    auto *slices = js.createJob();
+
+    for (uint32_t b = 0; b < dim; b++) {
+        auto work = [data, b, &config, &builder, &isSrgb](JobSystem&, JobSystem::Job*) {
+            FILAMENT_TRACING_NAME(FILAMENT_TRACING_CATEGORY_FILAMENT, "ColorGrading::jobNeon");
+            uint32_t const dim = config.lutDimension;
+            uint32_t const mask = dim - 1;
+            uint32_t const shift = __builtin_ctz(dim);
+            uint32_t const sliceCount = dim * dim;
+            uint32_t const baseIndex = b << (shift * 2);
+            bool const hasAdj = config.hasAdjustments;
+            auto const toneMapper = config.toneMapper;
+
+            constexpr uint32_t TILE_SIZE = 64;
+            alignas(16) float tile_r[TILE_SIZE];
+            alignas(16) float tile_g[TILE_SIZE];
+            alignas(16) float tile_b[TILE_SIZE];
+
+            for (uint32_t tile = 0; tile < sliceCount; tile += TILE_SIZE) {
+                uint32_t const end = std::min(tile + TILE_SIZE, sliceCount);
+                uint32_t const count = end - tile;
+
+                // Loop 1: Pre-ToneMapping Adjustments (Pure NEON)
+                for (uint32_t i = tile, j = 0; j < count; i += 4, j += 4) {
+                    uint32_t const i0 = baseIndex + i;
+                    uint32_t const i1 = i0 + 1;
+                    uint32_t const i2 = i0 + 2;
+                    uint32_t const i3 = i0 + 3;
+
+                    uint32_t const r0 = i0 & mask;
+                    uint32_t const g0 = (i0 >> shift) & mask;
+                    uint32_t const b0 = b;
+                    uint32_t const r1 = i1 & mask;
+                    uint32_t const g1 = (i1 >> shift) & mask;
+                    uint32_t const b1 = b;
+                    uint32_t const r2 = i2 & mask;
+                    uint32_t const g2 = (i2 >> shift) & mask;
+                    uint32_t const b2 = b;
+                    uint32_t const r3 = i3 & mask;
+                    uint32_t const g3 = (i3 >> shift) & mask;
+                    uint32_t const b3 = b;
+
+                    float32x4_t vr, vg, vb;
+
+                    if (hasAdj) {
+                        float32x4_t in_r = {config.precomputedLinear[r0], config.precomputedLinear[r1], config.precomputedLinear[r2], config.precomputedLinear[r3]};
+                        float32x4_t in_g = {config.precomputedLinear[g0], config.precomputedLinear[g1], config.precomputedLinear[g2], config.precomputedLinear[g3]};
+                        float32x4_t in_b = {config.precomputedLinear[b0], config.precomputedLinear[b1], config.precomputedLinear[b2], config.precomputedLinear[b3]};
+
+                        colorGradingAdjustmentsNeon(in_r, in_g, in_b, config, builder);
+
+                        vr = in_r;
+                        vg = in_g;
+                        vb = in_b;
+                    } else {
+                        float3 const v0 = config.precomputedInR[r0] + config.precomputedInG[g0] + config.precomputedInB[b0];
+                        float3 const v1 = config.precomputedInR[r1] + config.precomputedInG[g1] + config.precomputedInB[b1];
+                        float3 const v2 = config.precomputedInR[r2] + config.precomputedInG[g2] + config.precomputedInB[b2];
+                        float3 const v3 = config.precomputedInR[r3] + config.precomputedInG[g3] + config.precomputedInB[b3];
+
+                        vr = float32x4_t{v0.r, v1.r, v2.r, v3.r};
+                        vg = float32x4_t{v0.g, v1.g, v2.g, v3.g};
+                        vb = float32x4_t{v0.b, v1.b, v2.b, v3.b};
+                    }
+
+                    vst1q_f32(&tile_r[j], vr);
+                    vst1q_f32(&tile_g[j], vg);
+                    vst1q_f32(&tile_b[j], vb);
+                }
+
+                // Loop 2: NEON Tone Mapping
+                bool const lumScaling = builder->luminanceScaling;
+                for (uint32_t j = 0; j < count; j += 4) {
+                    float32x4_t vr = vld1q_f32(&tile_r[j]);
+                    float32x4_t vg = vld1q_f32(&tile_g[j]);
+                    float32x4_t vb = vld1q_f32(&tile_b[j]);
+                    if (UTILS_UNLIKELY(lumScaling)) {
+                        luminanceScalingNeon(vr, vg, vb, *toneMapper, config.colorGradingLuminance);
+                    } else {
+                        (*toneMapper)(vr, vg, vb);
+                    }
+                    vst1q_f32(&tile_r[j], vr);
+                    vst1q_f32(&tile_g[j], vg);
+                    vst1q_f32(&tile_b[j], vb);
+                }
+
+                // Loop 3: Post-ToneMapping NEON Math
+                for (uint32_t j = 0; j < count; j += 4) {
+                    float32x4_t const tm_r = vld1q_f32(&tile_r[j]);
+                    float32x4_t const tm_g = vld1q_f32(&tile_g[j]);
+                    float32x4_t const tm_b = vld1q_f32(&tile_b[j]);
+
+                    float32x4_t cg_r = vmlaq_n_f32(vmlaq_n_f32(vmulq_n_f32(tm_r, config.colorGradingOut[0][0]), tm_g, config.colorGradingOut[1][0]), tm_b, config.colorGradingOut[2][0]);
+                    float32x4_t cg_g = vmlaq_n_f32(vmlaq_n_f32(vmulq_n_f32(tm_r, config.colorGradingOut[0][1]), tm_g, config.colorGradingOut[1][1]), tm_b, config.colorGradingOut[2][1]);
+                    float32x4_t cg_b = vmlaq_n_f32(vmlaq_n_f32(vmulq_n_f32(tm_r, config.colorGradingOut[0][2]), tm_g, config.colorGradingOut[1][2]), tm_b, config.colorGradingOut[2][2]);
+
+                    if (UTILS_UNLIKELY(builder->gamutMapping)) {
+                        auto process = [](float const r, float const g, float const b) {
+                            return gamutMapping_sRGB(float3{r, g, b});
+                        };
+
+                        float3 const p0 = process(vgetq_lane_f32(cg_r, 0), vgetq_lane_f32(cg_g, 0), vgetq_lane_f32(cg_b, 0));
+                        float3 const p1 = process(vgetq_lane_f32(cg_r, 1), vgetq_lane_f32(cg_g, 1), vgetq_lane_f32(cg_b, 1));
+                        float3 const p2 = process(vgetq_lane_f32(cg_r, 2), vgetq_lane_f32(cg_g, 2), vgetq_lane_f32(cg_b, 2));
+                        float3 const p3 = process(vgetq_lane_f32(cg_r, 3), vgetq_lane_f32(cg_g, 3), vgetq_lane_f32(cg_b, 3));
+
+                        cg_r = float32x4_t{p0.r, p1.r, p2.r, p3.r};
+                        cg_g = float32x4_t{p0.g, p1.g, p2.g, p3.g};
+                        cg_b = float32x4_t{p0.b, p1.b, p2.b, p3.b};
+                    }
+
+                    cg_r = vmaxq_f32(vminq_f32(cg_r, vdupq_n_f32(1.0f)), vdupq_n_f32(0.0f));
+                    cg_g = vmaxq_f32(vminq_f32(cg_g, vdupq_n_f32(1.0f)), vdupq_n_f32(0.0f));
+                    cg_b = vmaxq_f32(vminq_f32(cg_b, vdupq_n_f32(1.0f)), vdupq_n_f32(0.0f));
+
+                    if (UTILS_LIKELY(isSrgb)) {
+                        v_oetf_sRGB(cg_r, cg_g, cg_b);
+                    }
+
+                    if (UTILS_UNLIKELY(!builder->customLutData.empty())) {
+                        auto const* clData = builder->customLutData.data();
+                        uint8_t const clDim = builder->customLutDimension;
+
+                        auto process = [clData, clDim](float const r, float const g, float const b) {
+                            return applyCustomLut(float3{r, g, b}, clData, clDim);
+                        };
+
+                        float3 const p0 = process(vgetq_lane_f32(cg_r, 0), vgetq_lane_f32(cg_g, 0), vgetq_lane_f32(cg_b, 0));
+                        float3 const p1 = process(vgetq_lane_f32(cg_r, 1), vgetq_lane_f32(cg_g, 1), vgetq_lane_f32(cg_b, 1));
+                        float3 const p2 = process(vgetq_lane_f32(cg_r, 2), vgetq_lane_f32(cg_g, 2), vgetq_lane_f32(cg_b, 2));
+                        float3 const p3 = process(vgetq_lane_f32(cg_r, 3), vgetq_lane_f32(cg_g, 3), vgetq_lane_f32(cg_b, 3));
+
+                        cg_r = float32x4_t{p0.r, p1.r, p2.r, p3.r};
+                        cg_g = float32x4_t{p0.g, p1.g, p2.g, p3.g};
+                        cg_b = float32x4_t{p0.b, p1.b, p2.b, p3.b};
+                    }
+
+                    vst1q_f32(&tile_r[j], cg_r);
+                    vst1q_f32(&tile_g[j], cg_g);
+                    vst1q_f32(&tile_b[j], cg_b);
+                }
+
+                // Loop 4: Fused Packing Epilogue
+                uint32_t* UTILS_RESTRICT const p = static_cast<uint32_t*>(data) + (b * sliceCount);
+                for (uint32_t j = 0; j < count; j += 4) {
+                    float32x4_t const cg_r = vld1q_f32(&tile_r[j]);
+                    float32x4_t const cg_g = vld1q_f32(&tile_g[j]);
+                    float32x4_t const cg_b = vld1q_f32(&tile_b[j]);
+
+                    uint32x4_t const r_int = vcvtnq_u32_f32(vmulq_n_f32(cg_r, 1023.0f));
+                    uint32x4_t const g_int = vcvtnq_u32_f32(vmulq_n_f32(cg_g, 1023.0f));
+                    uint32x4_t const b_int = vcvtnq_u32_f32(vmulq_n_f32(cg_b, 1023.0f));
+
+                    uint32x4_t const packed = vorrq_u32(vorrq_u32(vshlq_n_u32(b_int, 20), vshlq_n_u32(g_int, 10)), r_int);
+                    vst1q_u32(p + tile + j, packed);
+                }
+            }
+        };
+
+        if (UTILS_UNLIKELY(dim > 32)) {
+            auto* job = js.createJob(slices, work);
+            js.run(job);
+        } else {
+            work(js, nullptr);
+        }
+    }
+    js.runAndWait(slices);
+}
+
+UTILS_ALWAYS_INLINE
+inline void FColorGrading::colorGradingAdjustmentsNeon(float32x4_t& vr, float32x4_t& vg, float32x4_t& vb,
+        Config const& config, Builder const& builder) noexcept {
+    float32x4_t in_r = vr;
+    float32x4_t in_g = vg;
+    float32x4_t in_b = vb;
+
+    if (UTILS_UNLIKELY(builder->nightAdaptation != 0.0f)) {
+        v_scotopicAdaptation(in_r, in_g, in_b, builder->nightAdaptation);
+    }
+
+    // config.combinedInTransform * v
+    float32x4_t c_r = vmlaq_n_f32(vmlaq_n_f32(vmulq_n_f32(in_r, config.combinedInTransform[0][0]), in_g, config.combinedInTransform[1][0]), in_b, config.combinedInTransform[2][0]);
+    float32x4_t c_g = vmlaq_n_f32(vmlaq_n_f32(vmulq_n_f32(in_r, config.combinedInTransform[0][1]), in_g, config.combinedInTransform[1][1]), in_b, config.combinedInTransform[2][1]);
+    float32x4_t c_b = vmlaq_n_f32(vmlaq_n_f32(vmulq_n_f32(in_r, config.combinedInTransform[0][2]), in_g, config.combinedInTransform[1][2]), in_b, config.combinedInTransform[2][2]);
+
+    // max(v, 0.0f)
+    c_r = vmaxq_f32(c_r, vdupq_n_f32(0.0f));
+    c_g = vmaxq_f32(c_g, vdupq_n_f32(0.0f));
+    c_b = vmaxq_f32(c_b, vdupq_n_f32(0.0f));
+
+    // channelMixer
+    v_channelMixer(c_r, c_g, c_b, builder->outRed, builder->outGreen, builder->outBlue);
+
+    // tonalRanges
+    v_tonalRanges(c_r, c_g, c_b, config.colorGradingLuminance, builder->tonalRanges, builder->shadows, builder->midtones, builder->highlights);
+
+    // linear_to_LogC
+    float32x4_t const logc_r = v_toLogC(c_r);
+    float32x4_t const logc_g = v_toLogC(c_g);
+    float32x4_t const logc_b = v_toLogC(c_b);
+
+    // ASC CDL
+    float32x4_t cdl_r = v_cdl(logc_r, builder->slope.r, builder->offset.r, builder->power.r);
+    float32x4_t cdl_g = v_cdl(logc_g, builder->slope.g, builder->offset.g, builder->power.g);
+    float32x4_t cdl_b = v_cdl(logc_b, builder->slope.b, builder->offset.b, builder->power.b);
+
+    // contrast
+    v_contrast(cdl_r, cdl_g, cdl_b, builder->contrast, config.contrastOffset);
+
+    // LogC_to_linear
+    float32x4_t lin_r = v_toLinear(cdl_r);
+    float32x4_t lin_g = v_toLinear(cdl_g);
+    float32x4_t lin_b = v_toLinear(cdl_b);
+
+    // vibrance
+    v_vibrance(lin_r, lin_g, lin_b, builder->vibrance, config.colorGradingLuminance);
+
+    // saturation
+    v_saturation(lin_r, lin_g, lin_b, builder->saturation, config.colorGradingLuminance);
+
+    // curves
+    v_curves(lin_r, lin_g, lin_b, builder->shadowGamma, builder->midPoint, builder->highlightScale, config.curvesDenominator);
+
+    vr = lin_r;
+    vg = lin_g;
+    vb = lin_b;
+}
+
+#endif
 
 } //namespace filament

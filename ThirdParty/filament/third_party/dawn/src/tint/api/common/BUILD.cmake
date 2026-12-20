@@ -40,9 +40,15 @@
 ################################################################################
 tint_add_target(tint_api_common lib
   api/common/binding_point.h
+  api/common/bindings.h
   api/common/override_id.h
+  api/common/resource_table_config.h
+  api/common/resource_type.h
+  api/common/subgroup_matrix.h
+  api/common/substitute_overrides_config.h
   api/common/vertex_pulling_config.cc
   api/common/vertex_pulling_config.h
+  api/common/workgroup_info.h
 )
 
 tint_target_add_dependencies(tint_api_common lib
@@ -52,6 +58,7 @@ tint_target_add_dependencies(tint_api_common lib
   tint_utils_macros
   tint_utils_math
   tint_utils_memory
+  tint_utils_reflection
   tint_utils_rtti
 )
 
@@ -77,6 +84,7 @@ tint_target_add_dependencies(tint_api_common_test test
   tint_utils_macros
   tint_utils_math
   tint_utils_memory
+  tint_utils_reflection
   tint_utils_rtti
 )
 

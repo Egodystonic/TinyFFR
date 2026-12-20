@@ -14,6 +14,28 @@ typedef View* ViewDescriptorHandle;
 typedef filament::Fence* FenceHandle;
 typedef RenderTarget* RenderTargetHandle;
 
+PushSafeStructPacking
+struct ViewQualityConfiguration {
+	int32_t ShadowFidelityLevel;
+	int32_t ScreenSpaceEffectsLevel;
+	int32_t AntiAliasingMode;
+	int32_t AmbientOcclusionQuality;
+	float_t AmbientOcclusionStrength;
+	interop_bool PostProcessingEnabled;
+	float_t InternalResolutionScalar;
+	int32_t HdrColorPrecision;
+	interop_bool ShadowsEnabled;
+	int32_t BloomQuality;
+	float_t BloomStrength;
+	int32_t DepthOfFieldQuality;
+	float_t DepthOfFieldStrength;
+	interop_bool Dithering;
+	interop_bool GuardBand;
+	uint8_t VsmMsaaSamples;
+};
+PopSafeStructPacking
+static_assert(sizeof(ViewQualityConfiguration) == 49);
+
 class native_impl_render {
 public:
 	static void allocate_swap_chain(WindowHandle window, SwapChainHandle* outSwapChain);

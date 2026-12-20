@@ -30,32 +30,47 @@
 
 #include <memory>
 #include <mutex>
-#include <queue>
 #include <string>
-#include <utility>
 #include <vector>
 
-#include "dawn/common/MutexProtected.h"
-#include "dawn/common/SerialQueue.h"
-#include "dawn/native/Commands.h"
-#include "dawn/native/Device.h"
-#include "dawn/native/dawn_platform.h"
-#include "dawn/native/vulkan/CommandRecordingContextVk.h"
-#include "dawn/native/vulkan/DescriptorSetAllocator.h"
-#include "dawn/native/vulkan/Forward.h"
-#include "dawn/native/vulkan/VulkanFunctions.h"
-#include "dawn/native/vulkan/VulkanInfo.h"
-
-#include "dawn/native/vulkan/external_memory/MemoryService.h"
-#include "dawn/native/vulkan/external_semaphore/SemaphoreService.h"
+#include "src/dawn/common/MutexProtected.h"
+#include "src/dawn/common/SerialQueue.h"
+#include "src/dawn/native/Device.h"
+#include "src/dawn/native/dawn_platform.h"
+#include "src/dawn/native/vulkan/CommandRecordingContextVk.h"
+#include "src/dawn/native/vulkan/DescriptorSetAllocator.h"
+#include "src/dawn/native/vulkan/Forward.h"
+#include "src/dawn/native/vulkan/VulkanFunctions.h"
+#include "src/dawn/native/vulkan/VulkanInfo.h"
+#include "src/dawn/native/vulkan/external_memory/MemoryService.h"
+#include "src/dawn/native/vulkan/external_semaphore/SemaphoreService.h"
 
 namespace dawn::native::vulkan {
 
 class BufferUploader;
 class FencedDeleter;
 class FramebufferCache;
+class FramebufferFetchHelper;
 class RenderPassCache;
 class ResourceMemoryAllocator;
+
+// Describes what method should be used for submitting render passes
+enum class VulkanRenderPassType {
+    // Vulkan 1.0
+    CreateRenderPass,
+    // VK_KHR_create_renderpass2 or Vulkan 1.2
+    CreateRenderPass2,
+    // VK_KHR_dynamic_rendering or Vulkan 1.3
+    DynamicRendering,
+};
+
+enum class VulkanFramebufferFetchMode {
+    kDisabled,
+    // Uses VK_EXT_rasterization_order_attachment_access.
+    kCoherentExt,
+    // Uses a subpass self dependency on coherent hardware.
+    kCoherentSelfDep,
+};
 
 class Device final : public DeviceBase {
   public:
@@ -75,14 +90,18 @@ class Device final : public DeviceBase {
     const VulkanGlobalInfo& GetGlobalInfo() const;
     VkDevice GetVkDevice() const;
     uint32_t GetGraphicsQueueFamily() const;
+    const VkDescriptorSetLayout& GetResourceTableLayout() const;
+    FramebufferFetchHelper* GetFramebufferFetchHelper();
 
-    MutexProtected<FencedDeleter>& GetFencedDeleter() const;
+    Ref<FencedDeleter>& GetFencedDeleter();
     FramebufferCache* GetFramebufferCache() const;
     RenderPassCache* GetRenderPassCache() const;
     MutexProtected<ResourceMemoryAllocator>& GetResourceMemoryAllocator() const;
     external_semaphore::Service* GetExternalSemaphoreService() const;
 
     void EnqueueDeferredDeallocation(DescriptorSetAllocator* allocator);
+
+    void CacheStaticSampler(const Ref<Sampler>& s);
 
     // Dawn Native API
 
@@ -106,14 +125,14 @@ class Device final : public DeviceBase {
                                        BufferBase* destination,
                                        uint64_t destinationOffset,
                                        uint64_t size) override;
-    MaybeError CopyFromStagingToTextureImpl(const BufferBase* source,
+    MaybeError CopyFromStagingToTextureImpl(BufferBase* source,
                                             const TexelCopyBufferLayout& src,
                                             const TextureCopy& dst,
                                             const Extent3D& copySizePixels) override;
 
-    // Return the fixed subgroup size to use for compute shaders on this device or 0 if none
-    // needs to be set.
-    uint32_t GetComputeSubgroupSize() const;
+    // Return the fixed subgroup size to use for compute shaders on this device or std::nullopt
+    // if none needs to be set.
+    std::optional<uint32_t> GetComputeSubgroupSize() const;
 
     uint32_t GetOptimalBytesPerRowAlignment() const override;
     uint64_t GetOptimalBufferToTextureCopyOffsetAlignment() const override;
@@ -126,6 +145,9 @@ class Device final : public DeviceBase {
     bool ReduceMemoryUsageImpl() override;
     void PerformIdleTasksImpl() override;
 
+    std::optional<DeviceGuard> UseGuardForCreateBindGroup() override;
+    std::optional<DeviceGuard> UseGuardForCreateBindGroupLayout() override;
+
     void OnDebugMessage(std::string message);
 
     // Used to associate this device with validation layer messages.
@@ -134,8 +156,13 @@ class Device final : public DeviceBase {
     bool CanAddStorageUsageToBufferWithoutSideEffects(wgpu::BufferUsage storageUsage,
                                                       wgpu::BufferUsage originalUsage,
                                                       size_t bufferSize) const override;
+    bool NeedsStaticSamplerForExternalTexture() const override;
 
-    QuerySetBase* GetEmptyPassQuerySet();
+    MaybeError PrepareEmptyPassQuerySet(CommandRecordingContext* recordingContext);
+    Ref<QuerySetBase> UseEmptyPassQuerySet();
+
+    VulkanRenderPassType GetRenderPassType() const { return mRenderPassType; }
+    VulkanFramebufferFetchMode GetFramebufferFetchMode() const { return mFramebufferFetchMode; }
 
   private:
     Device(AdapterBase* adapter,
@@ -144,20 +171,21 @@ class Device final : public DeviceBase {
            Ref<DeviceBase::DeviceLostEvent>&& lostEvent);
 
     ResultOrError<Ref<BindGroupBase>> CreateBindGroupImpl(
-        const BindGroupDescriptor* descriptor) override;
+        const UnpackedPtr<BindGroupDescriptor>& descriptor) override;
     ResultOrError<Ref<BindGroupLayoutInternalBase>> CreateBindGroupLayoutImpl(
-        const BindGroupLayoutDescriptor* descriptor) override;
+        const UnpackedPtr<BindGroupLayoutDescriptor>& descriptor) override;
     ResultOrError<Ref<BufferBase>> CreateBufferImpl(
         const UnpackedPtr<BufferDescriptor>& descriptor) override;
     ResultOrError<Ref<PipelineLayoutBase>> CreatePipelineLayoutImpl(
         const UnpackedPtr<PipelineLayoutDescriptor>& descriptor) override;
     ResultOrError<Ref<QuerySetBase>> CreateQuerySetImpl(
         const QuerySetDescriptor* descriptor) override;
+    ResultOrError<Ref<ResourceTableBase>> CreateResourceTableImpl(
+        const ResourceTableDescriptor* descriptor) override;
     ResultOrError<Ref<SamplerBase>> CreateSamplerImpl(const SamplerDescriptor* descriptor) override;
     ResultOrError<Ref<ShaderModuleBase>> CreateShaderModuleImpl(
         const UnpackedPtr<ShaderModuleDescriptor>& descriptor,
-        const std::vector<tint::wgsl::Extension>& internalExtensions,
-        ShaderModuleParseResult* parseResult) override;
+        const std::vector<tint::wgsl::Extension>& internalExtensions) override;
     ResultOrError<Ref<SwapChainBase>> CreateSwapChainImpl(
         Surface* surface,
         SwapChainBase* previousSwapChain,
@@ -167,6 +195,9 @@ class Device final : public DeviceBase {
     ResultOrError<Ref<TextureViewBase>> CreateTextureViewImpl(
         TextureBase* texture,
         const UnpackedPtr<TextureViewDescriptor>& descriptor) override;
+    ResultOrError<Ref<TexelBufferViewBase>> CreateTexelBufferViewImpl(
+        BufferBase* buffer,
+        const UnpackedPtr<TexelBufferViewDescriptor>& descriptor) override;
     Ref<ComputePipelineBase> CreateUninitializedComputePipelineImpl(
         const UnpackedPtr<ComputePipelineDescriptor>& descriptor) override;
     Ref<RenderPipelineBase> CreateUninitializedRenderPipelineImpl(
@@ -182,11 +213,12 @@ class Device final : public DeviceBase {
 
     ResultOrError<VulkanDeviceKnobs> CreateDevice(VkPhysicalDevice vkPhysicalDevice);
 
-    MaybeError CheckDebugLayerAndGenerateErrors();
     void AppendDebugLayerMessages(ErrorData* error) override;
-    void CheckDebugMessagesAfterDestruction() const;
+    std::vector<std::string> AcquireDebugLayerMessages();
+    MaybeError CheckDebugLayerAndGenerateErrors();
+    void CheckDebugMessagesAfterDestruction();
 
-    void DestroyImpl() override;
+    void DestroyImpl(DestroyReason reason) override;
     MaybeError GetAHardwareBufferPropertiesImpl(void* handle, AHardwareBufferProperties* properties)
         const override;
 
@@ -198,26 +230,34 @@ class Device final : public DeviceBase {
     VkDevice mVkDevice = VK_NULL_HANDLE;
     uint32_t mMainQueueFamily = 0;
 
+    VkDescriptorSetLayout mResourceTableLayout = VK_NULL_HANDLE;
+    std::unique_ptr<FramebufferFetchHelper> mFramebufferFetchHelper;
+
     // Entries can be appended without holding the device mutex.
     MutexProtected<SerialQueue<ExecutionSerial, Ref<DescriptorSetAllocator>>>
         mDescriptorAllocatorsPendingDeallocation;
-    std::unique_ptr<MutexProtected<FencedDeleter>> mDeleter;
+    Ref<FencedDeleter> mDeleter;
     std::unique_ptr<MutexProtected<ResourceMemoryAllocator>> mResourceMemoryAllocator;
     std::unique_ptr<FramebufferCache> mFramebufferCache;
     std::unique_ptr<RenderPassCache> mRenderPassCache;
+    absl::flat_hash_set<Ref<Sampler>> mStaticSamplerCache;
 
     std::unique_ptr<external_memory::Service> mExternalMemoryService;
     std::unique_ptr<external_semaphore::Service> mExternalSemaphoreService;
 
     // For capturing messages generated by the Vulkan debug layer.
     const std::string mDebugPrefix;
-    std::vector<std::string> mDebugMessages;
+    MutexProtected<std::vector<std::string>> mDebugMessages;
 
     std::once_flag mMonolithicPipelineCacheFlag;
     Ref<PipelineCache> mMonolithicPipelineCache;
 
     Ref<QuerySetBase> mEmptyPassQuerySet;
+    bool mEmptyPassQuerySetNeedsReset = true;
     std::atomic<uint64_t> mNextTextureViewId = 1;
+
+    VulkanRenderPassType mRenderPassType = VulkanRenderPassType::CreateRenderPass;
+    VulkanFramebufferFetchMode mFramebufferFetchMode = VulkanFramebufferFetchMode::kDisabled;
 
     MaybeError ImportExternalImage(const ExternalImageDescriptorVk* descriptor,
                                    ExternalMemoryHandle memoryHandle,

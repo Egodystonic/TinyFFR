@@ -33,16 +33,14 @@ struct GLDescriptorSetLayout : public HwDescriptorSetLayout, public DescriptorSe
     explicit GLDescriptorSetLayout(DescriptorSetLayout&& layout) noexcept
             : DescriptorSetLayout(std::move(layout)) {
 
-        std::sort(bindings.begin(), bindings.end(),
+        std::sort(descriptors.begin(), descriptors.end(),
                 [](auto&& lhs, auto&& rhs){
             return lhs.binding < rhs.binding;
         });
 
-        auto p = std::max_element(bindings.cbegin(), bindings.cend(),
-                [](auto const& lhs, auto const& rhs) {
-            return lhs.binding < rhs.binding;
-        });
-        maxDescriptorBinding = p->binding;
+        if (!descriptors.empty()) {
+            maxDescriptorBinding = descriptors.back().binding;
+        }
     }
     uint8_t maxDescriptorBinding = 0;
 };

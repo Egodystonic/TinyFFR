@@ -16,14 +16,15 @@
 
 #include "OpenGLProgram.h"
 
-#include "GLUtils.h"
 #include "GLTexture.h"
+#include "GLUtils.h"
 #include "OpenGLDriver.h"
+#include "OpenGLState.h"
 #include "ShaderCompilerService.h"
 
 #include <backend/DriverEnums.h>
-#include <backend/Program.h>
 #include <backend/Handle.h>
+#include <backend/Program.h>
 
 #include <private/utils/Tracing.h>
 
@@ -35,10 +36,10 @@
 
 #include <algorithm>
 #include <array>
-#include <algorithm>
 #include <new>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 #include <stddef.h>
 #include <stdint.h>
@@ -56,11 +57,51 @@ struct OpenGLProgram::LazyInitializationData {
     FixedCapacityVector<Program::PushConstant> fragmentPushConstants;
 };
 
+namespace {
+
+// Number of 'uint32_t' read out of the uniform buffer for a *single* element of a uniform of
+// the given type. This must match exactly what the glUniform*v() calls in updateUniforms()
+// consume, in particular MAT3 is read as a std140 mat3, i.e. 3 columns of 4 floats.
+// Returns 0 for types we don't upload (STRUCT) and for out-of-range values.
+constexpr uint32_t getUniformWordCount(UniformType const type) noexcept {
+    switch (type) {
+        case UniformType::BOOL:
+        case UniformType::FLOAT:
+        case UniformType::INT:
+        case UniformType::UINT:
+            return 1;
+        case UniformType::BOOL2:
+        case UniformType::FLOAT2:
+        case UniformType::INT2:
+        case UniformType::UINT2:
+            return 2;
+        case UniformType::BOOL3:
+        case UniformType::FLOAT3:
+        case UniformType::INT3:
+        case UniformType::UINT3:
+            return 3;
+        case UniformType::BOOL4:
+        case UniformType::FLOAT4:
+        case UniformType::INT4:
+        case UniformType::UINT4:
+            return 4;
+        case UniformType::MAT3:
+            return 12;  // std140 mat3: 3 columns of vec4
+        case UniformType::MAT4:
+            return 16;
+        case UniformType::STRUCT:
+            break;      // not supported
+    }
+    return 0;
+}
+
+} // anonymous namespace
+
 
 OpenGLProgram::OpenGLProgram() noexcept = default;
 
 OpenGLProgram::OpenGLProgram(OpenGLDriver& gld, Program&& program) noexcept
-        : HwProgram(std::move(program.getName())), mRec709Location(-1) {
+        : HwProgram(std::move(program.getName())), mRec709Location(-1), mPushConstantFragmentStageOffset(0) {
     auto* const lazyInitializationData = new(std::nothrow) LazyInitializationData();
     if (UTILS_UNLIKELY(gld.getContext().isES2())) {
         lazyInitializationData->bindingUniformInfo = std::move(program.getBindingUniformInfo());
@@ -111,7 +152,7 @@ void OpenGLProgram::initialize(OpenGLDriver& gld) {
     assert_invariant(mToken == nullptr);
     if (gl.program) {
         assert_invariant(lazyInitializationData);
-        initializeProgramState(gld.getContext(), gl.program, *lazyInitializationData);
+        initializeProgramState(gld.getBackendState(), gl.program, *lazyInitializationData);
         delete lazyInitializationData;
     }
 }
@@ -120,7 +161,7 @@ void OpenGLProgram::initialize(OpenGLDriver& gld) {
  * Initializes our internal state from a valid program. This must only be called after
  * checkProgramStatus() has been successfully called.
  */
-void OpenGLProgram::initializeProgramState(OpenGLContext& context, GLuint program,
+void OpenGLProgram::initializeProgramState(OpenGLState& gls, GLuint program,
         LazyInitializationData& lazyInitializationData) {
     FILAMENT_TRACING_CALL(FILAMENT_TRACING_CATEGORY_FILAMENT);
 
@@ -138,7 +179,7 @@ void OpenGLProgram::initializeProgramState(OpenGLContext& context, GLuint progra
     GLuint binding = 0;
 
     // needed for samplers
-    context.useProgram(program);
+    gls.useProgram(program);
 
     UTILS_NOUNROLL
     for (descriptor_set_t set = 0; set < MAX_DESCRIPTOR_SET_COUNT; set++) {
@@ -148,10 +189,19 @@ void OpenGLProgram::initializeProgramState(OpenGLContext& context, GLuint progra
                 case DescriptorType::SHADER_STORAGE_BUFFER: {
                     if (!entry.name.empty()) {
 #ifndef FILAMENT_SILENCE_NOT_SUPPORTED_BY_ES2
-                        if (UTILS_LIKELY(!context.isES2())) {
+                        if (UTILS_LIKELY(!gls.isES2())) {
                             GLuint const index = glGetUniformBlockIndex(program,
                                     entry.name.c_str());
-                            if (index != GL_INVALID_INDEX) {
+                            // `binding` is the buffer binding point we assign to this
+                            // descriptor; GLDescriptorSet::bind() reads it back and uses it to
+                            // index OpenGLState's per-target buffer binding cache, which has
+                            // MAX_BUFFER_BINDINGS entries. The descriptor list comes from the
+                            // material file (see ChunkDescriptorBindingsInfo) and can name the
+                            // same uniform block repeatedly, in which case glGetUniformBlockIndex
+                            // succeeds every time and this counter keeps growing, so it has to be
+                            // capped here. Descriptors past the cap are simply not bound.
+                            if (index != GL_INVALID_INDEX &&
+                                    UTILS_LIKELY(binding < OpenGLState::MAX_BUFFER_BINDINGS)) {
                                 // this can fail if the program doesn't use this descriptor
                                 glUniformBlockBinding(program, index, binding);
                                 mBindingMap.insert(set, entry.binding,
@@ -167,8 +217,15 @@ void OpenGLProgram::initializeProgramState(OpenGLContext& context, GLuint progra
                                 return std::get<1>(item) == name;
                             });
                             if (pos != lazyInitializationData.bindingUniformInfo.end()) {
-                                binding = std::get<0>(*pos);
-                                mBindingMap.insert(set, entry.binding, { binding, entry.type });
+                                // This index comes from the material file and is used as the
+                                // binding point for this buffer; GLDescriptorSet::bind() reads
+                                // it back and passes it to updateUniforms(), where it indexes
+                                // mUniformsRecords. It must be in range.
+                                uint8_t const uniformBufferIndex = std::get<0>(*pos);
+                                if (UTILS_LIKELY(uniformBufferIndex < Program::UNIFORM_BINDING_COUNT)) {
+                                    binding = uniformBufferIndex;
+                                    mBindingMap.insert(set, entry.binding, { binding, entry.type });
+                                }
                             }
                         }
                     }
@@ -202,7 +259,16 @@ void OpenGLProgram::initializeProgramState(OpenGLContext& context, GLuint progra
                 case DescriptorType::SAMPLER_EXTERNAL: {
                     if (!entry.name.empty()) {
                         GLint const loc = glGetUniformLocation(program, entry.name.c_str());
-                        if (loc >= 0) {
+                        // `tmu` is the texture unit we assign to this sampler;
+                        // GLDescriptorSet::bind() reads it back and uses it to index
+                        // OpenGLState's texture unit cache, which has MAX_TEXTURE_UNIT_COUNT
+                        // entries. The descriptor list comes from the material file (see
+                        // ChunkDescriptorBindingsInfo) and can name the same sampler
+                        // repeatedly, in which case glGetUniformLocation returns the same
+                        // valid location every time and this counter keeps growing, so it has
+                        // to be capped here. Descriptors past the cap are simply not bound.
+                        if (loc >= 0 &&
+                                UTILS_LIKELY(tmu < OpenGLState::MAX_TEXTURE_UNIT_COUNT)) {
                             // this can fail if the program doesn't use this descriptor
                             mBindingMap.insert(set, entry.binding, { tmu, entry.type });
                             glUniform1i(loc, GLint(tmu));
@@ -218,11 +284,14 @@ void OpenGLProgram::initializeProgramState(OpenGLContext& context, GLuint progra
         CHECK_GL_ERROR()
     }
 
-    if (context.isES2()) {
+    if (gls.isES2()) {
         // ES2 initialization of (fake) UBOs
         UniformsRecord* const uniformsRecords = new(std::nothrow) UniformsRecord[Program::UNIFORM_BINDING_COUNT];
         UTILS_NOUNROLL
         for (auto&& [index, name, uniforms] : lazyInitializationData.bindingUniformInfo) {
+            if (UTILS_VERY_UNLIKELY(index >= Program::UNIFORM_BINDING_COUNT)) {
+                continue;
+            }
             uniformsRecords[index].locations.reserve(uniforms.size());
             uniformsRecords[index].locations.resize(uniforms.size());
             for (size_t j = 0, c = uniforms.size(); j < c; j++) {
@@ -253,8 +322,14 @@ void OpenGLProgram::initializeProgramState(OpenGLContext& context, GLuint progra
         mPushConstants.reserve(totalConstantCount);
         mPushConstantFragmentStageOffset = vertexConstants.size();
         auto const transformAndAdd = [&](Program::PushConstant const& constant) {
-            GLint const loc = glGetUniformLocation(program, constant.name.c_str());
-            mPushConstants.push_back({loc, constant.type});
+            if (!constant.name.empty()) {
+                GLint const loc = glGetUniformLocation(program, constant.name.c_str());
+                mPushConstants.push_back({loc, constant.type});
+            } else {
+                // If the constant is not named, then we assume it will not be referenced in this
+                // program.
+                mPushConstants.push_back({ -1, constant.type });
+            }
         };
         std::for_each(vertexConstants.cbegin(), vertexConstants.cend(), transformAndAdd);
         std::for_each(fragmentConstants.cbegin(), fragmentConstants.cend(), transformAndAdd);
@@ -262,10 +337,18 @@ void OpenGLProgram::initializeProgramState(OpenGLContext& context, GLuint progra
 }
 
 void OpenGLProgram::updateUniforms(
-        uint32_t const index, GLuint const id, void const* buffer,
+        uint32_t const index, GLuint const id, void const* buffer, uint32_t const size,
         uint16_t const age, uint32_t const offset) const noexcept {
     assert_invariant(mUniformsRecords);
     assert_invariant(buffer);
+
+    // `index` is the binding point recorded in mBindingMap, which for ES2 comes from the
+    // material file (see ChunkBindingUniformInfo::unflatten). Both the parser and
+    // initializeProgramState() reject out-of-range values, check again here because this is
+    // what indexes mUniformsRecords, which has exactly UNIFORM_BINDING_COUNT entries.
+    if (UTILS_VERY_UNLIKELY(index >= Program::UNIFORM_BINDING_COUNT)) {
+        return;
+    }
 
     // only update the uniforms if the UBO has changed since last time we updated
     UniformsRecord const& records = mUniformsRecords[index];
@@ -279,7 +362,16 @@ void OpenGLProgram::updateUniforms(
     assert_invariant(records.uniforms.size() == records.locations.size());
 
     // apply the offset to the buffer
+    if (UTILS_VERY_UNLIKELY(offset > size)) {
+        // the dynamic offset is past the end of the buffer, there is nothing we can read
+        return;
+    }
     buffer = static_cast<char const*>(buffer) + offset;
+
+    // number of 'uint32_t' readable at `buffer`; u.offset and u.size come verbatim from the
+    // material file and are not validated at parse time (the size of the buffer isn't known
+    // then), so every read below must be checked against this.
+    uint32_t const availableWords = uint32_t((size - offset) / sizeof(uint32_t));
 
     for (size_t i = 0, c = records.uniforms.size(); i < c; i++) {
         Program::Uniform const& u = records.uniforms[i];
@@ -289,7 +381,15 @@ void OpenGLProgram::updateUniforms(
         if (loc < 0 || loc == mRec709Location) {
             continue;
         }
-        // u.offset is in 'uint32_t' units
+        // u.offset is in 'uint32_t' units. Both terms are small (u.offset is a uint16_t and
+        // u.size a uint8_t), so this cannot overflow.
+        uint32_t const wordCount = uint32_t(u.size) * getUniformWordCount(u.type);
+        if (UTILS_VERY_UNLIKELY(!wordCount || uint32_t(u.offset) + wordCount > availableWords)) {
+            // the material declares a uniform that doesn't fit in the buffer it's bound to;
+            // reading it would be out-of-bounds. This can only happen with a broken or
+            // malicious material.
+            continue;
+        }
         GLfloat const* const bf = reinterpret_cast<GLfloat const*>(buffer) + u.offset;
         GLint const* const bi = reinterpret_cast<GLint const*>(buffer) + u.offset;
 
@@ -328,9 +428,40 @@ void OpenGLProgram::updateUniforms(
                 glUniform4iv(loc, u.size, bi);
                 break;
 
-            case UniformType::MAT3:
-                glUniformMatrix3fv(loc, u.size, GL_FALSE, bf);
+            case UniformType::MAT3: {
+                // glUniformMatrix3fv expect a packed mat3, but the UBO is in std140
+                // also, the GLES spec says:
+                // Locations for sequential array indices are not required to be sequential.
+                // The location for "a[1]" may or may not be equal to the location for "a[0]" + 1.
+                // Furthermore, since unused elements at the end of uniform arrays may be trimmed
+                // the location of the i + 1 array element may not be valid even if the location of
+                // the i element is valid. As a direct consequence, the value of the location of
+                // "a[0]" + 1 may refer to a different uniform entirely. Applications that wish to
+                // set individual array elements should query the locations of each element
+                // separately.
+
+                struct std140 {
+                    struct mat3 : public std::array<std::array<GLfloat, 4>, 3> {
+                    };
+                };
+                std140::mat3 const* const b = reinterpret_cast<std140::mat3 const*>(bf);
+
+                struct mat3 : public std::array<std::array<GLfloat, 3>, 3> {
+                    explicit mat3(std140::mat3 const& other) noexcept
+                        : std::array<std::array<GLfloat, 3>, 3>{ {
+                            { { other[0][0], other[0][1], other[0][2] } },
+                            { { other[1][0], other[1][1], other[1][2] } },
+                            { { other[2][0], other[2][1], other[2][2] } }
+                        } } {
+                    }
+                };
+
+                std::vector<mat3> const temp{ b, b + u.size };
+                glUniformMatrix3fv(loc, u.size, GL_FALSE,
+                        reinterpret_cast<GLfloat const*>(temp.data()));
                 break;
+            }
+
             case UniformType::MAT4:
                 glUniformMatrix4fv(loc, u.size, GL_FALSE, bf);
                 break;

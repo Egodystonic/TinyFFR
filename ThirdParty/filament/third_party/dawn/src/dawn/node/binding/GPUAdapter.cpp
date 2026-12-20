@@ -79,7 +79,8 @@
     X(maxComputeWorkgroupSizeX)                  \
     X(maxComputeWorkgroupSizeY)                  \
     X(maxComputeWorkgroupSizeZ)                  \
-    X(maxComputeWorkgroupsPerDimension)
+    X(maxComputeWorkgroupsPerDimension)          \
+    X(maxImmediateSize)
 
 namespace wgpu::binding {
 
@@ -100,7 +101,7 @@ interop::Interface<interop::GPUSupportedFeatures> GPUAdapter::getFeatures(Napi::
 
 interop::Interface<interop::GPUSupportedLimits> GPUAdapter::getLimits(Napi::Env env) {
     dawn::utils::ComboLimits limits;
-    if (!adapter_.GetLimits(limits.GetLinked())) {
+    if (adapter_.GetLimits(limits.GetLinked()) != wgpu::Status::Success) {
         Napi::Error::New(env, "failed to get adapter limits").ThrowAsJavaScriptException();
     }
 
@@ -160,16 +161,26 @@ interop::Promise<interop::Interface<interop::GPUDevice>> GPUAdapter::requestDevi
                     binding::Errors::OperationError(env, "Limit \"" #LIMIT "\" out of range.")); \
                 return promise;                                                                  \
             }                                                                                    \
-            *dawnLimit = jsLimit;                                                                \
+            *dawnLimit = static_cast<DawnLimitType>(jsLimit);                                    \
         }                                                                                        \
         descriptor.requiredLimits.erase(#LIMIT);                                                 \
     }
     FOR_EACH_LIMIT(COPY_LIMIT)
 #undef COPY_LIMIT
 
+    // Must throw a OperationError if the required limit is not supported by the adapter
     for (auto [key, limit] : descriptor.requiredLimits) {
         if (!std::holds_alternative<interop::UndefinedType>(limit)) {
             promise.Reject(binding::Errors::OperationError(env, "Unknown limit \"" + key + "\""));
+            return promise;
+        }
+    }
+
+    // Must throw a TypeError if the required feature is not supported by the adapter
+    for (auto& f : requiredFeatures) {
+        if (!adapter_.HasFeature(f)) {
+            promise.Reject(Napi::TypeError::New(
+                ctx->env, "Unsupported feature: " + std::to_string(static_cast<uint32_t>(f))));
             return promise;
         }
     }

@@ -14,33 +14,36 @@
  * limitations under the License.
  */
 
-#include <filament/MaterialInstance.h>
+#include "details/MaterialInstance.h"
 
+#include "MaterialParser.h"
 #include "RenderPass.h"
-
-#include "ds/DescriptorSetLayout.h"
 
 #include "details/Engine.h"
 #include "details/Material.h"
-#include "details/MaterialInstance.h"
-#include "details/Texture.h"
 #include "details/Stream.h"
+#include "details/Texture.h"
 
-#include "private/filament/EngineEnums.h"
+#include "ds/DescriptorSetLayout.h"
+
+#include <private/filament/EngineEnums.h>
 
 #include <filament/MaterialEnums.h>
+#include <filament/MaterialInstance.h>
 #include <filament/TextureSampler.h>
 
 #include <backend/DriverEnums.h>
 #include <backend/Handle.h>
 
+#include <private/utils/Tracing.h>
+
 #include <utils/BitmaskEnum.h>
-#include <utils/CString.h>
-#include <utils/Logger.h>
-#include <utils/Panic.h>
 #include <utils/compiler.h>
+#include <utils/CString.h>
 #include <utils/debug.h>
+#include <utils/Logger.h>
 #include <utils/ostream.h>
+#include <utils/Panic.h>
 
 #include <math/scalar.h>
 
@@ -72,7 +75,7 @@ FMaterialInstance::FMaterialInstance(FEngine& engine, FMaterial const* material,
           mIsDefaultInstance(false),
           mUseUboBatching(material->useUboBatching()),
           mTransparencyMode(TransparencyMode::DEFAULT),
-          mName(name ? CString(name) : material->getName()) {
+          mName(name ? CString(name) : CString{}) {
     FEngine::DriverApi& driver = engine.getDriverApi();
 
     // even if the material doesn't have any parameters, we allocate a small UBO because it's
@@ -128,9 +131,14 @@ FMaterialInstance::FMaterialInstance(FEngine& engine, FMaterial const* material,
 FMaterialInstance::FMaterialInstance(FEngine& engine,
         FMaterialInstance const* other, const char* name)
         : mMaterial(other->mMaterial),
-          mTextureParameters(other->mTextureParameters),
+          mTextureParameters((other->mTextureParameters && !other->mTextureParameters->empty())
+                  ? std::make_unique<TextureParameterMap>(*other->mTextureParameters)
+                  : nullptr),
           mDescriptorSet(other->mDescriptorSet.duplicate(
                 "MaterialInstance", mMaterial->getDescriptorSetLayout())),
+          mInstancePrograms(other->mInstancePrograms
+                  ? std::make_unique<InstancePrograms>(*other->mInstancePrograms)
+                  : nullptr),
           mPolygonOffset(other->mPolygonOffset),
           mStencilState(other->mStencilState),
           mMaskThreshold(other->mMaskThreshold),
@@ -207,6 +215,10 @@ void FMaterialInstance::terminate(FEngine& engine) {
     if (ubHandle){
         driver.destroyBufferObject(*ubHandle);
     }
+
+    if (mInstancePrograms && mInstancePrograms->programs.isInitialized()) {
+        mInstancePrograms->programs.terminate(engine);
+    }
 }
 
 void FMaterialInstance::commit(FEngine& engine) const {
@@ -216,6 +228,24 @@ void FMaterialInstance::commit(FEngine& engine) const {
 }
 
 void FMaterialInstance::commit(FEngine::DriverApi& driver, UboManager* uboManager) const {
+    if (mTextureParameters && !mTextureParameters->empty()) {
+        FEngine const& engine = mMaterial->getEngine();
+        // First pass: check preconditions
+        for (auto const& [binding, p]: *mTextureParameters) {
+            assert_invariant(p.texture);
+            FILAMENT_CHECK_PRECONDITION(engine.isValid(p.texture))
+                    << "Invalid texture still bound to MaterialInstance: '" << getName() << "'\n";
+        }
+        // Second pass: update state
+        for (auto const& [binding, p]: *mTextureParameters) {
+            Handle<HwTexture> const handle = p.texture->getHwHandleForSampling();
+            assert_invariant(handle);
+            mDescriptorSet.setSampler(mMaterial->getDescriptorSetLayout(),
+                binding, handle, p.params);
+        }
+    }
+
+
     if (mUniforms.isDirty()) {
         mUniforms.clean();
         if (isUsingUboBatching()) {
@@ -232,19 +262,6 @@ void FMaterialInstance::commit(FEngine::DriverApi& driver, UboManager* uboManage
             driver.updateBufferObject(*ubHandle, mUniforms.toBufferDescriptor(driver), 0);
         }
     }
-    if (!mTextureParameters.empty()) {
-        for (auto const& [binding, p]: mTextureParameters) {
-            assert_invariant(p.texture);
-            // TODO: figure out a way to do this more efficiently (isValid() is a hashmap lookup)
-            FEngine const& engine = mMaterial->getEngine();
-            FILAMENT_CHECK_PRECONDITION(engine.isValid(p.texture))
-                    << "Invalid texture still bound to MaterialInstance: '" << getName() << "'\n";
-            Handle<HwTexture> const handle = p.texture->getHwHandleForSampling();
-            assert_invariant(handle);
-            mDescriptorSet.setSampler(mMaterial->getDescriptorSetLayout(),
-                binding, handle, p.params);
-        }
-    }
 
     // TODO: eventually we should remove this in RELEASE builds
     fixMissingSamplers();
@@ -255,6 +272,43 @@ void FMaterialInstance::commit(FEngine::DriverApi& driver, UboManager* uboManage
 
     // Commit descriptors if needed (e.g. when textures are updated,or the first time)
     mDescriptorSet.commit(mMaterial->getDescriptorSetLayout(), driver);
+}
+
+// ------------------------------------------------------------------------------------------------
+
+template<typename T>
+void FMaterialInstance::setConstantImpl(std::string_view name, T value) {
+    auto const& constants = mMaterial->getDefinition().specializationConstantsNameToIndex;
+    auto it = constants.find(name);
+    FILAMENT_CHECK_PRECONDITION(it != constants.end()) << "Constant " << name << " does not exist";
+
+    if (!mInstancePrograms) {
+        mInstancePrograms = std::make_unique<InstancePrograms>();
+    }
+    if (UTILS_UNLIKELY(mInstancePrograms->pendingSpecializationConstants.empty())) {
+        mInstancePrograms->pendingSpecializationConstants =
+                FixedCapacityVector<backend::Program::SpecializationConstant>(
+                        getPrograms().getSpecializationConstants());
+    }
+
+    uint32_t id = it->second + CONFIG_MAX_INTERNAL_SPEC_CONSTANTS;
+    mInstancePrograms->pendingSpecializationConstants[id] = value;
+}
+
+template<typename T>
+T FMaterialInstance::getConstantImpl(std::string_view name) const {
+    auto const& constants = mMaterial->getDefinition().specializationConstantsNameToIndex;
+    auto it = constants.find(name);
+    FILAMENT_CHECK_PRECONDITION(it != constants.end()) << "Constant " << name << " does not exist";
+
+    uint32_t id = it->second + CONFIG_MAX_INTERNAL_SPEC_CONSTANTS;
+
+    if (UTILS_UNLIKELY(mInstancePrograms &&
+                !mInstancePrograms->pendingSpecializationConstants.empty())) {
+        return std::get<T>(mInstancePrograms->pendingSpecializationConstants[id]);
+    }
+
+    return getPrograms().getConstant<T>(id);
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -298,6 +352,10 @@ void FMaterialInstance::setParameterImpl(std::string_view const name,
         TextureType const textureType = texture->getTextureType();
         SamplerType const samplerType = texture->getTarget();
         auto const& featureFlags = mMaterial->getEngine().features.engine.debug;
+
+        FILAMENT_CHECK_PRECONDITION(texture->getUsage() & TextureUsage::SAMPLEABLE)
+                << "Texture for parameter \"" << name << "\"" << " is not SAMPLEABLE";
+
         FILAMENT_FLAG_GUARDED_CHECK_PRECONDITION(
                 DescriptorSet::isTextureCompatibleWithDescriptor(
                         textureType, samplerType, descriptorType),
@@ -311,11 +369,16 @@ void FMaterialInstance::setParameterImpl(std::string_view const name,
     }
 
     if (texture && texture->textureHandleCanMutate()) {
-        mTextureParameters[binding] = { texture, sampler.getSamplerParams() };
+        if (!mTextureParameters) {
+            mTextureParameters = std::make_unique<TextureParameterMap>();
+        }
+        (*mTextureParameters)[binding] = { texture, sampler.getSamplerParams() };
     } else {
         // Ensure to erase the binding from mTextureParameters since it will not
         // be updated.
-        mTextureParameters.erase(binding);
+        if (mTextureParameters) {
+            mTextureParameters->erase(binding);
+        }
 
         Handle<HwTexture> handle{};
         if (texture) {
@@ -374,6 +437,15 @@ void FMaterialInstance::setTransparencyMode(TransparencyMode const mode) noexcep
     mTransparencyMode = mode;
 }
 
+RasterState FMaterialInstance::getRasterState() const noexcept {
+    RasterState rs = mMaterial->getRasterState();
+    rs.culling = mCulling;
+    rs.depthWrite = mDepthWrite;
+    rs.depthFunc = mDepthFunc;
+    rs.colorWrite = mColorWrite;
+    return rs;
+}
+
 void FMaterialInstance::setDepthCulling(bool const enable) noexcept {
     mDepthFunc = enable ? RasterState::DepthFunc::GE : RasterState::DepthFunc::A;
 }
@@ -383,9 +455,8 @@ bool FMaterialInstance::isDepthCullingEnabled() const noexcept {
 }
 
 const char* FMaterialInstance::getName() const noexcept {
-    // To decide whether to use the parent material name as a fallback, we check for the nullness of
-    // the instance's CString rather than calling empty(). This allows instances to override the
-    // parent material's name with a blank string.
+    // Both nullptr and empty "" leave mName.data() == nullptr without allocating a CString,
+    // falling back to the parent material's name.
     if (mName.data() == nullptr) {
         return mMaterial->getName().c_str_safe();
     }
@@ -394,20 +465,112 @@ const char* FMaterialInstance::getName() const noexcept {
 
 // ------------------------------------------------------------------------------------------------
 
-void FMaterialInstance::use(FEngine::DriverApi& driver, Variant variant) const {
-    if (!mDescriptorSet.getHandle()) {
-        return;
+void FMaterialInstance::compile(CompilerPriorityQueue const priority,
+        UserVariantFilterMask variantSpec, CallbackHandler* handler,
+        Invocable<void(MaterialInstance*)>&& callback) noexcept {
+    FEngine& engine = mMaterial->getEngine();
+    DriverApi& driver = engine.getDriverApi();
+    MaterialDefinition const& definition = mMaterial->getDefinition();
+
+    bool const isStereoSupported = driver.isStereoSupported();
+
+    // Turn off the STE variant if stereo is not supported.
+    if (UTILS_LIKELY(!isStereoSupported)) {
+        variantSpec &= ~UserVariantFilterMask(UserVariantFilterBit::STE);
     }
 
-    if (isUsingUboBatching() && !BufferAllocator::isValid(getAllocationId())) {
-        return;
+    UserVariantFilterMask const variantFilter =
+            ~variantSpec & UserVariantFilterMask(UserVariantFilterBit::ALL);
+    ShaderModel const shaderModel = engine.getShaderModel();
+    MaterialDomain const materialDomain = definition.materialDomain;
+    bool const isMaterialLit = definition.isVariantLit;
+
+    if (UTILS_LIKELY(driver.isParallelShaderCompileSupported())) {
+        for (auto const variant: definition.getVariants()) {
+            // The variant is filtered by the user, skip it.
+            if (variantFilter && variant != definition.filterUserVariant(variant, variantFilter))
+                continue;
+
+            for (auto const specKey:
+                    DynamicSpecConstKey::getValidKeys(variant, materialDomain, isMaterialLit)) {
+                // Although certain variant bits were migrated to specialization constants, we
+                // still evaluate them against the variant filter mask to prune unnecessary
+                // shader permutations from the compilation queue.
+                if (variantFilter &&
+                        specKey != DynamicSpecConstKey::filterUserVariant(specKey, variantFilter))
+                    continue;
+
+                if (definition.isValidProgram(variant, specKey, shaderModel, isStereoSupported)) {
+#ifndef NDEBUG
+                    FILAMENT_TRACING_EVENT(FILAMENT_TRACING_CATEGORY_FILAMENT,
+                            "prepareProgram(variant found)", "name",
+                            getMaterial()->getName().c_str_safe(), "variantKey",
+                            static_cast<uint32_t>(variant.key), "specKey",
+                            static_cast<uint32_t>(specKey.key), "priority",
+                            static_cast<uint32_t>(priority));
+#endif
+                    prepareProgram(driver, variant, specKey, priority);
+#ifndef NDEBUG
+                } else {
+                    FILAMENT_TRACING_EVENT(FILAMENT_TRACING_CATEGORY_FILAMENT,
+                            "requested variant missing", "name",
+                            getMaterial()->getName().c_str_safe(), "variantKey",
+                            static_cast<uint32_t>(variant.key), "specKey",
+                            static_cast<uint32_t>(specKey.key), "priority",
+                            static_cast<uint32_t>(priority));
+#endif
+                }
+            }
+        }
+#ifndef NDEBUG
+    } else {
+        for (UTILS_UNUSED_WITHOUT_TRACING auto const variant: definition.getVariants()) {
+            if (variantFilter && variant != definition.filterUserVariant(variant, variantFilter))
+                continue;
+
+            for (UTILS_UNUSED_WITHOUT_TRACING auto const specKey:
+                    DynamicSpecConstKey::getValidKeys(variant, materialDomain, isMaterialLit)) {
+                if (variantFilter &&
+                        specKey != DynamicSpecConstKey::filterUserVariant(specKey, variantFilter))
+                    continue;
+
+                FILAMENT_TRACING_EVENT(FILAMENT_TRACING_CATEGORY_FILAMENT,
+                        "parallel compilation disabled", "name",
+                        getMaterial()->getName().c_str_safe(), "variantKey",
+                        static_cast<uint32_t>(variant.key), "specKey",
+                        static_cast<uint32_t>(specKey.key), "priority",
+                        static_cast<uint32_t>(priority));
+            }
+        }
+#endif
     }
+
+    if (callback) {
+        struct Callback {
+            Invocable<void(MaterialInstance*)> f;
+            MaterialInstance* m;
+            static void func(void* user) {
+                auto* const c = static_cast<Callback*>(user);
+                c->f(c->m);
+                delete c;
+            }
+        };
+        auto* const user = new (std::nothrow) Callback{ std::move(callback), this };
+        driver.compilePrograms(priority, handler, &Callback::func, user);
+    } else {
+        driver.compilePrograms(priority, nullptr, nullptr, nullptr);
+    }
+}
+
+void FMaterialInstance::use(FEngine::DriverApi& driver, Variant variant) const {
+    assert_invariant(mDescriptorSet.getHandle());
+    assert_invariant(!isUsingUboBatching() || BufferAllocator::isValid(getAllocationId()));
 
     if (UTILS_UNLIKELY(mMissingSamplerDescriptors.any())) {
-        std::call_once(mMissingSamplersFlag, [this] {
+        if (!mMissingSamplersWarned.exchange(true, std::memory_order_relaxed)) {
             auto const& list = mMaterial->getSamplerInterfaceBlock().getSamplerInfoList();
             LOG(WARNING) << "sampler parameters not set in MaterialInstance \""
-                         << mName.c_str_safe() << "\" or Material \""
+                         << getName() << "\" or Material \""
                          << mMaterial->getName().c_str_safe() << "\":";
             mMissingSamplerDescriptors.forEachSetBit([&list](descriptor_binding_t binding) {
                 auto const pos = std::find_if(list.begin(), list.end(), [binding](const auto& item) {
@@ -418,7 +581,7 @@ void FMaterialInstance::use(FEngine::DriverApi& driver, Variant variant) const {
                     LOG(WARNING) << "[" << +binding << "] " << pos->name.c_str();
                 }
             });
-        });
+        }
         mMissingSamplerDescriptors.clear();
     }
 
@@ -502,5 +665,42 @@ void FMaterialInstance::fixMissingSamplers() const {
         });
     }
 }
+
+LocalProgramCache const& FMaterialInstance::getPrograms() const noexcept {
+    return (mInstancePrograms && mInstancePrograms->programs.isInitialized())
+            ? mInstancePrograms->programs
+            : mMaterial->getPrograms();
+}
+
+void FMaterialInstance::flushSpecializationConstants() const noexcept {
+    if (!mInstancePrograms || mInstancePrograms->pendingSpecializationConstants.empty()) {
+        return;
+    }
+
+    if (!mInstancePrograms->programs.isInitialized()) {
+        mInstancePrograms->programs.initializeForMaterial(mMaterial->getEngine(), *mMaterial,
+                std::move(mInstancePrograms->pendingSpecializationConstants));
+    } else {
+        mInstancePrograms->programs.setConstants(
+                std::move(mInstancePrograms->pendingSpecializationConstants));
+    }
+    mInstancePrograms->pendingSpecializationConstants.clear();
+}
+
+#if FILAMENT_ENABLE_MATDBG
+
+void FMaterialInstance::updateActiveProgramsForMatdbg(Variant const variant) const noexcept {
+    mMaterial->updateActiveProgramsForMatdbg(variant);
+}
+
+#endif // FILAMENT_ENABLE_MATDBG
+
+template void FMaterialInstance::setConstantImpl<int32_t>(std::string_view name, int32_t value);
+template void FMaterialInstance::setConstantImpl<float>(std::string_view name, float value);
+template void FMaterialInstance::setConstantImpl<bool>(std::string_view name, bool value);
+
+template int32_t FMaterialInstance::getConstantImpl<int32_t>(std::string_view name) const;
+template float FMaterialInstance::getConstantImpl<float>(std::string_view name) const;
+template bool FMaterialInstance::getConstantImpl<bool>(std::string_view name) const;
 
 } // namespace filament

@@ -3,16 +3,16 @@
 // Redistribution and use in source and binary forms, with or without
 // modification, are permitted provided that the following conditions are met:
 //
-// 1. Redistributions of source code must retain the above copyright notice, this
-//    list of conditions and the following disclaimer.
+//  1. Redistributions of source code must retain the above copyright notice, this
+//     list of conditions and the following disclaimer.
 //
-// 2. Redistributions in binary form must reproduce the above copyright notice,
-//    this list of conditions and the following disclaimer in the documentation
-//    and/or other materials provided with the distribution.
+//  2. Redistributions in binary form must reproduce the above copyright notice,
+//     this list of conditions and the following disclaimer in the documentation
+//     and/or other materials provided with the distribution.
 //
-// 3. Neither the name of the copyright holder nor the names of its
-//    contributors may be used to endorse or promote products derived from
-//    this software without specific prior written permission.
+//  3. Neither the name of the copyright holder nor the names of its
+//     contributors may be used to endorse or promote products derived from
+//     this software without specific prior written permission.
 //
 // THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
 // AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
@@ -32,7 +32,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -50,7 +49,7 @@ import (
 // between tests.
 // Up to c.flags.numRunners tests will be run concurrently.
 func (c *cmd) runTestCasesWithCmdline(
-	ctx context.Context, testCases []common.TestCase, results chan<- common.Result, fsReader oswrapper.FilesystemReader) {
+	ctx context.Context, testCases []common.TestCase, results chan<- common.Result, fsReaderWriter oswrapper.FilesystemReaderWriter) {
 	// Create a chan of test indices.
 	// This will be read by the test runner goroutines.
 	testCaseIndices := make(chan int, 256)
@@ -68,7 +67,7 @@ func (c *cmd) runTestCasesWithCmdline(
 		go func() {
 			defer wg.Done()
 			for idx := range testCaseIndices {
-				res := c.runTestCaseWithCmdline(ctx, testCases[idx], fsReader)
+				res := c.runTestCaseWithCmdline(ctx, testCases[idx], fsReaderWriter)
 				res.Index = idx
 				results <- res
 				if err := ctx.Err(); err != nil {
@@ -84,7 +83,7 @@ func (c *cmd) runTestCasesWithCmdline(
 // dependency injection.
 // runTestCaseWithCmdline() runs a single CTS test case with the command line tool,
 // returning the test result.
-func (c *cmd) runTestCaseWithCmdline(ctx context.Context, testCase common.TestCase, fsReader oswrapper.FilesystemReader) common.Result {
+func (c *cmd) runTestCaseWithCmdline(ctx context.Context, testCase common.TestCase, fsReaderWriter oswrapper.FilesystemReaderWriter) common.Result {
 	ctx, cancel := context.WithTimeout(ctx, common.TestCaseTimeout)
 	defer cancel()
 
@@ -96,7 +95,7 @@ func (c *cmd) runTestCaseWithCmdline(ctx context.Context, testCase common.TestCa
 		// start at 1, so just inject a placeholder argument.
 		"placeholder-arg",
 		// Actual arguments begin here
-		"--gpu-provider", filepath.Join(c.flags.bin, "cts.js"),
+		"--gpu-provider", filepath.Join(c.flags.bin, "cts.cjs"),
 		"--verbose", // always required to emit test pass results
 		"--quiet",
 	}
@@ -157,8 +156,8 @@ func (c *cmd) runTestCaseWithCmdline(ctx context.Context, testCase common.TestCa
 				footerStart += headerStart
 				path := msg[headerStart+len(header) : footerStart]
 				res.Message = msg[:headerStart] + msg[footerStart+len(footer):] // Strip out the coverage from the message
-				coverage, covErr := c.coverage.Env.Import(path, fsReader)
-				os.Remove(path)
+				coverage, covErr := c.coverage.Env.Import(path, fsReaderWriter)
+				fsReaderWriter.Remove(path)
 				if covErr == nil {
 					res.Coverage = coverage
 				} else {

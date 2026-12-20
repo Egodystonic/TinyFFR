@@ -28,10 +28,10 @@
 #include <memory>
 #include <string_view>
 
-#include "dawn/tests/DawnTest.h"
-#include "dawn/tests/mocks/platform/CachingInterfaceMock.h"
-#include "dawn/utils/ComboRenderPipelineDescriptor.h"
-#include "dawn/utils/WGPUHelpers.h"
+#include "src/dawn/tests/DawnTest.h"
+#include "src/dawn/tests/mocks/platform/CachingInterfaceMock.h"
+#include "src/dawn/utils/ComboRenderPipelineDescriptor.h"
+#include "src/dawn/utils/WGPUHelpers.h"
 
 namespace dawn {
 namespace {
@@ -115,15 +115,19 @@ class PipelineCachingTests : public DawnTest {
         return std::make_unique<DawnCachingMockPlatform>(&mMockCache);
     }
 
+    // This entry counts doesn't include shaderModule frontend cache.
     struct EntryCounts {
         unsigned pipeline;
         unsigned shaderModule;
     };
     const EntryCounts counts = {
         // pipeline caching is only implemented on D3D12/Vulkan
-        IsD3D12() || IsVulkan() ? 1u : 0u,
-        // One blob per shader module
-        1u,
+        IsWebGPUOnWebGPU()        ? 0u
+        : IsD3D12() || IsVulkan() ? 1u
+                                  : 0u,
+        // WebGPU backend simply passthrough but doesn't compile shader binary to store in blob
+        // cache.
+        IsWebGPUOnWebGPU() ? 0u : 1u,
     };
     NiceMock<CachingInterfaceMock> mMockCache;
 };
@@ -152,7 +156,7 @@ TEST_P(SinglePipelineCachingTests, ComputePipelineNoCache) {
         wgpu::ComputePipelineDescriptor desc;
         desc.compute.module = utils::CreateShaderModule(device, kComputeShaderDefault.data());
         desc.compute.entryPoint = "main";
-        EXPECT_CACHE_STATS(mMockCache, Hit(0), Add(0), device.CreateComputePipeline(&desc));
+        EXPECT_CACHE_STATS(mMockCache, Hit(0u), Add(0u), device.CreateComputePipeline(&desc));
     }
 
     // Second time should create fine with no cache hits since cache is disabled.
@@ -161,12 +165,12 @@ TEST_P(SinglePipelineCachingTests, ComputePipelineNoCache) {
         wgpu::ComputePipelineDescriptor desc;
         desc.compute.module = utils::CreateShaderModule(device, kComputeShaderDefault.data());
         desc.compute.entryPoint = "main";
-        EXPECT_CACHE_STATS(mMockCache, Hit(0), Add(0), device.CreateComputePipeline(&desc));
+        EXPECT_CACHE_STATS(mMockCache, Hit(0u), Add(0u), device.CreateComputePipeline(&desc));
     }
 }
 
 // Tests that pipeline creation on the same device uses frontend cache when possible.
-TEST_P(SinglePipelineCachingTests, ComputePipelineFrontedCache) {
+TEST_P(SinglePipelineCachingTests, ComputePipelineFrontendCache) {
     wgpu::ComputePipelineDescriptor desc;
     desc.layout = utils::MakeBasicPipelineLayout(device, nullptr);
     desc.compute.module = utils::CreateShaderModule(device, kComputeShaderDefault.data());
@@ -174,14 +178,14 @@ TEST_P(SinglePipelineCachingTests, ComputePipelineFrontedCache) {
 
     // First creation should create a cache entry.
     wgpu::ComputePipeline pipeline;
-    EXPECT_CACHE_STATS(mMockCache, Hit(0), Add(counts.shaderModule + counts.pipeline),
+    EXPECT_CACHE_STATS(mMockCache, Hit(0u), Add(counts.shaderModule + counts.pipeline),
                        pipeline = device.CreateComputePipeline(&desc));
 
     // Second creation on the same device should just return from frontend cache and should not
     // call out to the blob cache.
     EXPECT_CALL(mMockCache, LoadData).Times(0);
     wgpu::ComputePipeline samePipeline;
-    EXPECT_CACHE_STATS(mMockCache, Hit(0), Add(0),
+    EXPECT_CACHE_STATS(mMockCache, Hit(0u), Add(0u),
                        samePipeline = device.CreateComputePipeline(&desc));
     EXPECT_EQ(pipeline.Get() == samePipeline.Get(), !UsesWire());
 }
@@ -196,7 +200,7 @@ TEST_P(SinglePipelineCachingTests, ComputePipelineBlobCache) {
         wgpu::ComputePipelineDescriptor desc;
         desc.compute.module = utils::CreateShaderModule(device, kComputeShaderDefault.data());
         desc.compute.entryPoint = "main";
-        EXPECT_CACHE_STATS(mMockCache, Hit(0), Add(counts.shaderModule + counts.pipeline),
+        EXPECT_CACHE_STATS(mMockCache, Hit(0u), Add(counts.shaderModule + counts.pipeline),
                            device.CreateComputePipeline(&desc));
     }
 
@@ -206,7 +210,7 @@ TEST_P(SinglePipelineCachingTests, ComputePipelineBlobCache) {
         wgpu::ComputePipelineDescriptor desc;
         desc.compute.module = utils::CreateShaderModule(device, kComputeShaderDefault.data());
         desc.compute.entryPoint = "main";
-        EXPECT_CACHE_STATS(mMockCache, Hit(counts.shaderModule + counts.pipeline), Add(0),
+        EXPECT_CACHE_STATS(mMockCache, Hit(counts.shaderModule + counts.pipeline), Add(0u),
                            device.CreateComputePipeline(&desc));
     }
 }
@@ -220,7 +224,7 @@ TEST_P(SinglePipelineCachingTests, ComputePipelineBlobCacheExplictLayout) {
         wgpu::ComputePipelineDescriptor desc;
         desc.compute.module = utils::CreateShaderModule(device, kComputeShaderDefault.data());
         desc.compute.entryPoint = "main";
-        EXPECT_CACHE_STATS(mMockCache, Hit(0), Add(counts.shaderModule + counts.pipeline),
+        EXPECT_CACHE_STATS(mMockCache, Hit(0u), Add(counts.shaderModule + counts.pipeline),
                            device.CreateComputePipeline(&desc));
     }
 
@@ -231,7 +235,7 @@ TEST_P(SinglePipelineCachingTests, ComputePipelineBlobCacheExplictLayout) {
         desc.compute.module = utils::CreateShaderModule(device, kComputeShaderDefault.data());
         desc.compute.entryPoint = "main";
         desc.layout = utils::MakeBasicPipelineLayout(device, {});
-        EXPECT_CACHE_STATS(mMockCache, Hit(counts.shaderModule + counts.pipeline), Add(0),
+        EXPECT_CACHE_STATS(mMockCache, Hit(counts.shaderModule + counts.pipeline), Add(0u),
                            device.CreateComputePipeline(&desc));
     }
 }
@@ -244,7 +248,7 @@ TEST_P(SinglePipelineCachingTests, ComputePipelineBlobCacheShaderNegativeCases) 
         wgpu::ComputePipelineDescriptor desc;
         desc.compute.module = utils::CreateShaderModule(device, kComputeShaderDefault.data());
         desc.compute.entryPoint = "main";
-        EXPECT_CACHE_STATS(mMockCache, Hit(0), Add(counts.shaderModule + counts.pipeline),
+        EXPECT_CACHE_STATS(mMockCache, Hit(0u), Add(counts.shaderModule + counts.pipeline),
                            device.CreateComputePipeline(&desc));
     }
 
@@ -255,7 +259,7 @@ TEST_P(SinglePipelineCachingTests, ComputePipelineBlobCacheShaderNegativeCases) 
         desc.compute.module =
             utils::CreateShaderModule(device, kComputeShaderMultipleEntryPoints.data());
         desc.compute.entryPoint = "main";
-        EXPECT_CACHE_STATS(mMockCache, Hit(0), Add(counts.shaderModule + counts.pipeline),
+        EXPECT_CACHE_STATS(mMockCache, Hit(0u), Add(counts.shaderModule + counts.pipeline),
                            device.CreateComputePipeline(&desc));
     }
 
@@ -266,7 +270,7 @@ TEST_P(SinglePipelineCachingTests, ComputePipelineBlobCacheShaderNegativeCases) 
         desc.compute.module =
             utils::CreateShaderModule(device, kComputeShaderMultipleEntryPoints.data());
         desc.compute.entryPoint = "main2";
-        EXPECT_CACHE_STATS(mMockCache, Hit(0), Add(counts.shaderModule + counts.pipeline),
+        EXPECT_CACHE_STATS(mMockCache, Hit(0u), Add(counts.shaderModule + counts.pipeline),
                            device.CreateComputePipeline(&desc));
     }
 }
@@ -280,7 +284,7 @@ TEST_P(SinglePipelineCachingTests, ComputePipelineBlobCacheIsolationKey) {
         wgpu::ComputePipelineDescriptor desc;
         desc.compute.module = utils::CreateShaderModule(device, kComputeShaderDefault.data());
         desc.compute.entryPoint = "main";
-        EXPECT_CACHE_STATS(mMockCache, Hit(0), Add(counts.shaderModule + counts.pipeline),
+        EXPECT_CACHE_STATS(mMockCache, Hit(0u), Add(counts.shaderModule + counts.pipeline),
                            device.CreateComputePipeline(&desc));
     }
 
@@ -290,7 +294,7 @@ TEST_P(SinglePipelineCachingTests, ComputePipelineBlobCacheIsolationKey) {
         wgpu::ComputePipelineDescriptor desc;
         desc.compute.module = utils::CreateShaderModule(device, kComputeShaderDefault.data());
         desc.compute.entryPoint = "main";
-        EXPECT_CACHE_STATS(mMockCache, Hit(0), Add(counts.shaderModule + counts.pipeline),
+        EXPECT_CACHE_STATS(mMockCache, Hit(0u), Add(counts.shaderModule + counts.pipeline),
                            device.CreateComputePipeline(&desc));
     }
 }
@@ -310,7 +314,7 @@ TEST_P(SinglePipelineCachingTests, RenderPipelineNoCache) {
         desc.vertex.entryPoint = "main";
         desc.cFragment.module = utils::CreateShaderModule(device, kFragmentShaderDefault.data());
         desc.cFragment.entryPoint = "main";
-        EXPECT_CACHE_STATS(mMockCache, Hit(0), Add(0), device.CreateRenderPipeline(&desc));
+        EXPECT_CACHE_STATS(mMockCache, Hit(0u), Add(0u), device.CreateRenderPipeline(&desc));
     }
 
     // Second time should create fine with no cache hits since cache is disabled.
@@ -321,12 +325,12 @@ TEST_P(SinglePipelineCachingTests, RenderPipelineNoCache) {
         desc.vertex.entryPoint = "main";
         desc.cFragment.module = utils::CreateShaderModule(device, kFragmentShaderDefault.data());
         desc.cFragment.entryPoint = "main";
-        EXPECT_CACHE_STATS(mMockCache, Hit(0), Add(0), device.CreateRenderPipeline(&desc));
+        EXPECT_CACHE_STATS(mMockCache, Hit(0u), Add(0u), device.CreateRenderPipeline(&desc));
     }
 }
 
 // Tests that pipeline creation on the same device uses frontend cache when possible.
-TEST_P(SinglePipelineCachingTests, RenderPipelineFrontedCache) {
+TEST_P(SinglePipelineCachingTests, RenderPipelineFrontendCache) {
     utils::ComboRenderPipelineDescriptor desc;
     desc.layout = utils::MakeBasicPipelineLayout(device, nullptr);
     desc.vertex.module = utils::CreateShaderModule(device, kVertexShaderDefault.data());
@@ -336,14 +340,14 @@ TEST_P(SinglePipelineCachingTests, RenderPipelineFrontedCache) {
 
     // First creation should create a cache entry.
     wgpu::RenderPipeline pipeline;
-    EXPECT_CACHE_STATS(mMockCache, Hit(0), Add(2 * counts.shaderModule + counts.pipeline),
+    EXPECT_CACHE_STATS(mMockCache, Hit(0u), Add(2 * counts.shaderModule + counts.pipeline),
                        pipeline = device.CreateRenderPipeline(&desc));
 
     // Second creation on the same device should just return from frontend cache and should not
     // call out to the blob cache.
     EXPECT_CALL(mMockCache, LoadData).Times(0);
     wgpu::RenderPipeline samePipeline;
-    EXPECT_CACHE_STATS(mMockCache, Hit(0), Add(0),
+    EXPECT_CACHE_STATS(mMockCache, Hit(0u), Add(0u),
                        samePipeline = device.CreateRenderPipeline(&desc));
     EXPECT_EQ(pipeline.Get() == samePipeline.Get(), !UsesWire());
 }
@@ -360,7 +364,7 @@ TEST_P(SinglePipelineCachingTests, RenderPipelineBlobCache) {
         desc.vertex.entryPoint = "main";
         desc.cFragment.module = utils::CreateShaderModule(device, kFragmentShaderDefault.data());
         desc.cFragment.entryPoint = "main";
-        EXPECT_CACHE_STATS(mMockCache, Hit(0), Add(2 * counts.shaderModule + counts.pipeline),
+        EXPECT_CACHE_STATS(mMockCache, Hit(0u), Add(2 * counts.shaderModule + counts.pipeline),
                            device.CreateRenderPipeline(&desc));
     }
 
@@ -372,7 +376,7 @@ TEST_P(SinglePipelineCachingTests, RenderPipelineBlobCache) {
         desc.vertex.entryPoint = "main";
         desc.cFragment.module = utils::CreateShaderModule(device, kFragmentShaderDefault.data());
         desc.cFragment.entryPoint = "main";
-        EXPECT_CACHE_STATS(mMockCache, Hit(2 * counts.shaderModule + counts.pipeline), Add(0),
+        EXPECT_CACHE_STATS(mMockCache, Hit(2 * counts.shaderModule + counts.pipeline), Add(0u),
                            device.CreateRenderPipeline(&desc));
     }
 }
@@ -388,7 +392,7 @@ TEST_P(SinglePipelineCachingTests, RenderPipelineBlobCacheExplictLayout) {
         desc.vertex.entryPoint = "main";
         desc.cFragment.module = utils::CreateShaderModule(device, kFragmentShaderDefault.data());
         desc.cFragment.entryPoint = "main";
-        EXPECT_CACHE_STATS(mMockCache, Hit(0), Add(2 * counts.shaderModule + counts.pipeline),
+        EXPECT_CACHE_STATS(mMockCache, Hit(0u), Add(2 * counts.shaderModule + counts.pipeline),
                            device.CreateRenderPipeline(&desc));
     }
 
@@ -401,7 +405,7 @@ TEST_P(SinglePipelineCachingTests, RenderPipelineBlobCacheExplictLayout) {
         desc.cFragment.module = utils::CreateShaderModule(device, kFragmentShaderDefault.data());
         desc.cFragment.entryPoint = "main";
         desc.layout = utils::MakeBasicPipelineLayout(device, {});
-        EXPECT_CACHE_STATS(mMockCache, Hit(2 * counts.shaderModule + counts.pipeline), Add(0),
+        EXPECT_CACHE_STATS(mMockCache, Hit(2 * counts.shaderModule + counts.pipeline), Add(0u),
                            device.CreateRenderPipeline(&desc));
     }
 }
@@ -417,7 +421,7 @@ TEST_P(SinglePipelineCachingTests, RenderPipelineBlobCacheDescriptorNegativeCase
         desc.vertex.entryPoint = "main";
         desc.cFragment.module = utils::CreateShaderModule(device, kFragmentShaderDefault.data());
         desc.cFragment.entryPoint = "main";
-        EXPECT_CACHE_STATS(mMockCache, Hit(0), Add(2 * counts.shaderModule + counts.pipeline),
+        EXPECT_CACHE_STATS(mMockCache, Hit(0u), Add(2 * counts.shaderModule + counts.pipeline),
                            device.CreateRenderPipeline(&desc));
     }
 
@@ -446,7 +450,7 @@ TEST_P(SinglePipelineCachingTests, RenderPipelineBlobCacheShaderNegativeCases) {
         desc.vertex.entryPoint = "main";
         desc.cFragment.module = utils::CreateShaderModule(device, kFragmentShaderDefault.data());
         desc.cFragment.entryPoint = "main";
-        EXPECT_CACHE_STATS(mMockCache, Hit(0), Add(2 * counts.shaderModule + counts.pipeline),
+        EXPECT_CACHE_STATS(mMockCache, Hit(0u), Add(2 * counts.shaderModule + counts.pipeline),
                            device.CreateRenderPipeline(&desc));
     }
 
@@ -500,7 +504,7 @@ TEST_P(SinglePipelineCachingTests, RenderPipelineBlobCacheNegativeCasesFragmentC
         desc.cFragment.module =
             utils::CreateShaderModule(device, kFragmentShaderMultipleOutput.data());
         desc.cFragment.entryPoint = "main";
-        EXPECT_CACHE_STATS(mMockCache, Hit(0), Add(2 * counts.shaderModule + counts.pipeline),
+        EXPECT_CACHE_STATS(mMockCache, Hit(0u), Add(2 * counts.shaderModule + counts.pipeline),
                            device.CreateRenderPipeline(&desc));
     }
 
@@ -540,10 +544,11 @@ TEST_P(SinglePipelineCachingTests, RenderPipelineBlobCacheNegativeCasesFragmentC
 }
 
 // Tests that pipeline creation hits the cache for shaders, but not the pipeline if the
-// shaders aren't impacted by the layout. This test is a bit change detecting - but all
-// cached backends currently remap shader bindings based on the layout. It can be split
-// per-backend as needed.
-TEST_P(SinglePipelineCachingTests, RenderPipelineBlobCacheLayout) {
+// shaders aren't impacted by the layout.
+// TODO(42240282): This test is disabled because it is too change detecting and gets in the way of
+// changes to index assignment in BGLs. Decide whether to make it more precise (for example by
+// splitting per backend), or to delete altogether.
+TEST_P(SinglePipelineCachingTests, DISABLED_RenderPipelineBlobCacheLayout) {
     DAWN_TEST_UNSUPPORTED_IF(GetSupportedLimits().maxStorageBuffersInFragmentStage < 1);
 
     // First time should create and write out to the cache.
@@ -563,7 +568,7 @@ TEST_P(SinglePipelineCachingTests, RenderPipelineBlobCacheLayout) {
                                 {0, wgpu::ShaderStage::Fragment, wgpu::BufferBindingType::Uniform},
                             }),
                     });
-        EXPECT_CACHE_STATS(mMockCache, Hit(0), Add(2 * counts.shaderModule + counts.pipeline),
+        EXPECT_CACHE_STATS(mMockCache, Hit(0u), Add(2 * counts.shaderModule + counts.pipeline),
                            device.CreateRenderPipeline(&desc));
     }
 
@@ -657,7 +662,7 @@ TEST_P(SinglePipelineCachingTests, RenderPipelineBlobCacheIsolationKey) {
         desc.vertex.entryPoint = "main";
         desc.cFragment.module = utils::CreateShaderModule(device, kFragmentShaderDefault.data());
         desc.cFragment.entryPoint = "main";
-        EXPECT_CACHE_STATS(mMockCache, Hit(0), Add(2 * counts.shaderModule + counts.pipeline),
+        EXPECT_CACHE_STATS(mMockCache, Hit(0u), Add(2 * counts.shaderModule + counts.pipeline),
                            device.CreateRenderPipeline(&desc));
     }
 
@@ -669,7 +674,7 @@ TEST_P(SinglePipelineCachingTests, RenderPipelineBlobCacheIsolationKey) {
         desc.vertex.entryPoint = "main";
         desc.cFragment.module = utils::CreateShaderModule(device, kFragmentShaderDefault.data());
         desc.cFragment.entryPoint = "main";
-        EXPECT_CACHE_STATS(mMockCache, Hit(0), Add(2 * counts.shaderModule + counts.pipeline),
+        EXPECT_CACHE_STATS(mMockCache, Hit(0u), Add(2 * counts.shaderModule + counts.pipeline),
                            device.CreateRenderPipeline(&desc));
     }
 }
@@ -677,11 +682,12 @@ TEST_P(SinglePipelineCachingTests, RenderPipelineBlobCacheIsolationKey) {
 DAWN_INSTANTIATE_TEST(SinglePipelineCachingTests,
                       D3D11Backend(),
                       D3D12Backend(),
-                      D3D12Backend({"use_dxc"}),
+                      D3D12Backend({}, {"use_dxc"}),
                       MetalBackend(),
                       OpenGLBackend(),
                       OpenGLESBackend(),
-                      VulkanBackend());
+                      VulkanBackend(),
+                      WebGPUBackend());
 
 }  // anonymous namespace
 }  // namespace dawn

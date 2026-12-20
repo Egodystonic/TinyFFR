@@ -28,6 +28,7 @@
 #include "src/tint/lang/wgsl/reader/parser/parser.h"
 
 #include <limits>
+#include <span>
 #include <utility>
 
 #include "src/tint/lang/core/enums.h"
@@ -50,12 +51,12 @@
 #include "src/tint/lang/wgsl/ast/loop_statement.h"
 #include "src/tint/lang/wgsl/ast/return_statement.h"
 #include "src/tint/lang/wgsl/ast/stage_attribute.h"
+#include "src/tint/lang/wgsl/ast/subgroup_size_attribute.h"
 #include "src/tint/lang/wgsl/ast/switch_statement.h"
 #include "src/tint/lang/wgsl/ast/unary_op_expression.h"
 #include "src/tint/lang/wgsl/ast/var.h"
 #include "src/tint/lang/wgsl/ast/variable_decl_statement.h"
 #include "src/tint/lang/wgsl/ast/workgroup_attribute.h"
-#include "src/tint/lang/wgsl/reader/parser/classify_template_args.h"
 #include "src/tint/lang/wgsl/reader/parser/lexer.h"
 #include "src/tint/lang/wgsl/reserved_words.h"
 #include "src/tint/utils/containers/reverse.h"
@@ -141,6 +142,7 @@ class Parser::MultiTokenSource {
 
     /// @returns the Source that returns the combined source from start to the current last token's
     /// source.
+    // NOLINTNEXTLINE(google-explicit-constructor)
     operator tint::Source() const {
         auto end = parser_->last_source().End();
         if (end < start_) {
@@ -271,15 +273,11 @@ bool Parser::peek_is(Token::Type tok, size_t idx) {
 }
 
 void Parser::split_token(Token::Type lhs, Token::Type rhs) {
-    if (DAWN_UNLIKELY(next_token_idx_ == 0)) {
-        TINT_ICE() << "attempt to update placeholder at beginning of tokens";
-    }
-    if (DAWN_UNLIKELY(next_token_idx_ >= tokens_.size())) {
-        TINT_ICE() << "attempt to update placeholder past end of tokens";
-    }
-    if (DAWN_UNLIKELY(!tokens_[next_token_idx_].IsPlaceholder())) {
-        TINT_ICE() << "attempt to update non-placeholder token";
-    }
+    TINT_ASSERT(next_token_idx_ != 0) << "attempt to update placeholder at beginning of tokens";
+    TINT_ASSERT(next_token_idx_ < tokens_.size())
+        << "attempt to update placeholder past end of tokens";
+    TINT_ASSERT(tokens_[next_token_idx_].IsPlaceholder())
+        << "attempt to update non-placeholder token";
     tokens_[next_token_idx_ - 1].SetType(lhs);
     tokens_[next_token_idx_].SetType(rhs);
 }
@@ -291,7 +289,6 @@ Source Parser::last_source() const {
 void Parser::InitializeLex() {
     Lexer l{file_};
     tokens_ = l.Lex();
-    ClassifyTemplateArguments(tokens_);
 }
 
 bool Parser::Parse() {
@@ -380,6 +377,19 @@ Maybe<Void> Parser::diagnostic_directive() {
     return decl;
 }
 
+void Parser::AddDependentExtensions(Vector<const ast::Extension*, 4>& extensions,
+                                    Extension base_ext,
+                                    Source src) {
+    switch (base_ext) {
+        case Extension::kSubgroupSizeControl:
+        case Extension::kChromiumExperimentalSubgroupMatrix:
+            extensions.Push(create<ast::Extension>(src, Extension::kSubgroups));
+            break;
+        default:
+            break;
+    }
+}
+
 // enable_directive :
 // | 'enable' identifier (COMMA identifier)* COMMA? SEMICOLON
 Maybe<Void> Parser::enable_directive() {
@@ -403,6 +413,7 @@ Maybe<Void> Parser::enable_directive() {
                 return Failure::kErrored;
             }
             extensions.Push(create<ast::Extension>(ext_src, ext.value));
+            AddDependentExtensions(extensions, ext.value, ext_src);
 
             if (!match(Token::Type::kComma)) {
                 break;
@@ -718,11 +729,14 @@ Maybe<const ast::Variable*> Parser::global_constant_decl(AttributeList& attrs) {
                                  initializer,        // initializer
                                  std::move(attrs));  // attributes
     }
-    return builder_.GlobalConst(decl_source(),      // source
-                                decl->name,         // symbol
-                                decl->type,         // type
-                                initializer,        // initializer
-                                std::move(attrs));  // attributes
+
+    if (!attrs.IsEmpty()) {
+        return AddError(decl_source(), use + std::string(" does not accept attributes"));
+    }
+    return builder_.GlobalConst(decl_source(),  // source
+                                decl->name,     // symbol
+                                decl->type,     // type
+                                initializer);   // initializer
 }
 
 // variable_decl
@@ -867,7 +881,7 @@ Maybe<ast::Type> Parser::type_specifier() {
     }
 
     if (!peek_is(Token::Type::kTemplateArgsLeft)) {
-        return builder_.ty(builder_.Ident(source(), ident.to_str()));
+        return builder_.ty.AsType(source(), ident.to_str());
     }
 
     auto args = expect_template_arg_block("type template arguments", [&] {
@@ -877,13 +891,13 @@ Maybe<ast::Type> Parser::type_specifier() {
     if (args.errored) {
         return Failure::kErrored;
     }
-    return builder_.ty(builder_.Ident(source(), ident.to_str(), std::move(args.value)));
+    return builder_.ty.AsType(source(), ident.to_str(), std::move(args.value));
 }
 
 template <typename ENUM>
 Expect<ENUM> Parser::expect_enum(std::string_view name,
                                  ENUM (*parse)(std::string_view str),
-                                 Slice<const std::string_view> strings,
+                                 std::span<const std::string_view> strings,
                                  std::string_view use) {
     auto& t = peek();
     auto ident = t.to_str();
@@ -910,17 +924,18 @@ Expect<ENUM> Parser::expect_enum(std::string_view name,
     }
     err << "\n";
 
-    if (strings == wgsl::kExtensionStrings && !HasPrefix(ident, "chromium")) {
+    if (strings.data() == std::span(wgsl::kExtensionStrings).data() &&
+        strings.size() == std::size(wgsl::kExtensionStrings) && !ident.starts_with("chromium")) {
         // Filter out 'chromium' prefixed extensions. We don't want to advertise experimental
         // extensions to end users (unless it looks like they've actually mis-typed a chromium
         // extension name)
         Vector<std::string_view, 8> filtered;
         for (auto str : strings) {
-            if (!HasPrefix(str, "chromium")) {
+            if (!str.starts_with("chromium")) {
                 filtered.Push(str);
             }
         }
-        tint::SuggestAlternatives(ident, filtered.Slice(), err);
+        tint::SuggestAlternatives(ident, filtered.AsSpan(), err);
     } else {
         tint::SuggestAlternatives(ident, strings, err);
     }
@@ -1319,7 +1334,7 @@ Maybe<const ast::Statement*> Parser::statement() {
 
 // non_block_statement (continued)
 //   : return_statement SEMICOLON
-//   | func_call_statement SEMICOLON
+//   | func_call_statement SEMICOLON (merged into variable_updating statement)
 //   | variable_statement SEMICOLON
 //   | break_statement SEMICOLON
 //   | continue_statement SEMICOLON
@@ -1334,14 +1349,6 @@ Maybe<const ast::Statement*> Parser::non_block_statement() {
         }
         if (ret_stmt.matched) {
             return ret_stmt.value;
-        }
-
-        auto func = func_call_statement();
-        if (func.errored) {
-            return Failure::kErrored;
-        }
-        if (func.matched) {
-            return func.value;
         }
 
         auto var = variable_statement();
@@ -1776,16 +1783,12 @@ ForHeader::ForHeader(const ast::Statement* init,
 
 ForHeader::~ForHeader() = default;
 
-// (variable_statement | variable_updating_statement | func_call_statement)?
+// for_header_initializer
+//   : variable_statement
+//   | variable_updating_statement
+//   | func_call_statement (merged into variable_updating_statement)
+//   |
 Maybe<const ast::Statement*> Parser::for_header_initializer() {
-    auto call = func_call_statement();
-    if (call.errored) {
-        return Failure::kErrored;
-    }
-    if (call.matched) {
-        return call.value;
-    }
-
     auto var = variable_statement();
     if (var.errored) {
         return Failure::kErrored;
@@ -1805,16 +1808,11 @@ Maybe<const ast::Statement*> Parser::for_header_initializer() {
     return Failure::kNoMatch;
 }
 
-// (variable_updating_statement | func_call_statement)?
+// for_header_continuing
+//   : variable_updating_statement
+//   | func_call_statement (merged into variable_updating_statement)
+//   |
 Maybe<const ast::Statement*> Parser::for_header_continuing() {
-    auto call_stmt = func_call_statement();
-    if (call_stmt.errored) {
-        return Failure::kErrored;
-    }
-    if (call_stmt.matched) {
-        return call_stmt.value;
-    }
-
     auto assign = variable_updating_statement();
     if (assign.errored) {
         return Failure::kErrored;
@@ -1903,27 +1901,6 @@ Maybe<const ast::WhileStatement*> Parser::while_statement(AttributeList& attrs) 
     return create<ast::WhileStatement>(source, condition.value, body.value, std::move(attrs));
 }
 
-// func_call_statement
-//    : IDENT argument_expression_list
-Maybe<const ast::CallStatement*> Parser::func_call_statement() {
-    auto& t = peek();
-    auto& t2 = peek(1);
-    if (!t.IsIdentifier() || !t2.Is(Token::Type::kParenLeft)) {
-        return Failure::kNoMatch;
-    }
-
-    next();  // Consume the first peek
-
-    auto params = expect_argument_expression_list("function call");
-    if (params.errored) {
-        return Failure::kErrored;
-    }
-
-    return builder_.CallStmt(
-        t.source(),
-        builder_.Call(t.source(), builder_.Expr(t.source(), t.to_str()), std::move(params.value)));
-}
-
 // break_statement
 //   : BREAK
 Maybe<const ast::BreakStatement*> Parser::break_statement() {
@@ -1986,6 +1963,12 @@ Maybe<const ast::BlockStatement*> Parser::continuing_compound_statement() {
         StatementList stmts;
 
         while (continue_parsing()) {
+            // Need to skip empty statements otherwise we can end up in the `statement` code below,
+            // then we skip the `;` and parse a `break-if` as a `break`.
+            while (match(Token::Type::kSemicolon)) {
+                // Skip empty statements
+            }
+
             // Note, break-if has to parse before statements because statements includes `break`
             auto break_if = break_if_statement();
             if (break_if.errored) {
@@ -2722,11 +2705,39 @@ Maybe<core::BinaryOp> Parser::compound_assignment_operator() {
 
 // core_lhs_expression
 //   : ident
+//   | template_elaborated_ident argument_expression_list
 //   | PAREN_LEFT lhs_expression PAREN_RIGHT
 Maybe<const ast::Expression*> Parser::core_lhs_expression() {
     auto& t = peek();
     if (t.IsIdentifier()) {
+        MultiTokenSource source(this);
         next();
+
+        if (peek_is(Token::Type::kTemplateArgsLeft)) {
+            auto tmpl_args = expect_template_arg_block("template arguments", [&] {
+                return expect_expression_list("template argument list",
+                                              Token::Type::kTemplateArgsRight);
+            });
+            const auto* ident = builder_.Ident(t.source(), t.to_str(), std::move(tmpl_args.value));
+
+            auto params = expect_argument_expression_list("function call");
+            if (params.errored) {
+                return Failure::kErrored;
+            }
+
+            return builder_.Call(t.source(), ident, std::move(params.value));
+        }
+
+        if (peek_is(Token::Type::kParenLeft)) {
+            const auto* ident = builder_.Ident(t.source(), t.to_str());
+
+            auto params = expect_argument_expression_list("function call");
+            if (params.errored) {
+                return Failure::kErrored;
+            }
+
+            return builder_.Call(t.source(), ident, std::move(params.value));
+        }
 
         return builder_.Expr(t.source(), t.to_str());
     }
@@ -2752,14 +2763,6 @@ Maybe<const ast::Expression*> Parser::core_lhs_expression() {
 //   | AND lhs_expression
 //   | STAR lhs_expression
 Maybe<const ast::Expression*> Parser::lhs_expression() {
-    auto core_expr = core_lhs_expression();
-    if (core_expr.errored) {
-        return Failure::kErrored;
-    }
-    if (core_expr.matched) {
-        return component_or_swizzle_specifier(core_expr.value);
-    }
-
     // Gather up all the `*`, `&` and `&&` tokens into a list and create all of the unary ops at
     // once instead of recursing. This handles the case where the fuzzer decides >8k `*`s would be
     // fun.
@@ -2785,25 +2788,34 @@ Maybe<const ast::Expression*> Parser::lhs_expression() {
             ops.Push({t.source(), core::UnaryOp::kIndirection});
         }
     }
-    if (ops.IsEmpty()) {
-        return Failure::kNoMatch;
+
+    // The AND and STAR cases.
+    auto& t = peek();
+    if (!ops.IsEmpty()) {
+        auto expr = lhs_expression();
+        if (expr.errored) {
+            return Failure::kErrored;
+        }
+        if (!expr.matched) {
+            return AddError(t, "missing expression");
+        }
+        const ast::Expression* ret = expr.value;
+        // Consume the ops in reverse order so we have the correct AST ordering.
+        for (auto& info : tint::Reverse(ops)) {
+            ret = create<ast::UnaryOpExpression>(info.source, info.op, ret);
+        }
+        return ret;
     }
 
-    auto& t = peek();
-    auto expr = lhs_expression();
-    if (expr.errored) {
+    // core_lhs_expression case
+    auto core_expr = core_lhs_expression();
+    if (core_expr.errored) {
         return Failure::kErrored;
     }
-    if (!expr.matched) {
-        return AddError(t, "missing expression");
+    if (core_expr.matched) {
+        return component_or_swizzle_specifier(core_expr.value);
     }
-
-    const ast::Expression* ret = expr.value;
-    // Consume the ops in reverse order so we have the correct AST ordering.
-    for (auto& info : tint::Reverse(ops)) {
-        ret = create<ast::UnaryOpExpression>(info.source, info.op, ret);
-    }
-    return ret;
+    return Failure::kNoMatch;
 }
 
 // variable_updating_statement
@@ -2871,7 +2883,12 @@ Maybe<const ast::Statement*> Parser::variable_updating_statement() {
         if (compound_op_result.matched) {
             compound_op = compound_op_result.value;
         } else {
-            if (!expect("assignment", Token::Type::kEqual)) {
+            // Is this actually a func_call_statement?
+            if (t.IsIdentifier() && lhs->Is<ast::CallExpression>() &&
+                !peek_is(Token::Type::kEqual)) {
+                auto* call_expr = lhs->As<ast::CallExpression>();
+                return builder_.CallStmt(call_expr->target->source, call_expr);
+            } else if (!expect("assignment", Token::Type::kEqual)) {
                 return Failure::kErrored;
             }
         }
@@ -3022,6 +3039,7 @@ Maybe<const ast::Attribute*> Parser::attribute() {
 
     // builtin_attr :
     //   '@' 'builtin' '(' builtin_value_name ',' ? ')'
+    // | '@' 'builtin' '(' builtin_value_name ',' builtin_depth_mode_name ',' ? ')'
     if (attr.value == core::Attribute::kBuiltin) {
         return expect_paren_block(
             "builtin attribute", [&]() -> Expect<const ast::BuiltinAttribute*> {
@@ -3030,9 +3048,19 @@ Maybe<const ast::Attribute*> Parser::attribute() {
                 if (name.errored) {
                     return Failure::kErrored;
                 }
+                if (!match(Token::Type::kComma) || peek().Is(Token::Type::kParenRight)) {
+                    return builder_.Builtin(t.source(), name.value);
+                }
+
+                auto depth_mode_name =
+                    expect_enum("builtin depth mode name", core::ParseBuiltinDepthMode,
+                                core::kBuiltinDepthModeStrings);
+                if (depth_mode_name.errored) {
+                    return Failure::kErrored;
+                }
                 match(Token::Type::kComma);
 
-                return builder_.Builtin(t.source(), name.value);
+                return builder_.Builtin(t.source(), name.value, depth_mode_name.value);
             });
     }
 
@@ -3141,6 +3169,8 @@ Maybe<const ast::Attribute*> Parser::attribute() {
             return create<ast::WorkgroupAttribute>(t.source(), args[0],
                                                    args.Length() > 1 ? args[1] : nullptr,
                                                    args.Length() > 2 ? args[2] : nullptr);
+        case core::Attribute::kSubgroupSize:
+            return create<ast::SubgroupSizeAttribute>(t.source(), args[0]);
         default:
             return Failure::kNoMatch;
     }
@@ -3448,9 +3478,8 @@ T Parser::sync(Token::Type tok, F&& body) {
     auto result = body();
     --parse_depth_;
 
-    if (DAWN_UNLIKELY(sync_tokens_.back() != tok)) {
-        TINT_ICE() << "sync_tokens is out of sync";
-    }
+    TINT_ASSERT(sync_tokens_.back() == tok) << "sync_tokens is out of sync";
+
     sync_tokens_.pop_back();
 
     if (result.errored) {

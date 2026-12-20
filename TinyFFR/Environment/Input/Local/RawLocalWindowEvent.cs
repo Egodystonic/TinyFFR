@@ -5,12 +5,11 @@ using System;
 
 namespace Egodystonic.TinyFFR.Environment.Input.Local;
 
-[StructLayout(LayoutKind.Explicit, Pack = 1, Size = 16)]
+[StructLayout(LayoutKind.Sequential, Pack = 1)]
 readonly struct RawLocalWindowEvent {
-	[FieldOffset(0)]
 	public readonly UIntPtr WindowHandle;
-	[FieldOffset(8)]
 	public readonly int EventType;
+	public readonly int Padding;
 
 	public RawLocalWindowEvent(UIntPtr windowHandle, int eventType) {
 		WindowHandle = windowHandle;

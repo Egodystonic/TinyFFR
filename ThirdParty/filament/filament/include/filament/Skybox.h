@@ -132,13 +132,27 @@ public:
         Builder& color(math::float4 color) noexcept;
 
         /**
+         * Set the rendering priority of the Skybox. By default, it is set to the lowest
+         * priority (7) such that the Skybox is always rendered after the opaque objects,
+         * to reduce overdraw when depth culling is enabled.
+         *
+         * @param priority clamped to the range [0..7], defaults to 7; 7 is lowest priority
+         *                 (rendered last).
+         *
+         * @return Builder reference for chaining calls.
+         *
+         * @see RenderableManager::Builder::priority()
+         */
+        Builder& priority(uint8_t priority) noexcept;
+
+        /**
          * Creates the Skybox object and returns a pointer to it.
          *
          * @param engine Reference to the filament::Engine to associate this Skybox with.
          *
          * @return pointer to the newly created object.
          */
-        Skybox* UTILS_NONNULL build(Engine& engine);
+        Skybox* UTILS_NONNULL build(Engine& engine) const;
 
     private:
         friend class FSkybox;
@@ -174,7 +188,7 @@ public:
     /**
      * @return the associated texture
      */
-    Texture const* UTILS_NONNULL getTexture() const noexcept;
+    Texture const* UTILS_NULLABLE getTexture() const noexcept;
 
 protected:
     // prevent heap allocation

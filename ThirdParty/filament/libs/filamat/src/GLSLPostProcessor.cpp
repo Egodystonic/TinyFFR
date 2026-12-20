@@ -16,13 +16,12 @@
 
 #include "GLSLPostProcessor.h"
 
-#include <GlslangToSpv.h>
-#include <spirv-tools/libspirv.hpp>
+#include "MetalArgumentBuffer.h"
+#include "SpirvFixup.h"
+#ifdef FILAMENT_SUPPORTS_WEBGPU
+#include "WgslExternalTextures.h"
+#endif
 
-#include <spirv_glsl.hpp>
-#include <spirv_msl.hpp>
-
-#include "private/filament/DescriptorSets.h"
 #include "sca/builtinResource.h"
 #include "sca/GLSLTools.h"
 
@@ -30,31 +29,34 @@
 #include "shaders/MaterialInfo.h"
 #include "shaders/SibGenerator.h"
 
-#include "MetalArgumentBuffer.h"
-#include "SpirvFixup.h"
+#include <private/filament/DescriptorSets.h>
 
 #include <filament/MaterialEnums.h>
 
 #include <utils/compiler.h>
+#include <utils/CString.h>
 #include <utils/debug.h>
-#include <utils/Log.h>
+#include <utils/Logger.h>
 #include <utils/ostream.h>
+
+#include <GlslangToSpv.h>
+#include <spirv-tools/libspirv.hpp>
+#include <spirv_glsl.hpp>
+#include <spirv_msl.hpp>
+#ifdef FILAMENT_SUPPORTS_WEBGPU
+#include <tint/tint.h>
+#endif
 
 #include <algorithm>
 #include <optional>
 #include <sstream>
 #include <string>
 #include <type_traits>
-#include <unordered_map>
 #include <utility>
 #include <vector>
 
 #include <stddef.h>
 #include <stdint.h>
-
-#ifdef FILAMENT_SUPPORTS_WEBGPU
-#include <tint/tint.h>
-#endif
 
 using namespace glslang;
 using namespace spirv_cross;
@@ -67,8 +69,6 @@ namespace filamat {
 using namespace utils;
 
 namespace msl {  // this is only used for MSL
-
-using BindingIndexMap = std::unordered_map<std::string, uint16_t>;
 
 #ifndef DEBUG_LOG_DESCRIPTOR_SETS
 #define DEBUG_LOG_DESCRIPTOR_SETS 0
@@ -127,23 +127,23 @@ DescriptorSetLayout getPerMaterialDescriptorSet(SamplerInterfaceBlock const& sib
     auto const& samplers = sib.getSamplerInfoList();
 
     DescriptorSetLayout layout;
-    layout.bindings.reserve(1 + samplers.size());
+    layout.descriptors.reserve(1 + samplers.size());
 
-    layout.bindings.push_back(DescriptorSetLayoutBinding{ DescriptorType::UNIFORM_BUFFER,
+    layout.descriptors.push_back(DescriptorSetLayoutDescriptor{ DescriptorType::UNIFORM_BUFFER,
         ShaderStageFlags::VERTEX | ShaderStageFlags::FRAGMENT,
         +PerMaterialBindingPoints::MATERIAL_PARAMS, DescriptorFlags::DYNAMIC_OFFSET, 0 });
 
     for (auto const& sampler: samplers) {
-        DescriptorSetLayoutBinding layoutBinding{
+        DescriptorSetLayoutDescriptor descriptor{
             DescriptorType::SAMPLER_EXTERNAL,
             sampler.stages, sampler.binding,
             DescriptorFlags::NONE,
             0
         };
         if (sampler.type != SamplerInterfaceBlock::Type::SAMPLER_EXTERNAL) {
-            layoutBinding.type = descriptor_sets::getDescriptorType(sampler.type, sampler.format);
+            descriptor.type = descriptor_sets::getDescriptorType(sampler.type, sampler.format);
         }
-        layout.bindings.push_back(layoutBinding);
+        layout.descriptors.push_back(descriptor);
     }
 
     return layout;
@@ -204,16 +204,16 @@ static void collectDescriptorsForSet(DescriptorSetBindingPoints set,
         return descriptor_sets::getDescriptorName(set, binding);
     };
 
-    for (auto const& layoutBinding : descriptorSetLayout.bindings) {
-        descriptor_binding_t binding = layoutBinding.binding;
+    for (auto const& descriptor : descriptorSetLayout.descriptors) {
+        descriptor_binding_t binding = descriptor.binding;
         auto name = getDescriptorName(binding);
-        if (DescriptorSetLayoutBinding::isSampler(layoutBinding.type)) {
+        if (DescriptorSetLayoutDescriptor::isSampler(descriptor.type)) {
             auto const pos = std::find_if(descriptorSetSamplerList.begin(), descriptorSetSamplerList.end(),
                     [&](const auto& entry) { return entry.binding == binding; });
             assert_invariant(pos != descriptorSetSamplerList.end());
-            descriptors.emplace_back(name, layoutBinding, *pos);
+            descriptors.emplace_back(name, descriptor, *pos);
         } else {
-            descriptors.emplace_back(name, layoutBinding, std::nullopt);
+            descriptors.emplace_back(name, descriptor, std::nullopt);
         }
     }
 
@@ -240,7 +240,7 @@ static void prettyPrintDescriptorSetInfoVector(DescriptorSets const& sets) noexc
         printf("[DS] info (%s) = [\n", getName(setIndex));
         for (auto const& descriptor : descriptors) {
             auto const& [name, info, sampler] = descriptor;
-        if (DescriptorSetLayoutBinding::isSampler(info.type)) {
+        if (DescriptorSetLayoutDescriptor::isSampler(info.type)) {
                 assert_invariant(sampler.has_value());
                 printf("    {name = %s, binding = %d, type = %.*s, count = %d, stage = %s, flags = "
                        "%s, samplerType = %s}",
@@ -283,6 +283,78 @@ static void collectDescriptorSets(const GLSLPostProcessor::Config& config, Descr
 
 } // namespace msl
 
+namespace {
+
+void rebindImageSamplerForWGSL(std::vector<uint32_t> &spirv) {
+    constexpr size_t HEADER_SIZE = 5;
+    size_t const dataSize = spirv.size();
+    uint32_t *data = spirv.data();
+
+    std::set<uint32_t> samplerTargetIDs;
+
+    auto pass = [&](uint32_t targetOp, std::function<void(uint32_t)> f) {
+        for (uint32_t cursor = HEADER_SIZE, cursorEnd = dataSize; cursor < cursorEnd;) {
+            uint32_t const firstWord = data[cursor];
+            uint32_t const wordCount = firstWord >> 16;
+            uint32_t const op = firstWord & 0x0000FFFF;
+            if (targetOp == op) {
+                f(cursor + 1);
+            }
+            cursor += wordCount;
+        }
+    };
+
+    // Parse through debug name info to determine which bindings are samplers and which are not.
+    //  This is possible because the sampler splitting pass outputs sampler and texture pairs of the
+    //  form: `uniform sampler2D var_x` => `uniform sampler var_sampler` and `uniform texture2D
+    //  var_texture`;
+    //  TODO: This works, but may limit what optimizations can be done and has the potential to
+    //  collide with user variable names. Ideally, trace usage to determine binding type.
+    constexpr char const* SAMPLER_POSTFIX = "_sampler";
+    uint8_t const SAMPLER_POSTFIX_LEN = strlen(SAMPLER_POSTFIX);
+
+    pass(spv::Op::OpName, [&](uint32_t pos) {
+        auto target = data[pos];
+        char* name = (char*) &data[pos + 1];
+        std::string_view view(name);
+        // _sampler must appear as the end of the var name
+        if (auto pos = view.find(SAMPLER_POSTFIX);
+                (pos != std::string_view::npos && pos + SAMPLER_POSTFIX_LEN == view.size())) {
+            samplerTargetIDs.insert(target);
+        }
+    });
+
+    // Write out the offset bindings: sampler = 2 * id + 1 and texture = 2 * id.
+    pass(spv::Op::OpDecorate, [&](uint32_t pos) {
+        uint32_t const type = data[pos + 1];
+        if (type == spv::Decoration::DecorationBinding) {
+            uint32_t const targetVar = data[pos];
+            if (samplerTargetIDs.find(targetVar) != samplerTargetIDs.end()) {
+                data[pos + 2] = data[pos + 2] * 2 + 1;
+            } else {
+                data[pos + 2] = data[pos + 2] * 2;
+            }
+        }
+    });
+}
+
+// External samplers are always user parameters, so they only live in the per-material set.
+std::vector<GLSLPostProcessor::ExternalSamplerBinding> collectExternalSamplers(
+        GLSLPostProcessor::Config const& config) {
+    std::vector<GLSLPostProcessor::ExternalSamplerBinding> externalSamplers;
+    if (!config.materialInfo) {
+        return externalSamplers;
+    }
+    for (auto const& info: config.materialInfo->sib.getSamplerInfoList()) {
+        if (info.type == SamplerInterfaceBlock::Type::SAMPLER_EXTERNAL) {
+            externalSamplers.push_back({ +DescriptorSetBindingPoints::PER_MATERIAL, info.binding });
+        }
+    }
+    return externalSamplers;
+}
+
+} // anonymous
+
 GLSLPostProcessor::GLSLPostProcessor(
         MaterialBuilder::Optimization optimization,
         MaterialBuilder::Workarounds workarounds,
@@ -295,14 +367,12 @@ GLSLPostProcessor::GLSLPostProcessor(
 GLSLPostProcessor::~GLSLPostProcessor() = default;
 
 static bool filterSpvOptimizerMessage(spv_message_level_t level) {
-#ifdef NDEBUG
-    // In release builds, only log errors.
+    // Only log errors.
     if (level == SPV_MSG_WARNING ||
         level == SPV_MSG_INFO ||
         level == SPV_MSG_DEBUG) {
         return false;
     }
-#endif
     return true;
 }
 
@@ -450,7 +520,7 @@ void GLSLPostProcessor::spirvToMsl(const SpirvBlob* spirv, std::string* outMsl,
                         // Note: this requires that the sets and descriptors are sorted (at least
                         // the uniforms).
                         mslCompiler.add_dynamic_buffer(
-                                setIndex, info.binding * 2 + 0, dynamicOffsetsBufferIndex++);
+                                setIndex, info.binding, dynamicOffsetsBufferIndex++);
                     }
                     break;
                 }
@@ -518,126 +588,98 @@ void GLSLPostProcessor::spirvToMsl(const SpirvBlob* spirv, std::string* outMsl,
     }
 }
 
-void GLSLPostProcessor::rebindImageSamplerForWGSL(std::vector<uint32_t> &spirv) {
-    constexpr size_t HEADER_SIZE = 5;
-    size_t const dataSize = spirv.size();
-    uint32_t *data = spirv.data();
-
-    std::set<uint32_t> samplerTargetIDs;
-
-    auto pass = [&](uint32_t targetOp, std::function<void(uint32_t)> f) {
-        for (uint32_t cursor = HEADER_SIZE, cursorEnd = dataSize; cursor < cursorEnd;) {
-            uint32_t const firstWord = data[cursor];
-            uint32_t const wordCount = firstWord >> 16;
-            uint32_t const op = firstWord & 0x0000FFFF;
-            if (targetOp == op) {
-                f(cursor + 1);
-            }
-            cursor += wordCount;
-        }
-    };
-
-    //Parse through debug name info to determine which bindings are samplers and which are not.
-    // This is possible because the sampler splitting pass outputs sampler and texture pairs of the form:
-    // `uniform sampler2D var_x` => `uniform sampler var_sampler` and `uniform texture2D var_texture`;
-    // TODO: This works, but may limit what optimizations can be done and has the potential to collide with user
-    // variable names. Ideally, trace usage to determine binding type.
-    pass(spv::Op::OpName, [&](uint32_t pos) {
-        auto target = data[pos];
-        char *name = (char *) &data[pos + 1];
-        std::string_view view(name);
-        if (view.find("_sampler") != std::string_view::npos) {
-            samplerTargetIDs.insert(target);
-        }
-    });
-
-    // Write out the offset bindings
-    pass(spv::Op::OpDecorate, [&](uint32_t pos) {
-        uint32_t const type = data[pos + 1];
-        if (type == spv::Decoration::DecorationBinding) {
-            uint32_t const targetVar = data[pos];
-            if (samplerTargetIDs.find(targetVar) != samplerTargetIDs.end()) {
-                data[pos + 2] = data[pos + 2] * 2 + 1;
-            } else {
-                data[pos + 2] = data[pos + 2] * 2;
-            }
-        }
-    });
-}
-
-bool GLSLPostProcessor::spirvToWgsl(SpirvBlob *spirv, std::string *outWsl) {
-#if FILAMENT_SUPPORTS_WEBGPU
-    //We need to run some opt-passes at all times to transpile to WGSL
+bool GLSLPostProcessor::spirvToWgsl(SpirvBlob* spirv, std::string* outWsl,
+        std::vector<ExternalSamplerBinding> const& externalSamplers) {
+#ifdef FILAMENT_SUPPORTS_WEBGPU
+    // We need to run some opt-passes at all times to transpile to WGSL
     auto optimizer = createEmptyOptimizer();
     optimizer->RegisterPass(CreateSplitCombinedImageSamplerPass());
     optimizeSpirv(optimizer, *spirv);
 
-    //After splitting the image samplers, we need to remap the bindings to separate them.
+    // After splitting the image samplers, we need to remap the bindings to separate them.
     rebindImageSamplerForWGSL(*spirv);
 
-    //Allow non-uniform derivatives due to our nested shaders. See https://github.com/gpuweb/gpuweb/issues/3479
-    const tint::spirv::reader::Options readerOpts{true};
+    // Allow non-uniform derivatives due to our nested shaders. See
+    // https://github.com/gpuweb/gpuweb/issues/3479
+    ::tint::wgsl::writer::Options writerOptions;
+    // Allow non-uniform derivatives and disable unreachable code warnings.
+    // Dawn/Tint strictly validates uniform control flow (e.g. calling `textureSampleCompare`
+    // or derivatives). Filament materials often use uniform variables (e.g. from UBOs) in
+    // conditionals that Tint's static analyzer currently perceives as potentially divergent.
+    // We bypass these specific generation-time WGSL strictness errors because Filament guarantees
+    // the underlying UBO conditionals are uniform across the draw call.
+    writerOptions.allow_non_uniform_derivatives = true;
+    writerOptions.disable_unreachable_code_warning = true;
+    // clipdistance is used with instancing-based stereo
+    writerOptions.allowed_features.extensions.insert(::tint::wgsl::Extension::kClipDistances);
+    // webgpu immediates are push constants
+    writerOptions.allowed_features.features.insert(
+            ::tint::wgsl::LanguageFeature::kImmediateAddressSpace);
 
-    tint::Program tintRead = tint::spirv::reader::Read(*spirv, readerOpts);
-
-    if (tintRead.Diagnostics().ContainsErrors()) {
-        //We know errors can potentially crop up, and want the ability to ignore them if needed for sample bringup
-#ifndef FILAMENT_WEBGPU_IGNORE_TNT_READ_ERRORS
-        slog.e << "Tint Reader Error: " << tintRead.Diagnostics().Str() << io::endl;
+    auto dumpSpirv = [spirv]() {
         spv_context context = spvContextCreate(SPV_ENV_VULKAN_1_1_SPIRV_1_4);
         spv_text text = nullptr;
         spv_diagnostic diagnostic = nullptr;
-        spv_result_t result = spvBinaryToText(
-            context,
-            spirv->data(),
-            spirv->size(),
-            SPV_BINARY_TO_TEXT_OPTION_FRIENDLY_NAMES | SPV_BINARY_TO_TEXT_OPTION_COLOR,
-            &text,
-            &diagnostic);
-        slog.e << "Beginning SpirV-output dump with ret " << result << "\n\n" << text->str << "\n\nEndSPIRV\n" <<
-                io::endl;
+        spv_result_t result = spvBinaryToText(context, spirv->data(), spirv->size(),
+                SPV_BINARY_TO_TEXT_OPTION_FRIENDLY_NAMES | SPV_BINARY_TO_TEXT_OPTION_COLOR, &text,
+                &diagnostic);
+        LOG(ERROR) << "Beginning SpirV-output dump with ret " << result << "\n\n"
+                   << text->str << "\n\nEndSPIRV\n";
         spvTextDestroy(text);
-        slog.e << "Tint Reader Error: " << tintRead.Diagnostics().Str() << io::endl;
+        spvContextDestroy(context);
+    };
+
+    // This is the equivalent of ::tint::SpirvToWgsl(), with an extra pass on the IR to declare the
+    // external samplers as `texture_external`. SPIR-V has no such type, so the external samplers
+    // were emitted as regular 2D samplers.
+    ::tint::Result<::tint::core::ir::Module> ir = ::tint::spirv::reader::ReadIR(*spirv);
+    if (ir != ::tint::Success) {
+        LOG(ERROR) << "Tint error ---- : " << ir.Failure().reason;
+        dumpSpirv();
         return false;
-#endif
     }
 
-    tint::Result<tint::wgsl::writer::Output> wgslOut = tint::wgsl::writer::Generate(tintRead);
-    /// An instance of SuccessType that can be used to check a tint Result.
-    tint::SuccessType tintSuccess;
+    if (!externalSamplers.empty()) {
+        // The texture of a sampler is at binding * 2, see rebindImageSamplerForWGSL().
+        std::vector<WgslBindingPoint> bindings;
+        bindings.reserve(externalSamplers.size());
+        for (auto const& sampler: externalSamplers) {
+            bindings.push_back({ sampler.set, uint32_t(sampler.binding) * 2 });
+        }
+        utils::CString error;
+        if (!retypeExternalTextures(ir.Get(), bindings, &error)) {
+            LOG(ERROR) << "Failed to declare external samplers for WGSL: " << error.c_str_safe();
+            return false;
+        }
+    }
 
-    if (wgslOut != tintSuccess) {
-        slog.e << "Tint writer error: " << wgslOut.Failure().reason << io::endl;
+    ::tint::Result<::tint::wgsl::writer::Output> wgslOut =
+            ::tint::wgsl::writer::WgslFromIR(ir.Get(), writerOptions);
+    if (wgslOut != ::tint::Success) {
+        LOG(ERROR) << "Tint error ---- : " << wgslOut.Failure().reason;
+        dumpSpirv();
         return false;
     }
-    // Tint adds annotations that Dawn complains about when consuming. remove for now
-    // https://dawn.googlesource.com/dawn/+/efb17b02543fb52c0b2e21d6082c0c9fbc2168a9%5E%21/
-    char const* annotationStr = "@stride(16) @internal(disable_validation__ignore_stride)";
-    size_t pos = wgslOut->wgsl.find(annotationStr);
-    while (pos != std::string::npos) {
-        wgslOut->wgsl.erase(pos, strlen(annotationStr));
-        pos = wgslOut->wgsl.find(annotationStr);
-    }
-    *outWsl = wgslOut->wgsl;
+    *outWsl = wgslOut.Get().wgsl;
     return true;
 #else
-    slog.i << "Trying to emit WGSL without including WebGPU dependencies,"
-            " please set CMake arg FILAMENT_SUPPORTS_WEBGPU and FILAMENT_SUPPORTS_WEBGPU"
-            << io::endl;
+    (void) externalSamplers;
+    LOG(ERROR) << "Trying to emit WGSL without including WebGPU dependencies,"
+                  " please set CMake arg FILAMENT_SUPPORTS_WEBGPU and FILAMENT_SUPPORTS_WEBGPU";
     return false;
 #endif
-
 }
 
 bool GLSLPostProcessor::process(const std::string& inputShader, Config const& config,
-                                std::string* outputGlsl, SpirvBlob* outputSpirv, std::string* outputMsl, std::string* outputWgsl) {
+        std::string* outputGlsl, SpirvBlob* outputSpirv, std::string* outputMsl,
+        std::string* outputWgsl) {
     using TargetLanguage = MaterialBuilder::TargetLanguage;
 
     if (config.targetLanguage == TargetLanguage::GLSL &&
             mOptimization == MaterialBuilder::Optimization::NONE) {
         *outputGlsl = inputShader;
         if (mPrintShaders) {
-            slog.i << *outputGlsl << io::endl;
+            LOG(INFO) << *outputGlsl;
         }
         return true;
     }
@@ -689,7 +731,7 @@ bool GLSLPostProcessor::process(const std::string& inputShader, Config const& co
 
     bool const ok = tShader.parse(&DefaultTBuiltInResource, internalConfig.langVersion, false, msg);
     if (!ok) {
-        slog.e << tShader.getInfoLog() << io::endl;
+        LOG(ERROR) << tShader.getInfoLog();
         return false;
     }
 
@@ -704,7 +746,7 @@ bool GLSLPostProcessor::process(const std::string& inputShader, Config const& co
     // SPIR-V types
     bool const linkOk = program.link(msg);
     if (!linkOk) {
-        slog.e << tShader.getInfoLog() << io::endl;
+        LOG(ERROR) << tShader.getInfoLog();
         return false;
     }
 
@@ -725,16 +767,16 @@ bool GLSLPostProcessor::process(const std::string& inputShader, Config const& co
 #endif
                     spirvToMsl(internalConfig.spirvOutput, internalConfig.mslOutput,
                             config.shaderType, config.shaderModel, config.hasFramebufferFetch, descriptors,
-                            mGenerateDebugInfo ? &internalConfig.minifier : nullptr);
+                            !mGenerateDebugInfo ? &internalConfig.minifier : nullptr);
                 }
                 if (internalConfig.wgslOutput) {
-                    if (!spirvToWgsl(internalConfig.spirvOutput, internalConfig.wgslOutput)) {
+                    if (!spirvToWgsl(internalConfig.spirvOutput, internalConfig.wgslOutput,
+                                collectExternalSamplers(config))) {
                         return false;
                     }
                 }
             } else {
-                slog.e << "GLSL post-processor invoked with optimization level NONE"
-                        << io::endl;
+                LOG(ERROR) << "GLSL post-processor invoked with optimization level NONE";
             }
             break;
         case MaterialBuilder::Optimization::PREPROCESSOR:
@@ -752,19 +794,15 @@ bool GLSLPostProcessor::process(const std::string& inputShader, Config const& co
 
     if (internalConfig.glslOutput) {
         if (!mGenerateDebugInfo) {
-            *internalConfig.glslOutput =
-                    internalConfig.minifier.removeWhitespace(
-                            *internalConfig.glslOutput,
-                            mOptimization == MaterialBuilder::Optimization::SIZE);
-
+            *internalConfig.glslOutput = internalConfig.minifier.removeWhitespace( *internalConfig.glslOutput,
+                    mOptimization == MaterialBuilder::Optimization::SIZE);
             // In theory this should only be enabled for SIZE, but in practice we often use PERFORMANCE.
             if (mOptimization != MaterialBuilder::Optimization::NONE) {
-                *internalConfig.glslOutput =
-                        internalConfig.minifier.renameStructFields(*internalConfig.glslOutput);
+                *internalConfig.glslOutput = internalConfig.minifier.renameStructFields(*internalConfig.glslOutput);
             }
         }
         if (mPrintShaders) {
-            slog.i << *internalConfig.glslOutput << io::endl;
+            LOG(INFO) << *internalConfig.glslOutput;
         }
     }
     return true;
@@ -785,7 +823,7 @@ bool GLSLPostProcessor::preprocessOptimization(TShader& tShader,
             msg, &glsl, forbidIncluder);
 
     if (!ok) {
-        slog.e << tShader.getInfoLog() << io::endl;
+        LOG(ERROR) << tShader.getInfoLog();
         return false;
     }
 
@@ -807,7 +845,7 @@ bool GLSLPostProcessor::preprocessOptimization(TShader& tShader,
         // SPIR-V types
         bool const linkOk = program.link(msg);
         if (!ok || !linkOk) {
-            slog.e << spirvShader.getInfoLog() << io::endl;
+            LOG(ERROR) << spirvShader.getInfoLog();
             return false;
         } else {
             SpvOptions options;
@@ -826,10 +864,11 @@ bool GLSLPostProcessor::preprocessOptimization(TShader& tShader,
 #endif
         spirvToMsl(internalConfig.spirvOutput, internalConfig.mslOutput, config.shaderType,
                 config.shaderModel, config.hasFramebufferFetch, descriptors,
-                mGenerateDebugInfo ? &internalConfig.minifier : nullptr);
+                !mGenerateDebugInfo ? &internalConfig.minifier : nullptr);
     }
     if (internalConfig.wgslOutput) {
-        if (!spirvToWgsl(internalConfig.spirvOutput, internalConfig.wgslOutput)) {
+        if (!spirvToWgsl(internalConfig.spirvOutput, internalConfig.wgslOutput,
+                    collectExternalSamplers(config))) {
             return false;
         }
     }
@@ -852,14 +891,16 @@ bool GLSLPostProcessor::fullOptimization(const TShader& tShader,
     options.generateDebugInfo = mGenerateDebugInfo;
     GlslangToSpv(*tShader.getIntermediate(), spirv, &options);
 
+    // smol-v encodes ID deltas per module, so Vulkan keeps the compact IDs.
+    bool const canonicalizeIds = config.targetApi != MaterialBuilder::TargetApi::VULKAN;
     if (internalConfig.spirvOutput) {
         // Run the SPIR-V optimizer
         OptimizerPtr const optimizer = createOptimizer(mOptimization, config);
-        optimizeSpirv(optimizer, spirv);
+        optimizeSpirv(optimizer, spirv, canonicalizeIds);
     } else {
         if (!optimizeForSize) {
             OptimizerPtr const optimizer = createOptimizer(mOptimization, config);
-            optimizeSpirv(optimizer, spirv);
+            optimizeSpirv(optimizer, spirv, canonicalizeIds);
         }
     }
 
@@ -877,10 +918,10 @@ bool GLSLPostProcessor::fullOptimization(const TShader& tShader,
 #endif
         spirvToMsl(&spirv, internalConfig.mslOutput, config.shaderType, config.shaderModel,
                 config.hasFramebufferFetch, descriptors,
-                mGenerateDebugInfo ? &internalConfig.minifier : nullptr);
+                !mGenerateDebugInfo ? &internalConfig.minifier : nullptr);
     }
     if (internalConfig.wgslOutput) {
-        if (!spirvToWgsl(&spirv, internalConfig.wgslOutput)) {
+        if (!spirvToWgsl(&spirv, internalConfig.wgslOutput, collectExternalSamplers(config))) {
             return false;
         }
     }
@@ -904,18 +945,21 @@ bool GLSLPostProcessor::fullOptimization(const TShader& tShader,
             glslOptions.emit_uniform_buffer_as_plain_uniforms = true;
         }
 
-        if (config.variant.hasStereo() && config.shaderType == ShaderStage::VERTEX) {
+        if (config.domain == MaterialDomain::SURFACE && config.variant.hasStereo() &&
+                config.shaderType == ShaderStage::VERTEX) {
             switch (config.materialInfo->stereoscopicType) {
-            case StereoscopicType::MULTIVIEW:
-                // For stereo variants using multiview feature, this generates the shader code below.
-                //   #extension GL_OVR_multiview2 : require
-                //   layout(num_views = 2) in;
-                glslOptions.ovr_multiview_view_count = config.materialInfo->stereoscopicEyeCount;
-                break;
-            case StereoscopicType::INSTANCED:
-            case StereoscopicType::NONE:
-                // Nothing to generate
-                break;
+                case StereoscopicType::MULTIVIEW:
+                    // For stereo variants using multiview feature, this generates the shader
+                    // code below.
+                    //   #extension GL_OVR_multiview2 : require
+                    //   layout(num_views = 2) in;
+                    glslOptions.ovr_multiview_view_count =
+                            config.materialInfo->stereoscopicEyeCount;
+                    break;
+                case StereoscopicType::INSTANCED:
+                case StereoscopicType::NONE:
+                    // Nothing to generate
+                    break;
             }
         }
 
@@ -939,7 +983,7 @@ bool GLSLPostProcessor::fullOptimization(const TShader& tShader,
         try {
             *internalConfig.glslOutput = glslCompiler.compile();
         } catch (CompilerError e) {
-            slog.e << "ERROR: " << e.what() << io::endl;
+            LOG(ERROR) << "ERROR: " << e.what();
             return false;
         }
 #endif
@@ -954,6 +998,39 @@ bool GLSLPostProcessor::fullOptimization(const TShader& tShader,
         if (found != std::string::npos) {
             str.replace(found, clipDistanceDefinition.length(), "");
         }
+
+        // Validate the transpiled ESSL1 shader dynamically before considering it successful.
+        // This proactively catches unsupported SPIR-V -> ESSL1 translation quirks (like textureLod)
+        // at compile-time since we can't easily test all variants on physical GLES 2.0 devices.
+        if (config.featureLevel == 0) {
+            // preampitively forbid spirv-cross from cheating and polyfilling disabled features
+            auto const& exts = glslCompiler.get_required_extensions();
+            for (auto const& ext : exts) {
+                if (ext != "GL_OES_standard_derivatives" &&
+                    ext != "GL_OES_EGL_image_external" &&
+                    ext != "GL_EXT_shader_framebuffer_fetch" &&
+                    ext != "GL_EXT_shader_framebuffer_fetch_non_coherent") {
+                    LOG(ERROR) << "ERROR: Feature Level 0 shaders cannot require: " << ext << ". "
+                               << "spirv-cross attempted to unilaterally inject it.";
+                    return false;
+                }
+            }
+
+            TShader validateShader(internalConfig.shLang);
+            // The cleaner must be declared after the TShader to manage the glslang memory pool
+            // teardown order correctly and safely destroy the AST.
+            GLSLangCleaner const validateCleaner;
+
+            const char* shaderCString = str.c_str();
+            validateShader.setStrings(&shaderCString, 1);
+
+            bool const validateOk = validateShader.parse(&DefaultTBuiltInResource, glslOptions.version, false, EShMsgDefault);
+            if (!validateOk) {
+                LOG(ERROR) << "ESSL1 Validation failed:\n"
+                           << validateShader.getInfoLog();
+                return false;
+            }
+        }
     }
     return true;
 }
@@ -965,8 +1042,7 @@ std::shared_ptr<Optimizer> GLSLPostProcessor::createEmptyOptimizer() {
         if (!filterSpvOptimizerMessage(level)) {
             return;
         }
-        slog.e << stringifySpvOptimizerMessage(level, source, position, message)
-                << io::endl;
+        LOG(ERROR) << stringifySpvOptimizerMessage(level, source, position, message);
     });
     return optimizer;
 }
@@ -998,15 +1074,21 @@ std::shared_ptr<Optimizer> GLSLPostProcessor::createOptimizer(
     return optimizer;
 }
 
-void GLSLPostProcessor::optimizeSpirv(OptimizerPtr optimizer, SpirvBlob& spirv) {
+void GLSLPostProcessor::optimizeSpirv(OptimizerPtr optimizer, SpirvBlob& spirv,
+        bool canonicalizeIds) {
 
-    // Always add the CanonicalizeIds Pass.
+    // Renumber live IDs and reset ID bound before canonicalization to prevent
+    // ID overflow in large or complex shaders.
+    optimizer->RegisterPass(CreateCompactIdsPass());
+
     // The CanonicalIds pass replaces the old SPIR-V remapper in Glslang.
-    optimizer->RegisterPass(CreateCanonicalizeIdsPass());
+    if (canonicalizeIds) {
+        optimizer->RegisterPass(CreateCanonicalizeIdsPass());
+    }
 
     // run optimizer
     if (!optimizer->Run(spirv.data(), spirv.size(), &spirv)) {
-        slog.e << "SPIR-V optimizer pass failed" << io::endl;
+        LOG(ERROR) << "SPIR-V optimizer pass failed";
         return;
     }
 }
@@ -1044,6 +1126,13 @@ void GLSLPostProcessor::fixupClipDistance(
 //   while-if-break, unclear if it helps for anything.
 // However, the simplification passes below are necessary when targeting Metal, otherwise the
 // result is mismatched half / float assignments in MSL.
+//
+// CreateCompactIdsPass():
+// Passes such as inlining, scalar replacement, and loop unrolling monotonically allocate new
+// SSA IDs. In complex shaders, the cumulative ID count can exceed the SPIR-V maximum ID bound
+// (0x3FFFFF = 4,194,303), causing spirv-tools to abort with "ID overflow. Try running
+// compact-ids". Inserting CreateCompactIdsPass() periodically after code-expanding passes and
+// before canonicalization renumbers live IDs starting from 1 and resets the bound.
 
 void GLSLPostProcessor::registerPerformancePasses(Optimizer& optimizer, Config const& config) {
     auto RegisterPass = [&](Optimizer::PassToken&& pass,
@@ -1055,23 +1144,6 @@ void GLSLPostProcessor::registerPerformancePasses(Optimizer& optimizer, Config c
                 return;
             }
         }
-
-        // FIXME: Workaround within a workaround!!! We IGNORE config.workarounds for WEBGPU
-        //        because Tint doesn't even compile with MergeReturn/Simplification pass
-        //        active:
-        //            Tint Reader Error: warning: code is unreachable
-        //            error: no matching overload for 'operator << (i32, i32)'
-        //            2 candidate operators:
-        //             • 'operator << (T  ✓ , u32  ✗ ) -> T' where:
-        //                  ✓  'T' is 'abstract-int', 'i32' or 'u32'
-        //             • 'operator << (vecN<T>  ✗ , vecN<u32>  ✗ ) -> vecN<T>' where:
-        //                  ✗  'T' is 'abstract-int', 'i32' or 'u32'
-        if (any(config.targetApi & MaterialBuilder::TargetApi::WEBGPU)) {
-            if (!(config.targetApi & apiFilter)) {
-                return;
-            }
-        }
-
         optimizer.RegisterPass(std::move(pass));
     };
 
@@ -1079,12 +1151,14 @@ void GLSLPostProcessor::registerPerformancePasses(Optimizer& optimizer, Config c
     RegisterPass(CreateDeadBranchElimPass());
     RegisterPass(CreateMergeReturnPass(), MaterialBuilder::TargetApi::METAL);
     RegisterPass(CreateInlineExhaustivePass());
+    RegisterPass(CreateCompactIdsPass());
     RegisterPass(CreateAggressiveDCEPass());
     RegisterPass(CreatePrivateToLocalPass());
     RegisterPass(CreateLocalSingleBlockLoadStoreElimPass());
     RegisterPass(CreateLocalSingleStoreElimPass());
     RegisterPass(CreateAggressiveDCEPass());
     RegisterPass(CreateScalarReplacementPass());
+    RegisterPass(CreateCompactIdsPass());
     RegisterPass(CreateLocalAccessChainConvertPass());
     RegisterPass(CreateLocalSingleBlockLoadStoreElimPass());
     RegisterPass(CreateLocalSingleStoreElimPass());
@@ -1123,12 +1197,15 @@ void GLSLPostProcessor::registerSizePasses(Optimizer& optimizer, Config const& c
     RegisterPass(CreateWrapOpKillPass());
     RegisterPass(CreateDeadBranchElimPass());
     RegisterPass(CreateInlineExhaustivePass());
+    RegisterPass(CreateCompactIdsPass());
     RegisterPass(CreateEliminateDeadFunctionsPass());
     RegisterPass(CreatePrivateToLocalPass());
     RegisterPass(CreateScalarReplacementPass(0));
+    RegisterPass(CreateCompactIdsPass());
     RegisterPass(CreateLocalMultiStoreElimPass());
     RegisterPass(CreateCCPPass());
     RegisterPass(CreateLoopUnrollPass(true));
+    RegisterPass(CreateCompactIdsPass());
     RegisterPass(CreateDeadBranchElimPass());
     RegisterPass(CreateScalarReplacementPass(0));
     RegisterPass(CreateLocalSingleStoreElimPass());

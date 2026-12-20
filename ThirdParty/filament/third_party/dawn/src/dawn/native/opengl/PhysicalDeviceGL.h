@@ -30,10 +30,10 @@
 
 #include <memory>
 
-#include "dawn/native/Forward.h"
-#include "dawn/native/PhysicalDevice.h"
-#include "dawn/native/opengl/EGLFunctions.h"
-#include "dawn/native/opengl/OpenGLFunctions.h"
+#include "src/dawn/native/Forward.h"
+#include "src/dawn/native/PhysicalDevice.h"
+#include "src/dawn/native/opengl/EGLFunctions.h"
+#include "src/dawn/native/opengl/OpenGLFunctions.h"
 
 namespace dawn::native::opengl {
 
@@ -43,7 +43,8 @@ class PhysicalDevice : public PhysicalDeviceBase {
   public:
     static ResultOrError<Ref<PhysicalDevice>> Create(wgpu::BackendType backendType,
                                                      Ref<DisplayEGL> display,
-                                                     bool forceES31AndMinExtensions);
+                                                     bool forceES31AndMinExtensions,
+                                                     EGLint angleVirtualizationGroup);
 
     ~PhysicalDevice() override = default;
 
@@ -57,8 +58,12 @@ class PhysicalDevice : public PhysicalDeviceBase {
         InstanceBase* instance,
         const Surface* surface) const override;
 
+    bool SupportTextureComponentSwizzle() const;
+
   private:
-    PhysicalDevice(wgpu::BackendType backendType, Ref<DisplayEGL> display);
+    PhysicalDevice(wgpu::BackendType backendType,
+                   Ref<DisplayEGL> display,
+                   EGLint angleVirtualizationGroup);
 
     MaybeError InitializeImpl() override;
     void InitializeSupportedFeaturesImpl() override;
@@ -78,10 +83,12 @@ class PhysicalDevice : public PhysicalDeviceBase {
         const TogglesState& deviceToggles,
         Ref<DeviceBase::DeviceLostEvent>&& lostEvent) override;
 
-    void PopulateBackendProperties(UnpackedPtr<AdapterInfo>& info) const override;
+    void PopulateBackendProperties(UnpackedPtr<AdapterInfo>& info,
+                                   const TogglesState& adapterToggles) const override;
 
     OpenGLFunctions mFunctions;
     Ref<DisplayEGL> mDisplay;
+    EGLint mAngleVirtualizationGroup;
 };
 
 }  // namespace dawn::native::opengl

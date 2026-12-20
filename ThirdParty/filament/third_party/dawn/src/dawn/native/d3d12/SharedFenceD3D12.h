@@ -28,8 +28,8 @@
 #ifndef SRC_DAWN_NATIVE_D3D12_SHARED_FENCE_D3D12_H_
 #define SRC_DAWN_NATIVE_D3D12_SHARED_FENCE_D3D12_H_
 
-#include "dawn/native/d3d/SharedFenceD3D.h"
-#include "dawn/native/d3d12/d3d12_platform.h"
+#include "src/dawn/native/d3d/SharedFenceD3D.h"
+#include "src/dawn/native/d3d12/d3d12_platform.h"
 
 namespace dawn::native::d3d12 {
 
@@ -50,7 +50,7 @@ class SharedFence : public d3d::SharedFence {
 
   private:
     using d3d::SharedFence::SharedFence;
-    void DestroyImpl() override;
+    void DestroyImpl(DestroyReason reason) override;
 
     ComPtr<ID3D12Fence> mFence;
 };

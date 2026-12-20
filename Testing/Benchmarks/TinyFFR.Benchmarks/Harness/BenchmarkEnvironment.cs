@@ -39,7 +39,12 @@ static class BenchmarkEnvironment {
 					? retainedUploadBytes
 					: LocalTinyFfrFactoryConfig.DefaultMaxRetainedUploadMemoryBytes
 			},
-			rendererBuilderConfig: new RendererBuilderConfig { EnableVSync = false }
+			rendererBuilderConfig: new RendererBuilderConfig {
+				EnableVSync = false,
+				RenderingApi = Enum.TryParse<RenderingBackendApi>(System.Environment.GetEnvironmentVariable("TINYFFR_BENCH_RENDERING_API"), ignoreCase: true, out var renderingApi)
+					? renderingApi
+					: RenderingBackendApi.SystemRecommended
+			}
 		);
 		_renderTarget = new BenchmarkRenderTarget(_factory, kind);
 		_loop = _factory.ApplicationLoopBuilder.CreateLoop(frameRateCapHz: null, name: "Benchmark Loop");

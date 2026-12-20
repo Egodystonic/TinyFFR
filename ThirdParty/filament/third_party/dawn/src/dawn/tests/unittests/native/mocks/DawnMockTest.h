@@ -28,9 +28,11 @@
 #include <gtest/gtest.h>
 #include <webgpu/webgpu_cpp.h>
 
-#include "dawn/tests/MockCallback.h"
-#include "dawn/tests/unittests/native/mocks/DeviceMock.h"
+#include <vector>
+
 #include "partition_alloc/pointers/raw_ptr.h"
+#include "src/dawn/tests/MockCallback.h"
+#include "src/dawn/tests/unittests/native/mocks/DeviceMock.h"
 
 namespace dawn::native {
 
@@ -56,6 +58,7 @@ class DawnMockTest : public ::testing::Test {
     testing::StrictMock<testing::MockCppCallback<wgpu::DeviceLostCallback<void>*>>
         mDeviceLostCallback;
 
+    std::vector<wgpu::FeatureName> mRequiredFeatures;
     TogglesState mDeviceToggles;
     raw_ptr<::testing::NiceMock<DeviceMock>> mDeviceMock;
     wgpu::Device device;

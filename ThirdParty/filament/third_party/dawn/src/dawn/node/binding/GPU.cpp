@@ -39,6 +39,7 @@
 #include "src/dawn/node/binding/GPUAdapter.h"
 #include "src/dawn/node/binding/IteratorHelper.h"
 #include "src/dawn/node/binding/TogglesLoader.h"
+#include "src/utils/compiler.h"
 
 #if defined(_WIN32)
 #include <Windows.h>
@@ -61,13 +62,6 @@ std::string GetEnvVar(const char* varName) {
         return val;
     }
     return "";
-#endif
-}
-
-void SetDllDir(const char* dir) {
-    (void)dir;
-#if defined(_WIN32)
-    ::SetDllDirectory(dir);
 #endif
 }
 
@@ -114,11 +108,6 @@ namespace wgpu::binding {
 // wgpu::bindings::GPU
 ////////////////////////////////////////////////////////////////////////////////
 GPU::GPU(Flags flags) : flags_(std::move(flags)) {
-    // Setting the DllDir changes where we load adapter DLLs from (e.g. d3dcompiler_47.dll)
-    if (auto dir = flags_.Get("dlldir")) {
-        SetDllDir(dir->c_str());
-    }
-
     // Set up the chained descriptor for the various instance extensions.
     dawn::native::DawnInstanceDescriptor dawnDesc;
     if (auto validate = flags_.Get("validate"); validate == "1" || validate == "true") {
@@ -329,7 +318,7 @@ interop::Interface<interop::WGSLLanguageFeatures> GPU::getWgslLanguageFeatures(N
     InteropWGSLFeatureSet featureSet;
     Converter conv(env);
     for (size_t i = 0; i < supportedFeatures.featureCount; i++) {
-        wgpu::WGSLLanguageFeatureName feature = supportedFeatures.features[i];
+        wgpu::WGSLLanguageFeatureName feature = DAWN_UNSAFE_TODO(supportedFeatures.features[i]);
         interop::WGSLLanguageFeatureName wgslFeature;
         if (conv(wgslFeature, feature)) {
             featureSet.emplace(wgslFeature);

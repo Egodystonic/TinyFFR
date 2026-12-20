@@ -17,13 +17,12 @@
 #ifndef TNT_FILAMENT_BACKEND_OPENGL_TIMERQUERY_H
 #define TNT_FILAMENT_BACKEND_OPENGL_TIMERQUERY_H
 
+#include "DriverBase.h"
+#include "gl_headers.h"
+
 #include <backend/DriverEnums.h>
 
-#include "DriverBase.h"
-
 #include <utils/AsyncJobQueue.h>
-
-#include "gl_headers.h"
 
 #include <atomic>
 #include <chrono>
@@ -61,14 +60,9 @@ struct GLTimerQuery : public HwTimerQuery {
  */
 
 class TimerQueryFactory {
-    static bool mGpuTimeSupported;
 public:
     static TimerQueryFactoryInterface* init(
             OpenGLPlatform& platform, OpenGLContext& context);
-
-    static bool isGpuTimeSupported() noexcept {
-        return mGpuTimeSupported;
-    }
 };
 
 class TimerQueryFactoryInterface {

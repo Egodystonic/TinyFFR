@@ -37,6 +37,7 @@ if (tint_build_unittests) {
   import("//testing/test.gni")
 }
 
+import("generated_sources.gni")
 import("tint.gni")
 
 ###############################################################################
@@ -98,6 +99,12 @@ config("tint_public_config") {
     defines += [ "TINT_BUILD_HLSL_WRITER=0" ]
   }
 
+  if (tint_build_null_writer) {
+    defines += [ "TINT_BUILD_NULL_WRITER=1" ]
+  } else {
+    defines += [ "TINT_BUILD_NULL_WRITER=0" ]
+  }
+
   if (tint_build_glsl_writer) {
     defines += [ "TINT_BUILD_GLSL_WRITER=1" ]
   } else {
@@ -134,10 +141,22 @@ config("tint_public_config") {
     defines += [ "TINT_BUILD_IS_LINUX=0" ]
   }
 
-  if (tint_enable_ir_validation) {
-    defines += [ "TINT_ENABLE_IR_VALIDATION=1" ]
+  if (tint_build_fuzzer_vulkan_support) {
+    defines += [ "TINT_BUILD_FUZZER_VULKAN_SUPPORT=1" ]
   } else {
-    defines += [ "TINT_ENABLE_IR_VALIDATION=0" ]
+    defines += [ "TINT_BUILD_FUZZER_VULKAN_SUPPORT=0" ]
+  }
+
+  if (tint_enable_ir_dumping) {
+    defines += [ "TINT_ENABLE_IR_DUMPING=1" ]
+  } else {
+    defines += [ "TINT_ENABLE_IR_DUMPING=0" ]
+  }
+
+  if (tint_enable_ir_validation_asserts || use_libfuzzer) {
+    defines += [ "TINT_ENABLE_IR_VALIDATION_ASSERTS=1" ]
+  } else {
+    defines += [ "TINT_ENABLE_IR_VALIDATION_ASSERTS=0" ]
   }
 
   include_dirs = [
@@ -186,71 +205,24 @@ config("tint_unittests_config") {
   ]
 
   if (is_win && is_debug) {
-    # TODO(crbug.com/tint/1749): both msvc and clang builds stack overflow on debug builds.
-    # Increase the initial stack size to 4 MB (default is 1MB).
+    # TODO(crbug.com/tint/1749): both msvc and clang builds stack overflow on
+    # debug builds. Increase the initial stack size to 4 MB (default is 1MB).
     ldflags = [ "/STACK:4194304" ]
   }
 }
 
-if (tint_build_unittests) {
-  ###############################################################################
-  # Gtest Gmock - Handle building inside and outside of Chromium.
-  ###############################################################################
-  # When building outside of Chromium we need to define our own targets for GTest
-  # and GMock. However when compiling inside of Chromium we need to reuse the
-  # existing targets, both because Chromium has a special harness for swarming
-  # and because otherwise the "gn check" fails.
+# The Tint build file code generation uses the ":gmock_and_gtest" target from
+# this file, proxy it to the common definition in //src/utils.
+group("gmock_and_gtest") {
+  testonly = true
+  public_deps = [ "${dawn_root}/src/utils:gmock_and_gtest" ]
+}
 
-  if (build_with_chromium) {
-    # When we are in Chromium we reuse its targets, and also add some deps that
-    # are needed to launch the test in swarming mode.
-    group("gmock_and_gtest") {
-      testonly = true
-      public_deps = [
-        "//base",
-        "//base/test:test_support",
-        "//testing/gmock",
-        "//testing/gtest",
-        "//third_party/googletest:gmock",
-      ]
-    }
-  } else {
-    # When we aren't in Chromium we define out own targets based on the location
-    # of the googletest repo.
-    config("gtest_config") {
-      include_dirs = [
-        "${tint_googletest_dir}/googletest",
-        "${tint_googletest_dir}/googletest/include",
-      ]
-    }
-    static_library("gtest") {
-      testonly = true
-      sources = [ "${tint_googletest_dir}/googletest/src/gtest-all.cc" ]
-      public_configs = [ ":gtest_config" ]
-    }
-
-    config("gmock_config") {
-      include_dirs = [
-        "${tint_googletest_dir}/googlemock",
-        "${tint_googletest_dir}/googlemock/include",
-        "${tint_googletest_dir}/googletest/include",
-      ]
-    }
-
-    static_library("gmock") {
-      testonly = true
-      sources = [ "${tint_googletest_dir}/googlemock/src/gmock-all.cc" ]
-      public_configs = [ ":gmock_config" ]
-    }
-
-    group("gmock_and_gtest") {
-      testonly = true
-      public_deps = [
-        ":gmock",
-        ":gtest",
-      ]
-    }
-  }
+action("generate_sources") {
+  script = "${dawn_root}/tools/generate-sources-gn.py"
+  inputs = tint_generation_dependencies
+  outputs = tint_generated_sources
+  args = [ rebase_path(root_gen_dir, root_build_dir) ]
 }
 
 if (tint_build_benchmarks) {
@@ -272,17 +244,6 @@ if (tint_build_benchmarks) {
   }
 }
 
-group("abseil") {
-  # When building within Chromium or ANGLE we need to include "//third_party/abseil-cpp:absl" while
-  # it's beneficial to be more specific with standalone Dawn, especially when it comes to
-  # including it as a dependency in other projects (such as Skia).
-  if (build_with_chromium || build_with_angle) {
-    public_deps = [ "$dawn_abseil_dir:absl" ]
-  } else {
-    public_deps = [ "${dawn_root}/third_party/gn/abseil-cpp:strings" ]
-  }
-}
-
 source_set("winsock") {
   libs = [ "ws2_32.lib" ]
 }
@@ -295,9 +256,9 @@ source_set("dxc-include") {
 }
 
 source_set("dxcompiler-for-fuzzer") {
-  if (dawn_use_built_dxc && defined(use_libfuzzer) && use_libfuzzer &&
+  if (dawn_use_built_dxc && defined(use_fuzzing_engine) && use_fuzzing_engine &&
       (is_win || is_linux || is_mac) && target_cpu != "x86") {
-    public_deps = [ "${dawn_dxc_dir}/../gn/dxc:dxcompiler" ]
+    public_deps = [ "${dawn_dxc_gn_dir}:dxcompiler" ]
   }
 }
 
@@ -316,10 +277,7 @@ group("cmds") {
       "${tint_src_dir}/cmd/tint",
     ]
   }
-  if (tint_build_tintd) {
-    deps += [ "${tint_src_dir}/cmd/tintd" ]
-  }
-  if (tint_has_fuzzers && tint_build_ir_binary) {
+  if (tint_build_ir_binary) {
     if (tint_build_wgsl_reader) {
       deps += [ "${tint_src_dir}/cmd/fuzz/ir/as" ]
     }
@@ -331,20 +289,49 @@ group("cmds") {
 
 group("fuzzers") {
   testonly = true
-  deps = []
-  if (tint_has_fuzzers) {
-    deps += [ "${tint_src_dir}/cmd/fuzz/wgsl" ]
+  data_deps = []
+  if (tint_build_fuzzers) {
+    if (tint_build_wgsl_reader) {
+      data_deps += [ "${tint_src_dir}/cmd/fuzz/wgsl" ]
+      if (tint_build_mesa && tint_build_fuzzer_vulkan_support) {
+        data_deps += [ "${tint_src_dir}/cmd/fuzz/wgsl_mesa" ]
+      }
+    }
     if (tint_build_ir_binary) {
-      deps += [ "${tint_src_dir}/cmd/fuzz/ir" ]
+      data_deps += [ "${tint_src_dir}/cmd/fuzz/ir" ]
+      if (tint_build_mesa && tint_build_fuzzer_vulkan_support &&
+          tint_build_wgsl_reader) {
+        data_deps += [ "${tint_src_dir}/cmd/fuzz/ir_mesa" ]
+      }
     }
   }
 }
 
 group("fuzzer_corpus_tools") {
   testonly = true
-  deps = [ ":fuzzers" ]
-  if (tint_has_fuzzers && tint_build_ir_binary) {
-    deps += [ "${tint_src_dir}/cmd/fuzz/ir/as" ]
+  data_deps = []
+  if (tint_build_fuzzers) {
+    data_deps += [ ":fuzzers" ]
+    if (tint_build_ir_binary) {
+      data_deps += [ "${tint_src_dir}/cmd/fuzz/ir/as" ]
+    }
+  }
+}
+
+group("fuzzer_corpus_tests") {
+  testonly = true
+  data_deps = []
+  data = []
+  if (tint_build_fuzzers) {
+    data_deps += [
+      ":fuzzer_corpus_tools",
+      "${dawn_root}/tools:go_tools",
+    ]
+    data += [
+      "${dawn_root}/scripts/run_tint_fuzzer_corpus_tests.py",
+      "${dawn_root}/test/tint/",
+      "${dawn_root}/tools/python/",
+    ]
   }
 }
 
@@ -358,8 +345,9 @@ group("tests") {
 
 group("benchmarks") {
   testonly = true
-  deps = []
+  data_deps = []
   if (tint_build_benchmarks && tint_build_wgsl_reader) {
-    deps += [ "${tint_src_dir}/cmd/bench:bench_cmd" ]
+    data_deps += [ "${tint_src_dir}/cmd/bench:bench_cmd" ]
   }
+  data = [ "${dawn_root}/scripts/run_tint_benchmark_test.py" ]
 }

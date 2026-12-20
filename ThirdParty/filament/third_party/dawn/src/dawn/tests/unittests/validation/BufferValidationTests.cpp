@@ -29,17 +29,15 @@
 #include <memory>
 #include <vector>
 
-#include "dawn/common/Platform.h"
-#include "dawn/tests/MockCallback.h"
-#include "dawn/tests/unittests/validation/ValidationTest.h"
 #include "gmock/gmock.h"
+#include "src/dawn/tests/MockCallback.h"
+#include "src/dawn/tests/unittests/validation/ValidationTest.h"
+#include "src/utils/platform.h"
 
 using testing::_;
 using testing::HasSubstr;
-using testing::Invoke;
 using testing::MockCppCallback;
 using testing::TestParamInfo;
-using testing::Values;
 using testing::WithParamInterface;
 
 using MockMapAsyncCallback = MockCppCallback<void (*)(wgpu::MapAsyncStatus, wgpu::StringView)>;
@@ -249,6 +247,18 @@ TEST_P(BufferMappingValidationTest, MapAsync_ErrorBuffer) {
     AssertMapAsyncError(buffer, GetParam(), 0, 4);
 }
 
+// Test map async with a mode that includes exactly one valid mode, but is an invalid value.
+TEST_P(BufferMappingValidationTest, MapAsync_UnsupportedMode) {
+    wgpu::Buffer buffer = CreateBuffer(4);
+
+    // Create an invalid map mode that includes the valid mode.
+    static constexpr wgpu::MapMode kInvalidMapModeBits =
+        ~(wgpu::MapMode::Read | wgpu::MapMode::Write);
+    wgpu::MapMode mode = kInvalidMapModeBits | GetParam();
+
+    AssertMapAsyncError(buffer, mode, 0, 4);
+}
+
 // Test map async with an invalid offset and size alignment.
 TEST_P(BufferMappingValidationTest, MapAsync_OffsetSizeAlignment) {
     // Control case, offset aligned to 8 and size to 4 is valid
@@ -313,6 +323,11 @@ TEST_P(BufferMappingValidationTest, MapAsync_OffsetSizeOOB) {
         wgpu::Buffer buffer = CreateBuffer(12);
         AssertMapAsyncError(buffer, GetParam(), 16, 0);
     }
+    // Error case, offset is larger than the buffer size (even if size is WGPU_WHOLE_MAP_SIZE).
+    {
+        wgpu::Buffer buffer = CreateBuffer(12);
+        AssertMapAsyncError(buffer, GetParam(), 16, wgpu::kWholeMapSize);
+    }
     // Error case, offset + size is larger than the buffer
     {
         wgpu::Buffer buffer = CreateBuffer(12);
@@ -321,7 +336,48 @@ TEST_P(BufferMappingValidationTest, MapAsync_OffsetSizeOOB) {
     // Error case, offset + size is larger than the buffer, overflow case.
     {
         wgpu::Buffer buffer = CreateBuffer(12);
-        AssertMapAsyncError(buffer, GetParam(), 8, std::numeric_limits<size_t>::max() & ~size_t(7));
+        AssertMapAsyncError(buffer, GetParam(), 8, std::numeric_limits<size_t>::max() & ~size_t{7});
+    }
+
+    // The same tests, with an unmap before destroying the buffer.
+
+    // Error case, offset is larger than the buffer size (even if size is 0).
+    {
+        MockMapAsyncCallback mockCb;
+        wgpu::Buffer buffer = CreateBuffer(12);
+        EXPECT_CALL(mockCb, Call(wgpu::MapAsyncStatus::Error, _)).Times(1);
+        ASSERT_DEVICE_ERROR(buffer.MapAsync(GetParam(), 16, 0, wgpu::CallbackMode::AllowSpontaneous,
+                                            mockCb.Callback()));
+        buffer.Unmap();
+    }
+    // Error case, offset is larger than the buffer size (even if size is WGPU_WHOLE_MAP_SIZE).
+    {
+        MockMapAsyncCallback mockCb;
+        wgpu::Buffer buffer = CreateBuffer(12);
+        EXPECT_CALL(mockCb, Call(wgpu::MapAsyncStatus::Error, _)).Times(1);
+        ASSERT_DEVICE_ERROR(buffer.MapAsync(GetParam(), 16, wgpu::kWholeMapSize,
+                                            wgpu::CallbackMode::AllowSpontaneous,
+                                            mockCb.Callback()));
+        buffer.Unmap();
+    }
+    // Error case, offset + size is larger than the buffer
+    {
+        MockMapAsyncCallback mockCb;
+        wgpu::Buffer buffer = CreateBuffer(12);
+        EXPECT_CALL(mockCb, Call(wgpu::MapAsyncStatus::Error, _)).Times(1);
+        ASSERT_DEVICE_ERROR(buffer.MapAsync(GetParam(), 8, 8, wgpu::CallbackMode::AllowSpontaneous,
+                                            mockCb.Callback()));
+        buffer.Unmap();
+    }
+    // Error case, offset + size is larger than the buffer, overflow case.
+    {
+        MockMapAsyncCallback mockCb;
+        wgpu::Buffer buffer = CreateBuffer(12);
+        EXPECT_CALL(mockCb, Call(wgpu::MapAsyncStatus::Error, _)).Times(1);
+        ASSERT_DEVICE_ERROR(
+            buffer.MapAsync(GetParam(), 8, std::numeric_limits<size_t>::max() & ~size_t{7},
+                            wgpu::CallbackMode::AllowSpontaneous, mockCb.Callback()));
+        buffer.Unmap();
     }
 }
 
@@ -476,9 +532,7 @@ TEST_P(BufferMappingValidationTest, MapAsync_UnmapCalledInCallback) {
     wgpu::Buffer buffer = CreateBuffer(4);
 
     MockMapAsyncCallback mockCb;
-    EXPECT_CALL(mockCb, Call(wgpu::MapAsyncStatus::Success, _)).WillOnce(Invoke([&] {
-        buffer.Unmap();
-    }));
+    EXPECT_CALL(mockCb, Call(wgpu::MapAsyncStatus::Success, _)).WillOnce([&] { buffer.Unmap(); });
 
     buffer.MapAsync(GetParam(), 0, 4, wgpu::CallbackMode::AllowProcessEvents, mockCb.Callback());
     WaitForAllOperations();
@@ -489,9 +543,7 @@ TEST_P(BufferMappingValidationTest, MapAsync_DestroyCalledInCallback) {
     wgpu::Buffer buffer = CreateBuffer(4);
 
     MockMapAsyncCallback mockCb;
-    EXPECT_CALL(mockCb, Call(wgpu::MapAsyncStatus::Success, _)).WillOnce(Invoke([&] {
-        buffer.Destroy();
-    }));
+    EXPECT_CALL(mockCb, Call(wgpu::MapAsyncStatus::Success, _)).WillOnce([&] { buffer.Destroy(); });
 
     buffer.MapAsync(GetParam(), 0, 4, wgpu::CallbackMode::AllowProcessEvents, mockCb.Callback());
     WaitForAllOperations();
@@ -502,13 +554,13 @@ TEST_P(BufferMappingValidationTest, MapAsync_RetryInSuccessCallback) {
     wgpu::Buffer buffer = CreateBuffer(4);
 
     MockMapAsyncCallback mockCb;
-    EXPECT_CALL(mockCb, Call(wgpu::MapAsyncStatus::Success, _)).WillOnce(Invoke([&] {
+    EXPECT_CALL(mockCb, Call(wgpu::MapAsyncStatus::Success, _)).WillOnce([&] {
         // MapAsync call on destroyed buffer should be invalid
         EXPECT_CALL(mockCb, Call(wgpu::MapAsyncStatus::Error, HasSubstr("already mapped")))
             .Times(1);
         ASSERT_DEVICE_ERROR(buffer.MapAsync(GetParam(), 0, 4, wgpu::CallbackMode::AllowSpontaneous,
                                             mockCb.Callback()));
-    }));
+    });
 
     buffer.MapAsync(GetParam(), 0, 4, wgpu::CallbackMode::AllowProcessEvents, mockCb.Callback());
     WaitForAllOperations();
@@ -519,12 +571,12 @@ TEST_P(BufferMappingValidationTest, MapAsync_RetryInErrorCallback) {
     wgpu::Buffer buffer = CreateBuffer(4);
 
     MockMapAsyncCallback mockCb;
-    EXPECT_CALL(mockCb, Call(wgpu::MapAsyncStatus::Error, _)).WillOnce(Invoke([&] {
+    EXPECT_CALL(mockCb, Call(wgpu::MapAsyncStatus::Error, _)).WillOnce([&] {
         // Retry with valid parameter and it should succeed
         EXPECT_CALL(mockCb, Call(wgpu::MapAsyncStatus::Success, _)).Times(1);
         buffer.MapAsync(GetParam(), 0, 4, wgpu::CallbackMode::AllowProcessEvents,
                         mockCb.Callback());
-    }));
+    });
 
     // Wrong map mode on buffer is invalid and it should reject with validation error
     ASSERT_DEVICE_ERROR(buffer.MapAsync(
@@ -538,12 +590,12 @@ TEST_P(BufferMappingValidationTest, MapAsync_RetryInUnmappedCallback) {
     wgpu::Buffer buffer = CreateBuffer(4);
 
     MockMapAsyncCallback mockCb;
-    EXPECT_CALL(mockCb, Call(wgpu::MapAsyncStatus::Aborted, _)).WillOnce(Invoke([&] {
+    EXPECT_CALL(mockCb, Call(wgpu::MapAsyncStatus::Aborted, _)).WillOnce([&] {
         // MapAsync call on unmapped buffer should be valid
         EXPECT_CALL(mockCb, Call(wgpu::MapAsyncStatus::Success, _)).Times(1);
         buffer.MapAsync(GetParam(), 0, 4, wgpu::CallbackMode::AllowProcessEvents,
                         mockCb.Callback());
-    }));
+    });
 
     buffer.MapAsync(GetParam(), 0, 4, wgpu::CallbackMode::AllowProcessEvents, mockCb.Callback());
     buffer.Unmap();
@@ -555,16 +607,52 @@ TEST_P(BufferMappingValidationTest, MapAsync_RetryInDestroyedCallback) {
     wgpu::Buffer buffer = CreateBuffer(4);
 
     MockMapAsyncCallback mockCb;
-    EXPECT_CALL(mockCb, Call(wgpu::MapAsyncStatus::Aborted, _)).WillOnce(Invoke([&] {
+    EXPECT_CALL(mockCb, Call(wgpu::MapAsyncStatus::Aborted, _)).WillOnce([&] {
         // MapAsync call on destroyed buffer should be invalid
         EXPECT_CALL(mockCb, Call(wgpu::MapAsyncStatus::Error, HasSubstr("destroyed"))).Times(1);
         ASSERT_DEVICE_ERROR(buffer.MapAsync(GetParam(), 0, 4, wgpu::CallbackMode::AllowSpontaneous,
                                             mockCb.Callback()));
-    }));
+    });
 
     buffer.MapAsync(GetParam(), 0, 4, wgpu::CallbackMode::AllowProcessEvents, mockCb.Callback());
     buffer.Destroy();
     WaitForAllOperations();
+}
+
+// Test that destroying the device cancels the mapping operation.
+TEST_P(BufferMappingValidationTest, DestroyDeviceWhilePending) {
+    wgpu::Buffer buffer = CreateBuffer(4);
+
+    MockMapAsyncCallback mockCb;
+    EXPECT_CALL(mockCb, Call(wgpu::MapAsyncStatus::Aborted, _)).Times(1);
+    buffer.MapAsync(GetParam(), 0, 4, wgpu::CallbackMode::AllowProcessEvents, mockCb.Callback());
+
+    ExpectDeviceDestruction();
+    device.Destroy();
+
+    WaitForAllOperations();
+    ASSERT_EQ(wgpu::BufferMapState::Unmapped, buffer.GetMapState());
+}
+
+// Test that destroying the device cancels the mapping operation.
+TEST_P(BufferMappingValidationTest, DestroyDeviceAfterMapping) {
+    // TODO(https://crbug.com/42240407): Unmap buffers in the wire client when
+    // device.Destroy() is called.
+    DAWN_SKIP_TEST_IF(UsesWire());
+
+    wgpu::Buffer buffer = CreateBuffer(4);
+
+    MockMapAsyncCallback mockCb;
+    EXPECT_CALL(mockCb, Call(wgpu::MapAsyncStatus::Success, _)).Times(1);
+    buffer.MapAsync(GetParam(), 0, 4, wgpu::CallbackMode::AllowProcessEvents, mockCb.Callback());
+    WaitForAllOperations();
+
+    ASSERT_EQ(wgpu::BufferMapState::Mapped, buffer.GetMapState());
+
+    ExpectDeviceDestruction();
+    device.Destroy();
+
+    ASSERT_EQ(wgpu::BufferMapState::Unmapped, buffer.GetMapState());
 }
 
 // Test the success case for mappedAtCreation
@@ -584,7 +672,7 @@ TEST_F(BufferValidationTest, MappedAtCreationSizeAlignment) {
 
 // Test that if CreateBuffer OOMs while mapping at creation, it returns null.
 TEST_F(BufferValidationTest, MappedAtCreationOOM) {
-    uint64_t kStupidLarge = uint64_t(1) << uint64_t(63);
+    uint64_t kStupidLarge = uint64_t{1} << uint64_t{63};
 
     // Buffer would fail validation due to invalid usage combination
     {
@@ -599,6 +687,22 @@ TEST_F(BufferValidationTest, MappedAtCreationOOM) {
             kStupidLarge, wgpu::BufferUsage::CopyDst | wgpu::BufferUsage::MapRead);
         ASSERT_EQ(nullptr, buffer.Get());
     }
+}
+
+// Test that destroying the device cancels the mapping operation.
+TEST_F(BufferValidationTest, MappedAtCreationThenDestroyDevice) {
+    // TODO(https://crbug.com/42240407): Unmap buffers in the wire client when
+    // device.Destroy() is called.
+    DAWN_SKIP_TEST_IF(UsesWire());
+
+    wgpu::Buffer buffer = BufferMappedAtCreation(4, wgpu::BufferUsage::CopySrc);
+
+    ASSERT_EQ(wgpu::BufferMapState::Mapped, buffer.GetMapState());
+
+    ExpectDeviceDestruction();
+    device.Destroy();
+
+    ASSERT_EQ(wgpu::BufferMapState::Unmapped, buffer.GetMapState());
 }
 
 // Test that it is valid to destroy an error buffer
@@ -646,7 +750,7 @@ TEST_P(BufferMappingValidationTest, UnmapDestroyedBuffer) {
 // Test that unmap then mapping a destroyed buffer is an error.
 // Regression test for crbug.com/1388920.
 TEST_P(BufferMappingValidationTest, MapDestroyedBufferAfterUnmap) {
-    wgpu::Buffer buffer = CreateMapReadBuffer(4);
+    wgpu::Buffer buffer = CreateBuffer(4);
     buffer.Destroy();
     buffer.Unmap();
 
@@ -797,8 +901,10 @@ TEST_F(BufferValidationTest, GetMappedRange_OnUnmappedBuffer) {
         desc.usage = wgpu::BufferUsage::CopySrc;
         wgpu::Buffer buf = device.CreateBuffer(&desc);
 
-        ASSERT_EQ(nullptr, buf.GetMappedRange());
-        ASSERT_EQ(nullptr, buf.GetConstMappedRange());
+        ASSERT_NO_DEVICE_LOG({
+            ASSERT_EQ(nullptr, buf.GetMappedRange());
+            ASSERT_EQ(nullptr, buf.GetConstMappedRange());
+        });
     }
 
     // Unmapped after mappedAtCreation case.
@@ -875,7 +981,10 @@ TEST_F(BufferValidationTest, GetMappedRange_NonConstOnMappedForReading) {
                  mockCb.Callback());
     WaitForAllOperations();
 
-    ASSERT_EQ(nullptr, buf.GetMappedRange());
+    ASSERT_DEVICE_LOG(ASSERT_EQ(nullptr, buf.GetMappedRange()), wgpu::LoggingType::Error,
+                      testing::HasSubstr("Use GetConstMappedRange instead"));
+
+    ASSERT_NO_DEVICE_LOG(ASSERT_NE(nullptr, buf.GetConstMappedRange()));
 }
 
 // Test valid cases to call GetMappedRange on a buffer.
@@ -1219,6 +1328,121 @@ class BufferMapExtendedUsagesValidationTest : public BufferValidationTest {
 // Test that MapRead or MapWrite can be combined with any other usage when creating
 // a buffer.
 TEST_F(BufferMapExtendedUsagesValidationTest, CreationMapUsageReadOrWriteNoRestrictions) {
+    constexpr wgpu::BufferUsage kNonMapUsages[] = {
+        wgpu::BufferUsage::CopySrc,  wgpu::BufferUsage::CopyDst,      wgpu::BufferUsage::Index,
+        wgpu::BufferUsage::Vertex,   wgpu::BufferUsage::Uniform,      wgpu::BufferUsage::Storage,
+        wgpu::BufferUsage::Indirect, wgpu::BufferUsage::QueryResolve,
+    };
+
+    // MapRead with anything is ok
+    {
+        wgpu::BufferDescriptor descriptor;
+        descriptor.size = 4;
+
+        for (const auto otherUsage : kNonMapUsages) {
+            descriptor.usage = wgpu::BufferUsage::MapRead | otherUsage;
+
+            device.CreateBuffer(&descriptor);
+        }
+    }
+
+    // MapWrite with anything is ok
+    {
+        wgpu::BufferDescriptor descriptor;
+        descriptor.size = 4;
+
+        for (const auto otherUsage : kNonMapUsages) {
+            descriptor.usage = wgpu::BufferUsage::MapWrite | otherUsage;
+
+            device.CreateBuffer(&descriptor);
+        }
+    }
+
+    // MapRead | MapWrite with anything is ok
+    {
+        wgpu::BufferDescriptor descriptor;
+        descriptor.size = 4;
+
+        for (const auto otherUsage : kNonMapUsages) {
+            descriptor.usage =
+                wgpu::BufferUsage::MapRead | wgpu::BufferUsage::MapWrite | otherUsage;
+
+            device.CreateBuffer(&descriptor);
+        }
+    }
+}
+
+class BufferMapWriteExtendedUsagesValidationTest : public BufferValidationTest {
+  protected:
+    void SetUp() override {
+        DAWN_SKIP_TEST_IF(UsesWire());
+        BufferValidationTest::SetUp();
+    }
+
+    std::vector<wgpu::FeatureName> GetRequiredFeatures() override {
+        return {wgpu::FeatureName::BufferMapWriteExtendedUsages};
+    }
+
+    constexpr static wgpu::BufferUsage kBufferUsages[] = {
+        wgpu::BufferUsage::CopySrc,  wgpu::BufferUsage::CopyDst,      wgpu::BufferUsage::Index,
+        wgpu::BufferUsage::Vertex,   wgpu::BufferUsage::Uniform,      wgpu::BufferUsage::Storage,
+        wgpu::BufferUsage::Indirect, wgpu::BufferUsage::QueryResolve, wgpu::BufferUsage::MapRead,
+        wgpu::BufferUsage::MapWrite,
+    };
+};
+
+// Test that `MapWrite` can be combined with any other buffer usage except `MapRead`.
+TEST_F(BufferMapWriteExtendedUsagesValidationTest, CreationMapWriteNoRestrictionsExceptMapRead) {
+    wgpu::BufferDescriptor descriptor;
+    descriptor.size = 4;
+
+    for (const auto anotherUsage : kBufferUsages) {
+        descriptor.usage = wgpu::BufferUsage::MapWrite | anotherUsage;
+
+        if (descriptor.usage & wgpu::BufferUsage::MapRead) {
+            ASSERT_DEVICE_ERROR(device.CreateBuffer(&descriptor));
+        } else {
+            device.CreateBuffer(&descriptor);
+        }
+    }
+}
+
+// Test that `MapRead` can only be combined with `CopyDst` with `BufferMapWriteExtendedUsages`.
+TEST_F(BufferMapWriteExtendedUsagesValidationTest, CreationMapReadRestrictionsStillApply) {
+    wgpu::BufferDescriptor descriptor;
+    descriptor.size = 4;
+
+    // MapRead with CopyDst is ok
+    for (const auto anotherUsage : kBufferUsages) {
+        descriptor.usage = wgpu::BufferUsage::MapRead | anotherUsage;
+
+        if ((anotherUsage == wgpu::BufferUsage::CopyDst) ||
+            (anotherUsage == wgpu::BufferUsage::MapRead)) {
+            device.CreateBuffer(&descriptor);
+        } else {
+            ASSERT_DEVICE_ERROR(device.CreateBuffer(&descriptor));
+        }
+    }
+}
+
+class BufferMapExtendedAndWriteExtendedUsagesValidationTest : public BufferValidationTest {
+  protected:
+    void SetUp() override {
+        DAWN_SKIP_TEST_IF(UsesWire());
+        BufferValidationTest::SetUp();
+    }
+
+    std::vector<wgpu::FeatureName> GetRequiredFeatures() override {
+        return {wgpu::FeatureName::BufferMapExtendedUsages,
+                wgpu::FeatureName::BufferMapWriteExtendedUsages};
+    }
+};
+
+// Test that enabling both `BufferMapExtendedUsages` and `BufferMapWriteExtendedUsages` has the same
+// functionality as enabling `BufferMapExtendedUsages` only: `MapRead` and/or `MapWrite` can be
+// combined with any other buffer usage.
+TEST_F(BufferMapExtendedAndWriteExtendedUsagesValidationTest,
+       CreationMapUsageReadOrWriteNoRestrictions) {
     constexpr wgpu::BufferUsage kNonMapUsages[] = {
         wgpu::BufferUsage::CopySrc,  wgpu::BufferUsage::CopyDst,      wgpu::BufferUsage::Index,
         wgpu::BufferUsage::Vertex,   wgpu::BufferUsage::Uniform,      wgpu::BufferUsage::Storage,

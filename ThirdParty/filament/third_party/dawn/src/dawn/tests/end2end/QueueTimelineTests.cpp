@@ -27,15 +27,14 @@
 
 #include <memory>
 
-#include "dawn/tests/DawnTest.h"
-#include "dawn/tests/MockCallback.h"
-#include "dawn/tests/StringViewMatchers.h"
 #include "gmock/gmock.h"
+#include "src/dawn/tests/DawnTest.h"
+#include "src/dawn/tests/MockCallback.h"
+#include "src/dawn/tests/StringViewMatchers.h"
 
 namespace dawn {
 namespace {
 
-using testing::_;
 using testing::EmptySizedString;
 using testing::InSequence;
 using testing::MockCppCallback;
@@ -61,6 +60,9 @@ class QueueTimelineTests : public DawnTest {
 // when queue.OnSubmittedWorkDone is called after mMapReadBuffer.MapAsync. The callback order should
 // happen in the order the functions are called.
 TEST_P(QueueTimelineTests, MapRead_OnWorkDone) {
+    // TODO(crbug.com/454668181): Flakily fails on Mac w/ Metal.
+    DAWN_SUPPRESS_TEST_IF(IsMetal());
+
     MockMapAsyncCallback mockMapAsyncCb;
     MockQueueWorkDoneCallback mockQueueWorkDoneCb;
 

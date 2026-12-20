@@ -17,7 +17,9 @@
 #include "details/BufferAllocator.h"
 
 #include <private/utils/Tracing.h>
-#include <utils/Panic.h>
+
+#include <utils/algorithm.h>
+#include <utils/compiler.h>
 #include <utils/debug.h>
 
 namespace filament {
@@ -29,11 +31,19 @@ constexpr static bool isPowerOfTwo(uint32_t n) {
 }
 #endif
 
+constexpr static uint8_t powerOfTwoShift(uint32_t n) noexcept {
+    if (UTILS_VERY_UNLIKELY(n == 0)) {
+        return 0;
+    }
+    return 31 - utils::clz(n);
+}
+
 } // anonymous namespace
 
 BufferAllocator::BufferAllocator(allocation_size_t totalSize, allocation_size_t slotSize)
     : mTotalSize(totalSize),
-      mSlotSize(slotSize) {
+      mSlotSize(slotSize),
+      mSlotSizeShift(powerOfTwoShift(slotSize)) {
     assert_invariant(mSlotSize > 0);
     assert_invariant(isPowerOfTwo(mSlotSize));
 
@@ -41,33 +51,28 @@ BufferAllocator::BufferAllocator(allocation_size_t totalSize, allocation_size_t 
 }
 
 void BufferAllocator::reset(allocation_size_t newTotalSize) {
+    assert_invariant(newTotalSize >= mSlotSize);
     assert_invariant(newTotalSize % mSlotSize == 0);
 
     mTotalSize = newTotalSize;
-
-    mSlotPool.clear();
     mFreeList.clear();
-    mOffsetMap.clear();
+    mAllocationCount = 0;
 
-    // Initialize the pool with a single large free slot.
-    mSlotPool.emplace_back(InternalSlotNode{
-        .slot = {
-            .offset = 0,
-            .slotSize = mTotalSize,
-            .isAllocated = false,
-            .gpuUseCount = 0
-        }
-    });
+    // Resize mNodes to the number of slots
+    const size_t slotCount = mTotalSize >> mSlotSizeShift;
+    mNodes.clear();
+    mNodes.reserve(slotCount);
+    mNodes.resize(slotCount);
 
-    InternalSlotNode* firstNode = &mSlotPool.front();
+    // Initialize the single free block covering the entire buffer
+    InternalSlotNode* node = &mNodes[0];
+    node->slot.offset = 0;
+    node->slot.slotSize = mTotalSize;
+    node->slot.isAllocated = false;
+    node->freeListIterator = mFreeList.emplace(mTotalSize, node);
 
-    // Add this initial free slot to the free list and offset map.
-    auto freeListIter = mFreeList.emplace(newTotalSize, firstNode);
-    auto offsetMapIter = mOffsetMap.emplace(0, firstNode);
-
-    firstNode->slotPoolIterator = mSlotPool.begin();
-    firstNode->freeListIterator = freeListIter;
-    firstNode->offsetMapIterator = offsetMapIter.first;
+    // Set the tail tag
+    copySlotToTail(slotCount - 1, node);
 }
 
 std::pair<BufferAllocator::AllocationId, BufferAllocator::allocation_size_t>
@@ -87,133 +92,125 @@ std::pair<BufferAllocator::AllocationId, BufferAllocator::allocation_size_t>
     const allocation_size_t originalSlotSize = targetNode->slot.slotSize;
 
     mFreeList.erase(bestFitIter);
-    targetNode->freeListIterator = mFreeList.end();
+
+    const allocation_size_t remainingSize = targetNode->slot.slotSize - alignedSize;
+    const allocation_size_t offset = targetNode->slot.offset;
+    assert_invariant(remainingSize % mSlotSize == 0);
+    assert_invariant((offset + alignedSize) % mSlotSize == 0);
     targetNode->slot.isAllocated = true;
+    ++mAllocationCount;
 
     // Split the slot if it is larger than what we need.
     if (originalSlotSize > alignedSize) {
+        // Update Head block
         targetNode->slot.slotSize = alignedSize;
 
-        allocation_size_t remainingSize = originalSlotSize - alignedSize;
-        allocation_size_t newSlotOffset = targetNode->slot.offset + alignedSize;
-        assert_invariant(remainingSize % mSlotSize == 0);
-        assert_invariant(newSlotOffset % mSlotSize == 0);
+        // Update Tail block
+        const size_t endSlotIndex = slotIndexFromOffset(offset + alignedSize) - 1;
+        copySlotToTail(endSlotIndex, targetNode);
 
-        // Create a new node for the remaining free space.
-        auto insertPos = std::next(targetNode->slotPoolIterator);
-        auto newNodeIter = mSlotPool.emplace(insertPos, InternalSlotNode{
-            .slot = {
-                .offset = newSlotOffset,
-                .slotSize = remainingSize,
-                .isAllocated = false,
-                .gpuUseCount = 0
-            }
-        });
-        InternalSlotNode* newNode = &(*newNodeIter);
+        // The Head of remaining free block
+        const size_t nextSlotIndex = endSlotIndex + 1;
+        InternalSlotNode* nextNode = &mNodes[nextSlotIndex];
+        nextNode->slot.offset = offset + alignedSize;
+        nextNode->slot.slotSize = remainingSize;
+        nextNode->slot.isAllocated = false;
+        nextNode->freeListIterator = mFreeList.emplace(remainingSize, nextNode);
 
-        // Add the new free slot to our tracking maps.
-        auto freeListIter = mFreeList.emplace(remainingSize, newNode);
-        auto offsetMapIter = mOffsetMap.emplace(newSlotOffset, newNode);
-        newNode->slotPoolIterator = newNodeIter;
-        newNode->freeListIterator = freeListIter;
-        newNode->offsetMapIterator = offsetMapIter.first;
+        // Update the Tail of remaining free block
+        const size_t nextEndSlotIndex =
+                slotIndexFromOffset(nextNode->slot.offset + nextNode->slot.slotSize) - 1;
+        copySlotToTail(nextEndSlotIndex, nextNode);
+    } else {
+        // Allocate the whole block
+        // Update Tail block
+        const size_t endSlotIndex =
+                slotIndexFromOffset(offset + targetNode->slot.slotSize) - 1;
+        copySlotToTail(endSlotIndex, targetNode);
     }
 
-    AllocationId allocationId = calculateIdByOffset(targetNode->slot.offset);
-    return { allocationId, targetNode->slot.offset };
+    return { calculateIdByOffset(offset), offset };
 }
 
-BufferAllocator::InternalSlotNode* BufferAllocator::getNodeById(
-        AllocationId id) const noexcept {
-    if (!isValid(id)) {
-        return nullptr;
-    }
+BufferAllocator::InternalSlotNode* BufferAllocator::getNodeById(AllocationId id) {
+    assert_invariant(id > 0);
+    assert_invariant(id <= mNodes.size());
+    return &mNodes[id - 1];
+}
 
-    allocation_size_t offset = getAllocationOffset(id);
-    auto iter = mOffsetMap.find(offset);
+const BufferAllocator::InternalSlotNode* BufferAllocator::getNodeById(
+        AllocationId id) const {
+    assert_invariant(id > 0);
+    assert_invariant(id <= mNodes.size());
+    return &mNodes[id - 1];
+}
 
-    // We cannot find the corresponding node in the map.
-    if (iter == mOffsetMap.end()) {
-        return nullptr;
-    }
-    return iter->second;
+void BufferAllocator::copySlotToTail(allocation_size_t tailIndex,
+        const InternalSlotNode* head) noexcept {
+    mNodes[tailIndex].slot = head->slot;
 }
 
 void BufferAllocator::retire(AllocationId id) {
     InternalSlotNode* targetNode = getNodeById(id);
     assert_invariant(targetNode != nullptr);
+    assert_invariant(targetNode->slot.isAllocated);
 
-    Slot& slot = targetNode->slot;
-    slot.isAllocated = false;
-    if (slot.gpuUseCount == 0) {
-        mHasPendingFrees = true;
-    }
+    targetNode->slot.isAllocated = false;
+    assert_invariant(mAllocationCount > 0);
+    --mAllocationCount;
+    freeSlot(targetNode);
 }
 
-void BufferAllocator::acquireGpu(AllocationId id) {
-    InternalSlotNode* targetNode = getNodeById(id);
-    assert_invariant(targetNode != nullptr);
+void BufferAllocator::freeSlot(InternalSlotNode* node) {
+    size_t currentStartIdx = slotIndexFromOffset(node->slot.offset);
+    size_t currentEndIdx = slotIndexFromOffset(node->slot.offset + node->slot.slotSize) - 1;
 
-    targetNode->slot.gpuUseCount++;
-}
+    // Check Previous (Left Neighbor)
+    if (currentStartIdx > 0) {
+        InternalSlotNode* prev = &mNodes[currentStartIdx - 1];
+        size_t prevHeadIdx = slotIndexFromOffset(prev->slot.offset);
+        InternalSlotNode* prevHead = &mNodes[prevHeadIdx];
 
-void BufferAllocator::releaseGpu(AllocationId id) {
-    InternalSlotNode* targetNode = getNodeById(id);
-    assert_invariant(targetNode != nullptr);
-    assert_invariant(targetNode->slot.gpuUseCount > 0);
+        if (prevHead->slot.isFree()) {
+            // Merge with prev
+            // prev is the TAIL of the left block.
 
-    Slot& slot = targetNode->slot;
-    slot.gpuUseCount--;
-    if (slot.gpuUseCount == 0 && !slot.isAllocated) {
-        mHasPendingFrees = true;
-    }
-}
+            assert_invariant(prevHead->slot.offset == prev->slot.offset);
+            assert_invariant(prevHead->slot.slotSize == prev->slot.slotSize);
 
-void BufferAllocator::releaseFreeSlots() {
-    FILAMENT_TRACING_CALL(FILAMENT_TRACING_CATEGORY_FILAMENT);
-    if (!mHasPendingFrees) {
-        return;
-    }
+            mFreeList.erase(prevHead->freeListIterator);
+            prevHead->slot.slotSize += node->slot.slotSize;
+            assert_invariant(prevHead->slot.slotSize % mSlotSize == 0);
 
-    auto curr = mSlotPool.begin();
-    while (curr != mSlotPool.end()) {
-        if (!curr->slot.isFree()) {
-            ++curr;
-            continue;
+            // Switch current node pointer to prevHead for potential next merge
+            node = prevHead;
+            currentStartIdx = prevHeadIdx;
         }
-
-        auto next = std::next(curr);
-        bool merged = false;
-        while (next != mSlotPool.end() && next->slot.isFree()) {
-            merged = true;
-            // Combine the size of free slots
-            curr->slot.slotSize += next->slot.slotSize;
-            assert_invariant(curr->slot.slotSize % mSlotSize == 0);
-
-            // Erase the merged slot from all maps
-            if (next->freeListIterator != mFreeList.end()) {
-                mFreeList.erase(next->freeListIterator);
-            }
-            mOffsetMap.erase(next->offsetMapIterator);
-            next = mSlotPool.erase(next);
-        }
-
-        // If we performed any merge, the current block's size has changed.
-        // We need to update its position in the mFreeList.
-        if (curr->freeListIterator != mFreeList.end()) {
-            // If it's already in the free list and we merged, we need to update it.
-            if (merged) {
-                mFreeList.erase(curr->freeListIterator);
-                curr->freeListIterator = mFreeList.emplace(curr->slot.slotSize, &(*curr));
-            }
-        } else {
-            // If it's not in the free list, it must be a newly freed block. Add it.
-            curr->freeListIterator = mFreeList.emplace(curr->slot.slotSize, &(*curr));
-        }
-
-        curr = next;
     }
-    mHasPendingFrees = false;
+
+    // Check Next (Right Neighbor)
+    size_t nextStartIdx = currentEndIdx + 1;
+    if (nextStartIdx < mNodes.size()) {
+        InternalSlotNode* next = &mNodes[nextStartIdx];
+        if (next->slot.isFree()) {
+            // Merge with next
+
+            mFreeList.erase(next->freeListIterator);
+            node->slot.slotSize += next->slot.slotSize;
+            assert_invariant(node->slot.slotSize % mSlotSize == 0);
+
+            // currentEndIdx increases
+            currentEndIdx = slotIndexFromOffset(node->slot.offset + node->slot.slotSize) - 1;
+        }
+    }
+
+    assert_invariant(slotIndexFromOffset(node->slot.offset) == currentStartIdx);
+
+    // Push merged free block to the list
+    node->freeListIterator = mFreeList.emplace(node->slot.slotSize, node);
+
+    // Copy Head to Tail
+    copySlotToTail(currentEndIdx, node);
 }
 
 BufferAllocator::allocation_size_t BufferAllocator::getTotalSize() const noexcept {
@@ -222,16 +219,12 @@ BufferAllocator::allocation_size_t BufferAllocator::getTotalSize() const noexcep
 
 BufferAllocator::allocation_size_t
     BufferAllocator::getAllocationOffset(AllocationId id) const {
-    assert_invariant(isValid(id));
-
-    return (id - 1) * mSlotSize;
+    return getNodeById(id)->slot.offset;
 }
 
-bool BufferAllocator::isLockedByGpu(AllocationId id) const {
-    InternalSlotNode* targetNode = getNodeById(id);
-    assert_invariant(targetNode != nullptr);
-
-    return targetNode->slot.gpuUseCount > 0;
+BufferAllocator::allocation_size_t BufferAllocator::slotIndexFromOffset(
+        allocation_size_t offset) const noexcept {
+    return offset >> mSlotSizeShift;
 }
 
 BufferAllocator::AllocationId BufferAllocator::calculateIdByOffset(
@@ -239,14 +232,11 @@ BufferAllocator::AllocationId BufferAllocator::calculateIdByOffset(
     assert_invariant(offset % mSlotSize == 0);
 
     // The ID is 1-based since we use 0 for UNALLOCATED.
-    return (offset / mSlotSize) + 1;
+    return slotIndexFromOffset(offset) + 1;
 }
 
 BufferAllocator::allocation_size_t BufferAllocator::getAllocationSize(AllocationId id) const {
-    InternalSlotNode* targetNode = getNodeById(id);
-    assert_invariant(targetNode != nullptr);
-
-    return targetNode->slot.slotSize;
+    return getNodeById(id)->slot.slotSize;
 }
 
 bool BufferAllocator::isValid(AllocationId id) {

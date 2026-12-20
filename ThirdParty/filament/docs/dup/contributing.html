@@ -87,7 +87,7 @@
 
         <nav id="sidebar" class="sidebar" aria-label="Table of contents">
             <div style="display:flex;align-items:center;justify-content:center">
-                <img class="flogo" src="../images/filament_logo_small.png"></img>
+                <img class="flogo" src="../images/filament_logo_small.png"/>
             </div>
             <!-- populated by js -->
             <mdbook-sidebar-scrollbox class="sidebar-scrollbox"></mdbook-sidebar-scrollbox>
@@ -181,6 +181,20 @@ standards for this project.</li>
 <li>Ensure that your code has an appropriate set of unit tests which all pass.</li>
 <li>Submit a pull request.</li>
 </ol>
+<h2 id="restricted-directories"><a class="header" href="#restricted-directories">Restricted Directories</a></h2>
+<p>To ensure the security and integrity of our project automation and documentation pipelines, certain directories are restricted:</p>
+<ul>
+<li><strong><code>.github/</code></strong>: Modifications to CI/CD workflows and repository configuration are restricted to maintainers. Pull requests from external contributors touching this directory will be automatically closed. Please open an issue to discuss proposed changes to automation.</li>
+<li><strong><code>docs/</code></strong>: The documentation in the <code>/docs</code> directory is generated from source. Please make edits to the files in <code>docs_src/</code> instead.</li>
+</ul>
+<h2 id="security-policy--vulnerability-reporting"><a class="header" href="#security-policy--vulnerability-reporting">Security Policy &amp; Vulnerability Reporting</a></h2>
+<p>Filament does <strong>not</strong> accept unsolicited pull requests for security vulnerabilities (including AI-generated patches or automated scanner findings). All unsolicited security pull requests will be closed without review.</p>
+<p>If you have discovered a potential security vulnerability, please file a GitHub issue according to our <a href="/SECURITY.html">Security Policy</a>.</p>
+<h3 id="maintainer-response-template-for-security-prs"><a class="header" href="#maintainer-response-template-for-security-prs">Maintainer Response Template for Security PRs</a></h3>
+<p>When closing an unsolicited or AI-generated security pull request, maintainers may use the following response:</p>
+<blockquote>
+<p>Thank you for your interest in Filament. As outlined in our <a href="/SECURITY.html">Security Policy</a>, Filament does not accept unsolicited or AI-generated security pull requests, and they are closed without review. If you have identified a potential vulnerability, please open an issue describing the code location, vulnerability mechanism, and reproduction details.</p>
+</blockquote>
 <h2 id="code-style"><a class="header" href="#code-style">Code Style</a></h2>
 <p>See <a href="code_style.html">CODE_STYLE.md</a></p>
 <h2 id="code-reviews"><a class="header" href="#code-reviews">Code reviews</a></h2>
@@ -209,7 +223,7 @@ as possible. The current external dependencies of the runtime library include:</
 
                     <nav class="nav-wrapper" aria-label="Page navigation">
                         <!-- Mobile navigation buttons -->
-                            <a rel="prev" href="../build/maven_release.html" class="mobile-nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                            <a rel="prev" href="../build/windows_android.html" class="mobile-nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
                                 <i class="fa fa-angle-left"></i>
                             </a>
 
@@ -223,7 +237,7 @@ as possible. The current external dependencies of the runtime library include:</
             </div>
 
             <nav class="nav-wide-wrapper" aria-label="Page navigation">
-                    <a rel="prev" href="../build/maven_release.html" class="nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                    <a rel="prev" href="../build/windows_android.html" class="nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
                         <i class="fa fa-angle-left"></i>
                     </a>
 

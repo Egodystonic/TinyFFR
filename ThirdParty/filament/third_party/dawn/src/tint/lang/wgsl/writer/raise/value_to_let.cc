@@ -178,6 +178,7 @@ struct State {
         }
 
         if (!value->IsUsed() && !ir.NameOf(value).IsValid()) {
+            ir.properties.Add(core::ir::Property::kAllowPhonyInstructions);
             auto* phony = b.Phony(value);
             phony->InsertAfter(inst);
             return;
@@ -197,17 +198,7 @@ struct State {
 }  // namespace
 
 Result<SuccessType> ValueToLet(core::ir::Module& ir) {
-    auto result =
-        core::ir::ValidateAndDumpIfNeeded(ir, "wgsl.ValueToLet",
-                                          core::ir::Capabilities{
-                                              core::ir::Capability::kAllowMultipleEntryPoints,
-                                              core::ir::Capability::kAllowOverrides,
-                                          }
-
-        );
-    if (result != Success) {
-        return result;
-    }
+    core::ir::AssertValid(ir, "before wgsl.ValueToLet");
 
     State{ir}.Process();
 

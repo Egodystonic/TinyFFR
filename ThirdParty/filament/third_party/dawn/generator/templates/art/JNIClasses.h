@@ -38,8 +38,30 @@ class JNIClasses {
          static JNIClasses* getInstance(JNIEnv* env);
         {% for entity in has_kotlin_classes %}
             jclass {{ entity.name.camelCase() }};
+            {%if entity.category == 'callback function' %}
+                jclass {{ entity.name.camelCase() }}Runnable;
+            {%endif %}
         {% endfor %}
-
+        jclass gpuCallbackRunnable;
+        jclass gpuCallbackErrorTypeRunnable;
+        jclass gpuCallbackVoidRunnable;
+        jclass stringClass;
+        jclass gpuHardwareBufferExternalTexture;
+        jclass gpuHardwareBufferTexture;
+        jclass javaIllegalStateException;
+        jclass javaUnsupportedOperationException;
+        jclass parcelFileDescriptor;
+        jmethodID pfdGetFd;
+        jmethodID pfdAdoptFd;
+        // Special handling for GPUImportedHardwareBuffer, to prevent lookup on every frame.
+        jfieldID originX;
+        jfieldID originY;
+        jfieldID extentWidth;
+        jfieldID extentHeight;
+        jfieldID colorSpacePrimaries;
+        jfieldID colorSpaceTransfer;
+        jfieldID colorSpaceYCbCrRange;
+        jfieldID colorSpaceYCbCrMatrix;
     private:
         JNIClasses(JNIEnv *env);
 };

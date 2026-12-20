@@ -25,30 +25,30 @@
 // OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-#include "dawn/native/d3d12/UtilsD3D12.h"
+#include "src/dawn/native/d3d12/UtilsD3D12.h"
 
 #include <stringapiset.h>
 
 #include <utility>
 
-#include "dawn/common/Assert.h"
-#include "dawn/common/Range.h"
-#include "dawn/native/CommandValidation.h"
-#include "dawn/native/Format.h"
-#include "dawn/native/d3d/D3DError.h"
-#include "dawn/native/d3d12/BufferD3D12.h"
-#include "dawn/native/d3d12/CommandRecordingContext.h"
-#include "dawn/native/d3d12/DeviceD3D12.h"
-#include "dawn/native/d3d12/TextureCopySplitter.h"
+#include "src/dawn/common/Range.h"
+#include "src/dawn/native/CommandValidation.h"
+#include "src/dawn/native/Format.h"
+#include "src/dawn/native/d3d/D3DError.h"
+#include "src/dawn/native/d3d12/BufferD3D12.h"
+#include "src/dawn/native/d3d12/CommandRecordingContext.h"
+#include "src/dawn/native/d3d12/DeviceD3D12.h"
+#include "src/dawn/native/d3d12/TextureCopySplitter.h"
+#include "src/utils/assert.h"
 
 namespace dawn::native::d3d12 {
 
 namespace {
 
-uint64_t RequiredCopySizeByD3D12(const uint32_t bytesPerRow,
-                                 const uint32_t rowsPerImage,
-                                 const Extent3D& copySize,
-                                 const TexelBlockInfo& blockInfo) {
+uint64_t RequiredCopySizeByD3D12(const BlockCount blocksPerRow,
+                                 const BlockCount rowsPerImage,
+                                 const BlockExtent3D& copySize,
+                                 const TypedTexelBlockInfo& blockInfo) {
     // WebGPU copy size for B2T/T2B computation is:
     // offset + bytesPerRow * rowsPerImage * (copySizeInBlocks.depthOrArrayLayers - 1)
     //   + bytesPerRow * (copySizeInBlocks.height - 1) + bytesPerBlock * copySizeInBlocks.width
@@ -64,42 +64,38 @@ uint64_t RequiredCopySizeByD3D12(const uint32_t bytesPerRow,
     // row padding (bytesPerRow) and doesn't require storage for it on the last row.
     // See crbug.com/41479503 for a more details.
 
-    uint64_t bytesPerImage = Safe32x32(bytesPerRow, rowsPerImage);
-    Extent3D copySizeInBlocks{copySize.width / blockInfo.width, copySize.height / blockInfo.height,
-                              copySize.depthOrArrayLayers};
-
-    // Compute size for the first images except the last.
-    uint64_t allButLastImageBytes = bytesPerImage * (copySize.depthOrArrayLayers - 1);
-
-    // Compute size of last image.
-    uint64_t lastRowBytes = Safe32x32(blockInfo.byteSize, copySizeInBlocks.width);
-    DAWN_ASSERT(rowsPerImage > copySizeInBlocks.height);
-    uint64_t lastImageBytesByD3D12 = Safe32x32(bytesPerRow, rowsPerImage - 1) + lastRowBytes;
-
-    uint64_t requiredCopySizeByD3D12 = allButLastImageBytes + lastImageBytesByD3D12;
-    return requiredCopySizeByD3D12;
+    // Compute (block) size for the first images except the last.
+    BlockCount allButLastImage =
+        blocksPerRow * rowsPerImage * (copySize.depthOrArrayLayers - BlockCount{1u});
+    // Compute (block) size of the last image as D3D12 does, which includes the size of whole last
+    // row
+    BlockCount lastRow = copySize.width;
+    DAWN_ASSERT(rowsPerImage > copySize.height);
+    BlockCount lastImageByD3D12 = blocksPerRow * (rowsPerImage - BlockCount{1u}) + lastRow;
+    // Compute total (block) size as D3D12 does
+    BlockCount requiredCopySizeByD3D12 = allButLastImage + lastImageByD3D12;
+    return blockInfo.ToBytes(requiredCopySizeByD3D12);
 }
 
 // This function is used to access whether we need a workaround for D3D12's algorithm of
 // calculating required buffer size for B2T/T2B copy. The workaround is needed only when
 //   - It is a 3D texture.
 //   - There are multiple depth images to be copied (copySize.depthOrArrayLayers > 1).
-//   - It has rowsPerImage paddings (rowsPerImage > (copySize.height/blockInfo.height)).
+//   - It has rowsPerImage paddings (rowsPerImage > copySize.height).
 //   - The buffer size doesn't meet D3D12's requirement.
 bool NeedBufferSizeWorkaroundForBufferTextureCopyOnD3D12(const BufferCopy& bufferCopy,
                                                          const TextureCopy& textureCopy,
-                                                         const Extent3D& copySize) {
+                                                         const BlockExtent3D& copySize) {
     TextureBase* texture = textureCopy.texture.Get();
-    const TexelBlockInfo& blockInfo = texture->GetFormat().GetAspectInfo(textureCopy.aspect).block;
-
     if (texture->GetDimension() != wgpu::TextureDimension::e3D ||
-        copySize.depthOrArrayLayers <= 1 ||
-        bufferCopy.rowsPerImage <= (copySize.height / blockInfo.height)) {
+        copySize.depthOrArrayLayers <= BlockCount{1u} ||
+        bufferCopy.rowsPerImage <= copySize.height) {
         return false;
     }
 
+    const TypedTexelBlockInfo& blockInfo = GetBlockInfo(textureCopy);
     uint64_t requiredCopySizeByD3D12 = RequiredCopySizeByD3D12(
-        bufferCopy.bytesPerRow, bufferCopy.rowsPerImage, copySize, blockInfo);
+        bufferCopy.blocksPerRow, bufferCopy.rowsPerImage, copySize, blockInfo);
     return (bufferCopy.buffer->GetAllocatedSize() - bufferCopy.offset) < requiredCopySizeByD3D12;
 }
 
@@ -116,10 +112,10 @@ D3D12_TEXTURE_COPY_LOCATION ComputeBufferLocationForCopyTextureRegion(
     bufferLocation.PlacedFootprint.Offset = offset;
     bufferLocation.PlacedFootprint.Footprint.Format =
         texture->GetD3D12CopyableSubresourceFormat(aspect);
-    bufferLocation.PlacedFootprint.Footprint.Width = static_cast<uint32_t>(bufferSize.width);
-    bufferLocation.PlacedFootprint.Footprint.Height = static_cast<uint32_t>(bufferSize.height);
+    bufferLocation.PlacedFootprint.Footprint.Width = dchecked_cast<uint32_t>(bufferSize.width);
+    bufferLocation.PlacedFootprint.Footprint.Height = dchecked_cast<uint32_t>(bufferSize.height);
     bufferLocation.PlacedFootprint.Footprint.Depth =
-        static_cast<uint32_t>(bufferSize.depthOrArrayLayers);
+        dchecked_cast<uint32_t>(bufferSize.depthOrArrayLayers);
     bufferLocation.PlacedFootprint.Footprint.RowPitch = rowPitch;
     return bufferLocation;
 }
@@ -146,6 +142,7 @@ D3D12_COMPARISON_FUNC ToD3D12ComparisonFunc(wgpu::CompareFunction func) {
             return D3D12_COMPARISON_FUNC_ALWAYS;
 
         case wgpu::CompareFunction::Undefined:
+        default:
             DAWN_UNREACHABLE();
     }
 }
@@ -177,14 +174,15 @@ D3D12_TEXTURE_COPY_LOCATION ComputeTextureCopyLocationForTexture(const Texture* 
     return copyLocation;
 }
 
-D3D12_BOX ComputeD3D12BoxFromOffsetAndSize(const Origin3D& offset, const Extent3D& copySize) {
+D3D12_BOX ComputeD3D12BoxFromOffsetAndSize(const TexelOrigin3D& offset,
+                                           const TexelExtent3D& copySize) {
     D3D12_BOX sourceRegion;
-    sourceRegion.left = offset.x;
-    sourceRegion.top = offset.y;
-    sourceRegion.front = offset.z;
-    sourceRegion.right = offset.x + copySize.width;
-    sourceRegion.bottom = offset.y + copySize.height;
-    sourceRegion.back = offset.z + copySize.depthOrArrayLayers;
+    sourceRegion.left = dchecked_cast<UINT>(offset.x);
+    sourceRegion.top = dchecked_cast<UINT>(offset.y);
+    sourceRegion.front = dchecked_cast<UINT>(offset.z);
+    sourceRegion.right = dchecked_cast<UINT>(offset.x + copySize.width);
+    sourceRegion.bottom = dchecked_cast<UINT>(offset.y + copySize.height);
+    sourceRegion.back = dchecked_cast<UINT>(offset.z + copySize.depthOrArrayLayers);
     return sourceRegion;
 }
 
@@ -201,7 +199,7 @@ void RecordBufferTextureCopyFromSplits(BufferTextureCopyDirection direction,
                                        Aspect aspect) {
     Texture* texture = ToBackend(textureBase);
     const D3D12_TEXTURE_COPY_LOCATION textureLocation = ComputeTextureCopyLocationForTexture(
-        texture, textureMiplevel, static_cast<uint32_t>(textureLayer), aspect);
+        texture, textureMiplevel, dchecked_cast<uint32_t>(textureLayer), aspect);
     uint64_t bufferBytesPerRow = blockInfo.ToBytes(bufferBlocksPerRow);
 
     for (uint32_t i = 0; i < baseCopySplit.count; ++i) {
@@ -216,18 +214,17 @@ void RecordBufferTextureCopyFromSplits(BufferTextureCopyDirection direction,
         const D3D12_TEXTURE_COPY_LOCATION bufferLocation =
             ComputeBufferLocationForCopyTextureRegion(
                 texture, bufferResource, bufferSize, offsetBytes,
-                static_cast<uint32_t>(bufferBytesPerRow), aspect);
+                dchecked_cast<uint32_t>(bufferBytesPerRow), aspect);
 
         if (direction == BufferTextureCopyDirection::B2T) {
-            const D3D12_BOX sourceRegion =
-                ComputeD3D12BoxFromOffsetAndSize(bufferOffset.ToOrigin3D(), copySize.ToExtent3D());
+            const D3D12_BOX sourceRegion = ComputeD3D12BoxFromOffsetAndSize(bufferOffset, copySize);
             const Origin3D to = textureOffset.ToOrigin3D();
             commandList->CopyTextureRegion(&textureLocation, to.x, to.y, to.z, &bufferLocation,
                                            &sourceRegion);
         } else {
             DAWN_ASSERT(direction == BufferTextureCopyDirection::T2B);
             const D3D12_BOX sourceRegion =
-                ComputeD3D12BoxFromOffsetAndSize(textureOffset.ToOrigin3D(), copySize.ToExtent3D());
+                ComputeD3D12BoxFromOffsetAndSize(textureOffset, copySize);
             const Origin3D bo = bufferOffset.ToOrigin3D();
             commandList->CopyTextureRegion(&bufferLocation, bo.x, bo.y, bo.z, &textureLocation,
                                            &sourceRegion);
@@ -263,7 +260,7 @@ void Record2DBufferTextureCopyWithSplit(BufferTextureCopyDirection direction,
 
     for (BlockCount copyLayer : Range(copySize.depthOrArrayLayers)) {
         const uint32_t splitIndex =
-            static_cast<uint32_t>(copyLayer) % copySplits.copySubresources.size();
+            dchecked_cast<uint32_t>(copyLayer) % copySplits.copySubresources.size();
 
         const TextureCopySubresource& copyResourcePerLayer =
             copySplits.copySubresources[splitIndex];
@@ -306,20 +303,16 @@ void Record2DBufferTextureCopyWithRelaxedOffsetAndPitch(BufferTextureCopyDirecti
 void RecordBufferTextureCopyWithBufferHandle(BufferTextureCopyDirection direction,
                                              ID3D12GraphicsCommandList* commandList,
                                              ID3D12Resource* bufferResource,
-                                             const uint64_t offset,
-                                             const uint32_t bytesPerRow,
-                                             const uint32_t rowsPerImage_in,
+                                             uint64_t offset,
+                                             BlockCount blocksPerRow,
+                                             BlockCount rowsPerImage,
                                              const TextureCopy& textureCopy,
-                                             const Extent3D& copySize_in) {
+                                             const BlockExtent3D& copySize) {
     DAWN_ASSERT(HasOneBit(textureCopy.aspect));
 
     TextureBase* texture = textureCopy.texture.Get();
-    const TypedTexelBlockInfo& blockInfo =
-        texture->GetFormat().GetAspectInfo(textureCopy.aspect).block;
-    BlockCount blocksPerRow = blockInfo.BytesToBlocks(bytesPerRow);
-    BlockCount rowsPerImage{rowsPerImage_in};
+    const TypedTexelBlockInfo& blockInfo = GetBlockInfo(textureCopy);
     BlockOrigin3D origin = blockInfo.ToBlock(textureCopy.origin);
-    BlockExtent3D copySize = blockInfo.ToBlock(copySize_in);
 
     bool useRelaxedRowPitchAndOffset = texture->GetDevice()->IsToggleEnabled(
         Toggle::D3D12RelaxBufferTextureCopyPitchAndOffsetAlignment);
@@ -336,7 +329,7 @@ void RecordBufferTextureCopyWithBufferHandle(BufferTextureCopyDirection directio
                 origin, copySize, blockInfo, offset, blocksPerRow, useRelaxedRowPitchAndOffset);
             RecordBufferTextureCopyFromSplits(
                 direction, commandList, copySubresource, bufferResource, 0, blocksPerRow, blockInfo,
-                texture, textureCopy.mipLevel, BlockCount{0}, textureCopy.aspect);
+                texture, textureCopy.mipLevel, BlockCount{0u}, textureCopy.aspect);
             break;
         }
 
@@ -362,7 +355,7 @@ void RecordBufferTextureCopyWithBufferHandle(BufferTextureCopyDirection directio
                                                 rowsPerImage, useRelaxedRowPitchAndOffset);
             RecordBufferTextureCopyFromSplits(
                 direction, commandList, copySubresource, bufferResource, 0, blocksPerRow, blockInfo,
-                texture, textureCopy.mipLevel, BlockCount{0}, textureCopy.aspect);
+                texture, textureCopy.mipLevel, BlockCount{0u}, textureCopy.aspect);
             break;
         }
     }
@@ -372,7 +365,8 @@ void RecordBufferTextureCopy(BufferTextureCopyDirection direction,
                              ID3D12GraphicsCommandList* commandList,
                              const BufferCopy& bufferCopy,
                              const TextureCopy& textureCopy,
-                             const Extent3D& copySize) {
+                             const BlockExtent3D& copySize) {
+    const TypedTexelBlockInfo& blockInfo = GetBlockInfo(textureCopy);
     ID3D12Resource* bufferResource = ToBackend(bufferCopy.buffer)->GetD3D12Resource();
 
     if (NeedBufferSizeWorkaroundForBufferTextureCopyOnD3D12(bufferCopy, textureCopy, copySize)) {
@@ -382,31 +376,32 @@ void RecordBufferTextureCopy(BufferTextureCopyDirection direction,
         //     padding rows.
         //   - The second copy will copy the last depth image, skipping the padding rows between
         //     the second-to-last and last image.
-        Extent3D extentForAllButTheLastImage = copySize;
-        extentForAllButTheLastImage.depthOrArrayLayers -= 1;
+        BlockExtent3D extentForAllButTheLastImage = copySize;
+        extentForAllButTheLastImage.depthOrArrayLayers -= BlockCount{1u};
         RecordBufferTextureCopyWithBufferHandle(
-            direction, commandList, bufferResource, bufferCopy.offset, bufferCopy.bytesPerRow,
+            direction, commandList, bufferResource, bufferCopy.offset, bufferCopy.blocksPerRow,
             bufferCopy.rowsPerImage, textureCopy, extentForAllButTheLastImage);
 
-        Extent3D extentForTheLastImage = copySize;
-        extentForTheLastImage.depthOrArrayLayers = 1;
+        BlockExtent3D extentForTheLastImage = copySize;
+        extentForTheLastImage.depthOrArrayLayers = BlockCount{1u};
 
         TextureCopy textureCopyForTheLastImage = textureCopy;
-        textureCopyForTheLastImage.origin.z += copySize.depthOrArrayLayers - 1;
+        textureCopyForTheLastImage.origin.z +=
+            blockInfo.ToTexelDepth(copySize.depthOrArrayLayers) - TexelCount{1u};
 
         // We offset the copy so that we skip the padding rows. This way the footprint Height
         // will be computed without this padding.
-        uint64_t copiedBytes =
-            bufferCopy.bytesPerRow * bufferCopy.rowsPerImage * (copySize.depthOrArrayLayers - 1);
+        uint64_t copiedBytes = blockInfo.ToBytes(bufferCopy.blocksPerRow * bufferCopy.rowsPerImage *
+                                                 (copySize.depthOrArrayLayers - BlockCount{1u}));
         RecordBufferTextureCopyWithBufferHandle(direction, commandList, bufferResource,
                                                 bufferCopy.offset + copiedBytes,
-                                                bufferCopy.bytesPerRow, bufferCopy.rowsPerImage,
+                                                bufferCopy.blocksPerRow, bufferCopy.rowsPerImage,
                                                 textureCopyForTheLastImage, extentForTheLastImage);
         return;
     }
 
     RecordBufferTextureCopyWithBufferHandle(direction, commandList, bufferResource,
-                                            bufferCopy.offset, bufferCopy.bytesPerRow,
+                                            bufferCopy.offset, bufferCopy.blocksPerRow,
                                             bufferCopy.rowsPerImage, textureCopy, copySize);
 }
 
@@ -447,7 +442,8 @@ D3D12_HEAP_TYPE GetD3D12HeapType(ResourceHeapKind resourceHeapKind) {
             return D3D12_HEAP_TYPE_UPLOAD;
         case ResourceHeapKind::Custom_WriteBack_OnlyBuffers:
             return D3D12_HEAP_TYPE_CUSTOM;
-        case EnumCount:
+        case ResourceHeapKind::EnumCount:
+        default:
             DAWN_UNREACHABLE();
     }
 }
@@ -462,7 +458,7 @@ D3D12_HEAP_PROPERTIES GetD3D12HeapProperties(ResourceHeapKind resourceHeapKind) 
     // heaps and using the custom heap equivalent of upload heaps everywhere, and the upload heaps
     // are actually write-back on CacheCoherentUMA. See below link for more details:
     // https://learn.microsoft.com/en-us/windows/win32/api/d3d12/ns-d3d12-d3d12_feature_data_architecture
-    if (resourceHeapKind == Custom_WriteBack_OnlyBuffers) {
+    if (resourceHeapKind == ResourceHeapKind::Custom_WriteBack_OnlyBuffers) {
         heapProperties.CPUPageProperty = D3D12_CPU_PAGE_PROPERTY_WRITE_BACK;
         heapProperties.MemoryPoolPreference = D3D12_MEMORY_POOL_L0;
     } else {

@@ -17,10 +17,10 @@
 #ifndef GLTFIO_FILAMENTINSTANCE_H
 #define GLTFIO_FILAMENTINSTANCE_H
 
+#include <filament/Box.h>
+
 #include <utils/compiler.h>
 #include <utils/Entity.h>
-
-#include <filament/Box.h>
 
 namespace filament {
 class MaterialInstance;
@@ -98,6 +98,8 @@ public:
 
     /**
      * Gets the skin name at skin index.
+     *
+     * Returns null if the skin index is invalid, or if the resources of the asset are not loaded.
      */
     const char* getSkinNameAt(size_t skinIndex) const noexcept;
 

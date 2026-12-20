@@ -33,12 +33,10 @@
 
 #include "spirv/unified1/GLSL.std.450.h"
 #include "spirv/unified1/spirv.h"
-
 #include "src/tint/lang/core/constant/value.h"
 #include "src/tint/lang/core/enums.h"
 #include "src/tint/lang/core/fluent_types.h"
 #include "src/tint/lang/core/ir/access.h"
-#include "src/tint/lang/core/ir/bitcast.h"
 #include "src/tint/lang/core/ir/block.h"
 #include "src/tint/lang/core/ir/block_param.h"
 #include "src/tint/lang/core/ir/break_if.h"
@@ -80,18 +78,22 @@
 #include "src/tint/lang/core/type/i32.h"
 #include "src/tint/lang/core/type/matrix.h"
 #include "src/tint/lang/core/type/pointer.h"
+#include "src/tint/lang/core/type/resource_table.h"
 #include "src/tint/lang/core/type/sampler.h"
 #include "src/tint/lang/core/type/struct.h"
 #include "src/tint/lang/core/type/subgroup_matrix.h"
 #include "src/tint/lang/core/type/type.h"
 #include "src/tint/lang/core/type/u32.h"
+#include "src/tint/lang/core/type/u64.h"
 #include "src/tint/lang/core/type/vector.h"
 #include "src/tint/lang/core/type/void.h"
+#include "src/tint/lang/spirv/ir/binary.h"
 #include "src/tint/lang/spirv/ir/builtin_call.h"
 #include "src/tint/lang/spirv/ir/copy_logical.h"
-#include "src/tint/lang/spirv/ir/literal_operand.h"
 #include "src/tint/lang/spirv/type/explicit_layout_array.h"
+#include "src/tint/lang/spirv/type/literal.h"
 #include "src/tint/lang/spirv/type/sampled_image.h"
+#include "src/tint/lang/spirv/writer/analysis/relaxed_precision_decorations.h"
 #include "src/tint/lang/spirv/writer/common/binary_writer.h"
 #include "src/tint/lang/spirv/writer/common/function.h"
 #include "src/tint/lang/spirv/writer/common/module.h"
@@ -99,7 +101,6 @@
 #include "src/tint/lang/spirv/writer/raise/builtin_polyfill.h"
 #include "src/tint/utils/containers/hashmap.h"
 #include "src/tint/utils/containers/vector.h"
-#include "src/tint/utils/macros/scoped_assignment.h"
 #include "src/tint/utils/rtti/switch.h"
 #include "src/tint/utils/symbol/symbol.h"
 
@@ -180,22 +181,11 @@ const core::type::Type* DedupType(const core::type::Type* ty, core::type::Manage
         [&](Default) { return ty; });
 }
 
-/// @returns true if @p type is or contains a subgroup matrix type at any nesting
-bool ContainsSubgroupMatrix(const core::type::Type* type) {
-    return tint::Switch(
-        type,  //
-        [&](const core::type::SubgroupMatrix*) { return true; },
-        [&](const core::type::Array* arr) { return ContainsSubgroupMatrix(arr->ElemType()); },
-        [&](const core::type::Struct* str) {
-            for (auto& member : str->Members()) {
-                if (ContainsSubgroupMatrix(member->Type())) {
-                    return true;
-                }
-            }
-            return false;
-        },
-        [](Default) { return false; });
-}
+// The list of properties that are not supported.
+const core::ir::Properties kUnsupportedProperties{
+    core::ir::Property::kAllowMultipleEntryPoints,
+    core::ir::Property::kAllowOverrides,
+};
 
 /// PIMPL class for SPIR-V writer
 class Printer {
@@ -206,14 +196,12 @@ class Printer {
     Printer(core::ir::Module& module, const Options& options)
         : ir_(module), b_(module), options_(options) {
         zero_init_workgroup_memory_ = !options.disable_workgroup_init &&
-                                      options.use_zero_initialize_workgroup_memory_extension;
+                                      options.extensions.use_zero_initialize_workgroup_memory;
     }
 
     /// @returns the generated SPIR-V code on success, or failure
     Result<Output> Code() {
-        if (auto res = Generate(); res != Success) {
-            return res.Failure();
-        }
+        TINT_CHECK_RESULT(Generate());
 
         uint32_t version = 0u;
         switch (options_.spirv_version) {
@@ -227,7 +215,7 @@ class Printer {
                 version = 0x10500u;
                 break;
             default:
-                TINT_ICE() << "unsupported SPIR-V version";
+                TINT_IR_ICE(ir_) << "unsupported SPIR-V version";
         }
 
         // Serialize the module into binary SPIR-V.
@@ -312,14 +300,12 @@ class Printer {
 
     /// Builds the SPIR-V from the IR
     Result<SuccessType> Generate() {
-        auto valid = core::ir::ValidateAndDumpIfNeeded(ir_, "spirv.Printer", kPrinterCapabilities);
-        if (valid != Success) {
-            return valid.Failure();
-        }
+        AssertValid(ir_, "before spirv.Printer");
+        AssertNoUnsupportedProperties(ir_, kUnsupportedProperties);
 
         module_.PushCapability(SpvCapabilityShader);
 
-        if (options_.use_vulkan_memory_model) {
+        if (options_.extensions.use_vulkan_memory_model) {
             module_.PushExtension("SPV_KHR_vulkan_memory_model");
             module_.PushCapability(SpvCapabilityVulkanMemoryModelKHR);
             // Required for the `Device` scope on atomic operations
@@ -336,9 +322,20 @@ class Printer {
 
         // Emit functions.
         for (core::ir::Function* func : ir_.functions) {
-            auto res = EmitFunction(func);
-            if (res != Success) {
-                return res;
+            TINT_CHECK_RESULT(EmitFunction(func));
+        }
+
+        // Emit RelaxedPrecision decorations.
+        auto relaxed_precision_decorations = analysis::GetRelaxedPrecisionDecorations(ir_);
+        Hashset<uint32_t, 32> decorated_ids;
+        for (const auto& deco : relaxed_precision_decorations) {
+            uint32_t id = Value(deco);
+            if (decorated_ids.Add(id)) {
+                module_.PushAnnot(spv::Op::OpDecorate,
+                                  {
+                                      id,
+                                      U32Operand(SpvDecorationRelaxedPrecision),
+                                  });
             }
         }
 
@@ -392,6 +389,9 @@ class Printer {
             case core::BuiltinValue::kSubgroupSize:
                 module_.PushCapability(SpvCapabilityGroupNonUniform);
                 return SpvBuiltInSubgroupSize;
+            case core::BuiltinValue::kNumSubgroups:
+                module_.PushCapability(SpvCapabilityGroupNonUniform);
+                return SpvBuiltInNumSubgroups;
             case core::BuiltinValue::kVertexIndex:
                 return SpvBuiltInVertexIndex;
             case core::BuiltinValue::kWorkgroupId:
@@ -399,7 +399,7 @@ class Printer {
             case core::BuiltinValue::kClipDistances:
                 module_.PushCapability(SpvCapabilityClipDistance);
                 return SpvBuiltInClipDistance;
-            case core::BuiltinValue::kPrimitiveId:
+            case core::BuiltinValue::kPrimitiveIndex:
                 // TODO(dsinclair): This can be others, but use geometry for now.
                 module_.PushCapability(SpvCapabilityGeometry);
                 return SpvBuiltInPrimitiveId;
@@ -407,6 +407,9 @@ class Printer {
                 module_.PushExtension("SPV_KHR_fragment_shader_barycentric");
                 module_.PushCapability(SpvCapabilityFragmentBarycentricKHR);
                 return SpvBuiltInBaryCoordKHR;
+            // These are lowered elsewhere
+            case core::BuiltinValue::kGlobalInvocationIndex:
+            case core::BuiltinValue::kWorkgroupIndex:
             case core::BuiltinValue::kUndefined:
                 return SpvBuiltInMax;
         }
@@ -416,10 +419,10 @@ class Printer {
     /// Get the result ID of the constant `constant`, emitting its instruction if necessary.
     /// @param constant the constant to get the ID for
     /// @returns the result ID of the constant
-    uint32_t Constant(core::ir::Constant* constant) {
+    uint32_t Constant(const core::ir::Constant* constant) {
         // If it is a literal operand, just return the value.
-        if (auto* literal = constant->As<spirv::ir::LiteralOperand>()) {
-            return literal->Value()->ValueAs<uint32_t>();
+        if (constant->Type()->Is<spirv::type::Literal>()) {
+            return constant->Value()->ValueAs<uint32_t>();
         }
 
         auto id = Constant(constant->Value());
@@ -451,18 +454,18 @@ class Printer {
                                      {Type(ty), id});
                 },
                 [&](const core::type::I32*) {
-                    module_.PushType(spv::Op::OpConstant, {Type(ty), id, constant->ValueAs<u32>()});
+                    module_.PushType(spv::Op::OpConstant,
+                                     {Type(ty), id, U32Operand(constant->ValueAs<i32>())});
                 },
                 [&](const core::type::U32*) {
-                    module_.PushType(spv::Op::OpConstant,
-                                     {Type(ty), id, U32Operand(constant->ValueAs<i32>())});
-                },
-                [&](const core::type::I8*) {
                     module_.PushType(spv::Op::OpConstant, {Type(ty), id, constant->ValueAs<u32>()});
                 },
-                [&](const core::type::U8*) {
+                [&](const core::type::I8*) {
                     module_.PushType(spv::Op::OpConstant,
                                      {Type(ty), id, U32Operand(constant->ValueAs<i32>())});
+                },
+                [&](const core::type::U8*) {
+                    module_.PushType(spv::Op::OpConstant, {Type(ty), id, constant->ValueAs<u32>()});
                 },
                 [&](const core::type::F32*) {
                     module_.PushType(spv::Op::OpConstant, {Type(ty), id, constant->ValueAs<f32>()});
@@ -487,7 +490,7 @@ class Printer {
                     module_.PushType(spv::Op::OpConstantComposite, operands);
                 },
                 [&](const core::type::Array* arr) {
-                    TINT_ASSERT(arr->ConstantCount());
+                    TINT_IR_ASSERT(ir_, arr->ConstantCount());
                     OperandList operands = {Type(ty), id};
                     for (uint32_t i = 0; i < arr->ConstantCount(); i++) {
                         operands.push_back(Constant(constant->Index(i)));
@@ -512,40 +515,7 @@ class Printer {
     uint32_t ConstantNull(const core::type::Type* type) {
         return constant_nulls_.GetOrAdd(type, [&] {
             auto id = module_.NextId();
-
-            if (ContainsSubgroupMatrix(type)) {
-                // OpConstantNull is not supported for CooperativeMatrix types on some drivers, so
-                // use OpConstantComposite instead.
-                // See crbug.com/407532165.
-                Switch(
-                    type,
-                    [&](const core::type::SubgroupMatrix* sm) {
-                        module_.PushType(spv::Op::OpConstantComposite,
-                                         {Type(type), id, Constant(b_.Zero(sm->Type()))});
-                    },
-                    [&](const core::type::Array* arr) {
-                        OperandList operands = {Type(arr), id};
-                        for (uint32_t i = 0; i < arr->ConstantCount(); i++) {
-                            operands.push_back(ConstantNull(arr->ElemType()));
-                        }
-                        module_.PushType(spv::Op::OpConstantComposite, operands);
-                    },
-                    [&](const core::type::Struct* str) {
-                        OperandList operands = {Type(str), id};
-                        for (auto* member : str->Members()) {
-                            if (ContainsSubgroupMatrix(member->Type())) {
-                                operands.push_back(ConstantNull(member->Type()));
-                            } else {
-                                operands.push_back(Constant(b_.Zero(member->Type())));
-                            }
-                        }
-                        module_.PushType(spv::Op::OpConstantComposite, operands);
-                    },
-                    TINT_ICE_ON_NO_MATCH);
-            } else {
-                module_.PushType(spv::Op::OpConstantNull, {Type(type), id});
-            }
-
+            module_.PushType(spv::Op::OpConstantNull, {Type(type), id});
             return id;
         });
     }
@@ -578,6 +548,10 @@ class Printer {
                 [&](const core::type::U32*) {
                     module_.PushType(spv::Op::OpTypeInt, {id, 32u, 0u});
                 },
+                [&](const core::type::U64*) {
+                    module_.PushCapability(SpvCapabilityInt64);
+                    module_.PushType(spv::Op::OpTypeInt, {id, 64u, 0u});
+                },
                 [&](const core::type::I8*) {
                     module_.PushCapability(SpvCapabilityInt8);
                     module_.PushType(spv::Op::OpTypeInt, {id, 8u, 1u});
@@ -586,11 +560,21 @@ class Printer {
                     module_.PushCapability(SpvCapabilityInt8);
                     module_.PushType(spv::Op::OpTypeInt, {id, 8u, 0u});
                 },
+                [&](const core::type::U16*) {
+                    module_.PushCapability(SpvCapabilityInt16);
+                    module_.PushCapability(SpvCapabilityStorageBuffer16BitAccess);
+                    if (options_.extensions.use_uniform_buffers) {
+                        module_.PushCapability(SpvCapabilityUniformAndStorageBuffer16BitAccess);
+                    }
+                    module_.PushType(spv::Op::OpTypeInt, {id, 16u, 0u});
+                },
                 [&](const core::type::F32*) { module_.PushType(spv::Op::OpTypeFloat, {id, 32u}); },
                 [&](const core::type::F16*) {
                     module_.PushCapability(SpvCapabilityFloat16);
-                    module_.PushCapability(SpvCapabilityUniformAndStorageBuffer16BitAccess);
                     module_.PushCapability(SpvCapabilityStorageBuffer16BitAccess);
+                    if (options_.extensions.use_uniform_buffers) {
+                        module_.PushCapability(SpvCapabilityUniformAndStorageBuffer16BitAccess);
+                    }
                     module_.PushType(spv::Op::OpTypeFloat, {id, 16u});
                 },
                 [&](const core::type::Vector* vec) {
@@ -606,22 +590,24 @@ class Printer {
                         module_.PushType(spv::Op::OpTypeArray,
                                          {id, Type(arr->ElemType()), Constant(count)});
                     } else {
-                        TINT_ASSERT(arr->Count()->Is<core::type::RuntimeArrayCount>());
+                        TINT_IR_ASSERT(ir_, arr->Count()->Is<core::type::RuntimeArrayCount>());
                         module_.PushType(spv::Op::OpTypeRuntimeArray, {id, Type(arr->ElemType())});
                     }
-                    if (arr->Is<type::ExplicitLayoutArray>()) {
-                        module_.PushAnnot(
-                            spv::Op::OpDecorate,
-                            {id, U32Operand(SpvDecorationArrayStride), arr->Stride()});
+                    if (auto* ex = arr->As<type::ExplicitLayoutArray>()) {
+                        module_.PushAnnot(spv::Op::OpDecorate,
+                                          {id, U32Operand(SpvDecorationArrayStride), ex->Stride()});
                     }
                 },
                 [&](const core::type::BindingArray* arr) {
-                    auto* constant_count = arr->Count()->As<core::type::ConstantArrayCount>();
-                    TINT_ASSERT(constant_count != nullptr);
-
-                    auto* count = b_.ConstantValue(u32(constant_count->value));
+                    auto* count = b_.ConstantValue(
+                        u32(arr->Count()->As<core::type::ConstantArrayCount>()->value));
                     module_.PushType(spv::Op::OpTypeArray,
                                      {id, Type(arr->ElemType()), Constant(count)});
+                },
+                [&](const core::type::ResourceTable* rb) {
+                    module_.PushCapability(SpvCapabilityRuntimeDescriptorArray);
+                    module_.PushExtension("SPV_EXT_descriptor_indexing");
+                    module_.PushType(spv::Op::OpTypeRuntimeArray, {id, Type(rb->GetBindingType())});
                 },
                 [&](const core::type::Pointer* ptr) {
                     module_.PushType(spv::Op::OpTypePointer,
@@ -634,7 +620,7 @@ class Printer {
                     module_.PushType(spv::Op::OpTypeSampledImage, {id, Type(s->Image())});
                 },
                 [&](const core::type::SubgroupMatrix* sm) {
-                    TINT_ASSERT(options_.use_vulkan_memory_model);
+                    TINT_IR_ASSERT(ir_, options_.extensions.use_vulkan_memory_model);
                     auto scope = Constant(ir_.constant_values.Get(u32(spv::Scope::Subgroup)));
                     auto cols = Constant(ir_.constant_values.Get(u32(sm->Columns())));
                     auto rows = Constant(ir_.constant_values.Get(u32(sm->Rows())));
@@ -650,7 +636,7 @@ class Printer {
                             use = spv::CooperativeMatrixUse::MatrixAccumulatorKHR;
                             break;
                         case core::SubgroupMatrixKind::kUndefined:
-                            TINT_UNREACHABLE();
+                            TINT_IR_UNREACHABLE(ir_);
                     }
                     module_.PushExtension("SPV_KHR_cooperative_matrix");
                     module_.PushCapability(SpvCapabilityCooperativeMatrixKHR);
@@ -705,13 +691,24 @@ class Printer {
     /// Get the result ID of the value `value`, emitting its instruction if necessary.
     /// @param value the value to get the ID for
     /// @returns the result ID of the value
-    uint32_t Value(core::ir::Value* value) {
+    uint32_t Value(const core::ir::Value* value) {
         return Switch(
             value,  //
-            [&](core::ir::Constant* constant) { return Constant(constant); },
-            [&](core::ir::Value*) {
+            [&](const core::ir::Constant* constant) { return Constant(constant); },
+            [&](const core::ir::Value*) {
                 return values_.GetOrAdd(value, [&] { return module_.NextId(); });
             });
+    }
+
+    /// Maps a value to its folded counterpart. If the value's result ID was already
+    /// pre-allocated, emits an OpCopyObject to copy the folded ID into the pre-allocated ID.
+    /// @param from the original value being folded
+    /// @param to the ID it folds to
+    void FoldTo(const core::ir::Value* from, uint32_t to) {
+        auto res = values_.Add(from, to);
+        if (!res.added) {
+            current_function_.PushInst(spv::Op::OpCopyObject, {Type(from->Type()), res.value, to});
+        }
     }
 
     /// Get the ID of the label for `block`.
@@ -853,13 +850,20 @@ class Printer {
                 stage = SpvExecutionModelGLCompute;
 
                 auto const_wg_size = func->WorkgroupSizeAsConst();
-                TINT_ASSERT(const_wg_size);
+                TINT_IR_ASSERT(ir_, const_wg_size);
                 auto wg_size = *const_wg_size;
 
                 // Store the workgroup information away to return from the generator.
                 output_.workgroup_info.x = wg_size[0];
                 output_.workgroup_info.y = wg_size[1];
                 output_.workgroup_info.z = wg_size[2];
+
+                // Store the subgroup size information away to return from the generator when the
+                // `@subgroup_size` attribute is used.
+                const auto const_sg_size = func->SubgroupSizeAsConst();
+                if (const_sg_size.has_value()) {
+                    output_.workgroup_info.subgroup_size = const_sg_size;
+                }
 
                 module_.PushExecutionMode(
                     spv::Op::OpExecutionMode,
@@ -878,7 +882,20 @@ class Printer {
                 break;
             }
             case core::ir::Function::PipelineStage::kUndefined:
-                TINT_ICE() << "undefined pipeline stage for entry point";
+                TINT_IR_ICE(ir_) << "undefined pipeline stage for entry point";
+        }
+
+        if (options_.extensions.use_maximal_reconvergence) {
+            module_.PushExtension("SPV_KHR_maximal_reconvergence");
+            module_.PushExecutionMode(spv::Op::OpExecutionMode,
+                                      {id, U32Operand(SpvExecutionModeMaximallyReconvergesKHR)});
+        } else if (options_.extensions.use_subgroup_uniform_control_flow &&
+                   (func->Stage() == core::ir::Function::PipelineStage::kCompute ||
+                    func->Stage() == core::ir::Function::PipelineStage::kFragment)) {
+            module_.PushExtension("SPV_KHR_subgroup_uniform_control_flow");
+            module_.PushExecutionMode(
+                spv::Op::OpExecutionMode,
+                {id, U32Operand(SpvExecutionModeSubgroupUniformControlFlowKHR)});
         }
 
         // Use the remapped entry point name if requested, otherwise use the original name.
@@ -888,7 +905,7 @@ class Printer {
         } else {
             name = ir_.NameOf(func).Name();
         }
-        TINT_ASSERT(!name.empty());
+        TINT_IR_ASSERT(ir_, !name.empty());
 
         OperandList operands = {U32Operand(stage), id, name};
 
@@ -930,10 +947,19 @@ class Printer {
                 operands.push_back(Value(var));
             }
 
-            // Add the `DepthReplacing` execution mode if `frag_depth` is used.
+            // Add the necessary SPIR-V execution modes for `frag_depth` usage.
             if (var->Attributes().builtin == core::BuiltinValue::kFragDepth) {
+                // Always add `DepthReplacing` when `frag_depth` is written to.
                 module_.PushExecutionMode(spv::Op::OpExecutionMode,
                                           {id, U32Operand(SpvExecutionModeDepthReplacing)});
+                // Add `DepthGreater` or `DepthLess` if the depth movement direction is constrained.
+                if (var->Attributes().depth_mode == core::BuiltinDepthMode::kGreater) {
+                    module_.PushExecutionMode(spv::Op::OpExecutionMode,
+                                              {id, U32Operand(SpvExecutionModeDepthGreater)});
+                } else if (var->Attributes().depth_mode == core::BuiltinDepthMode::kLess) {
+                    module_.PushExecutionMode(spv::Op::OpExecutionMode,
+                                              {id, U32Operand(SpvExecutionModeDepthLess)});
+                }
             }
         }
 
@@ -1007,13 +1033,13 @@ class Printer {
     /// Emit all instructions of @p block.
     /// @param block the block's instructions to emit
     void EmitBlockInstructions(core::ir::Block* block) {
-        TINT_ASSERT(!block->IsEmpty());
+        TINT_IR_ASSERT(ir_, !block->IsEmpty());
         for (auto* inst : *block) {
             Switch(
                 inst,                                                                 //
                 [&](core::ir::Access* a) { EmitAccess(a); },                          //
-                [&](core::ir::Bitcast* b) { EmitBitcast(b); },                        //
                 [&](core::ir::CoreBinary* b) { EmitBinary(b); },                      //
+                [&](spirv::ir::Binary* b) { EmitSpirvBinary(b); },                    //
                 [&](core::ir::CoreBuiltinCall* b) { EmitCoreBuiltinCall(b); },        //
                 [&](spirv::ir::BuiltinCall* b) { EmitSpirvBuiltinCall(b); },          //
                 [&](core::ir::Construct* c) { EmitConstruct(c); },                    //
@@ -1043,7 +1069,7 @@ class Printer {
     }
 
     void EmitDiscard(core::ir::Discard*) {
-        if (options_.use_demote_to_helper_invocation_extensions) {
+        if (options_.extensions.use_demote_to_helper_invocation) {
             module_.PushExtension("SPV_EXT_demote_to_helper_invocation");
             module_.PushCapability(SpvCapabilityDemoteToHelperInvocationEXT);
             current_function_.PushInst(spv::Op::OpDemoteToHelperInvocationEXT, {});
@@ -1051,7 +1077,7 @@ class Printer {
             // OpKill does not have the same behavioral semantics as demote to helper and will not
             // be conformant. OpKill has also been deprecated and the alternative
             // OpTerminateInvocation also does not have demote to helper semantics.
-            TINT_ICE() << "No substitute function for discard";
+            TINT_IR_ICE(ir_) << "No substitute function for discard";
         }
     }
 
@@ -1061,8 +1087,8 @@ class Printer {
         tint::Switch(  //
             t,         //
             [&](core::ir::Return*) {
-                if (!t->Args().IsEmpty()) {
-                    TINT_ASSERT(t->Args().Length() == 1u);
+                if (!t->Args().empty()) {
+                    TINT_IR_ASSERT(ir_, t->Args().size() == 1u);
                     OperandList operands;
                     operands.push_back(Value(t->Args()[0]));
                     current_function_.PushInst(spv::Op::OpReturnValue, operands);
@@ -1158,6 +1184,27 @@ class Printer {
         EmitExitPhis(i);
     }
 
+    uint32_t GetAccessChainIndexId(core::ir::Value* idx) {
+        if (idx->Type()->Is<core::type::U32>()) {
+            return Value(idx);
+        }
+
+        // If the index isn't a unsigned value, then convert it to unsigned. A negative
+        // value is never allowed as a constant access index in SPIR-V. This conversion fixes that
+        // potential issue.
+
+        // If the index was a constant, keep it as a constant as is required for struct members.
+        if (auto* c = idx->As<core::ir::Constant>()) {
+            return Constant(ir_.constant_values.Get(c->Value()->ValueAs<u32>()));
+        }
+
+        // Use a bitcast for runtime values.
+        uint32_t spv_id = module_.NextId();
+        current_function_.PushInst(spv::Op::OpBitcast,
+                                   {Type(ir_.Types().u32()), spv_id, Value(idx)});
+        return spv_id;
+    }
+
     /// Emit an access instruction
     /// @param access the access instruction to emit
     void EmitAccess(core::ir::Access* access) {
@@ -1169,7 +1216,7 @@ class Printer {
         if (ty->Is<core::type::Pointer>()) {
             // Use OpAccessChain for accesses into pointer types.
             for (auto* idx : access->Indices()) {
-                operands.push_back(Value(idx));
+                operands.push_back(GetAccessChainIndexId(idx));
             }
             current_function_.PushInst(spv::Op::OpAccessChain, std::move(operands));
             return;
@@ -1188,7 +1235,7 @@ class Printer {
             } else {
                 // The VarForDynamicIndex transform ensures that only value types that are vectors
                 // will be dynamically indexed, as we can use OpVectorExtractDynamic for this case.
-                TINT_ASSERT(source_ty->Is<core::type::Vector>());
+                TINT_IR_ASSERT(ir_, source_ty->Is<core::type::Vector>());
 
                 // If this wasn't the first access in the chain then emit the chain so far as an
                 // OpCompositeExtract, creating a new result ID for the resulting vector.
@@ -1352,8 +1399,48 @@ class Printer {
                 }
                 break;
             }
-            default:
-                TINT_UNIMPLEMENTED() << binary->Op();
+            default: {
+                TINT_IR_UNIMPLEMENTED(ir_)
+                    << "\"" << binary->Op() << "\"  (enum value=" << static_cast<int>(binary->Op())
+                    << ")";
+            }
+        }
+
+        // Emit the instruction.
+        current_function_.PushInst(op, {Type(ty), id, lhs, rhs});
+    }
+
+    /// Emit a binary instruction.
+    /// @param binary the binary instruction to emit
+    void EmitSpirvBinary(spirv::ir::Binary* binary) {
+        auto id = Value(binary);
+        auto lhs = Value(binary->LHS());
+        auto rhs = Value(binary->RHS());
+        auto* ty = binary->Result()->Type();
+
+        // Determine the opcode.
+        spv::Op op = spv::Op::Max;
+        switch (binary->Op()) {
+            case core::BinaryOp::kAdd: {
+                op = ty->DeepestElement()->IsIntegerScalarOrVector() ? spv::Op::OpIAdd
+                                                                     : spv::Op::OpFAdd;
+                break;
+            }
+            case core::BinaryOp::kSubtract: {
+                op = ty->DeepestElement()->IsIntegerScalarOrVector() ? spv::Op::OpISub
+                                                                     : spv::Op::OpFSub;
+                break;
+            }
+            case core::BinaryOp::kMultiply: {
+                op = ty->DeepestElement()->IsIntegerScalarOrVector() ? spv::Op::OpIMul
+                                                                     : spv::Op::OpFMul;
+                break;
+            }
+            default: {
+                TINT_IR_UNIMPLEMENTED(ir_)
+                    << "\"" << binary->Op() << "\"  (enum value=" << static_cast<int>(binary->Op())
+                    << ")";
+            }
         }
 
         // Emit the instruction.
@@ -1362,14 +1449,14 @@ class Printer {
 
     /// Emit a bitcast instruction.
     /// @param bitcast the bitcast instruction to emit
-    void EmitBitcast(core::ir::Bitcast* bitcast) {
+    void EmitBitcast(core::ir::CoreBuiltinCall* bitcast) {
         auto* ty = bitcast->Result()->Type();
-        if (ty == bitcast->Val()->Type()) {
-            values_.Add(bitcast->Result(), Value(bitcast->Val()));
+        if (ty == bitcast->Args()[0]->Type()) {
+            FoldTo(bitcast->Result(), Value(bitcast->Args()[0]));
             return;
         }
         current_function_.PushInst(spv::Op::OpBitcast,
-                                   {Type(ty), Value(bitcast), Value(bitcast->Val())});
+                                   {Type(ty), Value(bitcast), Value(bitcast->Args()[0])});
     }
 
     /// Emit a builtin function call instruction.
@@ -1429,9 +1516,15 @@ class Printer {
                 break;
             case spirv::BuiltinFn::kAtomicUMax:
                 op = spv::Op::OpAtomicUMax;
+                if (builtin->Args()[3]->Type()->Is<core::type::U64>()) {
+                    module_.PushCapability(SpvCapabilityInt64Atomics);
+                }
                 break;
             case spirv::BuiltinFn::kAtomicUMin:
                 op = spv::Op::OpAtomicUMin;
+                if (builtin->Args()[3]->Type()->Is<core::type::U64>()) {
+                    module_.PushCapability(SpvCapabilityInt64Atomics);
+                }
                 break;
             case spirv::BuiltinFn::kAtomicXor:
                 op = spv::Op::OpAtomicXor;
@@ -1500,6 +1593,13 @@ class Printer {
             case spirv::BuiltinFn::kImageWrite:
                 op = spv::Op::OpImageWrite;
                 break;
+            case spirv::BuiltinFn::kInterpolateAtOffset:
+                // InterpolateAtOffset requires the InterpolationFunction capability.
+                // In Dawn this is only used for the pixel center polyfill which is only
+                // enabled if SampleRateShading is available.
+                module_.PushCapability(SpvCapabilityInterpolationFunction);
+                ext_inst(GLSLstd450InterpolateAtOffset);
+                break;
             case spirv::BuiltinFn::kMatrixTimesMatrix:
                 op = spv::Op::OpMatrixTimesMatrix;
                 break;
@@ -1536,10 +1636,10 @@ class Printer {
             case spirv::BuiltinFn::kNormalize:
                 ext_inst(GLSLstd450Normalize);
                 break;
-            case spirv::BuiltinFn::kImage:
+            case spirv::BuiltinFn::kOpImage:
                 op = spv::Op::OpImage;
                 break;
-            case spirv::BuiltinFn::kSampledImage:
+            case spirv::BuiltinFn::kOpSampledImage:
                 op = spv::Op::OpSampledImage;
                 break;
             case spirv::BuiltinFn::kSDot:
@@ -1725,8 +1825,17 @@ class Printer {
             case BuiltinFn::kGroupNonUniformSMax:
                 op = spv::Op::OpGroupNonUniformSMax;
                 break;
+            case BuiltinFn::kUConvert:
+                op = spv::Op::OpUConvert;
+                break;
+            case BuiltinFn::kSConvert:
+                op = spv::Op::OpSConvert;
+                break;
+            case BuiltinFn::kAddCarry:
+                op = spv::Op::OpIAddCarry;
+                break;
             case spirv::BuiltinFn::kNone:
-                TINT_ICE() << "undefined spirv ir function";
+                TINT_IR_ICE(ir_) << "undefined spirv ir function";
         }
 
         for (auto* arg : builtin->Args()) {
@@ -1762,14 +1871,19 @@ class Printer {
         if (builtin->Func() == core::BuiltinFn::kAbs &&
             result_ty->IsUnsignedIntegerScalarOrVector()) {
             // abs() is a no-op for unsigned integers.
-            values_.Add(builtin->Result(), Value(builtin->Args()[0]));
+            FoldTo(builtin->Result(), Value(builtin->Args()[0]));
             return;
         }
         if ((builtin->Func() == core::BuiltinFn::kAll ||
              builtin->Func() == core::BuiltinFn::kAny) &&
             builtin->Args()[0]->Type()->Is<core::type::Bool>()) {
             // all() and any() are passthroughs for scalar arguments.
-            values_.Add(builtin->Result(), Value(builtin->Args()[0]));
+            FoldTo(builtin->Result(), Value(builtin->Args()[0]));
+            return;
+        }
+
+        if (builtin->Func() == core::BuiltinFn::kBitcast) {
+            EmitBitcast(builtin);
             return;
         }
 
@@ -2050,7 +2164,7 @@ class Printer {
             case core::BuiltinFn::kStorageBarrier: {
                 spv::MemorySemanticsMask memory_mask = spv::MemorySemanticsMask::UniformMemory |
                                                        spv::MemorySemanticsMask::AcquireRelease;
-                if (options_.use_vulkan_memory_model) {
+                if (options_.extensions.use_vulkan_memory_model) {
                     memory_mask = memory_mask | spv::MemorySemanticsMask::MakeAvailable |
                                   spv::MemorySemanticsMask::MakeVisible;
                 }
@@ -2169,7 +2283,7 @@ class Printer {
                 } else if (result_ty->IsSignedIntegerScalarOrVector()) {
                     op = spv::Op::OpGroupNonUniformSMin;
                 } else {
-                    TINT_ASSERT(result_ty->IsUnsignedIntegerScalarOrVector());
+                    TINT_IR_ASSERT(ir_, result_ty->IsUnsignedIntegerScalarOrVector());
                     op = spv::Op::OpGroupNonUniformUMin;
                 }
                 operands.push_back(Constant(ir_.constant_values.Get(u32(spv::Scope::Subgroup))));
@@ -2182,7 +2296,7 @@ class Printer {
                 } else if (result_ty->IsSignedIntegerScalarOrVector()) {
                     op = spv::Op::OpGroupNonUniformSMax;
                 } else {
-                    TINT_ASSERT(result_ty->IsUnsignedIntegerScalarOrVector());
+                    TINT_IR_ASSERT(ir_, result_ty->IsUnsignedIntegerScalarOrVector());
                     op = spv::Op::OpGroupNonUniformUMax;
                 }
                 operands.push_back(Constant(ir_.constant_values.Get(u32(spv::Scope::Subgroup))));
@@ -2207,7 +2321,7 @@ class Printer {
             case core::BuiltinFn::kTextureBarrier: {
                 spv::MemorySemanticsMask memory_mask = spv::MemorySemanticsMask::ImageMemory |
                                                        spv::MemorySemanticsMask::AcquireRelease;
-                if (options_.use_vulkan_memory_model) {
+                if (options_.extensions.use_vulkan_memory_model) {
                     memory_mask = memory_mask | spv::MemorySemanticsMask::MakeAvailable |
                                   spv::MemorySemanticsMask::MakeVisible;
                 }
@@ -2243,7 +2357,7 @@ class Printer {
             case core::BuiltinFn::kWorkgroupBarrier: {
                 spv::MemorySemanticsMask memory_mask = spv::MemorySemanticsMask::WorkgroupMemory |
                                                        spv::MemorySemanticsMask::AcquireRelease;
-                if (options_.use_vulkan_memory_model) {
+                if (options_.extensions.use_vulkan_memory_model) {
                     memory_mask = memory_mask | spv::MemorySemanticsMask::MakeAvailable |
                                   spv::MemorySemanticsMask::MakeVisible;
                 }
@@ -2256,9 +2370,9 @@ class Printer {
                 break;
             }
             default:
-                TINT_ICE() << "unimplemented builtin function: " << builtin->Func();
+                TINT_IR_ICE(ir_) << "unimplemented builtin function: " << builtin->Func();
         }
-        TINT_ASSERT(op != spv::Op::Max);
+        TINT_IR_ASSERT(ir_, op != spv::Op::Max);
 
         // Add the arguments to the builtin call.
         if (!args_emitted) {
@@ -2278,15 +2392,15 @@ class Printer {
 
         // If there is just a single argument with the same type as the result, this is an identity
         // constructor and we can just pass through the ID of the argument.
-        if (construct->Args().Length() == 1 && result_ty == construct->Args()[0]->Type()) {
-            values_.Add(construct->Result(), Value(construct->Args()[0]));
+        if (construct->Args().size() == 1 && result_ty == construct->Args()[0]->Type()) {
+            FoldTo(construct->Result(), Value(construct->Args()[0]));
             return;
         }
 
-        // Zero-value constructors for subgroup matrices are not folded into constants, so
-        // special-case them into OpConstantNull here.
-        if (ContainsSubgroupMatrix(result_ty) && construct->Operands().IsEmpty()) {
-            values_.Add(construct->Result(), ConstantNull(result_ty));
+        // A zero-value constructor may be used for subgroup matrices or when IR is created from a
+        // flow that is not the WGSL frontend, so special-case them into OpConstantNull here.
+        if (construct->Operands().IsEmpty()) {
+            FoldTo(construct->Result(), ConstantNull(result_ty));
             return;
         }
 
@@ -2360,7 +2474,7 @@ class Printer {
                     one = b_.Constant(1_u);
                     zero = b_.Constant(0_u);
                 });
-            TINT_ASSERT(one && zero);
+            TINT_IR_ASSERT(ir_, one && zero);
 
             if (auto* vec = res_ty->As<core::type::Vector>()) {
                 // Splat the scalars into vectors.
@@ -2372,32 +2486,53 @@ class Printer {
             operands.push_back(Constant(b_.ConstantValue(one)));
             operands.push_back(Constant(b_.ConstantValue(zero)));
         } else {
-            TINT_ICE() << "unhandled convert instruction";
+            TINT_IR_ICE(ir_) << "unhandled convert instruction";
         }
 
         current_function_.PushInst(op, std::move(operands));
     }
 
-    SpvMemoryAccessMask MemoryAccessMaskForPointer(const core::type::Pointer* ptr) {
-        TINT_ASSERT(ptr);
+    bool ExplicitLayoutStorageClass(core::AddressSpace aspace) {
+        switch (aspace) {
+            case core::AddressSpace::kStorage:
+            case core::AddressSpace::kUniform:
+            case core::AddressSpace::kImmediate:
+                return true;
+            default:
+                break;
+        }
+        return false;
+    }
 
-        if (options_.use_vulkan_memory_model &&
+    uint32_t MemoryAccessMaskForPointer(const core::type::Pointer* ptr,
+                                        std::optional<uint32_t> alignment) {
+        TINT_IR_ASSERT(ir_, ptr);
+
+        uint32_t mask = static_cast<uint32_t>(SpvMemoryAccessMaskNone);
+        if (options_.extensions.use_vulkan_memory_model &&
             (ptr->AddressSpace() == core::AddressSpace::kStorage ||
              ptr->AddressSpace() == core::AddressSpace::kWorkgroup) &&
             ptr->Access() == core::Access::kReadWrite) {
-            return SpvMemoryAccessNonPrivatePointerMask;
+            mask |= static_cast<uint32_t>(SpvMemoryAccessNonPrivatePointerMask);
+        }
+        if (ExplicitLayoutStorageClass(ptr->AddressSpace()) && alignment.has_value()) {
+            mask |= static_cast<uint32_t>(SpvMemoryAccessAlignedMask);
         }
 
-        return SpvMemoryAccessMaskNone;
+        return mask;
     }
 
     /// Emit a load instruction.
     /// @param load the load instruction to emit
     void EmitLoad(core::ir::Load* load) {
-        current_function_.PushInst(spv::Op::OpLoad,
-                                   {Type(load->Result()->Type()), Value(load), Value(load->From()),
-                                    U32Operand(MemoryAccessMaskForPointer(
-                                        load->From()->Type()->As<core::type::Pointer>()))});
+        auto* ptr_ty = load->From()->Type()->As<core::type::Pointer>();
+        auto memory_mask = MemoryAccessMaskForPointer(ptr_ty, load->Alignment());
+        OperandList operands = {Type(load->Result()->Type()), Value(load), Value(load->From()),
+                                U32Operand(memory_mask)};
+        if (ExplicitLayoutStorageClass(ptr_ty->AddressSpace()) && load->Alignment().has_value()) {
+            operands.push_back(U32Operand(load->Alignment().value()));
+        }
+        current_function_.PushInst(spv::Op::OpLoad, operands);
     }
 
     /// Emit a load vector element instruction.
@@ -2407,12 +2542,17 @@ class Printer {
         auto* el_ty = load->Result()->Type();
         auto* el_ptr_ty = ir_.Types().ptr(vec_ptr_ty->AddressSpace(), el_ty, vec_ptr_ty->Access());
         auto el_ptr_id = module_.NextId();
-        current_function_.PushInst(
-            spv::Op::OpAccessChain,
-            {Type(el_ptr_ty), el_ptr_id, Value(load->From()), Value(load->Index())});
-        current_function_.PushInst(spv::Op::OpLoad,
-                                   {Type(load->Result()->Type()), Value(load), el_ptr_id,
-                                    U32Operand(MemoryAccessMaskForPointer(vec_ptr_ty))});
+        current_function_.PushInst(spv::Op::OpAccessChain,
+                                   {Type(el_ptr_ty), el_ptr_id, Value(load->From()),
+                                    GetAccessChainIndexId(load->Index())});
+        auto memory_mask = MemoryAccessMaskForPointer(vec_ptr_ty, load->Alignment());
+        OperandList operands = {Type(load->Result()->Type()), Value(load), el_ptr_id,
+                                U32Operand(memory_mask)};
+        if (ExplicitLayoutStorageClass(vec_ptr_ty->AddressSpace()) &&
+            load->Alignment().has_value()) {
+            operands.push_back(U32Operand(load->Alignment().value()));
+        }
+        current_function_.PushInst(spv::Op::OpLoad, operands);
     }
 
     /// Emit a loop instruction.
@@ -2476,7 +2616,7 @@ class Printer {
                 }
             }
         }
-        TINT_ASSERT(default_label != 0u);
+        TINT_IR_ASSERT(ir_, default_label != 0u);
 
         // Build the operands to the OpSwitch instruction.
         OperandList switch_operands = {Value(swtch->Condition()), default_label};
@@ -2515,6 +2655,15 @@ class Printer {
     void EmitSwizzle(core::ir::Swizzle* swizzle) {
         auto id = Value(swizzle);
         auto obj = Value(swizzle->Object());
+
+        // If there is only one swizzle index use OpCompositeExtract as we are producing a scalar.
+        if (swizzle->Indices().Length() == 1) {
+            OperandList operands = {Type(swizzle->Result()->Type()), id, obj,
+                                    swizzle->Indices()[0]};
+            current_function_.PushInst(spv::Op::OpCompositeExtract, operands);
+            return;
+        }
+
         OperandList operands = {Type(swizzle->Result()->Type()), id, obj, obj};
         for (auto idx : swizzle->Indices()) {
             operands.push_back(idx);
@@ -2525,10 +2674,13 @@ class Printer {
     /// Emit a store instruction.
     /// @param store the store instruction to emit
     void EmitStore(core::ir::Store* store) {
-        current_function_.PushInst(spv::Op::OpStore,
-                                   {Value(store->To()), Value(store->From()),
-                                    U32Operand(MemoryAccessMaskForPointer(
-                                        store->To()->Type()->As<core::type::Pointer>()))});
+        auto* ptr_ty = store->To()->Type()->As<core::type::Pointer>();
+        auto memory_mask = MemoryAccessMaskForPointer(ptr_ty, store->Alignment());
+        OperandList operands = {Value(store->To()), Value(store->From()), U32Operand(memory_mask)};
+        if (ExplicitLayoutStorageClass(ptr_ty->AddressSpace()) && store->Alignment().has_value()) {
+            operands.push_back(U32Operand(store->Alignment().value()));
+        }
+        current_function_.PushInst(spv::Op::OpStore, operands);
     }
 
     /// Emit a store vector element instruction.
@@ -2538,12 +2690,16 @@ class Printer {
         auto* el_ty = store->Value()->Type();
         auto* el_ptr_ty = ir_.Types().ptr(vec_ptr_ty->AddressSpace(), el_ty, vec_ptr_ty->Access());
         auto el_ptr_id = module_.NextId();
-        current_function_.PushInst(
-            spv::Op::OpAccessChain,
-            {Type(el_ptr_ty), el_ptr_id, Value(store->To()), Value(store->Index())});
-        current_function_.PushInst(
-            spv::Op::OpStore,
-            {el_ptr_id, Value(store->Value()), U32Operand(MemoryAccessMaskForPointer(vec_ptr_ty))});
+        current_function_.PushInst(spv::Op::OpAccessChain,
+                                   {Type(el_ptr_ty), el_ptr_id, Value(store->To()),
+                                    GetAccessChainIndexId(store->Index())});
+        auto memory_mask = MemoryAccessMaskForPointer(vec_ptr_ty, store->Alignment());
+        OperandList operands = {el_ptr_id, Value(store->Value()), U32Operand(memory_mask)};
+        if (ExplicitLayoutStorageClass(vec_ptr_ty->AddressSpace()) &&
+            store->Alignment().has_value()) {
+            operands.push_back(U32Operand(store->Alignment().value()));
+        }
+        current_function_.PushInst(spv::Op::OpStore, operands);
     }
 
     /// Emit a unary instruction.
@@ -2567,7 +2723,7 @@ class Printer {
                 op = spv::Op::OpLogicalNot;
                 break;
             default:
-                TINT_UNIMPLEMENTED() << unary->Op();
+                TINT_IR_UNIMPLEMENTED(ir_) << unary->Op();
         }
         current_function_.PushInst(op, {Type(ty), id, Value(unary->Val())});
     }
@@ -2639,12 +2795,13 @@ class Printer {
         auto* ptr = var->Result()->Type()->As<core::type::Pointer>();
         if (ptr->AddressSpace() == core::AddressSpace::kWorkgroup) {
             auto* ty = ptr->StoreType();
-            uint32_t align = ty->Align();
-            uint32_t size = ty->Size();
+            uint64_t align = ty->Align();
+            uint64_t size = ty->Size();
 
             // This essentially matches std430 layout rules from GLSL, which are in
             // turn specified as an upper bound for Vulkan layout sizing.
-            output_.workgroup_info.storage_size += tint::RoundUp(16u, tint::RoundUp(align, size));
+            output_.workgroup_info.storage_size +=
+                tint::RoundUp(static_cast<uint64_t>(16u), tint::RoundUp(align, size));
         }
         EmitVar(var);
     }
@@ -2659,7 +2816,7 @@ class Printer {
 
         switch (ptr->AddressSpace()) {
             case core::AddressSpace::kFunction: {
-                TINT_ASSERT(current_function_);
+                TINT_IR_ASSERT(ir_, current_function_);
                 if (var->Initializer()) {
                     current_function_.PushVar({ty, id, U32Operand(SpvStorageClassFunction)});
                     current_function_.PushInst(spv::Op::OpStore, {id, Value(var->Initializer())});
@@ -2670,7 +2827,7 @@ class Printer {
                 break;
             }
             case core::AddressSpace::kIn: {
-                TINT_ASSERT(!current_function_);
+                TINT_IR_ASSERT(ir_, !current_function_);
                 if (store_ty->DeepestElement()->Is<core::type::F16>()) {
                     module_.PushCapability(SpvCapabilityStorageInputOutput16);
                 }
@@ -2679,10 +2836,10 @@ class Printer {
                 break;
             }
             case core::AddressSpace::kPrivate: {
-                TINT_ASSERT(!current_function_);
+                TINT_IR_ASSERT(ir_, !current_function_);
                 OperandList operands = {ty, id, U32Operand(SpvStorageClassPrivate)};
                 if (var->Initializer()) {
-                    TINT_ASSERT(var->Initializer()->Is<core::ir::Constant>());
+                    TINT_IR_ASSERT(ir_, var->Initializer()->Is<core::ir::Constant>());
                     operands.push_back(Value(var->Initializer()));
                 } else {
                     operands.push_back(ConstantNull(store_ty));
@@ -2691,13 +2848,13 @@ class Printer {
                 break;
             }
             case core::AddressSpace::kImmediate: {
-                TINT_ASSERT(!current_function_);
+                TINT_IR_ASSERT(ir_, !current_function_);
                 module_.PushType(spv::Op::OpVariable,
                                  {ty, id, U32Operand(SpvStorageClassPushConstant)});
                 break;
             }
             case core::AddressSpace::kOut: {
-                TINT_ASSERT(!current_function_);
+                TINT_IR_ASSERT(ir_, !current_function_);
                 if (store_ty->DeepestElement()->Is<core::type::F16>()) {
                     module_.PushCapability(SpvCapabilityStorageInputOutput16);
                 }
@@ -2708,7 +2865,7 @@ class Printer {
             case core::AddressSpace::kHandle:
             case core::AddressSpace::kStorage:
             case core::AddressSpace::kUniform: {
-                TINT_ASSERT(!current_function_);
+                TINT_IR_ASSERT(ir_, !current_function_);
                 module_.PushType(spv::Op::OpVariable,
                                  {ty, id, U32Operand(StorageClass(ptr->AddressSpace()))});
                 auto bp = var->BindingPoint().value();
@@ -2732,13 +2889,14 @@ class Printer {
                                           {id, U32Operand(SpvDecorationNonReadable)});
                     }
                 }
-                if (!options_.use_vulkan_memory_model && access == core::Access::kReadWrite) {
+                if (!options_.extensions.use_vulkan_memory_model &&
+                    access == core::Access::kReadWrite) {
                     module_.PushAnnot(spv::Op::OpDecorate, {id, U32Operand(SpvDecorationCoherent)});
                 }
 
                 auto iidx = var->InputAttachmentIndex();
                 if (iidx) {
-                    TINT_ASSERT(st->GetDim() == type::Dim::kSubpassData);
+                    TINT_IR_ASSERT(ir_, st->GetDim() == type::Dim::kSubpassData);
                     module_.PushAnnot(
                         spv::Op::OpDecorate,
                         {id, U32Operand(SpvDecorationInputAttachmentIndex), iidx.value()});
@@ -2746,7 +2904,7 @@ class Printer {
                 break;
             }
             case core::AddressSpace::kWorkgroup: {
-                TINT_ASSERT(!current_function_);
+                TINT_IR_ASSERT(ir_, !current_function_);
                 OperandList operands = {ty, id, U32Operand(SpvStorageClassWorkgroup)};
                 if (zero_init_workgroup_memory_) {
                     // If requested, use the VK_KHR_zero_initialize_workgroup_memory to
@@ -2757,7 +2915,7 @@ class Printer {
                 break;
             }
             default: {
-                TINT_ICE() << "unimplemented variable address space " << ptr->AddressSpace();
+                TINT_IR_ICE(ir_) << "unimplemented variable address space " << ptr->AddressSpace();
             }
         }
 
@@ -2769,7 +2927,7 @@ class Printer {
     /// @param let the let instruction to emit
     void EmitLet(core::ir::Let* let) {
         auto id = Value(let->Value());
-        values_.Add(let->Result(), id);
+        FoldTo(let->Result(), id);
     }
 
     /// Emit the OpPhis for the given flow control instruction.
@@ -2837,9 +2995,9 @@ class Printer {
     /// @returns the label ID
     uint32_t GetTerminatorBlockLabel(core::ir::Terminator* t) {
         // Walk backwards from `t` until we find a control instruction.
-        auto* inst = t->prev.Get();
+        auto* inst = t->prev;
         while (inst) {
-            auto* prev = inst->prev.Get();
+            auto* prev = inst->prev;
             if (auto* ci = inst->As<core::ir::ControlInstruction>()) {
                 // This is the last control instruction before `t`, so use its merge block label.
                 return GetMergeLabel(ci);
@@ -2857,7 +3015,7 @@ class Printer {
     uint32_t TexelFormat(const core::TexelFormat format) {
         switch (format) {
             case core::TexelFormat::kBgra8Unorm:
-                TINT_ICE() << "bgra8unorm should have been polyfilled to rgba8unorm";
+                TINT_IR_ICE(ir_) << "bgra8unorm should have been polyfilled to rgba8unorm";
             case core::TexelFormat::kR8Unorm:
                 module_.PushCapability(SpvCapabilityStorageImageExtendedFormats);
                 return SpvImageFormatR8;
@@ -2971,7 +3129,7 @@ class Printer {
     /// Set the debug name of an instruction.
     void PushName(uint32_t id, core::ir::Instruction* inst) { PushName(id, ir_.NameOf(inst)); }
     /// Set the debug name of a value.
-    void PushName(uint32_t id, core::ir::Value* value) { PushName(id, ir_.NameOf(value)); }
+    void PushName(uint32_t id, const core::ir::Value* value) { PushName(id, ir_.NameOf(value)); }
     /// Set the debug name for a SPIR-V ID.
     void PushName(uint32_t id, const Symbol& name) {
         // Only set the name if it is valid and if we are not stripping user identifiers.

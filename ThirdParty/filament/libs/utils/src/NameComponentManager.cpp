@@ -14,34 +14,39 @@
  * limitations under the License.
  */
 
-#include <utils/NameComponentManager.h>
 #include <utils/EntityManager.h>
+#include <utils/NameComponentManager.h>
 
 namespace utils {
 
 static constexpr size_t NAME = 0;
 
-NameComponentManager::NameComponentManager(EntityManager&) {
+NameComponentManager::NameComponentManager(EntityManager& em)
+        : SingleInstanceComponentManager<CString>(em, "NameComponentManager") {
 }
 
 NameComponentManager::~NameComponentManager() = default;
 
-void NameComponentManager::setName(Instance instance, const char* name) noexcept {
+void NameComponentManager::setName(Instance const instance, const char* name) noexcept {
     if (instance) {
         elementAt<NAME>(instance) = CString{ name };
     }
 }
 
-const char* NameComponentManager::getName(Instance instance) const noexcept {
+const char* NameComponentManager::getName(Instance const instance) const noexcept {
     return elementAt<NAME>(instance).c_str();
 }
 
-void NameComponentManager::addComponent(Entity e) {
+void NameComponentManager::addComponent(Entity const e) {
     SingleInstanceComponentManager::addComponent(e);
 }
 
-void NameComponentManager::removeComponent(Entity e) {
+void NameComponentManager::removeComponent(Entity const e) {
     SingleInstanceComponentManager::removeComponent(e);
+}
+
+void NameComponentManager::destroyComponents(Entity const* entities, size_t const count) noexcept {
+    SingleInstanceComponentManager::removeComponents(entities, count);
 }
 
 } // namespace utils

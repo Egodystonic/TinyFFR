@@ -48,8 +48,8 @@ getVkTransition(const VulkanLayoutTransition& transition) {
             srcStage = VK_PIPELINE_STAGE_ALL_GRAPHICS_BIT;
             break;
         case VulkanLayout::COLOR_ATTACHMENT:
-            srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_READ_BIT |
-                            VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+            srcAccessMask =
+                    VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
             srcStage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
             break;
         case VulkanLayout::STAGING:
@@ -72,7 +72,7 @@ getVkTransition(const VulkanLayoutTransition& transition) {
             srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
             srcStage = VK_PIPELINE_STAGE_TRANSFER_BIT;
             break;
-        case VulkanLayout::DEPTH_ATTACHMENT:
+        case VulkanLayout::DEPTH_STENCIL_ATTACHMENT:
             srcAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
             srcStage = VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
             break;
@@ -94,7 +94,7 @@ getVkTransition(const VulkanLayoutTransition& transition) {
         case VulkanLayout::COLOR_ATTACHMENT:
             dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_READ_BIT
                             | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
-            dstStage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+            dstStage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
             break;
         case VulkanLayout::STAGING:
             dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
@@ -116,7 +116,7 @@ getVkTransition(const VulkanLayoutTransition& transition) {
             dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
             dstStage = VK_PIPELINE_STAGE_TRANSFER_BIT;
             break;
-        case VulkanLayout::DEPTH_ATTACHMENT:
+        case VulkanLayout::DEPTH_STENCIL_ATTACHMENT:
             dstAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT
                             | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
             dstStage = VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT;
@@ -290,7 +290,7 @@ utils::io::ostream& operator<<(utils::io::ostream& out,
         CASE(STAGING)
         CASE(TRANSFER_SRC)
         CASE(TRANSFER_DST)
-        CASE(DEPTH_ATTACHMENT)
+        CASE(DEPTH_STENCIL_ATTACHMENT)
         CASE(DEPTH_SAMPLER)
         CASE(PRESENT)
         CASE(COLOR_ATTACHMENT)

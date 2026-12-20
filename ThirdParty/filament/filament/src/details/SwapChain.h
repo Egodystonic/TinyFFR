@@ -19,15 +19,17 @@
 
 #include "downcast.h"
 
-#include "private/backend/DriverApi.h"
-
 #include <filament/SwapChain.h>
+
+#include <private/backend/DriverApi.h>
 
 #include <backend/CallbackHandler.h>
 #include <backend/DriverApiForward.h>
 #include <backend/Handle.h>
 
 #include <utils/Invocable.h>
+
+#include <atomic>
 
 #include <stdint.h>
 
@@ -86,11 +88,16 @@ public:
     void setFrameCompletedCallback(backend::CallbackHandler* handler,
                 utils::Invocable<void(SwapChain*)>&& callback) noexcept;
 
-    static bool isSRGBSwapChainSupported(FEngine& engine) noexcept;
+    static bool isSRGBSwapChainSupported(FEngine const& engine) noexcept;
 
-    static bool isMSAASwapChainSupported(FEngine& engine, uint32_t samples) noexcept;
+    static bool isMSAASwapChainSupported(FEngine const& engine, uint32_t samples) noexcept;
 
-    static bool isProtectedContentSupported(FEngine& engine) noexcept;
+    static bool isProtectedContentSupported(FEngine const& engine) noexcept;
+
+    utils::tribool isFrameRateChangeSupported() const noexcept;
+
+    void setFrameRate(float frameRate, FrameRateCompatibility compatibility,
+            ChangeFrameRateStrategy strategy) noexcept;
 
     // This is currently only used for debugging. This allows to recreate the HwSwapChain with
     // new flags.
@@ -100,6 +107,7 @@ private:
     FEngine& mEngine;
     backend::Handle<backend::HwSwapChain> mHwSwapChain;
     bool mFrameScheduledCallbackIsSet = false;
+    mutable std::atomic<utils::tribool> mFrameRateSupportState{ utils::tribool::kIndeterminate };
     void* mNativeWindow{};
     uint32_t mWidth{};
     uint32_t mHeight{};

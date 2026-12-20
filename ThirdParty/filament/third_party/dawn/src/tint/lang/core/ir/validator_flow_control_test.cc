@@ -25,14 +25,12 @@
 // OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-#include "src/tint/lang/core/ir/validator_test.h"
-
 #include <string>
 
 #include "gtest/gtest.h"
-
 #include "src/tint/lang/core/ir/builder.h"
 #include "src/tint/lang/core/ir/validator.h"
+#include "src/tint/lang/core/ir/validator_test.h"
 #include "src/tint/lang/core/number.h"
 #include "src/tint/lang/core/type/abstract_float.h"
 #include "src/tint/lang/core/type/abstract_int.h"
@@ -121,9 +119,8 @@ TEST_F(IR_ValidatorTest, Discard_NotInFragmentViaFunction) {
 
     auto res = ir::Validate(mod);
     ASSERT_NE(res, Success);
-    EXPECT_THAT(
-        res.Failure().reason,
-        testing::HasSubstr(R"(:3:5 error: discard: cannot be called in non-fragment entry point
+    EXPECT_THAT(res.Failure().reason,
+                testing::HasSubstr(R"(:3:5 error: discard: cannot be used in a compute shader
     discard
     ^^^^^^^
 )")) << res.Failure();
@@ -139,11 +136,56 @@ TEST_F(IR_ValidatorTest, Discard_NotInFragmentViaEntryPoint) {
 
     auto res = ir::Validate(mod);
     ASSERT_NE(res, Success);
-    EXPECT_THAT(
-        res.Failure().reason,
-        testing::HasSubstr(R"(:3:5 error: discard: cannot be called in non-fragment entry point
+    EXPECT_THAT(res.Failure().reason,
+                testing::HasSubstr(R"(:3:5 error: discard: cannot be used in a compute shader
     discard
     ^^^^^^^
+)")) << res.Failure();
+}
+
+TEST_F(IR_ValidatorTest, FragmentOnlyBuiltin_NotInFragment) {
+    auto* func = b.Function("foo", ty.void_());
+    b.Append(func->Block(), [&] {
+        b.Call<f32>(BuiltinFn::kDpdx, 1.0_f);
+        b.Return(func);
+    });
+
+    auto* ep = ComputeEntryPoint("ep");
+
+    b.Append(ep->Block(), [&] {
+        b.Call(func);
+        b.Return(ep);
+    });
+
+    auto res = ir::Validate(mod);
+    ASSERT_NE(res, Success);
+    EXPECT_THAT(res.Failure().reason,
+                testing::HasSubstr(R"(:3:14 error: dpdx: cannot be used in a compute shader
+    %2:f32 = dpdx 1.0f
+             ^^^^
+)")) << res.Failure();
+}
+
+TEST_F(IR_ValidatorTest, ComputeOnlyBuiltin_NotInCompute) {
+    auto* func = b.Function("foo", ty.void_());
+    b.Append(func->Block(), [&] {
+        b.Call<void>(BuiltinFn::kWorkgroupBarrier);
+        b.Return(func);
+    });
+
+    auto* ep = FragmentEntryPoint("ep");
+    b.Append(ep->Block(), [&] {
+        b.Call(func);
+        b.Return(ep);
+    });
+
+    auto res = ir::Validate(mod);
+    ASSERT_NE(res, Success);
+    EXPECT_THAT(
+        res.Failure().reason,
+        testing::HasSubstr(R"(:3:15 error: workgroupBarrier: cannot be used in a fragment shader
+    %2:void = workgroupBarrier
+              ^^^^^^^^^^^^^^^^
 )")) << res.Failure();
 }
 
@@ -198,11 +240,13 @@ TEST_F(IR_ValidatorTest, Block_TerminatorInMiddle) {
 }
 
 TEST_F(IR_ValidatorTest, If_RootBlock) {
+    mod.properties.Add(Property::kAllowOverrides);
+
     auto* if_ = b.If(true);
     if_->True()->Append(b.Unreachable());
     mod.root_block->Append(if_);
 
-    auto res = ir::Validate(mod, core::ir::Capabilities{core::ir::Capability::kAllowOverrides});
+    auto res = ir::Validate(mod);
     ASSERT_NE(res, Success);
     EXPECT_THAT(
         res.Failure().reason,
@@ -223,6 +267,102 @@ TEST_F(IR_ValidatorTest, If_EmptyFalse) {
 
     auto res = ir::Validate(mod);
     ASSERT_EQ(res, Success) << res.Failure();
+}
+
+TEST_F(IR_ValidatorTest, ConstExprIf_EmptyFalse) {
+    auto* if_ = b.ConstExprIf(true);
+    if_->True()->Append(b.ExitIf(if_, true));
+
+    auto* r1 = b.InstructionResult(ty.bool_());
+    if_->SetResults(Vector{r1});
+
+    auto* f = b.Function("my_func", ty.void_());
+    auto sb = b.Append(f->Block());
+    sb.Append(if_);
+    sb.Return(f);
+
+    auto res = ir::Validate(mod);
+    ASSERT_NE(res, Success);
+    EXPECT_THAT(res.Failure().reason,
+                testing::HasSubstr("error: constexpr_if: constexpr_if must have a false block"));
+}
+
+TEST_F(IR_ValidatorTest, ConstExprIf_MultipleResults) {
+    auto* if_ = b.ConstExprIf(true);
+    if_->True()->Append(b.ExitIf(if_, true, false));
+    if_->False()->Append(b.ExitIf(if_, true, false));
+
+    auto* r1 = b.InstructionResult(ty.bool_());
+    auto* r2 = b.InstructionResult(ty.bool_());
+    if_->SetResults(Vector{r1, r2});
+
+    auto* f = b.Function("my_func", ty.void_());
+    auto sb = b.Append(f->Block());
+    sb.Append(if_);
+    sb.Return(f);
+
+    auto res = ir::Validate(mod);
+    ASSERT_NE(res, Success);
+    EXPECT_THAT(
+        res.Failure().reason,
+        testing::HasSubstr("error: constexpr_if: constexpr_if must have exactly one result"));
+}
+
+TEST_F(IR_ValidatorTest, ConstExprIf_InvalidResultType) {
+    auto* if_ = b.ConstExprIf(true);
+    if_->True()->Append(b.ExitIf(if_, 1_i));
+    if_->False()->Append(b.ExitIf(if_, 2_i));
+
+    auto* r1 = b.InstructionResult(ty.i32());
+    if_->SetResults(Vector{r1});
+
+    auto* f = b.Function("my_func", ty.void_());
+    auto sb = b.Append(f->Block());
+    sb.Append(if_);
+    sb.Return(f);
+
+    auto res = ir::Validate(mod);
+    ASSERT_NE(res, Success);
+    EXPECT_THAT(res.Failure().reason,
+                testing::HasSubstr("error: constexpr_if: constexpr_if result type must be 'bool'"));
+}
+
+TEST_F(IR_ValidatorTest, If_TrueMultiInBlock) {
+    auto* f = b.Function("my_func", ty.void_());
+
+    auto* if_ = b.If(true);
+    if_->SetTrue(b.MultiInBlock());
+    if_->True()->Append(b.Return(f));
+
+    f->Block()->Append(if_);
+    f->Block()->Append(b.Return(f));
+
+    auto res = ir::Validate(mod);
+    ASSERT_NE(res, Success);
+    EXPECT_THAT(res.Failure().reason,
+                testing::HasSubstr(R"(:3:5 error: if: if true block must be a block
+    if true [t: $B2] {  # if_1
+    ^^^^^^^^^^^^^^^^)"));
+}
+
+TEST_F(IR_ValidatorTest, If_FalseMultiInBlock) {
+    auto* f = b.Function("my_func", ty.void_());
+
+    auto* if_ = b.If(true);
+    if_->True()->Append(b.Return(f));
+
+    if_->SetFalse(b.MultiInBlock());
+    if_->False()->Append(b.Return(f));
+
+    f->Block()->Append(if_);
+    f->Block()->Append(b.Return(f));
+
+    auto res = ir::Validate(mod);
+    ASSERT_NE(res, Success);
+    EXPECT_THAT(res.Failure().reason,
+                testing::HasSubstr(R"(:3:5 error: if: if false block must be a block
+    if true [t: $B2, f: $B3] {  # if_1
+    ^^^^^^^^^^^^^^^^^^^^^^^^)"));
 }
 
 TEST_F(IR_ValidatorTest, If_EmptyTrue) {
@@ -301,11 +441,13 @@ TEST_F(IR_ValidatorTest, If_NullResult) {
 }
 
 TEST_F(IR_ValidatorTest, Loop_RootBlock) {
+    mod.properties.Add(Property::kAllowOverrides);
+
     auto* l = b.Loop();
     l->Body()->Append(b.ExitLoop(l));
     mod.root_block->Append(l);
 
-    auto res = ir::Validate(mod, core::ir::Capabilities{core::ir::Capability::kAllowOverrides});
+    auto res = ir::Validate(mod);
     ASSERT_NE(res, Success);
     EXPECT_THAT(res.Failure().reason,
                 testing::HasSubstr(
@@ -313,6 +455,24 @@ TEST_F(IR_ValidatorTest, Loop_RootBlock) {
   loop [b: $B2] {  # loop_1
   ^^^^^^^^^^^^^
 )")) << res.Failure();
+}
+
+TEST_F(IR_ValidatorTest, Loop_InitializerNotTerminatedWithNextIteration) {
+    auto* f = b.Function("my_func", ty.void_());
+
+    auto* l = b.Loop();
+    l->Initializer()->Append(b.Return(f));
+    l->Body()->Append(b.ExitLoop(l));
+
+    auto sb = b.Append(f->Block());
+    sb.Append(l);
+    sb.Return(f);
+
+    auto res = ir::Validate(mod);
+    ASSERT_NE(res, Success);
+    EXPECT_THAT(
+        res.Failure().reason,
+        testing::HasSubstr(R"(:4:7 error: loop initializer must have a NextIteration terminator)"));
 }
 
 TEST_F(IR_ValidatorTest, Loop_OnlyBody) {
@@ -363,6 +523,78 @@ TEST_F(IR_ValidatorTest, Loop_NullResult) {
 )")) << res.Failure();
 }
 
+TEST_F(IR_ValidatorTest, Loop_VoidResult) {
+    auto* f = b.Function("my_func", ty.void_());
+    b.Append(f->Block(), [&] {
+        auto* loop = b.Loop();
+        loop->SetResults(b.InstructionResult(ty.void_()));
+        b.Append(loop->Body(), [&] { b.ExitLoop(loop); });
+        b.Return(f);
+    });
+
+    auto res = ir::Validate(mod);
+    ASSERT_NE(res, Success);
+    EXPECT_THAT(res.Failure().reason,
+                testing::HasSubstr(R"(:3:5 error: loop: result type cannot be void
+    %2:void = loop [b: $B2] {  # loop_1
+    ^^^^^^^
+)")) << res.Failure();
+}
+
+TEST_F(IR_ValidatorTest, Loop_PtrResult) {
+    auto* f = b.Function("my_func", ty.void_());
+    b.Append(f->Block(), [&] {
+        auto* loop = b.Loop();
+        loop->SetResults(b.InstructionResult(ty.ptr(function, ty.f32())));
+        b.Append(loop->Body(), [&] { b.ExitLoop(loop); });
+        b.Return(f);
+    });
+
+    auto res = ir::Validate(mod);
+    ASSERT_NE(res, Success);
+    EXPECT_THAT(res.Failure().reason,
+                testing::HasSubstr(R"(:3:5 error: loop: result type cannot be a pointer
+    %2:ptr<function, f32, read_write> = loop [b: $B2] {  # loop_1
+    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+)")) << res.Failure();
+}
+
+TEST_F(IR_ValidatorTest, Loop_ContinuingEmptyWithParams) {
+    auto* f = b.Function("my_func", ty.void_());
+    auto* loop = b.Loop();
+    loop->Body()->Append(b.Continue(loop));
+    loop->Continuing()->SetParams({b.BlockParam<i32>()});
+
+    f->Block()->Append(loop);
+    f->Block()->Append(b.Return(f));
+
+    auto res = ir::Validate(mod);
+    ASSERT_NE(res, Success);
+    EXPECT_THAT(res.Failure().reason,
+                testing::HasSubstr(
+                    R"(error: loop: loop continuing block has parameters but is empty
+    loop [b: $B2, c: $B3] {  # loop_1
+    ^^^^^^^^^^^^^^^^^^^^^
+)"));
+}
+
+TEST_F(IR_ValidatorTest, Loop_BodyEmptyWithParams) {
+    auto* f = b.Function("my_func", ty.void_());
+    auto* loop = b.Loop();
+    loop->Body()->SetParams({b.BlockParam<i32>()});
+    // Body is empty.
+    b.Append(loop->Initializer(), [&] { b.NextIteration(loop, 1_i); });
+
+    f->Block()->Append(loop);
+    f->Block()->Append(b.Return(f));
+
+    auto res = ir::Validate(mod);
+    ASSERT_NE(res, Success);
+    // Empty blocks are not allowed for the loop body, so the IR is rejected before the params check
+    EXPECT_THAT(res.Failure().reason,
+                testing::HasSubstr(R"(error: block does not end in a terminator instruction)"));
+}
+
 TEST_F(IR_ValidatorTest, Loop_TooManyOperands) {
     auto* f = b.Function("my_func", ty.void_());
 
@@ -385,12 +617,14 @@ TEST_F(IR_ValidatorTest, Loop_TooManyOperands) {
 }
 
 TEST_F(IR_ValidatorTest, Switch_RootBlock) {
+    mod.properties.Add(Property::kAllowOverrides);
+
     auto* switch_ = b.Switch(1_i);
     auto* def = b.DefaultCase(switch_);
     def->Append(b.ExitSwitch(switch_));
     mod.root_block->Append(switch_);
 
-    auto res = ir::Validate(mod, core::ir::Capabilities{core::ir::Capability::kAllowOverrides});
+    auto res = ir::Validate(mod);
     ASSERT_NE(res, Success);
     EXPECT_THAT(res.Failure().reason,
                 testing::HasSubstr(
@@ -900,7 +1134,11 @@ TEST_F(IR_ValidatorTest, Continue_InLoopInit) {
     auto* f = b.Function("my_func", ty.void_());
     b.Append(f->Block(), [&] {
         auto* loop = b.Loop();
-        b.Append(loop->Initializer(), [&] { b.Continue(loop); });
+        b.Append(loop->Initializer(), [&]() {
+            auto* if_ = b.If(true);
+            b.Append(if_->True(), [&]() { b.Continue(loop); });
+            b.NextIteration(loop);
+        });
         b.Append(loop->Body(), [&] { b.ExitLoop(loop); });
         b.Return(f);
     });
@@ -908,9 +1146,9 @@ TEST_F(IR_ValidatorTest, Continue_InLoopInit) {
     auto res = ir::Validate(mod);
     ASSERT_NE(res, Success);
     EXPECT_THAT(res.Failure().reason,
-                testing::HasSubstr(R"(:5:9 error: continue: must only be called from loop body
-        continue  # -> $B4
-        ^^^^^^^^
+                testing::HasSubstr(R"(:7:13 error: continue: must only be called from loop body
+            continue  # -> $B5
+            ^^^^^^^^
 )")) << res.Failure();
 }
 
@@ -931,16 +1169,20 @@ TEST_F(IR_ValidatorTest, Continue_InLoopContinuing) {
     b.Append(f->Block(), [&] {
         auto* loop = b.Loop();
         b.Append(loop->Body(), [&] { b.ExitLoop(loop); });
-        b.Append(loop->Continuing(), [&] { b.Continue(loop); });
+        b.Append(loop->Continuing(), [&]() {
+            auto* if_ = b.If(true);
+            b.Append(if_->True(), [&]() { b.Continue(loop); });
+            b.NextIteration(loop);
+        });
         b.Return(f);
     });
 
     auto res = ir::Validate(mod);
     ASSERT_NE(res, Success);
     EXPECT_THAT(res.Failure().reason,
-                testing::HasSubstr(R"(:8:9 error: continue: must only be called from loop body
-        continue  # -> $B3
-        ^^^^^^^^
+                testing::HasSubstr(R"(:10:13 error: continue: must only be called from loop body
+            continue  # -> $B3
+            ^^^^^^^^
 )")) << res.Failure();
 }
 
@@ -1085,7 +1327,7 @@ TEST_F(IR_ValidatorTest, NextIteration_InLoopBody) {
     EXPECT_THAT(
         res.Failure().reason,
         testing::HasSubstr(
-            R"(:5:9 error: next_iteration: must only be called from loop initializer or continuing
+            R"(:5:9 error: next_iteration: must only be called directly from loop initializer or continuing
         next_iteration  # -> $B2
         ^^^^^^^^^^^^^^
 )")) << res.Failure();
@@ -1102,6 +1344,30 @@ TEST_F(IR_ValidatorTest, NextIteration_InLoopContinuing) {
 
     auto res = ir::Validate(mod);
     ASSERT_EQ(res, Success) << res.Failure();
+}
+
+TEST_F(IR_ValidatorTest, NextIteration_NestedInLoopContinuing) {
+    auto* f = b.Function("my_func", ty.void_());
+    b.Append(f->Block(), [&] {
+        auto* loop = b.Loop();
+        b.Append(loop->Body(), [&] { b.ExitLoop(loop); });
+        b.Append(loop->Continuing(), [&] {
+            auto* if_ = b.If(true);
+            b.Append(if_->True(), [&] { b.NextIteration(loop); });
+            b.NextIteration(loop);
+        });
+        b.Return(f);
+    });
+
+    auto res = ir::Validate(mod);
+    ASSERT_NE(res, Success);
+    EXPECT_THAT(
+        res.Failure().reason,
+        testing::HasSubstr(
+            R"(error: next_iteration: must only be called directly from loop initializer or continuing
+            next_iteration  # -> $B2
+            ^^^^^^^^^^^^^^
+)")) << res.Failure();
 }
 
 TEST_F(IR_ValidatorTest, NextIteration_UnexpectedValues) {
@@ -1269,6 +1535,66 @@ TEST_F(IR_ValidatorTest, ContinuingUseValueAfterContinue) {
             R"(:14:24 error: let: %value cannot be used in continuing block as it is declared after the first 'continue' in the loop's body
         %use:i32 = let %value
                        ^^^^^^
+)")) << res.Failure();
+}
+
+TEST_F(IR_ValidatorTest, ContinuingBadTerminator) {
+    auto* f = b.Function("my_func", ty.void_());
+    b.Append(f->Block(), [&] {
+        auto* loop = b.Loop();
+        b.Append(loop->Body(), [&] {  //
+            b.Continue(loop);
+        });
+        b.Append(loop->Continuing(), [&] {  //
+            b.Return(f);
+        });
+        b.Return(f);
+    });
+
+    auto res = ir::Validate(mod);
+    ASSERT_NE(res, Success);
+    EXPECT_THAT(res.Failure().reason,
+                testing::HasSubstr(
+                    R"(:7:7 error: loop continuing terminator can only be next_iteration or break_if
+      $B3: {  # continuing
+      ^^^
+)")) << res.Failure();
+}
+
+TEST_F(IR_ValidatorTest, BreakIf_UndefCondition) {
+    auto* f = b.Function("my_func", ty.void_());
+    b.Append(f->Block(), [&] {
+        auto* loop = b.Loop();
+        b.Append(loop->Body(), [&] { b.Continue(loop); });
+        b.Append(loop->Continuing(), [&] { b.BreakIf(loop, nullptr); });
+        b.Return(f);
+    });
+
+    auto res = ir::Validate(mod);
+    ASSERT_NE(res, Success);
+    EXPECT_THAT(res.Failure().reason,
+                testing::HasSubstr(
+                    R"(:8:9 error: break_if: break_if condition cannot be nullptr
+        break_if undef  # -> [t: exit_loop loop_1, f: $B2]
+        ^^^^^^^^^^^^^^
+)")) << res.Failure();
+}
+
+TEST_F(IR_ValidatorTest, BreakIf_NonBoolCondition) {
+    auto* f = b.Function("my_func", ty.void_());
+    b.Append(f->Block(), [&] {
+        auto* loop = b.Loop();
+        b.Append(loop->Body(), [&] { b.Continue(loop); });
+        b.Append(loop->Continuing(), [&] { b.BreakIf(loop, 1_i); });
+        b.Return(f);
+    });
+
+    auto res = ir::Validate(mod);
+    ASSERT_NE(res, Success);
+    EXPECT_THAT(res.Failure().reason, testing::HasSubstr(
+                                          R"(:8:9 error: break_if: condition must be a 'bool'
+        break_if 1i  # -> [t: exit_loop loop_1, f: $B2]
+        ^^^^^^^^^^^
 )")) << res.Failure();
 }
 
@@ -1722,28 +2048,6 @@ TEST_F(IR_ValidatorTest, ExitLoop_InvalidJumpOverLoop) {
 TEST_F(IR_ValidatorTest, ExitLoop_InvalidInsideContinuing) {
     auto* loop = b.Loop();
 
-    loop->Continuing()->Append(b.ExitLoop(loop));
-    loop->Body()->Append(b.Continue(loop));
-
-    auto* f = b.Function("my_func", ty.void_());
-
-    b.Append(f->Block(), [&] {
-        b.Append(loop);
-        b.Return(f);
-    });
-
-    auto res = ir::Validate(mod);
-    ASSERT_NE(res, Success);
-    EXPECT_THAT(res.Failure().reason,
-                testing::HasSubstr(R"(:8:9 error: exit_loop: loop exit jumps out of continuing block
-        exit_loop  # loop_1
-        ^^^^^^^^^
-)")) << res.Failure();
-}
-
-TEST_F(IR_ValidatorTest, ExitLoop_InvalidInsideContinuingNested) {
-    auto* loop = b.Loop();
-
     b.Append(loop->Continuing(), [&]() {
         auto* if_ = b.If(true);
         b.Append(if_->True(), [&]() { b.ExitLoop(loop); });
@@ -1770,31 +2074,6 @@ TEST_F(IR_ValidatorTest, ExitLoop_InvalidInsideContinuingNested) {
 }
 
 TEST_F(IR_ValidatorTest, ExitLoop_InvalidInsideInitializer) {
-    auto* loop = b.Loop();
-
-    loop->Initializer()->Append(b.ExitLoop(loop));
-    loop->Continuing()->Append(b.NextIteration(loop));
-
-    b.Append(loop->Body(), [&] { b.Continue(loop); });
-
-    auto* f = b.Function("my_func", ty.void_());
-
-    b.Append(f->Block(), [&] {
-        b.Append(loop);
-        b.Return(f);
-    });
-
-    auto res = ir::Validate(mod);
-    ASSERT_NE(res, Success);
-    EXPECT_THAT(
-        res.Failure().reason,
-        testing::HasSubstr(R"(:5:9 error: exit_loop: loop exit not permitted in loop initializer
-        exit_loop  # loop_1
-        ^^^^^^^^^
-)")) << res.Failure();
-}
-
-TEST_F(IR_ValidatorTest, ExitLoop_InvalidInsideInitializerNested) {
     auto* loop = b.Loop();
 
     b.Append(loop->Initializer(), [&]() {
@@ -1859,6 +2138,77 @@ TEST_F(IR_ValidatorTest, Return_UnexpectedResult) {
 )")) << res.Failure();
 }
 
+TEST_F(IR_ValidatorTest, BreakIf_NullLoop) {
+    auto* f = b.Function("my_func", ty.void_());
+    b.Append(f->Block(), [&] {
+        auto* loop = b.Loop();
+        b.Append(loop->Body(), [&] { b.Continue(loop); });
+        b.Append(loop->Continuing(), [&] {
+            auto* bi = b.BreakIf(loop, true);
+            bi->SetLoop(nullptr);
+        });
+        b.Return(f);
+    });
+
+    auto res = ir::Validate(mod);
+    ASSERT_NE(res, Success);
+    EXPECT_THAT(res.Failure().reason, testing::HasSubstr("error: break_if: has no associated loop"))
+        << res.Failure();
+}
+
+TEST_F(IR_ValidatorTest, BreakIf_NotInContinuing) {
+    auto* f = b.Function("my_func", ty.void_());
+    b.Append(f->Block(), [&] {
+        auto* loop = b.Loop();
+        b.Append(loop->Body(), [&] { b.BreakIf(loop, true); });
+        b.Append(loop->Continuing(), [&] { b.NextIteration(loop); });
+        b.Return(f);
+    });
+
+    auto res = ir::Validate(mod);
+    ASSERT_NE(res, Success);
+    EXPECT_THAT(
+        res.Failure().reason,
+        testing::HasSubstr("error: break_if: must only be called directly from loop continuing"))
+        << res.Failure();
+}
+
+TEST_F(IR_ValidatorTest, Continue_NullLoop) {
+    auto* f = b.Function("my_func", ty.void_());
+    b.Append(f->Block(), [&] {
+        auto* loop = b.Loop();
+        b.Append(loop->Body(), [&] {
+            auto* c = b.Continue(loop);
+            c->SetLoop(nullptr);
+        });
+        b.Return(f);
+    });
+
+    auto res = ir::Validate(mod);
+    ASSERT_NE(res, Success);
+    EXPECT_THAT(res.Failure().reason, testing::HasSubstr("error: continue: has no associated loop"))
+        << res.Failure();
+}
+
+TEST_F(IR_ValidatorTest, NextIteration_NullLoop) {
+    auto* f = b.Function("my_func", ty.void_());
+    b.Append(f->Block(), [&] {
+        auto* loop = b.Loop();
+        b.Append(loop->Body(), [&] { b.ExitLoop(loop); });
+        b.Append(loop->Continuing(), [&] {
+            auto* ni = b.NextIteration(loop);
+            ni->SetLoop(nullptr);
+        });
+        b.Return(f);
+    });
+
+    auto res = ir::Validate(mod);
+    ASSERT_NE(res, Success);
+    EXPECT_THAT(res.Failure().reason,
+                testing::HasSubstr("error: next_iteration: has no associated loop"))
+        << res.Failure();
+}
+
 TEST_F(IR_ValidatorTest, Return_NotFunction) {
     auto* f = b.Function("my_func", ty.void_());
     b.Append(f->Block(), [&] {  //
@@ -1887,6 +2237,27 @@ TEST_F(IR_ValidatorTest, Return_MissingFunction) {
     ASSERT_NE(res, Success);
     EXPECT_THAT(res.Failure().reason,
                 testing::HasSubstr(R"(:3:5 error: return: expected between 1 and 2 operands, got 0
+    ret
+    ^^^
+)")) << res.Failure();
+}
+
+TEST_F(IR_ValidatorTest, Return_WrongFunction) {
+    auto* f = b.Function("f", ty.void_());
+    b.Append(f->Block(), [&] {  //
+        b.Return(f);
+    });
+
+    auto* g = b.Function("g", ty.void_());
+    b.Append(g->Block(), [&] {  //
+        b.Return(f);
+    });
+
+    auto res = ir::Validate(mod);
+    ASSERT_NE(res, Success);
+    EXPECT_THAT(res.Failure().reason,
+                testing::HasSubstr(
+                    R"(:8:5 error: return: function operand does not match containing function
     ret
     ^^^
 )")) << res.Failure();
@@ -2048,6 +2419,24 @@ TEST_F(IR_ValidatorTest, Unreachable_MissingResult) {
 )")) << res.Failure();
 }
 
+TEST_F(IR_ValidatorTest, Switch_ExternalTextureResult) {
+    auto* f = b.Function("my_func", ty.void_());
+
+    b.Append(f->Block(), [&] {
+        auto* s = b.Switch(true);
+        s->AddResult(b.InstructionResult(ty.external_texture()));
+
+        b.Append(b.DefaultCase(s), [&] { b.ExitSwitch(s, nullptr); });
+        b.Return(f);
+    });
+
+    auto res = ir::Validate(mod);
+    ASSERT_NE(res, Success);
+    EXPECT_THAT(res.Failure().reason,
+                testing::HasSubstr("error: switch: result type must be constructable"))
+        << res.Failure();
+}
+
 TEST_F(IR_ValidatorTest, Switch_ConditionPointer) {
     auto* f = b.Function("my_func", ty.void_());
 
@@ -2101,6 +2490,39 @@ TEST_F(IR_ValidatorTest, Switch_NoDefaultCase) {
 )")) << res.Failure();
 }
 
+TEST_F(IR_ValidatorTest, Switch_InvalidCaseSelectorType) {
+    auto* f = b.Function("f", ty.void_());
+    b.Append(f->Block(), [&] {
+        auto* s = b.Switch(1_i);
+        b.Append(b.DefaultCase(s), [&] { b.ExitSwitch(s); });
+        b.Append(b.Case(s, {b.Constant(true)}), [&] { b.ExitSwitch(s); });
+        b.Return(f);
+    });
+
+    auto res = ir::Validate(mod);
+    ASSERT_NE(res, Success);
+    EXPECT_THAT(
+        res.Failure().reason,
+        testing::HasSubstr("error: switch: case selector type 'bool' must be an integer scalar"));
+}
+
+TEST_F(IR_ValidatorTest, Switch_MultipleDefaultCases) {
+    auto* f = b.Function("f", ty.void_());
+    b.Append(f->Block(), [&] {
+        auto* s = b.Switch(1_i);
+        auto* case1 = b.DefaultCase(s);
+        b.Append(case1, [&] { b.ExitSwitch(s); });
+        auto* case2 = b.DefaultCase(s);
+        b.Append(case2, [&] { b.ExitSwitch(s); });
+        b.Return(f);
+    });
+
+    auto res = ir::Validate(mod);
+    ASSERT_NE(res, Success);
+    EXPECT_THAT(res.Failure().reason,
+                testing::HasSubstr("error: switch: multiple default selectors in switch"));
+}
+
 TEST_F(IR_ValidatorTest, Switch_NoCondition) {
     auto* f = b.Function("my_func", ty.void_());
 
@@ -2111,8 +2533,114 @@ TEST_F(IR_ValidatorTest, Switch_NoCondition) {
 
     auto res = ir::Validate(mod);
     ASSERT_NE(res, Success);
-    EXPECT_THAT(res.Failure().reason, testing::HasSubstr(R"(error: switch: operand is undefined
+    EXPECT_THAT(res.Failure().reason,
+                testing::HasSubstr(R"(error: switch: expected exactly 1 operands, got 0
 )")) << res.Failure();
+}
+
+TEST_F(IR_ValidatorTest, Switch_NullResult) {
+    auto* f = b.Function("my_func", ty.void_());
+
+    b.Append(f->Block(), [&] {
+        auto* s = b.Switch(1_u);
+        s->SetResults(Vector<InstructionResult*, 1>{nullptr});
+
+        b.Append(b.DefaultCase(s), [&] { b.Return(f); });
+        b.Return(f);
+    });
+
+    auto res = ir::Validate(mod);
+    ASSERT_NE(res, Success);
+    EXPECT_THAT(res.Failure().reason, testing::HasSubstr(R"(error: switch: result is undefined
+    undef = switch 1u [c: (default, $B2)] {  # switch_1
+    ^^^^^
+)")) << res.Failure();
+}
+
+TEST_F(IR_ValidatorTest, Switch_CaseMultiBlock) {
+    auto* f = b.Function("my_func", ty.void_());
+
+    b.Append(f->Block(), [&] {
+        auto* s = b.Switch(1_i);
+        s->Cases().Push({});
+
+        s->Cases()[0].block = b.MultiInBlock();
+        b.Append(s->Cases()[0].block, [&] { b.ExitSwitch(s); });
+
+        b.Return(f);
+    });
+
+    auto res = ir::Validate(mod);
+    ASSERT_NE(res, Success);
+    EXPECT_THAT(res.Failure().reason,
+                testing::HasSubstr(R"(:3:5 error: switch: case block must be a block
+    switch 1i [c: (, $B2)] {  # switch_1
+    ^^^^^^^^^^^^^^^^^^^^^^
+)")) << res.Failure();
+}
+
+TEST_F(IR_ValidatorTest, Switch_CaseNoSelectors) {
+    auto* f = b.Function("my_func", ty.void_());
+
+    b.Append(f->Block(), [&] {
+        auto* s = b.Switch(1_i);
+        b.Append(b.DefaultCase(s), [&] { b.ExitSwitch(s); });
+
+        s->Cases().Push({});
+
+        auto* blk = b.Block();
+        blk->SetParent(s);
+        b.Append(blk, [&] { b.ExitSwitch(s); });
+
+        s->Cases().Back().block = blk;
+
+        b.Return(f);
+    });
+
+    auto res = ir::Validate(mod);
+    ASSERT_NE(res, Success);
+    EXPECT_THAT(res.Failure().reason,
+                testing::HasSubstr(R"(:3:5 error: switch: case does not have any selectors
+    switch 1i [c: (default, $B2), c: (, $B3)] {  # switch_1
+    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+)")) << res.Failure();
+}
+
+TEST_F(IR_ValidatorTest, Switch_CaseSelectorTypeMismatchesConditionType) {
+    auto* f = b.Function("f", ty.void_());
+    b.Append(f->Block(), [&] {
+        auto* s = b.Switch(2_u);
+        b.Append(b.Case(s, {b.Constant(-4_i)}), [&] { b.ExitSwitch(s); });
+        b.Append(b.DefaultCase(s), [&] { b.ExitSwitch(s); });
+        b.Return(f);
+    });
+
+    auto res = ir::Validate(mod);
+    ASSERT_NE(res, Success);
+    EXPECT_THAT(res.Failure().reason,
+                testing::HasSubstr("error: switch: case selector type 'i32' must match the switch "
+                                   "condition type 'u32'"));
+}
+
+TEST_F(IR_ValidatorTest, Loop_ContinuingWithoutContinue) {
+    auto* f = b.Function("f", ty.void_());
+    auto* loop = b.Loop();
+    loop->Body()->Append(b.Let("let", b.Constant(u32(1u))));
+    loop->Body()->Append(b.Return(f));
+    b.Append(loop->Continuing(), [&] {
+        auto* add = b.Add(1_u, 1_u);
+        add->Result()->SetType(ty.bool_());
+        b.NextIteration(loop);
+    });
+    f->Block()->Append(loop);
+    f->Block()->Append(b.Return(f));
+
+    auto res = ir::Validate(mod);
+    ASSERT_NE(res, Success);
+    EXPECT_THAT(
+        res.Failure().reason,
+        testing::HasSubstr(
+            R"(error: binary: result value type 'bool' does not match '+' result type 'u32')"));
 }
 
 }  // namespace tint::core::ir

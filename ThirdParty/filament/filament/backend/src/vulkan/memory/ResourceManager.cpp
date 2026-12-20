@@ -15,6 +15,7 @@
  */
 
 #include "vulkan/memory/ResourceManager.h"
+
 #include "vulkan/VulkanHandles.h"
 
 #include <utils/Logger.h>
@@ -55,10 +56,20 @@ void ResourceManager::gc() noexcept {
     FVK_SYSTRACE_END();
 }
 
-void ResourceManager::terminate() noexcept {
-    while (!mThreadSafeGcList.empty() || !mGcList.empty()) {
+void ResourceManager::drain() noexcept {
+    while (true) {
+        {
+            utils::LockGuard const lock(mThreadSafeGcListMutex);
+            if (mThreadSafeGcList.empty() && mGcList.empty()) {
+                return;
+            }
+        }
         gc();
     }
+}
+
+void ResourceManager::terminate() noexcept {
+    drain();
 }
 
 void ResourceManager::destroyWithType(ResourceType type, HandleId id) {
@@ -125,6 +136,12 @@ void ResourceManager::destroyWithType(ResourceType type, HandleId id) {
             break;
         case ResourceType::STREAM:
             destruct<VulkanStream>(Handle<VulkanStream>(id));
+            break;
+        case ResourceType::FRAMEBUFFER:
+            destruct<VulkanFramebuffer>(Handle<VulkanFramebuffer>(id));
+            break;
+        case ResourceType::RENDER_PASS:
+            destruct<VulkanRenderPass>(Handle<VulkanRenderPass>(id));
             break;
         case ResourceType::UNDEFINED_TYPE:
             break;

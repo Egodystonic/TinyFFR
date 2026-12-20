@@ -36,6 +36,7 @@
 #include "loader_environment.h"
 #include "log.h"
 #include "settings.h"
+#include "stack_allocation.h"
 #include "vk_loader_extensions.h"
 #include "vk_loader_platform.h"
 #include "wsi.h"
@@ -477,6 +478,49 @@ void loader_remove_instance_only_debug_funcs(struct loader_instance *ptr_instanc
     }
 }
 
+// Dump the app's VkInstanceCreateInfo under VK_LOADER_DEBUG (names, versions, requested layers/extensions). Handy
+// for debugging instance setup and matching driver workarounds to a specific app.
+static void loader_log_instance_create_info(const struct loader_instance *inst, const VkInstanceCreateInfo *pCreateInfo) {
+    const VkApplicationInfo *app_info = pCreateInfo->pApplicationInfo;
+    const char *app_name = (app_info && app_info->pApplicationName) ? app_info->pApplicationName : "";
+    const char *engine_name = (app_info && app_info->pEngineName) ? app_info->pEngineName : "";
+    uint32_t app_version = app_info ? app_info->applicationVersion : 0;
+    uint32_t engine_version = app_info ? app_info->engineVersion : 0;
+    uint32_t api_version = app_info ? app_info->apiVersion : 0;
+
+    loader_log(inst, VULKAN_LOADER_INFO_BIT, 0,
+               "vkCreateInstance: applicationName: \"%s\", applicationVersion: %u, engineName: \"%s\", engineVersion: %u, "
+               "apiVersion: %u.%u.%u",
+               app_name, app_version, engine_name, engine_version, VK_API_VERSION_MAJOR(api_version),
+               VK_API_VERSION_MINOR(api_version), VK_API_VERSION_PATCH(api_version));
+
+    // Guard the name arrays: this runs before the loader validates pCreateInfo, so the count may be non-zero with a null
+    // array (see the null-pointer tests).
+    loader_log(inst, VULKAN_LOADER_INFO_BIT, 0,
+               "vkCreateInstance: Requested %u instance layer(s):", pCreateInfo->enabledLayerCount);
+    if (pCreateInfo->ppEnabledLayerNames) {
+        for (uint32_t i = 0; i < pCreateInfo->enabledLayerCount; ++i) {
+            if (pCreateInfo->ppEnabledLayerNames[i]) {
+                loader_log(inst, VULKAN_LOADER_INFO_BIT, 0, "   %s", pCreateInfo->ppEnabledLayerNames[i]);
+            } else {
+                loader_log(inst, VULKAN_LOADER_INFO_BIT, 0, "   <NULL>");
+            }
+        }
+    }
+
+    loader_log(inst, VULKAN_LOADER_INFO_BIT, 0,
+               "vkCreateInstance: Requested %u instance extension(s):", pCreateInfo->enabledExtensionCount);
+    if (pCreateInfo->ppEnabledExtensionNames) {
+        for (uint32_t i = 0; i < pCreateInfo->enabledExtensionCount; ++i) {
+            if (pCreateInfo->ppEnabledExtensionNames[i]) {
+                loader_log(inst, VULKAN_LOADER_INFO_BIT, 0, "   %s", pCreateInfo->ppEnabledExtensionNames[i]);
+            } else {
+                loader_log(inst, VULKAN_LOADER_INFO_BIT, 0, "   <NULL>");
+            }
+        }
+    }
+}
+
 LOADER_EXPORT VKAPI_ATTR VkResult VKAPI_CALL vkCreateInstance(const VkInstanceCreateInfo *pCreateInfo,
                                                               const VkAllocationCallbacks *pAllocator, VkInstance *pInstance) {
     struct loader_instance *ptr_instance = NULL;
@@ -541,6 +585,8 @@ LOADER_EXPORT VKAPI_ATTR VkResult VKAPI_CALL vkCreateInstance(const VkInstanceCr
         // Failure of setting up one or more of the callback.
         goto out;
     }
+
+    loader_log_instance_create_info(ptr_instance, pCreateInfo);
 
     VkResult settings_file_res = get_loader_settings(ptr_instance, &ptr_instance->settings);
     if (settings_file_res == VK_ERROR_OUT_OF_HOST_MEMORY) {
@@ -672,10 +718,8 @@ LOADER_EXPORT VKAPI_ATTR VkResult VKAPI_CALL vkCreateInstance(const VkInstanceCr
     }
     memcpy(&ptr_instance->disp->layer_inst_disp, &instance_disp, sizeof(instance_disp));
 
-    loader_platform_thread_lock_mutex(&loader_global_instance_list_lock);
     ptr_instance->next = loader.instances;
     loader.instances = ptr_instance;
-    loader_platform_thread_unlock_mutex(&loader_global_instance_list_lock);
 
     // Activate any layers on instance chain
     res = loader_enable_instance_layers(ptr_instance, &ici, &ptr_instance->instance_layer_list, &layer_filters);
@@ -713,12 +757,10 @@ out:
 
     if (NULL != ptr_instance) {
         if (res != VK_SUCCESS) {
-            loader_platform_thread_lock_mutex(&loader_global_instance_list_lock);
             // error path, should clean everything up
             if (loader.instances == ptr_instance) {
                 loader.instances = ptr_instance->next;
             }
-            loader_platform_thread_unlock_mutex(&loader_global_instance_list_lock);
 
             free_loader_settings(ptr_instance, &ptr_instance->settings);
 
@@ -734,7 +776,6 @@ out:
             loader_destroy_pointer_layer_list(ptr_instance, &ptr_instance->app_activated_layer_list);
 
             loader_delete_layer_list_and_properties(ptr_instance, &ptr_instance->instance_layer_list);
-            loader_clear_scanned_icd_list(ptr_instance, &ptr_instance->icd_tramp_list);
             loader_destroy_generic_list(ptr_instance, (struct loader_generic_list *)&ptr_instance->ext_list);
 
             // Free any icd_terms that were created.
@@ -754,6 +795,7 @@ out:
                 loader_icd_destroy(ptr_instance, icd_term, pAllocator);
             }
 
+            loader_clear_scanned_icd_list(ptr_instance, &ptr_instance->icd_tramp_list);
             free_string_list(ptr_instance, &ptr_instance->enabled_layer_names);
 
             loader_instance_heap_free(ptr_instance, ptr_instance);
@@ -852,8 +894,34 @@ LOADER_EXPORT VKAPI_ATTR VkResult VKAPI_CALL vkEnumeratePhysicalDevices(VkInstan
         goto out;
     }
 
+    struct loader_envvar_id_filter device_id_filter;
+    struct loader_envvar_id_filter vendor_id_filter;
+    struct loader_envvar_id_filter driver_id_filter;
+
+    parse_id_filter_environment_var(inst, VK_DEVICE_ID_FILTER_ENV_VAR, &device_id_filter);
+    parse_id_filter_environment_var(inst, VK_VENDOR_ID_FILTER_ENV_VAR, &vendor_id_filter);
+    parse_id_filter_environment_var(inst, VK_DRIVER_ID_FILTER_ENV_VAR, &driver_id_filter);
+
     // Call down the chain to get the physical device info
-    res = inst->disp->layer_inst_disp.EnumeratePhysicalDevices(inst->instance, pPhysicalDeviceCount, pPhysicalDevices);
+    if ((0 == device_id_filter.count) && (0 == vendor_id_filter.count) && (0 == driver_id_filter.count)) {
+        res = inst->disp->layer_inst_disp.EnumeratePhysicalDevices(inst->instance, pPhysicalDeviceCount, pPhysicalDevices);
+    } else {
+        uint32_t physical_device_count = 0;
+        res = inst->disp->layer_inst_disp.EnumeratePhysicalDevices(inst->instance, &physical_device_count, NULL);
+        if (res != VK_SUCCESS) {
+            goto out;
+        }
+
+        VkPhysicalDevice *physical_devices = loader_stack_alloc(physical_device_count * sizeof(VkPhysicalDevice));
+        res = inst->disp->layer_inst_disp.EnumeratePhysicalDevices(inst->instance, &physical_device_count, physical_devices);
+        if (res != VK_SUCCESS) {
+            goto out;
+        }
+
+        res = loader_filter_enumerated_physical_device(inst, &device_id_filter, &vendor_id_filter, &driver_id_filter,
+                                                       physical_device_count, physical_devices, pPhysicalDeviceCount,
+                                                       pPhysicalDevices);
+    }
 
     if (NULL != pPhysicalDevices && (VK_SUCCESS == res || VK_INCOMPLETE == res)) {
         // Wrap the PhysDev object for loader usage, return wrapped objects
@@ -2586,9 +2654,40 @@ LOADER_EXPORT VKAPI_ATTR VkResult VKAPI_CALL vkEnumeratePhysicalDeviceGroups(
         goto out;
     }
 
+    struct loader_envvar_id_filter device_id_filter;
+    struct loader_envvar_id_filter vendor_id_filter;
+    struct loader_envvar_id_filter driver_id_filter;
+
+    parse_id_filter_environment_var(inst, VK_DEVICE_ID_FILTER_ENV_VAR, &device_id_filter);
+    parse_id_filter_environment_var(inst, VK_VENDOR_ID_FILTER_ENV_VAR, &vendor_id_filter);
+    parse_id_filter_environment_var(inst, VK_DRIVER_ID_FILTER_ENV_VAR, &driver_id_filter);
+
     // Call down the chain to get the physical device group info.
-    res = inst->disp->layer_inst_disp.EnumeratePhysicalDeviceGroups(inst->instance, pPhysicalDeviceGroupCount,
-                                                                    pPhysicalDeviceGroupProperties);
+    if ((0 == device_id_filter.count) && (0 == vendor_id_filter.count) && (0 == driver_id_filter.count)) {
+        res = inst->disp->layer_inst_disp.EnumeratePhysicalDeviceGroups(inst->instance, pPhysicalDeviceGroupCount,
+                                                                        pPhysicalDeviceGroupProperties);
+    } else {
+        uint32_t physical_device_group_count = 0;
+        res = inst->disp->layer_inst_disp.EnumeratePhysicalDeviceGroups(inst->instance, &physical_device_group_count, NULL);
+        if (res != VK_SUCCESS) {
+            goto out;
+        }
+
+        VkPhysicalDeviceGroupProperties *physical_device_group_properties =
+            loader_stack_alloc(physical_device_group_count * sizeof(VkPhysicalDeviceGroupProperties));
+        memset(physical_device_group_properties, 0, physical_device_group_count * sizeof(VkPhysicalDeviceGroupProperties));
+
+        res = inst->disp->layer_inst_disp.EnumeratePhysicalDeviceGroups(inst->instance, &physical_device_group_count,
+                                                                        physical_device_group_properties);
+        if (res != VK_SUCCESS) {
+            goto out;
+        }
+
+        res = loader_filter_enumerated_physical_device_groups(inst, &device_id_filter, &vendor_id_filter, &driver_id_filter,
+                                                              physical_device_group_count, physical_device_group_properties,
+                                                              pPhysicalDeviceGroupCount, pPhysicalDeviceGroupProperties);
+    }
+
     if (NULL != pPhysicalDeviceGroupProperties && (VK_SUCCESS == res || VK_INCOMPLETE == res)) {
         // Wrap the PhysDev object for loader usage, return wrapped objects
         VkResult update_res = setup_loader_tramp_phys_dev_groups(inst, *pPhysicalDeviceGroupCount, pPhysicalDeviceGroupProperties);

@@ -36,8 +36,9 @@
 #include <vector>
 
 #include "absl/container/flat_hash_set.h"
-#include "dawn/common/Constants.h"
-#include "dawn/utils/TextureUtils.h"
+#include "src/dawn/common/Constants.h"
+#include "src/dawn/utils/TextureUtils.h"
+#include "src/utils/platform.h"
 
 namespace dawn::utils {
 
@@ -48,14 +49,17 @@ wgpu::ShaderModule CreateShaderModule(const wgpu::Device& device, const std::str
 
 wgpu::Buffer CreateBufferFromData(const wgpu::Device& device,
                                   const void* data,
-                                  uint64_t size,
-                                  wgpu::BufferUsage usage);
+                                  size_t size,
+                                  wgpu::BufferUsage usage,
+                                  std::string_view label = "");
 
 template <typename T>
 wgpu::Buffer CreateBufferFromData(const wgpu::Device& device,
                                   wgpu::BufferUsage usage,
-                                  std::initializer_list<T> data) {
-    return CreateBufferFromData(device, data.begin(), uint32_t(sizeof(T) * data.size()), usage);
+                                  std::initializer_list<T> data,
+                                  std::string_view label = "") {
+    return CreateBufferFromData(device, data.begin(), uint32_t(sizeof(T) * data.size()), usage,
+                                label);
 }
 
 wgpu::TexelCopyBufferInfo CreateTexelCopyBufferInfo(
@@ -65,7 +69,7 @@ wgpu::TexelCopyBufferInfo CreateTexelCopyBufferInfo(
     uint32_t rowsPerImage = wgpu::kCopyStrideUndefined);
 wgpu::TexelCopyTextureInfo CreateTexelCopyTextureInfo(
     wgpu::Texture texture,
-    uint32_t level = 0,
+    uint32_t mipLevel = 0,
     wgpu::Origin3D origin = {0, 0, 0},
     wgpu::TextureAspect aspect = wgpu::TextureAspect::All);
 wgpu::TexelCopyBufferLayout CreateTexelCopyBufferLayout(
@@ -75,8 +79,9 @@ wgpu::TexelCopyBufferLayout CreateTexelCopyBufferLayout(
 
 struct ComboRenderPassDescriptor : public wgpu::RenderPassDescriptor {
   public:
-    ComboRenderPassDescriptor(const std::vector<wgpu::TextureView>& colorAttachmentInfo = {},
-                              wgpu::TextureView depthStencil = wgpu::TextureView());
+    explicit ComboRenderPassDescriptor(
+        const std::vector<wgpu::TextureView>& colorAttachmentInfo = {},
+        wgpu::TextureView depthStencil = wgpu::TextureView());
     ~ComboRenderPassDescriptor();
 
     ComboRenderPassDescriptor(const ComboRenderPassDescriptor& otherRenderPass);
@@ -98,10 +103,10 @@ struct BasicRenderPass {
 
     static constexpr wgpu::TextureFormat kDefaultColorFormat = wgpu::TextureFormat::RGBA8Unorm;
 
-    uint32_t width;
-    uint32_t height;
-    wgpu::Texture color;
-    wgpu::TextureFormat colorFormat;
+    uint32_t width = 0;
+    uint32_t height = 0;
+    wgpu::Texture color = nullptr;
+    wgpu::TextureFormat colorFormat = kDefaultColorFormat;
     ComboRenderPassDescriptor renderPassInfo;
 };
 BasicRenderPass CreateBasicRenderPass(
@@ -111,14 +116,18 @@ BasicRenderPass CreateBasicRenderPass(
     wgpu::TextureFormat format = BasicRenderPass::kDefaultColorFormat);
 
 wgpu::PipelineLayout MakeBasicPipelineLayout(const wgpu::Device& device,
-                                             const wgpu::BindGroupLayout* bindGroupLayout);
+                                             const wgpu::BindGroupLayout* bindGroupLayout,
+                                             uint32_t immediateDataByteSize = 0);
 
 wgpu::PipelineLayout MakePipelineLayout(const wgpu::Device& device,
-                                        std::vector<wgpu::BindGroupLayout> bgls);
+                                        std::vector<wgpu::BindGroupLayout> bgls,
+                                        uint32_t immediateSize = 0);
 
-#ifndef __EMSCRIPTEN__
 extern wgpu::ExternalTextureBindingLayout kExternalTextureBindingLayout;
-#endif  // __EMSCRIPTEN__
+
+#if !DAWN_PLATFORM_IS(EMSCRIPTEN)
+extern wgpu::TexelBufferBindingLayout kTexelBufferBindingLayout;
+#endif  // !DAWN_PLATFORM_IS(EMSCRIPTEN)
 
 // Helpers to make creating bind group layouts look nicer:
 //
@@ -149,14 +158,15 @@ struct BindingLayoutEntryInitializationHelper : wgpu::BindGroupLayoutEntry {
         wgpu::StorageTextureAccess storageTextureAccess,
         wgpu::TextureFormat format,
         wgpu::TextureViewDimension viewDimension = wgpu::TextureViewDimension::e2D);
-#ifndef __EMSCRIPTEN__
     BindingLayoutEntryInitializationHelper(uint32_t entryBinding,
                                            wgpu::ShaderStage entryVisibility,
                                            wgpu::ExternalTextureBindingLayout* bindingLayout);
-#endif  // __EMSCRIPTEN__
-
-    // NOLINTNEXTLINE(runtime/explicit)
-    BindingLayoutEntryInitializationHelper(const wgpu::BindGroupLayoutEntry& entry);
+#if !DAWN_PLATFORM_IS(EMSCRIPTEN)
+    BindingLayoutEntryInitializationHelper(uint32_t entryBinding,
+                                           wgpu::ShaderStage entryVisibility,
+                                           wgpu::TexelBufferBindingLayout* bindingLayout);
+#endif  // !DAWN_PLATFORM_IS(EMSCRIPTEN)
+    explicit(false) BindingLayoutEntryInitializationHelper(const wgpu::BindGroupLayoutEntry& entry);
 };
 
 wgpu::BindGroupLayout MakeBindGroupLayout(
@@ -176,9 +186,10 @@ wgpu::BindGroupLayout MakeBindGroupLayout(
 struct BindingInitializationHelper {
     BindingInitializationHelper(uint32_t binding, const wgpu::Sampler& sampler);
     BindingInitializationHelper(uint32_t binding, const wgpu::TextureView& textureView);
-#ifndef __EMSCRIPTEN__
     BindingInitializationHelper(uint32_t binding, const wgpu::ExternalTexture& externalTexture);
-#endif  // __EMSCRIPTEN__
+#if !DAWN_PLATFORM_IS(EMSCRIPTEN)
+    BindingInitializationHelper(uint32_t binding, const wgpu::TexelBufferView& texelBufferView);
+#endif  // !DAWN_PLATFORM_IS(EMSCRIPTEN)
     BindingInitializationHelper(uint32_t binding,
                                 const wgpu::Buffer& buffer,
                                 uint64_t offset = 0,
@@ -192,9 +203,10 @@ struct BindingInitializationHelper {
     wgpu::Sampler sampler;
     wgpu::TextureView textureView;
     wgpu::Buffer buffer;
-#ifndef __EMSCRIPTEN__
-    wgpu::ExternalTextureBindingEntry externalTextureBindingEntry;
-#endif  // __EMSCRIPTEN__
+    mutable wgpu::ExternalTextureBindingEntry externalTextureBindingEntry;
+#if !DAWN_PLATFORM_IS(EMSCRIPTEN)
+    mutable wgpu::TexelBufferBindingEntry texelBufferBindingEntry = {};
+#endif  // !DAWN_PLATFORM_IS(EMSCRIPTEN)
     uint64_t offset = 0;
     uint64_t size = 0;
 };
@@ -204,14 +216,13 @@ wgpu::BindGroup MakeBindGroup(
     const wgpu::BindGroupLayout& layout,
     std::initializer_list<BindingInitializationHelper> entriesInitializer);
 
-struct ColorSpaceConversionInfo {
-    std::array<float, 12> yuvToRgbConversionMatrix;
-    std::array<float, 9> gamutConversionMatrix;
-    std::array<float, 7> srcTransferFunctionParameters;
-    std::array<float, 7> dstTransferFunctionParameters;
-};
-ColorSpaceConversionInfo GetYUVBT709ToRGBSRGBColorSpaceConversionInfo();
-ColorSpaceConversionInfo GetNoopRGBColorSpaceConversionInfo();
+#if !DAWN_PLATFORM_IS(EMSCRIPTEN)
+// Make an external texture from one or two planes that doesn't perform any color-space conversion
+// or YUV to RGB conversion. The planes are given as textures so that we can reflect their size.
+wgpu::ExternalTexture MakePassthroughExternalTexture(const wgpu::Device& device,
+                                                     const wgpu::Texture& plane0,
+                                                     const wgpu::Texture& plane1 = {});
+#endif  // !DAWN_PLATFORM_IS(EMSCRIPTEN)
 
 bool BackendRequiresCompat(wgpu::BackendType backend);
 

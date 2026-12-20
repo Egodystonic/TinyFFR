@@ -7,6 +7,296 @@ A new header is inserted each time a *tag* is created.
 Instead, if you are authoring a PR for the main branch, add your release note to
 [NEW_RELEASE_NOTES.md](./NEW_RELEASE_NOTES.md).
 
+## v1.82.0
+
+- filamat: convert SRE (shadow receiver) variant into a specialization constant. [⚠️ **Recompile Materials**]
+- materials: `variantFilter: [vsm]` now keeps the color pass shaders. In `VSM`, `DPCF` and `PCSS`
+  views these materials are drawn without received shadows instead of failing with a missing
+  variant
+- engine: `Renderer::skipFrame()` takes a new `Renderer::SkipFrameHint` (`IDLE`, `SPURIOUS`,
+  `DISPLAY_STUFFED` or `RECLAIM_MEMORY`) that tells Filament why the frame is skipped, so it can
+  keep transient caches warm, defer amortized asynchronous work, or free transient memory
+  immediately. The hint is also available in Java and JavaScript.
+- filamat: renumber the SPIR-V IDs of Vulkan shaders densely, which makes Vulkan materials about
+  15% smaller [**Recompile Materials to take effect**]
+
+## v1.81.2
+
+- filagui: fix `ImGuiHelper` drawing nothing with Dear ImGui 1.92.9, which no longer updates the
+  obsolete `ImDrawData::CmdListsCount` in `ImGui::Render()`
+- resgen, bluegl: generated ELF assembly and the BlueGL Linux trampolines now carry a
+  `.note.GNU-stack` section, so linking Filament's static libraries with GNU ld no longer marks
+  the output as needing an executable stack
+- gltfio: `AssetLoader::destroyAsset()` now destroys each instance root's transform component
+  directly rather than relying on `Engine` garbage collection (#10852)
+- filamentapp: `HeadlessDisplayManager` now waits before retrying a declined frame, so headless
+  runs are no longer dominated by retries of skipped frames
+
+## v1.81.1
+
+- utils: `bitset` is no longer over-aligned to 16 bytes, which fixes a crash (SIGBUS) creating
+  Vulkan descriptor-set layouts on 32-bit ARM
+
+## v1.81.0
+
+- backend: added 16-bit normalized texture formats (`R16`, `RG16`, `RGB16`, `RGBA16`, and `*_SNORM`).
+- webgpu: preserve fragment depth writes and discard in depth-only render passes (#10717).
+- gltf: `KHR_materials_iridescence` is now supported
+- gltf: `KHR_materials_anisotropy` is now supported
+- gltf: `KHR_materials_diffuse_transmission` is now supported
+- materials: the new `diffuseTransmission` and `diffuseTransmissionColor` material properties can be
+  used in the lit (standard) shading model to create diffusely transmitting (translucent) surfaces
+- variant: completely remove FOG variant bit
+- android: `Engine.destroySwapChain()` releases the `ANativeWindow` taken from a `Surface`, fixing a
+  file descriptor leak. It now waits for the driver thread to run pending commands before returning.
+- opengl: key the program binary cache on the final shader source instead of the user material
+  code; remove the `MAT_UUID` material chunk. [⚠️ **Recompile Materials**]
+- engine: fix `RenderTarget` validation rejecting layers of 2D-array textures at mip levels above 0
+  (the layer count was halved per level as for 3D textures)
+- gltfio: lit materials without clear coat use ubershaders built without the clear coat lobe
+- metal: map the `SRGB8_ALPHA8_ASTC_*` texture formats to Metal's sRGB ASTC pixel formats on
+  Apple-family GPUs (they previously had no Metal mapping)
+- gl: on PowerVR Rogue GE9215, material-instance uniforms are no longer batched and buffer updates
+  no longer go through `glMapBufferRange`
+
+## v1.80.1
+
+- engine: fix PCSS soft shadows of point and spot lights using the directional light's bulb radius
+- engine: fix a shader program leak when rendering PCSS or VSM shadows with the program cache
+  disabled
+- vulkan: with the `backend.vulkan.enable_pipeline_cache_persistence` feature flag, the backend
+  keeps its `VkPipelineCache` across runs through `Platform::setBlobFunc`, as the GL backend does
+  for program binaries; the blob functions must be set before the `Engine` is created
+- materials: the new `retroreflection` material property can be used in the lit (standard) shading
+  model to create retroreflective surfaces
+- gltf: `KHR_materials_retroreflection` is now supported
+
+## v1.80.0
+
+- filamat: convert FOG variant into a specialization constant. [⚠️ **Recompile Materials**]
+- engine: in `AsynchronousMode::AMORTIZATION`, queued async operations now run at the end of each
+  frame and in `Renderer::skipFrame()`, within a per-frame time budget set by the new
+  `Engine::Config::asynchronousFrameBudget` (2 ms by default), instead of 5 operations per backend
+  tick. Metal now runs them every frame too
+- java: `Engine.Config.asynchronousFrameBudget` (in nanoseconds) is added
+- web: `Engine$Config.asynchronousFrameBudgetMs` is added
+- vulkan: fix a crash when more than 32 timer queries are outstanding. `createTimerQueryS` returns
+  a null handle once the pool is exhausted, and `getTimerQueryValue` reports `ERROR` for it
+  (#10658)
+- engine: add `View::setMotionVectorsOptions()`, which renders the motion vectors of moving
+  objects. TAA uses them to reproject these objects, which reduces ghosting. Disabled by default
+- materials: add the `motionVectors` variant filter (`UserVariantFilterBit::MOTION_VECTORS`), which
+  removes the new motion vectors depth variants. `UserVariantFilterBit::ALL` is now `0x1FF` [⚠️ **Recompile Materials**]
+
+## v1.79.0
+
+- java: Fixed support for quaternions in JNI bindings
+- java: Properly set default values inside structures such as `LightManager.ShadowOptions`
+- materials: Flat interpolation now works with user-defined variables
+- filamat: completely remove the DIR variant bit [⚠️ **New Material Version**]
+- matc: the `directionalLighting` variant filter is deprecated and ignored; it will be removed in
+  a future release
+- matc: remove the deprecated `dynamicLighting` variant filter
+- engine: `Texture::setImage()`, `Texture::setImageAsync()` and `Texture::generateMipmaps()` are
+  now non-const; the const overloads are deprecated
+- engine: `Material::getDefaultInstance() const` is deprecated; use the non-const overload
+- engine: `FrameHistoryStream::getNewFrames()` now consumes the new frames when it returns, rather
+  than as the range is iterated: frames that aren't iterated are no longer returned by the next
+  call, and a range can be iterated more than once. Missing frame IDs just before a PENDING frame
+  are now returned with that frame [⚠️ **API Change**]
+- engine: `Engine::Builder::build()` now also validates the `Engine::Config` when the engine is
+  created asynchronously
+- engine: fix the const `DebugRegistry::getPropertyAddress()` templates, which didn't compile
+- engine: fix a dangling reference to the caller's string in `DebugRegistry::getDataSource()`
+- libs: the `IBLPrefilterContext` filters (`EquirectangularToCubemap`, `IrradianceFilter` and
+  `SpecularFilter`) now take a non-const input `Texture*`; the overloads taking a
+  `Texture const*` are deprecated
+- engine: `TransformManager` now incrementally reorders its components during
+  `Renderer::endFrame()` / `Renderer::skipFrame()`. `TransformManager::Instance` values must not
+  be kept across frames (or across `create()`, `destroy()`, `setParent()`); keep the `Entity` and
+  call `getInstance()` again instead. [⚠️ **API Change**]
+- engine: children orphaned by `TransformManager::destroy()` now have their world transform
+  updated to their local transform, as documented.
+- matc: external samplers are now declared as `texture_external` in WGSL shaders [⚠️ **New Material Version**]
+- engine: Fix shadow normal bias instability with LiSPSM [⚠️ **New Material Version**]
+- engine: `Texture::setImage()` now rejects uploads of 2 GiB or more
+- java: `Engine.Config.asynchronousMode` is now passed to the native engine
+
+## v1.78.1
+
+- build: add tvOS support (`appletvos`/`appletvsimulator`), Metal-only, via `./build.sh -p tvos`
+
+## v1.78.0
+
+- filamat: completely remove the DIR variant bit [⚠️ **New Material Version**]
+- matc: the `directionalLighting` variant filter is deprecated and ignored; it will be removed in
+  a future release
+- matc: remove the deprecated `dynamicLighting` variant filter
+- engine: `Texture::setImage()`, `Texture::setImageAsync()` and `Texture::generateMipmaps()` are
+  now non-const; the const overloads are deprecated
+- engine: `Material::getDefaultInstance() const` is deprecated; use the non-const overload
+- engine: `FrameHistoryStream::getNewFrames()` now consumes the new frames when it returns, rather
+  than as the range is iterated: frames that aren't iterated are no longer returned by the next
+  call, and a range can be iterated more than once. Missing frame IDs just before a PENDING frame
+  are now returned with that frame [⚠️ **API Change**]
+- engine: `Engine::Builder::build()` now also validates the `Engine::Config` when the engine is
+  created asynchronously
+- engine: fix the const `DebugRegistry::getPropertyAddress()` templates, which didn't compile
+- engine: fix a dangling reference to the caller's string in `DebugRegistry::getDataSource()`
+- libs: the `IBLPrefilterContext` filters (`EquirectangularToCubemap`, `IrradianceFilter` and
+  `SpecularFilter`) now take a non-const input `Texture*`; the overloads taking a
+  `Texture const*` are deprecated
+- engine: `TransformManager` now incrementally reorders its components during
+  `Renderer::endFrame()` / `Renderer::skipFrame()`. `TransformManager::Instance` values must not
+  be kept across frames (or across `create()`, `destroy()`, `setParent()`); keep the `Entity` and
+  call `getInstance()` again instead. [⚠️ **API Change**]
+- engine: children orphaned by `TransformManager::destroy()` now have their world transform
+  updated to their local transform, as documented.
+
+## v1.77.3
+
+
+## v1.77.2
+
+- build: Keep exceptions enabled for separately built host tools when `build.sh -E` disables exceptions for the target build.
+- vulkan: report depth and stencil render-target format support correctly
+
+## v1.77.1
+
+- backend: add Metal support for external image handles
+
+## v1.77.0
+
+- filament: fix GCC compilation of the NEON color grading path
+- materials: add `iridescence`, `iridescenceIor` and `iridescenceThickness` to the lit shading models
+- filamat: convert DIR variant into a specialization constant. [⚠️ **Recompile Materials**]
+
+## v1.76.1
+
+- backend: re-enable the `backend_test` build on iOS (opt-in via `INSTALL_BACKEND_TEST`) and record its golden-image hashes
+- vulkan: fix very slow `readPixels` on devices without host-cached staging memory (e.g. PowerVR)
+
+## v1.76.0
+
+- backend: async completion callbacks now take a `backend::AsyncCallStatus` argument reporting
+  whether the operation ran (`COMPLETED`) or was canceled (`CANCELED`). Callers chaining work from
+  a completion callback must check it [⚠️ **API Change**]
+- backend: canceling an async call now always invokes its completion callback, with
+  `AsyncCallStatus::CANCELED`. Previously the callback was silently dropped
+- engine: fix picking on PowerVR OpenGL ES drivers that mishandle dynamic uniform-buffer indexing
+  in fragment shaders [⚠️ **Recompile Materials**]
+- engine: support multiple directional lights, opt-in via
+  `Engine::Config::enableMultipleDirectionalLights`; the dominant one still provides shadows and
+  the sun disc, up to 4 additional directional lights are evaluated without shadows [⚠️ **New
+  Material Version**]
+- materials: a second specular lobe can be defined by setting the `secondRoughness` and
+  `secondRoughnessWeight` properties. This can be used to create hazy materials. These properties
+  require material to declare `apiLevel : 2` (or greater).
+- filamat: completely remove the DYN variant bit.[⚠️ **Recompile Materials**]
+
+## v1.75.1
+
+
+## v1.75.0
+
+- web: expand JS bindings coverage for Fence, SkinningBuffer, MorphTargetBuffer, and other previously unbound APIs
+- variant: compile MNT variant for unlit materials by default. [⚠️ **Recompile Materials**]
+- materials: fix punctual-only shadow receivers selecting the SSR shader. [⚠️ **Recompile Materials**]
+
+## v1.74.1
+
+
+## v1.73.1
+
+
+## v1.73.0
+
+- Convert DYN variant into a specialization constant. [⚠️ **Recompile Materials**]
+- filamat: add `clipSpacePosition` material property to vertex domain
+
+## v1.72.1
+
+
+## v1.72.0
+
+- filamat: support push constants in fragment stage [⚠️ **Recompile Materials**]
+
+## v1.71.6
+
+- engine: Optimize Color Grading with NEON on armv8+ devices. Performance improvements between 1.3x and 4.5x
+- New `coloredPenumbra` material property can be used to simulate light scattering in shadow 
+  transitions. See Filament's material guide for more information
+- gltfio: Support textures bound to both sRGB and Linear parameters
+
+## v1.71.5
+
+- Support attribute-less procedural rendering
+
+## v1.71.4
+
+- iOS: add Apple silicon (`arm64`) iOS Simulator support. The sample Xcode projects now require Xcode 16+ (CI is pinned to Xcode 16.2).
+- WEBGL_PTHREADS renamed to WASM_PTHREADS in CMakeLists.txt
+
+## v1.71.3
+
+- Metal: add support for asynchronous resource loading
+
+## v1.71.2
+
+
+## v1.71.1
+
+
+## v1.71.0
+
+- matc: better material compression using a Multi-Base Variable-Length Interleaved Token Stream [⚠️ **New Material Version**]
+
+## v1.70.2
+
+
+## v1.70.1
+
+
+## v1.70.0
+
+- engine: fix crash when using variance shadow maps
+- materials: better shadow normal-bias calculations [⚠️ **New Material Version**]
+
+## v1.69.5
+
+- engine: fix crash when using variance shadow maps
+
+## v1.69.4
+
+
+## v1.69.3
+
+
+## v1.69.2
+
+- engine: fix shader compilation failure in TAA material
+- engine: fix stereo & parallel shader compilation
+
+## v1.69.1
+
+
+## v1.69.0
+
+- engine: Support custom attributes morphing, and allow for omitting position and/or normal data. [⚠️ **Recompile Materials**]
+
+## v1.68.5
+
+- engine: "native" Streams are officially deprecated. Use "acquired" streams instead.
+- engine: add "engine.skip_frame_when_cpu_ahead_of_display" feature [b/474599530]
+
+## v1.68.4
+
+- gltfio: Add optional support for webp textures (EXT_texture_webp), controlled via FILAMENT_SUPPORTS_WEBP_TEXTURES cmake option
+
+## v1.68.3
+
+- materials: added support for the glTF `KHR_materials_dispersion` extension, which adds dispersion for refractive objects
+
 ## v1.68.2
 
 - Support `setPresentationTime` with the Metal backend.

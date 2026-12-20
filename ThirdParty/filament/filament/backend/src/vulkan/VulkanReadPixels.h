@@ -17,74 +17,114 @@
 #ifndef TNT_FILAMENT_BACKEND_VULKANREADPIXELS_H
 #define TNT_FILAMENT_BACKEND_VULKANREADPIXELS_H
 
+
 #include "vulkan/memory/ResourcePointer.h"
-#include "private/backend/Driver.h"
+#include "vulkan/utils/TaskHandler.h"
+
+#include <private/backend/Driver.h>
 
 #include <bluevk/BlueVK.h>
+
+#include <utils/compiler.h>
+#include <utils/Condition.h>
+#include <utils/Invocable.h>
+#include <utils/Mutex.h>
+
 #include <math/vec4.h>
 
-#include <condition_variable>
 #include <functional>
-#include <mutex>
+#include <memory>
 #include <queue>
 #include <thread>
+#include <vector>
 
 namespace filament::backend {
 
+struct VulkanContext;
 struct VulkanRenderTarget;
+struct VulkanTexture;
 
 class VulkanReadPixels {
 public:
-    // A helper class that runs tasks on a separate thread.
-    class TaskHandler {
-    public:
-        using WorkloadFunc = std::function<void()>;
-        using OnCompleteFunc = std::function<void()>;
-        using Task = std::pair<WorkloadFunc, OnCompleteFunc>;
 
-        TaskHandler();
 
-        // In addition to the workload that the handler will call, client must also provide an
-        // oncomplete function that the handler will call either when the workload completes or when
-        // the handler is shutdown (so that we can clean-up even when the task was not carried out).
-        void post(WorkloadFunc&& workload, OnCompleteFunc&& oncomplete);
 
-        // This will block until all of the tasks are done.
-        void drain();
+    using CleanUpPbdFunction = std::function<void(PixelBufferDescriptor&&)>;
 
-        // This will quit without running the workloads, but oncomplete callbacks will still be
-        // called.
-        void shutdown();
+    // `graphicsQueue` must be the queue the renderer submits to (VulkanCommands'), not merely a
+    // queue of the same family: the readback relies on being ordered against the rendering by
+    // submission order, which is only defined within a single queue. This is the non-protected
+    // queue; we assume protected content is never read back (see `run()`).
+    // `cleanUpPbdFunc` is called (from the handler thread) to hand the pixel buffer back to the
+    // client once the readback completed - or was abandoned.
+    VulkanReadPixels(VkDevice device, VulkanContext const& context, VkQueue graphicsQueue,
+            uint32_t graphicsQueueFamilyIndex, CleanUpPbdFunction&& cleanUpPbdFunc);
 
-    private:
-        void loop();
-
-        bool mShouldStop;
-        std::condition_variable mHasTaskCondition;
-        std::mutex mTaskQueueMutex;
-        std::queue<Task> mTaskQueue;
-        std::thread mThread;
-    };
-
-    using OnReadCompleteFunction = std::function<void(PixelBufferDescriptor&&)>;
-    using SelecteMemoryFunction = std::function<uint32_t(uint32_t, VkFlags)>;
-
-    explicit VulkanReadPixels(VkDevice device);
-
+    // Must be called from the backend thread.
     void terminate() noexcept;
 
+    // Must be called from the backend thread.
     void run(fvkmemory::resource_ptr<VulkanRenderTarget> srcTarget, uint32_t x, uint32_t y,
-            uint32_t width, uint32_t height, uint32_t graphicsQueueFamilyIndex,
-            PixelBufferDescriptor&& pbd, SelecteMemoryFunction const& selectMemoryFunc,
-            OnReadCompleteFunction const& readCompleteFunc);
+            uint32_t width, uint32_t height, PixelBufferDescriptor&& pbd);
 
-    // This method will block until all of the in-flight requests are complete.
+    // Must be called from the backend thread.
+    void run(fvkmemory::resource_ptr<VulkanTexture> srcTexture, uint8_t level, uint16_t layer,
+            uint32_t x, uint32_t y, uint32_t width, uint32_t height, PixelBufferDescriptor&& pbd);
+
+    // Releases the resources of the requests that the handler thread has retired: the Vulkan
+    // objects are destroyed and the reference to the source image is dropped. Must be called from
+    // the backend thread (see `Request`). This is cheap when there is nothing to collect, so it can
+    // be called every tick.
+    void gc();
+
+    // This method will block until all of the in-flight requests are complete, and collects their
+    // resources. Must be called from the backend thread.
     void runUntilComplete();
 
 private:
+    // Everything a single readback owns. This is only ever touched on the backend thread: the
+    // Vulkan objects are allocated there and VkCommandPool is externally synchronized, and
+    // `srcTexture`'s refcount is not atomic. The handler thread therefore never holds a Request -
+    // it hands one back by fence via `retire()`, and `gc()` releases it.
+    struct Request {
+        VkBuffer stagingBuffer = VK_NULL_HANDLE;
+        VkDeviceMemory stagingMemory = VK_NULL_HANDLE;
+        VkFence fence = VK_NULL_HANDLE;
+        VkCommandBuffer cmdbuffer = VK_NULL_HANDLE;
+        // Nothing else keeps the source image alive while the copy is in flight: `run()`'s argument
+        // dies when it returns, and, unlike the command buffers recorded through
+        // VulkanCommandBuffer, ours does not acquire() the resources it references. Dropping this
+        // reference can destroy the VkImage, so it must not be released before `fence` signals.
+        fvkmemory::resource_ptr<VulkanTexture> srcTexture;
+    };
+
+    // Whether readPixels has ever been called: until then we have neither a command pool nor a
+    // handler thread, and therefore nothing to collect. `mCommandPool` is only ever written from
+    // the backend thread (in `run()` and `terminate()`), so this needs no lock.
+    bool isActive() const noexcept { return mCommandPool != VK_NULL_HANDLE; }
+
+    // Called from the handler thread once it is done using the resources of the request that owns
+    // `fence`. The request itself stays on the backend thread (see `Request`).
+    void retire(VkFence fence);
+
     VkDevice mDevice = VK_NULL_HANDLE;
+    VulkanContext const& mContext;
+    VkQueue const mQueue;
+    // Only used to create the command pool.
+    uint32_t const mGraphicsQueueFamilyIndex;
+    CleanUpPbdFunction const mCleanUpPbd;
     VkCommandPool mCommandPool = VK_NULL_HANDLE;
-    std::unique_ptr<TaskHandler> mTaskHandler;
+
+    // The readbacks that have been submitted but not collected yet. Backend thread only.
+    std::vector<Request> mInFlightRequests;
+
+    utils::Mutex mRetiredFencesMutex;
+    std::vector<VkFence> mRetiredFences UTILS_GUARDED_BY(mRetiredFencesMutex);
+
+    // Must be declared last. If `terminate()` was never called, ~TaskHandler() flushes the pending
+    // tasks, and those call `retire()` and `mCleanUpPbd`: everything they touch must outlive the
+    // handler, and members are destroyed in reverse declaration order.
+    std::unique_ptr<fvkutils::TaskHandler> mTaskHandler;
 };
 
 }// namespace filament::backend

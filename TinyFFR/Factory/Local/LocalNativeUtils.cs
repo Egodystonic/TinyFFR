@@ -58,7 +58,7 @@ static unsafe class LocalNativeUtils {
 
 	public static void InitializeNativeLibIfNecessary(bool headlessMode) {
 		if (!_nativeLibInitialized) {
-			if (UIntPtr.Size != 8) throw new InvalidOperationException("TinyFFR local factories are only supported on 64-bit platforms.");
+			if (UIntPtr.Size != 8 && !OperatingSystem.IsBrowser()) throw new InvalidOperationException("TinyFFR local factories are only supported on 64-bit platforms.");
 
 			// This curious invocation tells the NVIDIA drivers (if they exist) to force this application to run
 			// on the dedicated GPU in systems where that isn't always the default (e.g. gaming laptops).
@@ -66,8 +66,8 @@ static unsafe class LocalNativeUtils {
 			// we can just ignore the failure as it means this system probably isn't an NVIDIA one.
 			_ = NativeLibrary.TryLoad("nvapi64.dll", out _);
 
-			SetLogNotifyDelegate(&HandleLogMessage);
-			SetBufferDeallocationDelegate(&DeallocateRentedBufferFromNativeCaller).ThrowIfFailure();
+			SetLogNotifyDelegate((void*) (delegate* unmanaged<byte*, int, void>) &HandleLogMessage);
+			SetBufferDeallocationDelegate((void*) (delegate* unmanaged<nuint, void>) &DeallocateRentedBufferFromNativeCaller).ThrowIfFailure();
 			_nativeLibInitialized = true;
 		}
 
@@ -78,12 +78,12 @@ static unsafe class LocalNativeUtils {
 
 	[DllImport(NativeLibName, EntryPoint = "set_buffer_deallocation_delegate")]
 	static extern InteropResult SetBufferDeallocationDelegate(
-		delegate* unmanaged<nuint, void> bufferDeallocDelegate
+		void* bufferDeallocDelegate
 	);
 
 	[DllImport(NativeLibName, EntryPoint = "set_log_notify_delegate")]
 	static extern InteropResult SetLogNotifyDelegate(
-		delegate* unmanaged<byte*, int, void> logNotifyDelegate
+		void* logNotifyDelegate
 	);
 
 	[DllImport(NativeLibName, EntryPoint = "flush_pending_uploads")]

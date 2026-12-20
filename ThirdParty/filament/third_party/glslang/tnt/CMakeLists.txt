@@ -1,6 +1,8 @@
 cmake_minimum_required(VERSION 3.19)
 set_property(GLOBAL PROPERTY USE_FOLDERS ON)
 
+include(${EXTERNAL}/clang/usage_ios_13.cmake)
+
 # Adhere to GNU filesystem layout conventions
 include(GNUInstallDirs)
 
@@ -87,6 +89,10 @@ function(glslang_add_build_info_dependency target)
     target_include_directories(${target} PUBLIC $<BUILD_INTERFACE:${GLSLANG_GENERATED_INCLUDEDIR}>)
 endfunction()
 
+
+if (NOT MSVC)
+    add_compile_options("-Wno-deprecated-enum-enum-conversion")
+endif()
 
 add_subdirectory(../glslang/tnt "${CMAKE_CURRENT_BINARY_DIR}/glslang")
 add_subdirectory(../SPIRV/tnt "${CMAKE_CURRENT_BINARY_DIR}/SPIRV")

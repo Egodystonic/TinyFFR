@@ -1,7 +1,9 @@
-#if __VERSION__ == 100
-vec4 fragColor;
-#else
+#if !defined(HAS_CUSTOM_OUTPUT)
 layout(location = 0) out vec4 fragColor;
+#else
+// Define fragColor even with custom outputs enabled to satisfy usages. It will be removed
+// during dead-code elimination.
+vec4 fragColor;
 #endif
 
 #if defined(MATERIAL_HAS_POST_LIGHTING_COLOR)
@@ -62,20 +64,41 @@ void main() {
     blendPostLightingColor(inputs, fragColor);
 #endif
 
-#if defined(VARIANT_HAS_FOG)
-    highp vec3 view = getWorldPosition() - getWorldCameraPosition();
-    view = frameUniforms.fogFromWorldMatrix * view;
+#if defined(MATERIAL_HAS_FOG)
+    if (RUNTIME_CONFIG_HAS_FOG) {
+        highp vec3 view = getWorldPosition() - getWorldCameraPosition();
+        view = frameUniforms.fogFromWorldMatrix * view;
 
-#if defined (FILAMENT_LINEAR_FOG)
-    fragColor = fogLinear(fragColor, view);
+#if MATERIAL_FEATURE_LEVEL > 0
+#       if defined (FILAMENT_LINEAR_FOG)
+        vec4 fogColor = fogLinear(view, sampler0_fog);
+#       else
+        vec4 fogColor = fog(view, sampler0_fog);
+#       endif
 #else
-    fragColor = fog(fragColor, view);
+        vec4 fogColor = fogLinear(view);
 #endif
 
+#       if   defined(BLEND_MODE_OPAQUE)
+        // nothing to do here
+#       elif defined(BLEND_MODE_TRANSPARENT)
+        fogColor.rgb *= fragColor.a;
+#       elif defined(BLEND_MODE_ADD)
+        fogColor.rgb = vec3(0.0);
+#       elif defined(BLEND_MODE_MASKED)
+        // nothing to do here
+#       elif defined(BLEND_MODE_MULTIPLY)
+        // FIXME: unclear what to do here
+#       elif defined(BLEND_MODE_SCREEN)
+        // FIXME: unclear what to do here
+#endif
+        fragColor.rgb = fragColor.rgb * (1.0 - fogColor.a) + fogColor.rgb;
+    }
 #endif
 
-#if defined(VARIANT_HAS_SHADOWING) && defined(VARIANT_HAS_DIRECTIONAL_LIGHTING)
-    if (CONFIG_DEBUG_DIRECTIONAL_SHADOWMAP) {
+#if defined(MATERIAL_HAS_SHADOWING) && defined(MATERIAL_HAS_LIGHTING)
+    if (RUNTIME_CONFIG_HAS_SHADOWING && RUNTIME_CONFIG_HAS_DIRECTIONAL_LIGHTING &&
+            CONFIG_DEBUG_DIRECTIONAL_SHADOWMAP) {
         float a = fragColor.a;
         highp vec4 p = getShadowPosition(getShadowCascade());
         p.xy = p.xy * (1.0 / p.w);
@@ -96,14 +119,28 @@ void main() {
 #if MATERIAL_FEATURE_LEVEL == 0
     if (CONFIG_SRGB_SWAPCHAIN_EMULATION) {
         if (frameUniforms.rec709 != 0) {
-            fragColor.r = pow(fragColor.r, 0.45454);
-            fragColor.g = pow(fragColor.g, 0.45454);
-            fragColor.b = pow(fragColor.b, 0.45454);
+#if defined(BLEND_MODE_TRANSPARENT) || defined(BLEND_MODE_FADE)
+            unpremultiply(fragColor);
+            fragColor.rgb = pow(fragColor.rgb, vec3(0.45454));
+            fragColor.rgb *= fragColor.a;
+#else
+            fragColor.rgb = pow(fragColor.rgb, vec3(0.45454));
+#endif
         }
     }
 #endif
 
-#if __VERSION__ == 100
-    gl_FragData[0] = fragColor;
+
+    // Some GLES drivers (e.g. Qualcomm Adreno) ignore precision qualifiers on
+    // non-UBO struct members in fragment shaders, see
+    // https://github.com/KhronosGroup/WebGL/issues/3351. As a result, a custom
+    // output routed through `MaterialInputs` can lose precision, e.g. a
+    // `highp uvec4` can be treated as a 16-bit `mediump uvec4`, truncating
+    // each component to 16 bits. To work around this, a material can write
+    // directly to the fragment output `FRAG_OUTPUT_AT0` and define
+    // `FILAMENT_WORKAROUND_BYPASS_FRAG_OUTPUT_COPY` to skip the copy below and
+    // avoid routing the writes through a struct field.
+#if defined(HAS_CUSTOM_OUTPUT) && !defined(FILAMENT_WORKAROUND_BYPASS_FRAG_OUTPUT_COPY)
+    FRAG_OUTPUT_AT0 = inputs.FRAG_OUTPUT0;
 #endif
 }

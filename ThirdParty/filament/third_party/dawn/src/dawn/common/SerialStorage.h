@@ -31,8 +31,9 @@
 #include <cstdint>
 #include <utility>
 
-#include "dawn/common/Assert.h"
 #include "partition_alloc/pointers/raw_ptr.h"
+#include "src/utils/assert.h"
+#include "src/utils/compiler.h"
 
 namespace dawn {
 
@@ -230,12 +231,12 @@ typename SerialStorage<Derived>::Iterator& SerialStorage<Derived>::Iterator::ope
     Value* vectorData = mStorageIterator->second.data();
 
     if (mSerialIterator == nullptr) {
-        mSerialIterator = vectorData + 1;
+        mSerialIterator = DAWN_UNSAFE_TODO(vectorData + 1);
     } else {
-        mSerialIterator++;
+        DAWN_UNSAFE_TODO(mSerialIterator++);
     }
 
-    if (mSerialIterator >= vectorData + mStorageIterator->second.size()) {
+    if (mSerialIterator >= DAWN_UNSAFE_TODO(vectorData + mStorageIterator->second.size())) {
         mSerialIterator = nullptr;
         mStorageIterator++;
     }

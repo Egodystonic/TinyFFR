@@ -49,6 +49,7 @@ set(SRCS
         src/UbershaderProvider.cpp
         src/Utility.cpp
         src/Utility.h
+        src/WebpProvider.cpp
         src/Wireframe.cpp
         src/Wireframe.h
         src/downcast.h
@@ -61,6 +62,7 @@ set(SRCS
         src/extended/TangentSpaceMeshWrapper.cpp
         src/extended/TangentSpaceMeshWrapper.h
 )
+
 
 # ==================================================================================================
 # Build materials
@@ -84,10 +86,25 @@ elseif (FILAMENT_SAMPLES_STEREO_TYPE STREQUAL "multiview")
     set (MATC_FLAGS ${MATC_FLAGS} -PstereoscopicType=multiview)
 endif ()
 
+# NO_CLEAR_COAT builds the same source without the clear coat lobe, and marks the clear coat
+# features unsupported so only materials that don't use clear coat can pick it.
 function(build_ubershader NAME SRC SHADINGMODEL BLENDING)
+    cmake_parse_arguments(ARG "NO_CLEAR_COAT" "" "" ${ARGN})
     set(DEST "${RESOURCE_DIR}/${NAME}")
     configure_file(materials/${SRC}.mat.in "${DEST}.mat" COPYONLY)
-    configure_file(materials/${SRC}.spec.in "${DEST}.spec" COPYONLY)
+
+    set(SUFFIX "")
+    set(DEFINES)
+    if (ARG_NO_CLEAR_COAT)
+        set(SUFFIX "_nocc")
+        set(DEFINES -DGLTFIO_NO_CLEAR_COAT)
+        file(READ materials/${SRC}.spec.in SPEC)
+        string(REGEX REPLACE "(ClearCoat[A-Za-z]*) = optional" "\\1 = unsupported" SPEC "${SPEC}")
+        file(CONFIGURE OUTPUT "${DEST}.spec" CONTENT "${SPEC}" @ONLY)
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS materials/${SRC}.spec.in)
+    else()
+        configure_file(materials/${SRC}.spec.in "${DEST}.spec" COPYONLY)
+    endif()
 
     set(TEMPLATE_ARGS
         -TCUSTOM_PARAMS="// no custom params"
@@ -96,11 +113,12 @@ function(build_ubershader NAME SRC SHADINGMODEL BLENDING)
         -TDOUBLESIDED=false
         -TTRANSPARENCY=default
         -TSHADINGMODEL=${SHADINGMODEL}
-        -TBLENDING=${BLENDING})
+        -TBLENDING=${BLENDING}
+        -TMATERIAL_NAME=${SRC}_${SHADINGMODEL}_${BLENDING}${SUFFIX})
 
     add_custom_command(
         OUTPUT "${NAME}.filamat"
-        COMMAND matc ${MATC_FLAGS} ${TEMPLATE_ARGS} -o "${NAME}.filamat" "${NAME}.mat"
+        COMMAND matc ${MATC_FLAGS} ${DEFINES} ${TEMPLATE_ARGS} -o "${NAME}.filamat" "${NAME}.mat"
         DEPENDS matc "${DEST}.mat"
         WORKING_DIRECTORY ${RESOURCE_DIR}
         COMMENT "Compiling material ${NAME}")
@@ -146,10 +164,18 @@ build_ubershader(transmission_masked       transmission    lit masked)
 build_ubershader(volume_opaque             volume          lit opaque)
 build_ubershader(volume_fade               volume          lit fade)
 build_ubershader(volume_masked             volume          lit masked)
-build_ubershader(sheen                     sheen           _ _)
+build_ubershader(sheen_opaque              sheen           lit opaque)
+build_ubershader(sheen_fade                sheen           lit fade)
+build_ubershader(sheen_masked              sheen           lit masked)
 build_ubershader(specular_opaque           specular        lit opaque)
 build_ubershader(specular_fade             specular        lit fade)
 build_ubershader(specular_masked           specular        lit masked)
+
+# Most lit materials don't use clear coat. These skip its lobe, and since the cheapest suitable
+# spec wins, they are picked over lit_* whenever clear coat isn't needed.
+build_ubershader(lit_opaque_nocc           base            lit opaque  NO_CLEAR_COAT)
+build_ubershader(lit_fade_nocc             base            lit fade    NO_CLEAR_COAT)
+build_ubershader(lit_masked_nocc           base            lit masked  NO_CLEAR_COAT)
 
 add_custom_target(uberz_file DEPENDS ${UBERZ_OUTPUT_PATH})
 set_target_properties(uberz_file PROPERTIES FOLDER Libs)
@@ -181,6 +207,10 @@ set_target_properties(uberarchive PROPERTIES FOLDER Libs)
 # Build the "core" library (no filamat)
 # ==================================================================================================
 
+if(FILAMENT_SUPPORTS_WEBP_TEXTURES)
+    set(WEBP_DECODER_LIB_TARGET webpdecoder)
+endif()
+
 include_directories(${PUBLIC_HDR_DIR} ${RESOURCE_DIR})
 link_libraries(math utils filament cgltf stb ktxreader geometry tsl uberzlib)
 
@@ -190,15 +220,15 @@ target_include_directories(gltfio_core PUBLIC ${PUBLIC_HDR_DIR})
 set_target_properties(gltfio_core PROPERTIES FOLDER Libs)
 
 target_compile_definitions(gltfio_core PUBLIC -DGLTFIO_DRACO_SUPPORTED=1)
-target_link_libraries(gltfio_core PUBLIC dracodec meshoptimizer)
+target_link_libraries(gltfio_core PUBLIC dracodec meshoptimizer zstd ${WEBP_DECODER_LIB_TARGET})
 
-if (WEBGL_PTHREADS)
+if (WASM_PTHREADS)
     target_compile_definitions(gltfio_core PUBLIC -DFILAMENT_WASM_THREADS)
 endif()
 
 target_compile_options(gltfio_core PRIVATE ${FILAMENT_WARNINGS})
 
-if (NOT WEBGL AND NOT ANDROID AND NOT IOS)
+if (NOT WASM AND NOT ANDROID AND NOT IOS)
 
     # ==================================================================================================
     # Link the core library with additional dependencies to create the "full" library
@@ -219,37 +249,42 @@ endif()
 # Tests
 # ==================================================================================================
 
-set(GLTF_TEST_FILES)
-function(add_test_gltf SOURCE TARGET)
-    set(source_path "${ROOT_DIR}/${SOURCE}")
-    set(target_path "${CMAKE_CURRENT_BINARY_DIR}/${TARGET}")
-    add_custom_command(
-        OUTPUT ${target_path}
-        DEPENDS ${source_path}
-        COMMAND ${CMAKE_COMMAND} -E copy ${source_path} ${target_path}
-    )
-    list(APPEND GLTF_TEST_FILES "${target_path}")
-    set(GLTF_TEST_FILES ${GLTF_TEST_FILES} PARENT_SCOPE)
-endfunction()
+if (FILAMENT_BUILD_TESTING)
+    set(GLTF_TEST_FILES)
+    function(add_test_gltf SOURCE TARGET)
+        set(source_path "${ROOT_DIR}/${SOURCE}")
+        set(target_path "${CMAKE_CURRENT_BINARY_DIR}/${TARGET}")
+        add_custom_command(
+            OUTPUT ${target_path}
+            DEPENDS ${source_path}
+            COMMAND ${CMAKE_COMMAND} -E copy ${source_path} ${target_path}
+        )
+        list(APPEND GLTF_TEST_FILES "${target_path}")
+        set(GLTF_TEST_FILES ${GLTF_TEST_FILES} PARENT_SCOPE)
+    endfunction()
 
-add_test_gltf("third_party/models/AnimatedMorphCube/AnimatedMorphCube.glb" "AnimatedMorphCube.glb")
+    add_test_gltf("third_party/models/AnimatedMorphCube/AnimatedMorphCube.glb" "AnimatedMorphCube.glb")
+    add_test_gltf("third_party/models/DamagedHelmet/DamagedHelmetWebp.glb" "DamagedHelmetWebp.glb")
+    add_test_gltf("libs/gltfio/test/data/invalid_accessor_type.glb" "invalid_accessor_type.glb")
 
-add_custom_target(test_gltfio_files DEPENDS ${GLTF_TEST_FILES})
+    add_custom_target(test_gltfio_files DEPENDS ${GLTF_TEST_FILES})
 
-# The following tests rely on private APIs that are stripped
-# away in Release builds
-if (TNT_DEV AND NOT WEBGL AND NOT ANDROID AND NOT IOS)
-    set(TEST_TARGET test_gltfio)
+    # The following tests rely on private APIs that are stripped
+    # away in Release builds
+    if (TNT_DEV AND NOT WASM AND NOT ANDROID AND NOT IOS)
+        set(TEST_TARGET test_gltfio)
 
-    add_executable(${TEST_TARGET} test/gltfio_test.cpp)
-    add_dependencies(${TEST_TARGET} test_gltfio_files)
-    set_property(TARGET test_gltfio PROPERTY LINK_LIBRARIES)
+        add_executable(${TEST_TARGET} test/gltfio_test.cpp test/GlbBuilders.cpp)
+        add_dependencies(${TEST_TARGET} test_gltfio_files)
+        set_property(TARGET test_gltfio PROPERTY LINK_LIBRARIES)
 
-    target_link_libraries(${TEST_TARGET} PRIVATE ${TARGET} gtest uberarchive)
-    if (NOT MSVC)
-        target_compile_options(${TEST_TARGET} PRIVATE ${GLTFIO_WARNINGS})
+        target_include_directories(${TEST_TARGET} PRIVATE src)
+        target_link_libraries(${TEST_TARGET} PRIVATE ${TARGET} gtest uberarchive)
+        if (NOT MSVC)
+            target_compile_options(${TEST_TARGET} PRIVATE ${GLTFIO_WARNINGS})
+        endif()
+        set_target_properties(${TEST_TARGET} PROPERTIES FOLDER Tests)
     endif()
-    set_target_properties(${TEST_TARGET} PROPERTIES FOLDER Tests)
 endif()
 
 # ==================================================================================================

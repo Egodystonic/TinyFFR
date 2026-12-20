@@ -17,13 +17,12 @@
 #ifndef TNT_FILAMENT_DETAILS_CAMERA_H
 #define TNT_FILAMENT_DETAILS_CAMERA_H
 
-#include <filament/Camera.h>
-
 #include "downcast.h"
 
-#include <filament/Frustum.h>
-
 #include <private/filament/EngineEnums.h>
+
+#include <filament/Camera.h>
+#include <filament/Frustum.h>
 
 #include <utils/compiler.h>
 #include <utils/Entity.h>
@@ -46,9 +45,6 @@ public:
 
     FCamera(FEngine& engine, utils::Entity e);
 
-    void terminate(FEngine&) noexcept { }
-
-
     // Sets the projection matrices (viewing and culling). The viewing matrice has infinite far.
     void setProjection(Projection projection,
                        double left, double right, double bottom, double top,
@@ -56,14 +52,14 @@ public:
 
     // Sets custom projection matrices (sets both the viewing and culling projections).
     void setCustomProjection(math::mat4 const& projection,
-            math::mat4 const& projectionForCulling, double near, double far) noexcept;
+            math::mat4 const& projectionForCulling, double near, double far);
 
     inline void setCustomProjection(math::mat4 const& projection,
-            double const near, double const far) noexcept {
+            double const near, double const far) {
         setCustomProjection(projection, projection, near, far);
     }
 
-    void setCustomEyeProjection(math::mat4 const* projection, size_t count,
+    void setCustomEyeProjection(utils::Slice<const math::mat4> projection,
             math::mat4 const& projectionForCulling, double near, double far);
 
 

@@ -27,10 +27,10 @@
 
 // GEN_BUILD:CONDITION(tint_build_is_linux || tint_build_is_mac)
 
-#include <unistd.h>
-
 #include <sys/select.h>
 #include <termios.h>
+#include <unistd.h>
+
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
@@ -44,6 +44,7 @@
 #include "src/tint/utils/macros/defer.h"
 #include "src/tint/utils/system/env.h"
 #include "src/tint/utils/system/terminal.h"
+#include "src/utils/compiler.h"
 
 namespace tint {
 namespace {
@@ -76,7 +77,9 @@ std::optional<bool> TerminalIsDarkImpl(FILE* out) {
 
     // Emit the device control escape sequence to query the terminal colors.
     static constexpr std::string_view kQuery = "\033]11;?\033\\";
-    fwrite(kQuery.data(), 1, kQuery.length(), out);
+    // SAFETY: kQuery is a constexpr string_view, its data pointer and length are guaranteed
+    // matching and bounds-safe.
+    DAWN_UNSAFE_BUFFERS(fwrite(kQuery.data(), 1, kQuery.length(), out));
     fflush(out);
 
     // Timeout for attempting to read the response.
@@ -111,13 +114,15 @@ std::optional<bool> TerminalIsDarkImpl(FILE* out) {
         if (!peek.IsEmpty()) {
             return peek.Pop();
         }
+        FILE* in_file = stdin;
         while ((std::chrono::steady_clock::now() - start) < kTimeout) {
             if (!poll_stdin()) {
                 return std::nullopt;
             }
 
             char c;
-            if (fread(&c, 1, 1, stdin) == 1) {
+            // SAFETY: The target buffer is &c (which has size 1 byte) and the fread count is 1.
+            if (DAWN_UNSAFE_BUFFERS(fread(&c, 1, 1, in_file)) == 1) {
                 return c;
             }
         }

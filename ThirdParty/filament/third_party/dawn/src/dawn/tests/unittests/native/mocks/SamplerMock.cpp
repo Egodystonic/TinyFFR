@@ -25,13 +25,15 @@
 // OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-#include "dawn/tests/unittests/native/mocks/SamplerMock.h"
+#include "src/dawn/tests/unittests/native/mocks/SamplerMock.h"
 
 namespace dawn::native {
 
 SamplerMock::SamplerMock(DeviceMock* device, const SamplerDescriptor* descriptor)
     : SamplerBase(device, descriptor) {
-    ON_CALL(*this, DestroyImpl).WillByDefault([this] { this->SamplerBase::DestroyImpl(); });
+    ON_CALL(*this, DestroyImpl).WillByDefault([this](DestroyReason reason) {
+        this->SamplerBase::DestroyImpl(reason);
+    });
 
     SetContentHash(ComputeContentHash());
 }

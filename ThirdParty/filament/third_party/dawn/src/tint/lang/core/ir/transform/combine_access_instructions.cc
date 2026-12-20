@@ -80,10 +80,7 @@ struct State {
 }  // namespace
 
 Result<SuccessType> CombineAccessInstructions(Module& ir) {
-    auto result = ValidateAndDumpIfNeeded(ir, "core.CombineAccessInstructions");
-    if (result != Success) {
-        return result;
-    }
+    core::ir::AssertValid(ir, "before core.CombineAccessInstructions");
 
     State{ir}.Process();
 

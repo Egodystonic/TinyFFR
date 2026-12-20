@@ -3,6 +3,7 @@ material {
     shadingModel : lit,
     refractionType : solid,
     refractionMode : cubemap,
+    apiLevel : 2,
     parameters : [
         {
             type : float,
@@ -21,12 +22,44 @@ material {
             name : metallic
         },
         {
+            type : float,
+            name : secondRoughness
+        },
+        {
+            type : float,
+            name : secondRoughnessWeight
+        },
+        {
             type : float3,
             name : sheenColor
         },
         {
             type : float,
             name : sheenRoughness
+        },
+        {
+            type : float,
+            name : iridescence
+        },
+        {
+            type : float,
+            name : iridescenceIor
+        },
+        {
+            type : float,
+            name : iridescenceThickness
+        },
+        {
+            type : float,
+            name : retroreflection
+        },
+        {
+            type : float,
+            name : diffuseTransmission
+        },
+        {
+            type : float3,
+            name : diffuseTransmissionColor
         },
         {
             type : float,
@@ -57,6 +90,10 @@ material {
             name : transmission
         },
         {
+            type : float,
+            name : dispersion
+        },
+        {
             type : float4,
             name : emissive
         }
@@ -71,8 +108,16 @@ fragment {
         material.baseColor.a = materialParams.alpha;
         material.roughness = materialParams.roughness;
         material.metallic = materialParams.metallic;
+        material.secondRoughness = materialParams.secondRoughness;
+        material.secondRoughnessWeight = materialParams.secondRoughnessWeight;
         material.sheenColor = materialParams.sheenColor;
         material.sheenRoughness = materialParams.sheenRoughness;
+        material.iridescence = materialParams.iridescence;
+        material.iridescenceIor = materialParams.iridescenceIor;
+        material.iridescenceThickness = materialParams.iridescenceThickness;
+        material.retroreflection = materialParams.retroreflection;
+        material.diffuseTransmission = materialParams.diffuseTransmission;
+        material.diffuseTransmissionColor = materialParams.diffuseTransmissionColor;
         material.clearCoat = materialParams.clearCoat;
         material.clearCoatRoughness = materialParams.clearCoatRoughness;
         material.anisotropy = materialParams.anisotropy;
@@ -80,6 +125,7 @@ fragment {
         material.thickness = materialParams.thickness;
         material.ior = materialParams.ior;
         material.transmission = materialParams.transmission;
+        material.dispersion = materialParams.dispersion;
         material.emissive = materialParams.emissive;
     }
 }

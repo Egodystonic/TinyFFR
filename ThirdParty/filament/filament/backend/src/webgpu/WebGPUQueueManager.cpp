@@ -32,7 +32,7 @@ FenceStatus WebGPUSubmissionState::waitForCompletion(uint64_t timeout) {
         until = now + nanoseconds(timeout);
     }
 
-    std::unique_lock<std::mutex> lock(mLock);
+    utils::UniqueLock lock(mLock);
     mCond.wait_until(lock, until, [this] {
         return mStatus == FenceStatus::CONDITION_SATISFIED || mStatus == FenceStatus::ERROR;
     });
@@ -44,7 +44,7 @@ FenceStatus WebGPUSubmissionState::waitForCompletion(uint64_t timeout) {
 
 
 void WebGPUSubmissionState::setStatus(FenceStatus status) {
-    std::lock_guard<std::mutex> const lock(mLock);
+    utils::LockGuard const lock(mLock);
     mStatus = status;
     mCond.notify_all();
 }
@@ -69,6 +69,14 @@ wgpu::CommandEncoder WebGPUQueueManager::getCommandEncoder() {
     return mCommandEncoder;
 }
 
+// Returns the command encoder and the submission state of the encoder.
+std::pair<wgpu::CommandEncoder, std::shared_ptr<WebGPUSubmissionState>>
+        WebGPUQueueManager::getCommandEncoderWithState() {
+    auto encoder = getCommandEncoder();
+    auto state = getLatestSubmissionState();
+    return { encoder, state };
+}
+
 void WebGPUQueueManager::flush() {
     submit();
 }
@@ -80,10 +88,12 @@ void WebGPUQueueManager::finish() {
     // calling ProcessEvents() to be able to advance an internal sequence ID and reach our callback.
     // This is similar to draining a work queue. We currently have no other way to force the "last"
     // callback to be called.
+#if !defined(__EMSCRIPTEN__)
     while (mLatestSubmissionState->getStatus() == FenceStatus::TIMEOUT_EXPIRED) {
         mDevice.GetAdapter().GetInstance().ProcessEvents();
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
+#endif
 }
 
 std::shared_ptr<WebGPUSubmissionState> WebGPUQueueManager::getLatestSubmissionState() {

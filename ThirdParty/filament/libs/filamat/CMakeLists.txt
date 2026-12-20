@@ -1,4 +1,7 @@
 cmake_minimum_required(VERSION 3.19)
+
+include(${EXTERNAL}/clang/usage_ios_13.cmake)
+
 project(filamat)
 
 set(TARGET         filamat)
@@ -72,6 +75,11 @@ set(SRCS
         src/GLSLPostProcessor.cpp
         src/ShaderMinifier.cpp
         src/SpirvFixup.cpp)
+
+if (FILAMENT_SUPPORTS_WEBGPU)
+    list(APPEND PRIVATE_HDRS src/WgslExternalTextures.h)
+    list(APPEND SRCS src/WgslExternalTextures.cpp)
+endif ()
 
 # ==================================================================================================
 # Include and target definitions
@@ -154,17 +162,22 @@ endif()
 # ==================================================================================================
 # Tests
 # ==================================================================================================
-if (IS_HOST_PLATFORM)
+if (FILAMENT_BUILD_TESTING AND IS_HOST_PLATFORM)
     project(test_filamat)
     set(TARGET test_filamat)
     set(SRCS
             tests/test_filamat.cpp
             tests/test_argBufferFixup.cpp
             tests/test_clipDistanceFixup.cpp
-            tests/test_line_dictionary.cpp)
+            tests/test_line_dictionary.cpp
+            tests/test_variants.cpp)
+
+    if (FILAMENT_SUPPORTS_WEBGPU)
+        list(APPEND SRCS tests/test_wgslExternalTextures.cpp)
+    endif ()
 
     add_executable(${TARGET} ${SRCS})
     target_include_directories(${TARGET} PRIVATE src)
-    target_link_libraries(${TARGET} filamat gtest)
+    target_link_libraries(${TARGET} filamat filaflat SPIRV-Headers gtest)
     set_target_properties(${TARGET} PROPERTIES FOLDER Tests)
 endif()
