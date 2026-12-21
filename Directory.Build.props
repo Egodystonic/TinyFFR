@@ -5,6 +5,7 @@
   <PropertyGroup>
     <TffrRootNamespace>Egodystonic.TinyFFR</TffrRootNamespace>
     <TffrTargetFramework>net10.0</TffrTargetFramework>
+    <TffrWebTargetFramework>net11.0</TffrWebTargetFramework>
     <LangVersion>latest</LangVersion>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <Nullable>enable</Nullable>

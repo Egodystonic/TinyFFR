@@ -103,7 +103,16 @@ public sealed record RendererBuilderConfig {
 	public bool EnableMinimizedWindowFramePacing { get; init; } = true;
 
 	internal RenderingBackendApi GetActualRenderingApi() {
-		if (RenderingApi == RenderingBackendApi.WebGpu) return RenderingBackendApi.WebGpu;
+		if (OperatingSystem.IsBrowser()) {
+			if (RenderingApi is not (RenderingBackendApi.SystemRecommended or RenderingBackendApi.WebGpu)) {
+				throw new InvalidOperationException($"Rendering API '{RenderingApi}' is not supported in browser mode; only '{nameof(RenderingBackendApi.WebGpu)}' is available.");
+			}
+			return RenderingBackendApi.WebGpu;
+		}
+
+		if (RenderingApi == RenderingBackendApi.WebGpu) {
+			throw new InvalidOperationException($"Rendering API '{nameof(RenderingBackendApi.WebGpu)}' is only supported in the browser (via the Egodystonic.TinyFFR.Web package).");
+		}
 
 		if (OperatingSystem.IsMacOS()) {
 			if (RenderingApi is not (RenderingBackendApi.SystemRecommended or RenderingBackendApi.Metal)) {

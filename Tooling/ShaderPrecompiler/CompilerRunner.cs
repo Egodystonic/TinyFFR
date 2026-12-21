@@ -9,7 +9,7 @@ using System.Text;
 namespace Egodystonic.TinyFFR;
 
 static class CompilerRunner {
-	public static void Execute(string matcLocation, string destinationDir, string[] sourceFiles, string[] compiledObjectsToDelete) {
+	public static void Execute(string matcLocation, string destinationDir, string[] sourceFiles, string[] compiledObjectsToDelete, bool webTarget) {
 		Console.WriteLine();
 		Console.WriteLine();
 		Console.WriteLine("==================================================");
@@ -29,7 +29,7 @@ static class CompilerRunner {
 
 		Console.WriteLine();
 		Console.WriteLine("Compiling:");
-		CompileAll(matcLocation, destinationDir, processedFiles);
+		CompileAll(matcLocation, destinationDir, processedFiles, webTarget);
 
 		Console.WriteLine();
 		Console.WriteLine("Completed.");
@@ -240,7 +240,8 @@ static class CompilerRunner {
 		}
 	}
 
-	static void CompileAll(string matcLocation, string destinationDir, ProcessedFileContents[] files) {
+	static void CompileAll(string matcLocation, string destinationDir, ProcessedFileContents[] files, bool webTarget) {
+		var skippedWebVariants = new System.Collections.Concurrent.ConcurrentBag<string>();
 		var errorLock = new Lock();
 		var errorBuilder = new StringBuilder();
 		var tempFolder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Egodystonic", "TinyFFR", "ShaderPrecompiler");
@@ -254,10 +255,15 @@ static class CompilerRunner {
 			Parallel.ForEach(files, file => {
 				var tempFileName = file.DestinationFileName + ".txt";
 				var destFileName = Path.Combine(destinationDir, file.DestinationFileName);
-				File.WriteAllText(tempFileName, file.ProcessedContents);
-				var proc = Process.Start(matcLocation, $"-p desktop -a all -o \"{destFileName}\" \"{tempFileName}\"");
+				File.WriteAllText(tempFileName, webTarget ? file.ProcessedContents.Replace("featureLevel : 3", "featureLevel : 2") : file.ProcessedContents);
+				var proc = Process.Start(matcLocation, $"-p desktop {(webTarget ? "-a webgpu" : "-a opengl -a vulkan -a metal")} -o \"{destFileName}\" \"{tempFileName}\"");
 				proc.WaitForExit();
 				Console.WriteLine("\t\t\t" + file.DestinationFileName);
+				if (proc.ExitCode != 0 && webTarget) {
+					skippedWebVariants.Add(file.DestinationFileName);
+					if (File.Exists(destFileName)) File.Delete(destFileName);
+					return;
+				}
 				if (proc.ExitCode != 0) {
 					lock (errorLock) {
 						errorBuilder.AppendLine();
@@ -285,6 +291,11 @@ static class CompilerRunner {
 		finally {
 			lock (errorLock) {
 				Console.Write(errorBuilder.ToString());
+			}
+			if (!skippedWebVariants.IsEmpty) {
+				Console.WriteLine();
+				Console.WriteLine($"\tSkipped {skippedWebVariants.Count} web variant(s) that exceed the WebGPU sampler budget (TinyFFR falls back at runtime):");
+				foreach (var skipped in skippedWebVariants.OrderBy(v => v, StringComparer.Ordinal)) Console.WriteLine("\t\t" + skipped);
 			}
 		}
 	}

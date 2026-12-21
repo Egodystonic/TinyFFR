@@ -56,6 +56,7 @@ public sealed class LocalTinyFfrFactoryConfig {
 	/// The default value for <see cref="HeadlessMode"/>: <c>false</c>.
 	/// </summary>
 	public const bool DefaultHeadlessMode = false;
+	public static readonly bool DefaultBrowserMode = OperatingSystem.IsBrowser();
 
 	/// <summary>
 	/// The maximum amount of memory, in bytes, that TinyFFR keeps for reuse after data (e.g. a mesh, a texture, or a frame being read back)
@@ -186,6 +187,8 @@ public sealed class LocalTinyFfrFactoryConfig {
 	/// </para>
 	/// </remarks>
 	public bool HeadlessMode { get; init; } = DefaultHeadlessMode;
+
+	public bool BrowserMode { get; init; } = DefaultBrowserMode;
 
 	/// <summary>
 	/// The <see cref="ILogger"/> that TinyFFR will send its log output to while the factory is live.

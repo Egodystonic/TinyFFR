@@ -7,6 +7,7 @@ using Egodystonic.TinyFFR.Environment.Local;
 using Egodystonic.TinyFFR.Environment.Input;
 using Egodystonic.TinyFFR.Resources;
 using Egodystonic.TinyFFR.World;
+using Egodystonic.TinyFFR.Threading;
 
 namespace Egodystonic.TinyFFR.Rendering;
 
@@ -201,6 +202,15 @@ public readonly struct Renderer : IDisposableResource<Renderer, IRendererImplPro
 	[MethodImpl(MethodImplOptions.AggressiveInlining)]
 	public unsafe void CaptureScreenshot(delegate* managed<XYPair<int>, ReadOnlySpan<TexelRgba32>, void> handler, XYPair<int>? captureResolution = null, bool presentFrameTopToBottom = false) => Implementation.CaptureScreenshot(_handle, handler, captureResolution, presentFrameTopToBottom);
 
+	[MethodImpl(MethodImplOptions.AggressiveInlining)]
+	public TinyFfrAsyncOperation CaptureScreenshotAsync(ReadOnlySpan<char> bitmapFilePath, BitmapSaveConfig? saveConfig = null, XYPair<int>? captureResolution = null) => Implementation.CaptureScreenshotAsync(_handle, bitmapFilePath, saveConfig, captureResolution);
+
+	[MethodImpl(MethodImplOptions.AggressiveInlining)]
+	public TinyFfrAsyncOperation CaptureScreenshotAsync(Action<XYPair<int>, ReadOnlySpan<TexelRgba32>> handler, XYPair<int>? captureResolution = null, bool presentFrameTopToBottom = false) => Implementation.CaptureScreenshotAsync(_handle, handler, captureResolution, presentFrameTopToBottom);
+
+	[MethodImpl(MethodImplOptions.AggressiveInlining)]
+	public unsafe TinyFfrAsyncOperation CaptureScreenshotAsync(delegate* managed<XYPair<int>, ReadOnlySpan<TexelRgba32>, void> handler, XYPair<int>? captureResolution = null, bool presentFrameTopToBottom = false) => Implementation.CaptureScreenshotAsync(_handle, handler, captureResolution, presentFrameTopToBottom);
+
 	/// <summary>
 	/// Creates a <see cref="Ray"/> whose <see cref="Ray.StartPoint">StartPoint</see> starts at the requested <paramref name="pixelCoord"/>;
 	/// looking "out" in to the scene from the <see cref="TargetCamera"/>'s view.
@@ -307,6 +317,12 @@ public readonly struct Renderer : IDisposableResource<Renderer, IRendererImplPro
 	/// <seealso cref="CreateRayFromRenderSubAreaSurface"/>
 	[MethodImpl(MethodImplOptions.AggressiveInlining)]
 	public PixelPickResult? PickModelInstanceFromRenderSubAreaSurface(XYPair<int> pixelCoord, bool includeTransparentObjects = false, DiagonalOrientation2D coordOrigin = DiagonalOrientation2D.UpLeft, bool disableDpiScalingAdjustment = false) => Implementation.PickModelInstanceFromViewportSurface(_handle, pixelCoord, includeTransparentObjects, coordOrigin, disableDpiScalingAdjustment);
+
+	[MethodImpl(MethodImplOptions.AggressiveInlining)]
+	public TinyFfrAsyncOperation<PixelPickResult?> PickModelInstanceFromRenderSurfaceAsync(XYPair<int> pixelCoord, bool includeTransparentObjects = false, DiagonalOrientation2D coordOrigin = DiagonalOrientation2D.UpLeft, bool disableDpiScalingAdjustment = false) => Implementation.PickModelInstanceFromRenderSurfaceAsync(_handle, pixelCoord, includeTransparentObjects, coordOrigin, disableDpiScalingAdjustment);
+
+	[MethodImpl(MethodImplOptions.AggressiveInlining)]
+	public TinyFfrAsyncOperation<PixelPickResult?> PickModelInstanceFromRenderSubAreaSurfaceAsync(XYPair<int> pixelCoord, bool includeTransparentObjects = false, DiagonalOrientation2D coordOrigin = DiagonalOrientation2D.UpLeft, bool disableDpiScalingAdjustment = false) => Implementation.PickModelInstanceFromViewportSurfaceAsync(_handle, pixelCoord, includeTransparentObjects, coordOrigin, disableDpiScalingAdjustment);
 
 	/// <summary>
 	/// Returns where the given <paramref name="location"/> in the world appears on this renderer's output, in pixels relative to the target window/buffer, according to the <i>current</i> state of the <see cref="TargetCamera"/>;

@@ -332,7 +332,8 @@ sealed partial class LocalRendererBuilder : IRendererBuilder, IRendererImplProvi
 
 		_previousHandleId++;
 		var handle = new ResourceHandle<Renderer>(_previousHandleId);
-		_loadedRenderers.Add(handle, new(scene, camera, rtu, viewportData, config.AutoUpdateCameraAspectRatio, config.GpuSynchronizationFrameBufferCount, qualityConfig, null));
+		var gpuSynchronizationFrameBufferCount = _globals.InBrowserEnvironment ? RendererCreationConfig.MinGpuSynchronizationFrameBufferCount : config.GpuSynchronizationFrameBufferCount;
+		_loadedRenderers.Add(handle, new(scene, camera, rtu, viewportData, config.AutoUpdateCameraAspectRatio, gpuSynchronizationFrameBufferCount, qualityConfig, null));
 
 		_globals.StoreResourceNameOrDefaultIfEmpty(handle.Ident, config.Name, DefaultRendererName);
 
@@ -341,8 +342,8 @@ sealed partial class LocalRendererBuilder : IRendererBuilder, IRendererImplProvi
 		_globals.DependencyTracker.RegisterDependency(result, camera);
 		_globals.DependencyTracker.RegisterDependency(result, renderTarget);
 
-		if (config.GpuSynchronizationFrameBufferCount >= 0) {
-			LocalFrameSynchronizationManager.RegisterRenderer(handle, config.GpuSynchronizationFrameBufferCount); 
+		if (gpuSynchronizationFrameBufferCount >= 0) {
+			LocalFrameSynchronizationManager.RegisterRenderer(handle, gpuSynchronizationFrameBufferCount);
 		}
 
 		SetQualityConfig(handle, qualityConfig);
@@ -380,7 +381,10 @@ sealed partial class LocalRendererBuilder : IRendererBuilder, IRendererImplProvi
 	}
 
 	[MethodImpl(MethodImplOptions.AggressiveInlining)]
-	public void Render(ResourceHandle<Renderer> handle) => RenderInternal(handle, RenderOrdering.Standalone, RenderCompositionType.Standard, handle);
+	public void Render(ResourceHandle<Renderer> handle) {
+		if (_pendingAsyncPicks.Count > 0 || _pendingAsyncScreenshots.Count > 0) PollPendingAsyncCaptures();
+		RenderInternal(handle, RenderOrdering.Standalone, RenderCompositionType.Standard, handle);
+	}
 
 	bool RefreshViewportDimensionsIfRenderTargetSizeChanged(ResourceHandle<Renderer> handle, ref RendererData rendererData, ref ViewportData viewportData) {
 		var curTargetSize = rendererData.RenderTarget.ViewportDimensions;
@@ -428,7 +432,7 @@ sealed partial class LocalRendererBuilder : IRendererBuilder, IRendererImplProvi
 		if (initialRenderTarget.IsWindow) {
 			var curWindowSize = initialRenderTarget.ViewportDimensions;
 			if (curWindowSize.X <= 0 || curWindowSize.Y <= 0 || initialRenderTarget.AsWindow.IsMinimized) {
-				if (_config.EnableMinimizedWindowFramePacing && ordering is RenderOrdering.Standalone or RenderOrdering.First) {
+				if (_config.EnableMinimizedWindowFramePacing && !_globals.InBrowserEnvironment && ordering is RenderOrdering.Standalone or RenderOrdering.First) {
 					PaceSkippedWindowFrame(initialRenderTarget);
 				}
 				return;
@@ -576,6 +580,9 @@ sealed partial class LocalRendererBuilder : IRendererBuilder, IRendererImplProvi
 				LocalFrameSynchronizationManager.StallForGpuBacklogIfNecessary(fenceEmittingHandle, targetData.RendererPtr);
 				LocalFrameSynchronizationManager.EmitFenceAndCycleBuffer(fenceEmittingHandle);
 			}
+			else if (_globals.InBrowserEnvironment) {
+				LocalFrameSynchronizationManager.FlushAllPendingCallbacksHeadless();
+			}
 		}
 	}
 
@@ -608,6 +615,7 @@ sealed partial class LocalRendererBuilder : IRendererBuilder, IRendererImplProvi
 
 	public void WaitForGpu(ResourceHandle<Renderer> handle) {
 		ThrowIfThisOrHandleIsDisposed(handle);
+		if (_globals.InBrowserEnvironment) return;
 
 		var rendererData = _loadedRenderers[handle];
 		if (rendererData.EmitFences) {
@@ -856,6 +864,7 @@ sealed partial class LocalRendererBuilder : IRendererBuilder, IRendererImplProvi
 	public unsafe void CaptureScreenshot(ResourceHandle<Renderer> handle, ReadOnlySpan<char> bitmapFilePath, BitmapSaveConfig? saveConfig, XYPair<int>? captureResolution) {
 		ThrowIfThisOrHandleIsDisposed(handle);
 
+		ThrowIfBrowserMode("Synchronous screenshot capture", "CaptureScreenshotAsync");
 		var (buffer, renderer) = SetUpScreenshotCapture(handle, captureResolution);
 
 		try {
@@ -892,6 +901,7 @@ sealed partial class LocalRendererBuilder : IRendererBuilder, IRendererImplProvi
 		ArgumentNullException.ThrowIfNull(handler);
 		ThrowIfThisOrHandleIsDisposed(handle);
 
+		ThrowIfBrowserMode("Synchronous screenshot capture", "CaptureScreenshotAsync");
 		var (buffer, renderer) = SetUpScreenshotCapture(handle, captureResolution);
 		
 		try {
@@ -907,6 +917,7 @@ sealed partial class LocalRendererBuilder : IRendererBuilder, IRendererImplProvi
 	public unsafe void CaptureScreenshot(ResourceHandle<Renderer> handle, delegate*<XYPair<int>, ReadOnlySpan<TexelRgba32>, void> handler, XYPair<int>? captureResolution, bool lowestAddressesRepresentFrameTop) {
 		ThrowIfThisOrHandleIsDisposed(handle);
 
+		ThrowIfBrowserMode("Synchronous screenshot capture", "CaptureScreenshotAsync");
 		var (buffer, renderer) = SetUpScreenshotCapture(handle, captureResolution);
 
 		try {
@@ -1009,7 +1020,10 @@ sealed partial class LocalRendererBuilder : IRendererBuilder, IRendererImplProvi
 
 	public PixelPickResult? PickModelInstanceFromViewportSurface(ResourceHandle<Renderer> handle, XYPair<int> pixelCoord, bool includeTransparentObjects, DiagonalOrientation2D coordOrigin, bool disableDpiScalingAdjustment) {
 		ThrowIfThisOrHandleIsDisposed(handle);
+		return PickModelInstanceAtPhysicalViewportCoord(handle, ConvertViewportSurfaceCoordToPhysicalViewportCoord(handle, pixelCoord, coordOrigin, disableDpiScalingAdjustment), includeTransparentObjects);
+	}
 
+	XYPair<int> ConvertViewportSurfaceCoordToPhysicalViewportCoord(ResourceHandle<Renderer> handle, XYPair<int> pixelCoord, DiagonalOrientation2D coordOrigin, bool disableDpiScalingAdjustment) {
 		var rendererData = _loadedRenderers[handle];
 		var viewportSize = GetViewportPixelSize(handle);
 		var applyDpiScaling = rendererData.RenderTarget.IsWindow && !disableDpiScalingAdjustment;
@@ -1025,10 +1039,19 @@ sealed partial class LocalRendererBuilder : IRendererBuilder, IRendererImplProvi
 			pixelCoord = pixelCoord.ScaledByReal(curTargetSize / rendererData.RenderTarget.AsWindow.LogicalSize.Cast<float>());
 		}
 
-		return PickModelInstanceAtPhysicalViewportCoord(handle, pixelCoord, includeTransparentObjects);
+		return pixelCoord;
+	}
+
+	void ThrowIfBrowserMode(string operationDescription, string alternativeMemberName) {
+		if (!_globals.InBrowserEnvironment) return;
+		throw new NotSupportedException(
+			$"{operationDescription} is not supported in browser mode, because it waits for the GPU and the browser's single thread can not wait. " +
+			$"Use {alternativeMemberName} instead."
+		);
 	}
 
 	PixelPickResult? PickModelInstanceAtPhysicalViewportCoord(ResourceHandle<Renderer> handle, XYPair<int> viewportCoord, bool includeTransparentObjects) {
+		ThrowIfBrowserMode("Synchronous model-instance picking", "PickModelInstanceFromRenderSurfaceAsync");
 		var viewportSize = GetViewportPixelSize(handle);
 		if (viewportCoord.X < 0 || viewportCoord.Y < 0 || viewportCoord.X >= viewportSize.X || viewportCoord.Y >= viewportSize.Y) return default;
 
@@ -1615,6 +1638,7 @@ sealed partial class LocalRendererBuilder : IRendererBuilder, IRendererImplProvi
 	public void Dispose() {
 		if (_isDisposed) return;
 		try {
+			FaultAndDisposePendingAsyncCaptures();
 			lock (_loadedTargetDataMutationLock) {
 				_buildersWithPotentialLoadedTargets.Remove(this);
 			}

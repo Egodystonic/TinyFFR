@@ -4,14 +4,58 @@
     {
       "name": "webgpu-probe",
       "runtimeExecutable": "python3",
-      "runtimeArgs": ["-m", "http.server", "8765", "--bind", "127.0.0.1", "--directory", "/tmp/claude-1000/-home-ben-Documents-Egodystonic-TinyFFR-Repository/63cf5410-94f8-4b0b-9ead-7612f6826c24/scratchpad/webgpu_probe"],
+      "runtimeArgs": [
+        "-m",
+        "http.server",
+        "8765",
+        "--bind",
+        "127.0.0.1",
+        "--directory",
+        "/tmp/claude-1000/-home-ben-Documents-Egodystonic-TinyFFR-Repository/63cf5410-94f8-4b0b-9ead-7612f6826c24/scratchpad/webgpu_probe"
+      ],
       "port": 8765
     },
     {
       "name": "hello-cube-web",
       "runtimeExecutable": "python3",
-      "runtimeArgs": ["-m", "http.server", "8766", "--bind", "127.0.0.1", "--directory", "Testing/Web/TinyFFR.Web.HelloCube/bin/Debug/net11.0/publish/wwwroot"],
+      "runtimeArgs": [
+        "-m",
+        "http.server",
+        "8766",
+        "--bind",
+        "127.0.0.1",
+        "--directory",
+        "Testing/Web/TinyFFR.Web.HelloCube/bin/Debug/net11.0/publish/wwwroot"
+      ],
       "port": 8766
+    },
+    {
+      "name": "web-spike",
+      "runtimeExecutable": "python3",
+      "runtimeArgs": [
+        "-m",
+        "http.server",
+        "8767",
+        "--bind",
+        "127.0.0.1",
+        "--directory",
+        "/tmp/claude-1000/-home-ben-Documents-Egodystonic-TinyFFR-Repository/63cf5410-94f8-4b0b-9ead-7612f6826c24/scratchpad/spikes/swa/app/bin/Debug/net11.0/publish/wwwroot"
+      ],
+      "port": 8767
+    },
+    {
+      "name": "hello-cube-web-release",
+      "runtimeExecutable": "python3",
+      "runtimeArgs": [
+        "-m",
+        "http.server",
+        "8768",
+        "--bind",
+        "127.0.0.1",
+        "--directory",
+        "Testing/Web/TinyFFR.Web.HelloCube/bin/Release/net11.0/publish/wwwroot"
+      ],
+      "port": 8768
     }
   ]
 }

@@ -1,21 +1,22 @@
 <Project Sdk="Microsoft.NET.Sdk.WebAssembly">
 
 	<PropertyGroup>
-		<TargetFramework>net11.0</TargetFramework>
+		<TargetFramework>$(TffrWebTargetFramework)</TargetFramework>
 		<OutputType>Exe</OutputType>
 		<RootNamespace>Egodystonic.TinyFFR.Web.HelloCube</RootNamespace>
-		<WasmBuildNative>true</WasmBuildNative>
-		<WasmEnableThreads>false</WasmEnableThreads>
 		<CompressionEnabled>false</CompressionEnabled>
-		<TffrThirdPartyBuildOutputDir>$(MSBuildThisFileDirectory)../../../ThirdParty/build_output/</TffrThirdPartyBuildOutputDir>
-		<TffrWebLibDir>$(TffrThirdPartyBuildOutputDir)web/Release/lib/</TffrWebLibDir>
-		<WasmCachePath>$(TffrThirdPartyBuildOutputDir)emscripten_cache/</WasmCachePath>
-		<EmccExtraLDFlags>--use-port=$(TffrThirdPartyBuildOutputDir)filament_wasm/dawn/emdawnwebgpu_pkg/emdawnwebgpu.port.py -sMIN_WEBGL_VERSION=2 -sMAX_WEBGL_VERSION=2 -sFULL_ES3=1 -lGL</EmccExtraLDFlags>
+		<TinyFfrWebNativeDir>$(MSBuildThisFileDirectory)../../../ThirdParty/build_output/web/Release/lib/</TinyFfrWebNativeDir>
+		<TinyFfrWebJsLibraryDir>$(MSBuildThisFileDirectory)../../../ThirdParty/build_output/web/emdawnwebgpu/</TinyFfrWebJsLibraryDir>
 	</PropertyGroup>
 
+	<Import Project="../../../Integrations/TinyFFR.Web/buildTransitive/Egodystonic.TinyFFR.Web.props" />
+
 	<ItemGroup>
-		<ProjectReference Include="../../../TinyFFR/TinyFFR.csproj" />
-		<NativeFileReference Include="$(TffrWebLibDir)*.a" />
+		<ProjectReference Include="../../../Integrations/TinyFFR.Web/TinyFFR.Web.csproj" />
+	</ItemGroup>
+
+	<ItemGroup>
+		<WasmFilesToIncludeInFileSystem Include="models/BoxTextured.glb" />
 	</ItemGroup>
 
 </Project>

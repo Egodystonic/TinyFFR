@@ -27,12 +27,13 @@ sealed class LocalFactoryGlobalObjectGroup {
 	public LocalAssetBakery Bakery => _bakery;
 	public bool InEnhancedSecurityEnvironment { get; }
 	public bool InHeadlessEnvironment { get; }
-	
+	public bool InBrowserEnvironment { get; }
+
 	public IJobExecutionFacade SynchronousWorkScheduler => IJobExecutionFacade.Synchronous;
 	public IJobExecutionFacade ThreadPoolWorkScheduler => _threadPool;
 	public IPrimaryThreadDispatcher PrimaryThreadDispatcher => _threadPool;
 
-	public LocalFactoryGlobalObjectGroup(LocalTinyFfrFactory factory, CooperativeThreadPool threadPool, ArrayPoolBackedMap<ResourceIdent, ManagedStringPool.RentedStringHandle> resourceNameMap, IResourceDependencyTracker dependencyTracker, ManagedStringPool stringPool, HeapPool heapPool, DeferredRef<LocalResourceGroupImplProvider> resourceGroupProviderRef, DeferredRef<LocalAssetBakery> bakeryRef, bool inEnhancedSecurityEnvironment, bool inHeadlessEnvironment) {
+	public LocalFactoryGlobalObjectGroup(LocalTinyFfrFactory factory, CooperativeThreadPool threadPool, ArrayPoolBackedMap<ResourceIdent, ManagedStringPool.RentedStringHandle> resourceNameMap, IResourceDependencyTracker dependencyTracker, ManagedStringPool stringPool, HeapPool heapPool, DeferredRef<LocalResourceGroupImplProvider> resourceGroupProviderRef, DeferredRef<LocalAssetBakery> bakeryRef, bool inEnhancedSecurityEnvironment, bool inHeadlessEnvironment, bool inBrowserEnvironment) {
 		ArgumentNullException.ThrowIfNull(factory);
 		ArgumentNullException.ThrowIfNull(threadPool);
 		ArgumentNullException.ThrowIfNull(resourceNameMap);
@@ -51,6 +52,7 @@ sealed class LocalFactoryGlobalObjectGroup {
 		_bakery = bakeryRef;
 		InEnhancedSecurityEnvironment = inEnhancedSecurityEnvironment;
 		InHeadlessEnvironment = inHeadlessEnvironment;
+		InBrowserEnvironment = inBrowserEnvironment;
 	}
 
 	public void StoreResourceNameOrDefaultIfEmpty(ResourceIdent ident, ReadOnlySpan<char> name, ReadOnlySpan<char> fallbackStart) {

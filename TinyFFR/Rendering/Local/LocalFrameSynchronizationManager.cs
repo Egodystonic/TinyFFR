@@ -120,7 +120,7 @@ static unsafe class LocalFrameSynchronizationManager {
 	public static void FlushAllPendingCallbacksHeadless() => FlushAllPendingCallbacks();
 
 	static void FlushAllPendingCallbacks() {
-		StallForPendingCallbacks().ThrowIfFailure();
+		if (!LocalNativeUtils.IsBrowserModeActive) StallForPendingCallbacks().ThrowIfFailure();
 		if (IsInOpenFrameScope) return;
 
 		foreach (var callback in _unassignedCallbacks) callback.Invoke();
@@ -143,8 +143,10 @@ static unsafe class LocalFrameSynchronizationManager {
 	}
 
 	static void ExecuteUnassignedCallbacksBehindImmediateFence() {
-		CreateGpuFence(out var immediateFenceHandle).ThrowIfFailure();
-		ExecuteFence(immediateFenceHandle);
+		if (!LocalNativeUtils.IsBrowserModeActive) {
+			CreateGpuFence(out var immediateFenceHandle).ThrowIfFailure();
+			ExecuteFence(immediateFenceHandle);
+		}
 
 		foreach (var callback in _unassignedCallbacks) callback.Invoke();
 		_unassignedCallbacks.Clear();

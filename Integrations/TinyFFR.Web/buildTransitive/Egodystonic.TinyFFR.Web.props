@@ -1,0 +1,21 @@
+<Project>
+
+  <PropertyGroup Condition="'$(UsingMicrosoftNETSdkWebAssembly)' == 'true'">
+    <TinyFfrWebNativeDir Condition="'$(TinyFfrWebNativeDir)' == ''">$(MSBuildThisFileDirectory)..\native\browser-wasm\</TinyFfrWebNativeDir>
+    <TinyFfrWebJsLibraryDir Condition="'$(TinyFfrWebJsLibraryDir)' == ''">$(TinyFfrWebNativeDir)emdawnwebgpu\</TinyFfrWebJsLibraryDir>
+    <WasmBuildNative Condition="'$(WasmBuildNative)' == ''">true</WasmBuildNative>
+    <EmccExtraLDFlags>$(EmccExtraLDFlags) --js-library "$(TinyFfrWebJsLibraryDir)library_webgpu_enum_tables.js" --js-library "$(TinyFfrWebJsLibraryDir)library_webgpu_generated_struct_info.js" --js-library "$(TinyFfrWebJsLibraryDir)library_webgpu_generated_sig_info.js" --js-library "$(TinyFfrWebJsLibraryDir)library_webgpu.js"</EmccExtraLDFlags>
+  </PropertyGroup>
+
+  <ItemGroup Condition="'$(UsingMicrosoftNETSdkWebAssembly)' == 'true'">
+    <NativeFileReference Include="$(TinyFfrWebNativeDir)*.a" />
+    <RuntimeHostConfigurationOption Include="Egodystonic.TinyFFR.RemoveBuiltInMaterialPackages" Value="true" Trim="true" />
+  </ItemGroup>
+
+  <Target Name="TinyFfrWebValidateProject" BeforeTargets="Build" Condition="'$(UsingMicrosoftNETSdkWebAssembly)' == 'true'">
+    <Error Condition="'$(WasmEnableThreads)' == 'true'" Text="Egodystonic.TinyFFR.Web does not support multithreaded WebAssembly yet. Remove WasmEnableThreads=true from your project." />
+    <Error Condition="'$(WasmEnableSIMD)' == 'false'" Text="Egodystonic.TinyFFR.Web's native libraries require WebAssembly SIMD. Remove WasmEnableSIMD=false from your project." />
+    <Error Condition="'$(TargetFrameworkVersion)' != 'v11.0'" Text="Egodystonic.TinyFFR.Web requires a net11.0 browser project, because its native libraries are built with the Emscripten version that ships with .NET 11." />
+  </Target>
+
+</Project>

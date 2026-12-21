@@ -7,6 +7,7 @@ using Egodystonic.TinyFFR.Assets.Materials;
 using Egodystonic.TinyFFR.Interop;
 using Egodystonic.TinyFFR.Rendering.Local;
 using Egodystonic.TinyFFR.Resources.Memory;
+using Microsoft.Extensions.Logging;
 
 namespace Egodystonic.TinyFFR.Factory.Local;
 
@@ -33,6 +34,8 @@ static unsafe class LocalNativeUtils {
 	static bool _sdlInitialized = false;
 	static nuint _nextTemporaryBufferId = 0;
 	static int _bufferDeallocationDepth = 0;
+
+	public static bool IsBrowserModeActive { get; set; }
 
 	[DllImport(NativeLibName, EntryPoint = "get_err_buffer")]
 	static extern byte* GetErrorBuffer();
@@ -112,6 +115,7 @@ static unsafe class LocalNativeUtils {
 		var pool = allocator.GpuHoldingBufferPool;
 		if (pool.CurrentlyLeasedTotalBytes + sizeBytes <= allocator.GpuHoldingBufferFlushThresholdBytes) return;
 		FlushPendingUploads(false).ThrowIfFailure();
+		if (IsBrowserModeActive) return;
 		var stallThreshold = Int64.Max(allocator.GpuHoldingBufferStallThresholdBytes, 2L * sizeBytes);
 		if (LocalFrameSynchronizationManager.IsInOpenFrameScope || pool.CurrentlyLeasedTotalBytes + sizeBytes <= stallThreshold) return;
 		FlushPendingUploads(true).ThrowIfFailure();
@@ -129,18 +133,19 @@ static unsafe class LocalNativeUtils {
 
 #pragma warning disable CA1031 // Warning against general catch clause - necessary to stop user logging provider causing an exception here because the UnmanagedCallersOnly attribute means the whole app will tear down without much explanation
 		try {
+			var logLevel = level switch {
+				NativeLogLevelVerbose => LogLevel.Trace,
+				NativeLogLevelDebug => LogLevel.Debug,
+				NativeLogLevelWarning => LogLevel.Warning,
+				NativeLogLevelError => LogLevel.Error,
+				NativeLogLevelInfo => LogLevel.Information,
+				_ => LogLevel.Warning
+			};
+			if (!Log.IsEnabled(logLevel)) return;
+
 			var trimmedUtf8Span = MemoryMarshal.CreateReadOnlySpanFromNullTerminated(message);
 			while (trimmedUtf8Span.Length > 0 && (trimmedUtf8Span[^1] == (byte) '\n' || trimmedUtf8Span[^1] == (byte) '\r')) trimmedUtf8Span = trimmedUtf8Span[..^1];
-			var messageText = Encoding.UTF8.GetString(trimmedUtf8Span);
-
-			switch (level) {
-				case NativeLogLevelVerbose: Log.Trace(messageText); break;
-				case NativeLogLevelDebug: Log.Debug(messageText); break;
-				case NativeLogLevelWarning: Log.Warning(messageText); break;
-				case NativeLogLevelError: Log.Error(messageText); break;
-				case NativeLogLevelInfo: Log.Info(messageText); break;
-				default: Log.Warning(messageText); break;
-			}
+			Log.EmitMessage(logLevel, Encoding.UTF8.GetString(trimmedUtf8Span));
 		}
 		// ReSharper disable once EmptyGeneralCatchClause
 		catch { }

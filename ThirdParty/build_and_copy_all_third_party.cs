@@ -44,6 +44,12 @@ var webGpuRequested = Environment.GetCommandLineArgs().Any(a => a.Equals(WebGpuA
 var filamentWebGpuCmakeArg = !webGpuRequested ? "" : OperatingSystem.IsLinux() ? "-DFILAMENT_SUPPORTS_WEBGPU=ON -DDAWN_USE_X11=OFF " : "-DFILAMENT_SUPPORTS_WEBGPU=ON ";
 var filamentWebGpuBuildShArg = webGpuRequested ? "-W " : "";
 
+const string WebArg = "web";
+const string WebOutputDirName = "web";
+const string WebCompileFlags = "-fwasm-exceptions -sWASM_LEGACY_EXCEPTIONS=0 -msimd128 -Wno-unused-template";
+var webRequested = Environment.GetCommandLineArgs().Any(a => a.Equals(WebArg, StringComparison.OrdinalIgnoreCase));
+string[] webFilamentTargets = ["filament", "backend", "utils", "filabridge", "filaflat", "geometry", "ibl", "image", "ktxreader", "zstd"];
+
 //		Assimp
 if (OperatingSystem.IsMacOS()) {
 	commandLists[LibAssimp].AddRange(
@@ -246,6 +252,16 @@ else {
 Console.WriteLine($"Filament WebGPU backend: {(webGpuRequested ? "included" : "not included")} (pass '{WebGpuArg}' to include it).");
 
 // 3 -- Execute according to commandline
+if (webRequested) {
+	if (!OperatingSystem.IsLinux()) throw new InvalidOperationException("The web build is only supported on Linux.");
+	foreach (var configuration in configurations) {
+		if (commandLineConfigArg != null && configuration != commandLineConfigArg) continue;
+		BuildWeb(configuration);
+	}
+	Console.WriteLine("Script completed successfully.");
+	return;
+}
+
 if (commandLineStepArg == null || commandLineStepArg == BuildStep) {
 	foreach (var configuration in configurations) {
 		if (commandLineConfigArg != null && configuration != commandLineConfigArg) continue;
@@ -463,6 +479,164 @@ void CopyDirectory(string interimInstallRootDir, string destinationRootDir, stri
 
 	foreach (var subDir in sourceDirInfo.GetDirectories()) {
 		CopyDirectory(interimInstallRootDir, destinationRootDir, Path.GetRelativePath(interimInstallRootDir, subDir.FullName), relativeFilePathMutator);
+	}
+}
+
+void BuildWeb(string configuration) {
+	Console.WriteLine();
+	Console.WriteLine($"===============================================");
+	Console.WriteLine($"BUILD | WEB | {configuration}");
+	Console.WriteLine($"===============================================");
+
+	var webRoot = Path.Combine(interimBuildOutputDir, WebOutputDirName);
+	var emsdkToolsDir = PrepareEmscriptenEnvironment(webRoot);
+	var filamentRepoDir = GetThirdPartyRepoRootPath(LibFilament);
+	var importExecutablesFile = Path.Combine(filamentRepoDir, $"ImportExecutables-{configuration}.cmake");
+	if (!File.Exists(importExecutablesFile)) {
+		throw new InvalidOperationException(
+			$"'{importExecutablesFile}' does not exist. The web build needs WebGPU-capable Filament host tools; " +
+			$"build desktop Filament with WebGPU first: dotnet run build_and_copy_all_third_party.cs -- {LibFilament} {configuration.ToLowerInvariant()} {WebGpuArg}"
+		);
+	}
+
+	var libOutputDir = Path.Combine(webRoot, configuration, "lib");
+	var headersOutputDir = Path.Combine(webRoot, configuration, "headers");
+	if (Directory.Exists(libOutputDir)) {
+		foreach (var staleLib in Directory.GetFiles(libOutputDir, "*.a")) {
+			if (!Path.GetFileName(staleLib).Equals("TinyFFR.Native.a", StringComparison.Ordinal)) File.Delete(staleLib);
+		}
+	}
+	Directory.CreateDirectory(libOutputDir);
+	Directory.CreateDirectory(headersOutputDir);
+
+	var dawnBuildDir = Path.Combine(webRoot, "dawn");
+	var portPackageDir = Path.Combine(dawnBuildDir, "emdawnwebgpu_pkg");
+	if (!File.Exists(Path.Combine(dawnBuildDir, "build.ninja"))) {
+		RunWebCommand(dawnBuildDir, "emcmake",
+			$"cmake \"{Path.Combine(filamentRepoDir, "third_party", "dawn")}\" -G Ninja -DCMAKE_BUILD_TYPE=Release " +
+			$"-DDAWN_ABSEIL_DIR=\"{Path.Combine(filamentRepoDir, "third_party", "abseil")}\" -DDAWN_BUILD_TESTS=OFF -DDAWN_BUILD_SAMPLES=OFF " +
+			$"-DDAWN_BUILD_PROTOBUF=OFF -DDAWN_SUPPORTS_CXX_MODULES=OFF -DTINT_BUILD_TESTS=OFF -DTINT_BUILD_BENCHMARKS=OFF"
+		);
+	}
+	RunWebCommand(dawnBuildDir, "cmake", "--build . --target emdawnwebgpu_pkg");
+
+	var portSourceDir = Path.Combine(portPackageDir, "webgpu", "src");
+	var portJsOutputDir = Path.Combine(webRoot, "emdawnwebgpu");
+	Directory.CreateDirectory(portJsOutputDir);
+	foreach (var jsFile in Directory.GetFiles(portSourceDir, "*.js")) {
+		File.Copy(jsFile, Path.Combine(portJsOutputDir, Path.GetFileName(jsFile)), overwrite: true);
+	}
+	var portObjectDir = Path.Combine(webRoot, configuration, "emdawnwebgpu_obj");
+	RunWebCommand(portObjectDir, "em++",
+		$"-c \"{Path.Combine(portSourceDir, "webgpu.cpp")}\" -o webgpu.o -std=c++20 -O2 -DNDEBUG -fno-exceptions -msimd128 " +
+		$"-isystem \"{Path.Combine(portPackageDir, "webgpu", "include")}\""
+	);
+	RunWebCommand(portObjectDir, "emar", $"rcs \"{Path.Combine(libOutputDir, "libemdawnwebgpu.a")}\" webgpu.o");
+
+	var filamentBuildDir = Path.Combine(webRoot, LibFilament, configuration);
+	var portFile = Path.Combine(portPackageDir, "emdawnwebgpu.port.py");
+	if (!File.Exists(Path.Combine(filamentBuildDir, "build.ninja"))) {
+		var toolchainFile = Path.Combine(emsdkToolsDir, "emscripten", "cmake", "Modules", "Platform", "Emscripten.cmake");
+		RunWebCommand(filamentBuildDir, "cmake",
+			$"-G Ninja -DCMAKE_TOOLCHAIN_FILE=\"{toolchainFile}\" -DCMAKE_BUILD_TYPE={configuration} " +
+			$"-DWASM=1 -DFILAMENT_SUPPORTS_WEBGPU=ON -DFILAMENT_SUPPORTS_OPENGL=OFF -DFILAMENT_SKIP_SAMPLES=ON -DTFFR_WASM_DESKTOP_SHADER_MODEL=ON " +
+			$"\"-DCMAKE_CXX_FLAGS=--use-port={portFile} {WebCompileFlags}\" \"-DCMAKE_C_FLAGS=--use-port={portFile} {WebCompileFlags}\" " +
+			$"\"{filamentRepoDir}\""
+		);
+	}
+	RunWebCommand(filamentBuildDir, "ninja", String.Join(' ', webFilamentTargets));
+	foreach (var target in webFilamentTargets) {
+		var builtLib = Directory.GetFiles(filamentBuildDir, $"lib{target}.a", SearchOption.AllDirectories).FirstOrDefault()
+			?? throw new InvalidOperationException($"Could not find built web library 'lib{target}.a' under '{filamentBuildDir}'.");
+		File.Copy(builtLib, Path.Combine(libOutputDir, Path.GetFileName(builtLib)), overwrite: true);
+	}
+
+	BuildWebCMakeLib(webRoot, configuration, LibSdl, libOutputDir, Path.Combine(headersOutputDir, "sdl"), "SDL2",
+		"-DSDL_SHARED=OFF -DSDL_STATIC=ON -DSDL_TEST=OFF -DSDL_THREADS=OFF"
+	);
+	BuildWebCMakeLib(webRoot, configuration, LibAssimp, libOutputDir, Path.Combine(headersOutputDir, "assimp"), "assimp",
+		"-DBUILD_SHARED_LIBS=OFF -DASSIMP_BUILD_TESTS=OFF -DASSIMP_BUILD_ASSIMP_TOOLS=OFF -DASSIMP_BUILD_SAMPLES=OFF -DASSIMP_BUILD_ZLIB=ON " +
+		"-DASSIMP_INSTALL=ON -DASSIMP_WARNINGS_AS_ERRORS=OFF -DASSIMP_INSTALL_PDB=OFF"
+	);
+
+	Console.WriteLine($"Web libraries written to '{libOutputDir}'.");
+	Console.WriteLine($"Web headers written to '{headersOutputDir}'.");
+	Console.WriteLine($"WebGPU JS libraries written to '{portJsOutputDir}'.");
+	Console.WriteLine($"Finished web build for {configuration}.");
+}
+
+void BuildWebCMakeLib(string webRoot, string configuration, string lib, string libOutputDir, string headersDestinationDir, string installedHeaderSubDir, string cmakeArgs) {
+	var buildDir = Path.Combine(webRoot, lib, configuration);
+	var installDir = Path.Combine(buildDir, InterimInstallDirName);
+	if (!File.Exists(Path.Combine(buildDir, "build.ninja"))) {
+		RunWebCommand(buildDir, "emcmake",
+			$"cmake \"{GetThirdPartyRepoRootPath(lib)}\" -G Ninja -DCMAKE_BUILD_TYPE={configuration} -DCMAKE_INSTALL_PREFIX=\"{installDir}\" " +
+			$"{cmakeArgs} \"-DCMAKE_C_FLAGS={WebCompileFlags}\" \"-DCMAKE_CXX_FLAGS={WebCompileFlags}\""
+		);
+	}
+	RunWebCommand(buildDir, "cmake", "--build . --target install");
+
+	foreach (var builtLib in Directory.GetFiles(Path.Combine(installDir, "lib"), "*.a")) {
+		if (Path.GetFileName(builtLib).Contains("main", StringComparison.OrdinalIgnoreCase)) continue;
+		File.Copy(builtLib, Path.Combine(libOutputDir, Path.GetFileName(builtLib)), overwrite: true);
+	}
+	if (Directory.Exists(headersDestinationDir)) Directory.Delete(headersDestinationDir, true);
+	CopyDirectoryContents(Path.Combine(installDir, "include", installedHeaderSubDir), headersDestinationDir);
+}
+
+string PrepareEmscriptenEnvironment(string webRoot) {
+	var emsdkToolsDir = Environment.GetEnvironmentVariable("EMSDK_PATH");
+	var packsDir = Path.GetFullPath(Path.Combine(System.Runtime.InteropServices.RuntimeEnvironment.GetRuntimeDirectory(), "..", "..", "..", "packs"));
+	string FindPackToolsDir(string packKind) {
+		var packDir = Directory.GetDirectories(packsDir, $"Microsoft.NET.Runtime.Emscripten.*.{packKind}.linux-x64")
+			.OrderByDescending(d => d, StringComparer.Ordinal)
+			.FirstOrDefault()
+			?? throw new InvalidOperationException($"Could not find the Emscripten {packKind} pack under '{packsDir}'. Install it with: dotnet workload install wasm-tools");
+		var versionDir = Directory.GetDirectories(packDir).OrderByDescending(d => d, StringComparer.Ordinal).First();
+		return Path.Combine(versionDir, "tools");
+	}
+
+	if (String.IsNullOrWhiteSpace(emsdkToolsDir)) emsdkToolsDir = FindPackToolsDir("Sdk");
+	var nodeExecutable = Path.Combine(FindPackToolsDir("Node"), "bin", "node");
+	var frozenCacheDir = Path.Combine(FindPackToolsDir("Cache"), "emscripten", "cache");
+	var writableCacheDir = Path.Combine(webRoot, "emscripten_cache");
+	if (!File.Exists(Path.Combine(writableCacheDir, "sysroot_install.stamp"))) {
+		Console.WriteLine($"Seeding writable Emscripten cache '{writableCacheDir}' from '{frozenCacheDir}'...");
+		CopyDirectoryContents(frozenCacheDir, writableCacheDir);
+	}
+
+	Environment.SetEnvironmentVariable("CC", null);
+	Environment.SetEnvironmentVariable("CXX", null);
+	Environment.SetEnvironmentVariable("CXXFLAGS", null);
+	Environment.SetEnvironmentVariable("EMSDK_PATH", emsdkToolsDir);
+	Environment.SetEnvironmentVariable("DOTNET_EMSCRIPTEN_LLVM_ROOT", Path.Combine(emsdkToolsDir, "bin"));
+	Environment.SetEnvironmentVariable("DOTNET_EMSCRIPTEN_BINARYEN_ROOT", emsdkToolsDir);
+	Environment.SetEnvironmentVariable("DOTNET_EMSCRIPTEN_NODE_JS", nodeExecutable);
+	Environment.SetEnvironmentVariable("EM_CACHE", writableCacheDir);
+	Environment.SetEnvironmentVariable("EM_FROZEN_CACHE", "0");
+	Environment.SetEnvironmentVariable("EMCC_CFLAGS", "-Wno-unused-template");
+	Environment.SetEnvironmentVariable("PATH", $"{Path.Combine(emsdkToolsDir, "emscripten")}:{Path.Combine(emsdkToolsDir, "bin")}:{Environment.GetEnvironmentVariable("PATH")}");
+	Console.WriteLine($"Using Emscripten from '{emsdkToolsDir}'.");
+	return emsdkToolsDir;
+}
+
+void RunWebCommand(string workingDir, string command, string args) {
+	Directory.CreateDirectory(workingDir);
+	Console.WriteLine();
+	Console.WriteLine($"[{workingDir}] > {command} {args}");
+	var startInfo = new ProcessStartInfo(command, args) { WorkingDirectory = workingDir };
+	var process = Process.Start(startInfo) ?? throw new InvalidOperationException($"Could not start '{command}'.");
+	process.WaitForExit();
+	if (process.ExitCode != 0) throw new InvalidOperationException($"'{command}' exited with code 0x{process.ExitCode:X}.");
+}
+
+void CopyDirectoryContents(string sourceDir, string destinationDir) {
+	Directory.CreateDirectory(destinationDir);
+	foreach (var file in Directory.GetFiles(sourceDir)) {
+		File.Copy(file, Path.Combine(destinationDir, Path.GetFileName(file)), overwrite: true);
+	}
+	foreach (var subDir in Directory.GetDirectories(sourceDir)) {
+		CopyDirectoryContents(subDir, Path.Combine(destinationDir, Path.GetFileName(subDir)));
 	}
 }
 

@@ -10,6 +10,11 @@ namespace Egodystonic.TinyFFR.Resources;
 
 static unsafe class EmbeddedResourceResolver {
 	const string RootResourceNamespace = "Egodystonic.TinyFFR.";
+	const string BuiltInMaterialPackageResourcePrefix = "Assets.Materials.Local.Shaders.CompiledObjects.";
+	const string BrowserResourceOverrideAssemblyName = "TinyFFR.Web";
+
+	static System.Reflection.Assembly? _browserResourceOverrideAssembly;
+	static bool _browserResourceOverrideAssemblyResolved;
 
 	public readonly record struct ResourceDataRef(UIntPtr DataPtr, int DataLenBytes) {
 		public Span<byte> AsSpan => new((void*) DataPtr, DataLenBytes);
@@ -22,10 +27,27 @@ static unsafe class EmbeddedResourceResolver {
 		lock (_loadedResourcesLock) return GetResourceWhileLocked(resourceName);
 	}
 
+	static System.IO.Stream? OpenResourceStream(string resourceName) {
+		if (OperatingSystem.IsBrowser() && resourceName.StartsWith(BuiltInMaterialPackageResourcePrefix, StringComparison.Ordinal)) {
+			if (!_browserResourceOverrideAssemblyResolved) {
+				_browserResourceOverrideAssemblyResolved = true;
+				try {
+					_browserResourceOverrideAssembly = System.Reflection.Assembly.Load(BrowserResourceOverrideAssemblyName);
+				}
+				catch (System.IO.FileNotFoundException) {
+					_browserResourceOverrideAssembly = null;
+				}
+			}
+			var overrideStream = _browserResourceOverrideAssembly?.GetManifestResourceStream(RootResourceNamespace + resourceName);
+			if (overrideStream != null) return overrideStream;
+		}
+		return typeof(EmbeddedResourceResolver).Assembly.GetManifestResourceStream(RootResourceNamespace + resourceName);
+	}
+
 	static ResourceDataRef GetResourceWhileLocked(string resourceName) {
 		if (_loadedResources.TryGetValue(resourceName, out var cachedResource)) return cachedResource;
 
-		using var stream = typeof(EmbeddedResourceResolver).Assembly.GetManifestResourceStream(RootResourceNamespace + resourceName)
+		using var stream = OpenResourceStream(resourceName)
 						?? throw new InvalidOperationException($"Resource '{resourceName}' not found in assembly (this is a bug in TinyFFR).");
 
 		if (resourceName.EndsWith(".zip", StringComparison.Ordinal)) {

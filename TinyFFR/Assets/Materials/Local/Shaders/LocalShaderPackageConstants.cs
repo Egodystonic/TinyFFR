@@ -267,6 +267,9 @@ static class LocalShaderPackageConstants {
 		}
 
 		public string GetShaderResourceName(bool supportsEffects, Flags flags, AlphaModeVariant alphaMode, RefractionQualityVariant refractionQuality, RefractionTypeVariant refractionType) {
+			if (OperatingSystem.IsBrowser() && supportsEffects && refractionQuality == RefractionQualityVariant.High && flags == (Flags.Anisotropy | Flags.Emissive | Flags.Normals | Flags.Orm)) {
+				refractionQuality = RefractionQualityVariant.Low;
+			}
 			return _resourceNameMap[(supportsEffects, flags, alphaMode, refractionQuality, refractionType)];
 		}
 

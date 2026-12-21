@@ -7,6 +7,7 @@ using System;
 using Egodystonic.TinyFFR.Environment.Input;
 using Egodystonic.TinyFFR.Environment.Local;
 using Egodystonic.TinyFFR.World;
+using Egodystonic.TinyFFR.Threading;
 
 namespace Egodystonic.TinyFFR.Rendering;
 
@@ -58,6 +59,11 @@ public interface IRendererImplProvider : IDisposableResourceImplProvider<Rendere
 	/// Invoked via <see cref="Renderer"/>'s function-pointer overload of <see cref="Renderer.CaptureScreenshot(Action{XYPair{int},ReadOnlySpan{TexelRgba32}},XYPair{int}?,bool)">CaptureScreenshot</see>.
 	/// </summary>
 	unsafe void CaptureScreenshot(ResourceHandle<Renderer> handle, delegate* managed<XYPair<int>, ReadOnlySpan<TexelRgba32>, void> handler, XYPair<int>? captureResolution, bool lowestAddressesRepresentFrameTop);
+	TinyFfrAsyncOperation CaptureScreenshotAsync(ResourceHandle<Renderer> handle, ReadOnlySpan<char> bitmapFilePath, BitmapSaveConfig? saveConfig, XYPair<int>? captureResolution);
+	TinyFfrAsyncOperation CaptureScreenshotAsync(ResourceHandle<Renderer> handle, Action<XYPair<int>, ReadOnlySpan<TexelRgba32>> handler, XYPair<int>? captureResolution, bool lowestAddressesRepresentFrameTop);
+	unsafe TinyFfrAsyncOperation CaptureScreenshotAsync(ResourceHandle<Renderer> handle, delegate* managed<XYPair<int>, ReadOnlySpan<TexelRgba32>, void> handler, XYPair<int>? captureResolution, bool lowestAddressesRepresentFrameTop);
+	TinyFfrAsyncOperation<PixelPickResult?> PickModelInstanceFromRenderSurfaceAsync(ResourceHandle<Renderer> handle, XYPair<int> pixelCoord, bool includeTransparentObjects, DiagonalOrientation2D coordOrigin, bool disableDpiScalingAdjustment);
+	TinyFfrAsyncOperation<PixelPickResult?> PickModelInstanceFromViewportSurfaceAsync(ResourceHandle<Renderer> handle, XYPair<int> pixelCoord, bool includeTransparentObjects, DiagonalOrientation2D coordOrigin, bool disableDpiScalingAdjustment);
 	/// <summary>
 	/// Invoked via <see cref="Renderer.CreateRayFromRenderSurface"/>.
 	/// </summary>

@@ -104,7 +104,7 @@ sealed class LocalBuiltInTexturePathLibrary : IBuiltInTexturePathLibrary {
 		var filePathAfterBuiltInPrefix = filePath[Tex.Length..];
 
 		return filePathAfterBuiltInPrefix switch {
-			"uv_testing" => (EmbeddedResourceResolver.GetResource("Assets.uvtex.bin"), false, (2048, 2048)),
+			"uv_testing" => (EmbeddedResourceResolver.GetResource("Assets.uvtex.zip"), false, (2048, 2048)),
 			_ => null
 		};
 	}

@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk.WebAssembly">
+
+  <PropertyGroup>
+    <TargetFramework>$(TffrWebTargetFramework)</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <RootNamespace>$(TffrRootNamespace).Testing.Nupkg.Web</RootNamespace>
+    <RestoreAdditionalProjectSources>../local_packages/</RestoreAdditionalProjectSources>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Egodystonic.TinyFFR.Web" Version="$(TffrNugetTestingReferenceVersion)" />
+  </ItemGroup>
+
+</Project>

@@ -140,6 +140,12 @@ public sealed class LocalTinyFfrFactory : ILocalTinyFfrFactory, ILocalGpuHolding
 		if (_instance != null) throw new InvalidOperationException($"Only one {nameof(LocalTinyFfrFactory)} may be live at any given time. Dispose the previous instance before creating another one.");
 
 		factoryConfig ??= new();
+		if (factoryConfig.BrowserMode && factoryConfig.ThreadingConfig.WorkerThreadCount is > 0) {
+			throw new ArgumentException(
+				$"Worker threads are not supported in browser mode; {nameof(ThreadingConfig.WorkerThreadCount)} must be null or 0.",
+				nameof(factoryConfig)
+			);
+		}
 		if (factoryConfig.UploadMemoryBufferStallThresholdBytes < factoryConfig.UploadMemoryBufferFlushThresholdBytes) {
 			throw new ArgumentException(
 				$"{nameof(LocalTinyFfrFactoryConfig.UploadMemoryBufferStallThresholdBytes)} ({factoryConfig.UploadMemoryBufferStallThresholdBytes}) must not be less than " +
@@ -160,6 +166,8 @@ public sealed class LocalTinyFfrFactory : ILocalTinyFfrFactory, ILocalGpuHolding
 			LocalFileSystemUtils.EnsureThreadLocalBufferIsAllocated();
 			LocalFileSystemUtils.AttemptToEnsureApplicationDataFolderExists();
 			LocalNativeUtils.InitializeNativeLibIfNecessary(factoryConfig.HeadlessMode);
+			LocalNativeUtils.IsBrowserModeActive = factoryConfig.BrowserMode;
+			var actualRenderingApi = rendererBuilderConfig.GetActualRenderingApi();
 
 			OnFactoryBuild(
 				rendererBuilderConfig.EnableVSync,
@@ -169,14 +177,14 @@ public sealed class LocalTinyFfrFactory : ILocalTinyFfrFactory, ILocalGpuHolding
 					_ => 50U
 				},
 				factoryConfig.MemoryUsageRubric == MemoryUsageRubric.UseSignificantlyLessMemory,
-				(int) rendererBuilderConfig.GetActualRenderingApi(),
+				(int) actualRenderingApi,
 				(void*) (delegate* unmanaged<void>) &LocalRendererBuilder.RenewSwapchains
 			).ThrowIfFailure();
 
 			TextureCompressor.AscertainCompressionSupport();
 
-			_threadPool = new CooperativeThreadPool(factoryConfig.ThreadingConfig);
-			if (SynchronizationContext.Current == null && factoryConfig.ThreadingConfig.InstallTinyFfrSynchronizationContextIfNonePreExisting) {
+			_threadPool = new CooperativeThreadPool(factoryConfig.ThreadingConfig, factoryConfig.BrowserMode);
+			if (!factoryConfig.BrowserMode && SynchronizationContext.Current == null && factoryConfig.ThreadingConfig.InstallTinyFfrSynchronizationContextIfNonePreExisting) {
 				SynchronizationContext.SetSynchronizationContext(new TinyFfrSynchronizationContext(_threadPool));
 			}
 			var resourceGroupProviderRef = new DeferredRef<LocalResourceGroupImplProvider>();
@@ -194,13 +202,14 @@ public sealed class LocalTinyFfrFactory : ILocalTinyFfrFactory, ILocalGpuHolding
 				resourceGroupProviderRef,
 				bakeryRef,
 				factoryConfig.EnhanceSecurity,
-				factoryConfig.HeadlessMode
+				factoryConfig.HeadlessMode,
+				factoryConfig.BrowserMode
 			);
 			_resourceGroupProvider = new(globals);
 			resourceGroupProviderRef.Resolve(_resourceGroupProvider);
 
 			_displayDiscoverer = new LocalDisplayDiscoverer(globals);
-			_windowBuilder = new LocalWindowBuilder(globals, windowBuilderConfig, rendererBuilderConfig.GetActualRenderingApi(), _displayDiscoverer.All.ToArray().AsMemory());
+			_windowBuilder = new LocalWindowBuilder(globals, windowBuilderConfig, actualRenderingApi, _displayDiscoverer.All.ToArray().AsMemory());
 			_applicationLoopBuilder = new LocalApplicationLoopBuilder(localLoopBuilderConfig, globals);
 			_assetLoader = new LocalAssetLoader(globals, assetLoaderConfig);
 			_assetBakery = new LocalAssetBakery(globals, assetBakeryConfig);
@@ -222,6 +231,7 @@ public sealed class LocalTinyFfrFactory : ILocalTinyFfrFactory, ILocalGpuHolding
 			}
 			finally {
 				if (SynchronizationContext.Current is TinyFfrSynchronizationContext) SynchronizationContext.SetSynchronizationContext(null);
+				LocalNativeUtils.IsBrowserModeActive = false;
 				ThreadSafetyTracker.ClearPrimaryThread();
 				Log.Receiver = null;
 			}
@@ -296,6 +306,7 @@ public sealed class LocalTinyFfrFactory : ILocalTinyFfrFactory, ILocalGpuHolding
 					LocalFileSystemUtils.ReleaseThreadLocalBuffers();
 				}
 				finally {
+					LocalNativeUtils.IsBrowserModeActive = false;
 					ThreadSafetyTracker.ClearPrimaryThread();
 					Log.Receiver = null;
 				}

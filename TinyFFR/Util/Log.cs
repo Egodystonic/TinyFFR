@@ -27,8 +27,16 @@ static class Log {
 	public static void Info(string message, Exception? exception = null) => EmitMessage(LogLevel.Information, message, exception);
 	public static void Warning(string message, Exception? exception = null) => EmitMessage(LogLevel.Warning, message, exception);
 	public static void Error(string message, Exception? exception = null) => EmitMessage(LogLevel.Error, message, exception);
-	
-	static void EmitMessage(LogLevel level, string message, Exception? exception = null) {
+
+	public static bool IsEnabled(LogLevel level) {
+		ILogger receiverLocal;
+		lock (_staticMutationLock) {
+			receiverLocal = _receiver ?? ConsoleLogger.Instance;
+		}
+		return receiverLocal.IsEnabled(level);
+	}
+
+	public static void EmitMessage(LogLevel level, string message, Exception? exception = null) {
 		ILogger receiverLocal;
 		lock (_staticMutationLock) {
 			receiverLocal = _receiver ?? ConsoleLogger.Instance;

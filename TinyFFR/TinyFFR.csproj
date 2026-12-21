@@ -39,11 +39,30 @@
     <AssemblyVersion>$(TffrVersion).0</AssemblyVersion>
     <FileVersion>$(TffrVersion)</FileVersion>
     <InformationalVersion>$(TffrVersion)$(TffrVersionSuffix)</InformationalVersion>
+    <IsTrimmable>true</IsTrimmable>
+    <IsAotCompatible>true</IsAotCompatible>
   </PropertyGroup>
-  
+
+  <Target Name="TffrGenerateTrimmerSubstitutions" BeforeTargets="AssignTargetPaths">
+    <ItemGroup>
+      <_TffrBuiltInMaterialPackage Include="Assets\Materials\Local\Shaders\CompiledObjects\*.zip" />
+    </ItemGroup>
+    <PropertyGroup>
+      <_TffrTrimmerSubstitutionsFile>$(IntermediateOutputPath)ILLink.Substitutions.xml</_TffrTrimmerSubstitutionsFile>
+    </PropertyGroup>
+    <WriteLinesToFile
+      File="$(_TffrTrimmerSubstitutionsFile)"
+      Overwrite="true"
+      WriteOnlyWhenDifferent="true"
+      Lines="&lt;linker&gt;;&lt;assembly fullname=&quot;$(AssemblyName)&quot; feature=&quot;Egodystonic.TinyFFR.RemoveBuiltInMaterialPackages&quot; featurevalue=&quot;true&quot;&gt;;@(_TffrBuiltInMaterialPackage->'&lt;resource name=&quot;$(RootNamespace).Assets.Materials.Local.Shaders.CompiledObjects.%(Filename)%(Extension)&quot; action=&quot;remove&quot; /&gt;');&lt;/assembly&gt;;&lt;/linker&gt;" />
+    <ItemGroup>
+      <EmbeddedResource Include="$(_TffrTrimmerSubstitutionsFile)" LogicalName="ILLink.Substitutions.xml" />
+    </ItemGroup>
+  </Target>
+
   <ItemGroup>
     <EmbeddedResource Include="Assets\Materials\Local\Shaders\CompiledObjects\*.zip" />
-    <EmbeddedResource Include="Assets\uvtex.bin" />
+    <EmbeddedResource Include="Assets\uvtex.zip" />
     <EmbeddedResource Include="logo_128.png" />
     <EmbeddedResource Include="Assets\builtin_backdrop_*.zip" />
     <EmbeddedResource Include="Assets\Text\builtin_font_*.zip" />

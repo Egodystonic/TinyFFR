@@ -8,6 +8,7 @@ using Egodystonic.TinyFFR.Factory;
 using Egodystonic.TinyFFR.Resources;
 using Egodystonic.TinyFFR.Resources.Memory;
 using Egodystonic.TinyFFR.World;
+using Egodystonic.TinyFFR.Threading;
 
 namespace Egodystonic.TinyFFR.Rendering;
 
@@ -459,6 +460,18 @@ sealed class BindableRendererImplProvider : IRendererImplProvider, IBindableRend
 		ThrowIfHandleDoesNotBelongToThisInstance(handle);
 		_actualRenderer.CaptureScreenshot(handler, captureResolution, lowestAddressesRepresentFrameTop);
 	}
+	public TinyFfrAsyncOperation CaptureScreenshotAsync(ResourceHandle<Renderer> handle, ReadOnlySpan<char> bitmapFilePath, BitmapSaveConfig? saveConfig, XYPair<int>? captureResolution) {
+		ThrowIfHandleDoesNotBelongToThisInstance(handle);
+		return _actualRenderer.CaptureScreenshotAsync(bitmapFilePath, saveConfig, captureResolution);
+	}
+	public TinyFfrAsyncOperation CaptureScreenshotAsync(ResourceHandle<Renderer> handle, Action<XYPair<int>, ReadOnlySpan<TexelRgba32>> handler, XYPair<int>? captureResolution, bool lowestAddressesRepresentFrameTop) {
+		ThrowIfHandleDoesNotBelongToThisInstance(handle);
+		return _actualRenderer.CaptureScreenshotAsync(handler, captureResolution, lowestAddressesRepresentFrameTop);
+	}
+	public unsafe TinyFfrAsyncOperation CaptureScreenshotAsync(ResourceHandle<Renderer> handle, delegate*<XYPair<int>, ReadOnlySpan<TexelRgba32>, void> handler, XYPair<int>? captureResolution, bool lowestAddressesRepresentFrameTop) {
+		ThrowIfHandleDoesNotBelongToThisInstance(handle);
+		return _actualRenderer.CaptureScreenshotAsync(handler, captureResolution, lowestAddressesRepresentFrameTop);
+	}
 
 	public Ray CreateRayFromRenderSurface(ResourceHandle<Renderer> handle, XYPair<int> pixelCoord, DiagonalOrientation2D coordOrigin, bool disableDpiScalingAdjustment) {
 		ThrowIfHandleDoesNotBelongToThisInstance(handle);
@@ -474,6 +487,12 @@ sealed class BindableRendererImplProvider : IRendererImplProvider, IBindableRend
 		return _actualRenderer.PickModelInstanceFromRenderSurface(pixelCoord, includeTransparentObjects, coordOrigin, true);
 	}
 
+	public TinyFfrAsyncOperation<PixelPickResult?> PickModelInstanceFromRenderSurfaceAsync(ResourceHandle<Renderer> handle, XYPair<int> pixelCoord, bool includeTransparentObjects, DiagonalOrientation2D coordOrigin, bool disableDpiScalingAdjustment) {
+		ThrowIfHandleDoesNotBelongToThisInstance(handle);
+		if (!disableDpiScalingAdjustment) pixelCoord = pixelCoord.ScaledByReal(CursorCoordinateScaling);
+		return _actualRenderer.PickModelInstanceFromRenderSurfaceAsync(pixelCoord, includeTransparentObjects, coordOrigin, true);
+	}
+
 	public Ray CreateRayFromViewportSurface(ResourceHandle<Renderer> handle, XYPair<int> pixelCoord, DiagonalOrientation2D coordOrigin, bool disableDpiScalingAdjustment) {
 		ThrowIfHandleDoesNotBelongToThisInstance(handle);
 		if (!disableDpiScalingAdjustment) pixelCoord = pixelCoord.ScaledByReal(CursorCoordinateScaling);
@@ -486,6 +505,12 @@ sealed class BindableRendererImplProvider : IRendererImplProvider, IBindableRend
 		ThrowIfHandleDoesNotBelongToThisInstance(handle);
 		if (!disableDpiScalingAdjustment) pixelCoord = pixelCoord.ScaledByReal(CursorCoordinateScaling);
 		return _actualRenderer.PickModelInstanceFromRenderSubAreaSurface(pixelCoord, includeTransparentObjects, coordOrigin, true);
+	}
+
+	public TinyFfrAsyncOperation<PixelPickResult?> PickModelInstanceFromViewportSurfaceAsync(ResourceHandle<Renderer> handle, XYPair<int> pixelCoord, bool includeTransparentObjects, DiagonalOrientation2D coordOrigin, bool disableDpiScalingAdjustment) {
+		ThrowIfHandleDoesNotBelongToThisInstance(handle);
+		if (!disableDpiScalingAdjustment) pixelCoord = pixelCoord.ScaledByReal(CursorCoordinateScaling);
+		return _actualRenderer.PickModelInstanceFromRenderSubAreaSurfaceAsync(pixelCoord, includeTransparentObjects, coordOrigin, true);
 	}
 
 	XYPair<float> ConvertProjectedCoordToCursorSpace(XYPair<float> projectedCoord, bool disableDpiScalingAdjustment, bool asFraction) {

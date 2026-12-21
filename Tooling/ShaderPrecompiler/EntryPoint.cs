@@ -36,10 +36,12 @@ var shaderSourcesLocation = Path.Combine(
 	"TinyFFR", "Assets", "Materials", "Local", "Shaders"
 );
 
-var compiledShadersLocation = Path.Combine(
-	solutionDir,
-	"TinyFFR", "Assets", "Materials", "Local", "Shaders", "CompiledObjects"
-);
+var webTarget = args.Any(a => a.Equals("web", StringComparison.OrdinalIgnoreCase));
+var compiledShadersLocation = webTarget
+	? Path.Combine(solutionDir, "Integrations", "TinyFFR.Web", "Assets", "Materials", "CompiledObjects")
+	: Path.Combine(solutionDir, "TinyFFR", "Assets", "Materials", "Local", "Shaders", "CompiledObjects");
+Directory.CreateDirectory(compiledShadersLocation);
+Console.WriteLine(webTarget ? "Target: web (WebGPU only, feature level 2)" : "Target: desktop (OpenGL, Vulkan, Metal)");
 
 Console.WriteLine("Key directories:");
 Console.WriteLine();
@@ -139,4 +141,4 @@ while (!userSelectedContinue) {
 }
 Console.WriteLine();
 
-CompilerRunner.Execute(matcLocation, compiledShadersLocation, shaderSourceFiles, compiledObjectsToDelete);
+CompilerRunner.Execute(matcLocation, compiledShadersLocation, shaderSourceFiles, compiledObjectsToDelete, webTarget);

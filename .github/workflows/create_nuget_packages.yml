@@ -150,18 +150,86 @@ jobs:
 
 
 
-  create_nupkgs:
-    runs-on: windows-latest
-    needs:
-      - build_windows
-      - build_macos
-      - build_linux
+  build_web:
+    runs-on: ubuntu-24.04
     steps:
       - name: Install DotNet
         uses: actions/setup-dotnet@v4
         with:
           dotnet-version: |
             10.0.x
+            11.0.x
+
+      - name: Install WebAssembly Workload
+        run: |
+          dotnet workload install wasm-tools
+
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            cmake \
+            build-essential \
+            ninja-build \
+            libc++-dev \
+            libc++abi-dev \
+            clang \
+            python3 \
+            libglu1-mesa-dev \
+            mesa-common-dev \
+            libxi-dev \
+            libxxf86vm-dev \
+            libgl1-mesa-dev \
+            libgles2-mesa-dev \
+            libegl1-mesa-dev \
+            libwayland-dev \
+            libxkbcommon-dev \
+            wayland-protocols
+          sudo update-alternatives --install /usr/bin/c++ c++ /usr/bin/clang++ 100
+
+      - name: Build Desktop Filament Host Tools (WebGPU)
+        run: |
+          cd ./ThirdParty/
+          dotnet run build_and_copy_all_third_party.cs -- filament release webgpu
+
+      - name: Build Web Third Party Libraries
+        run: |
+          cd ./ThirdParty/
+          dotnet run build_and_copy_all_third_party.cs -- web release
+
+      - name: Build Web First Party Native Lib
+        run: |
+          cd ./TinyFFR.Native/build/
+          dotnet run build.cs -- web release
+
+      - name: Upload Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: native_libs_web
+          path: |
+            ThirdParty/build_output/web/Release/lib/*.a
+            ThirdParty/build_output/web/emdawnwebgpu/library_*.js
+
+
+
+
+  create_nupkgs:
+    runs-on: windows-latest
+    needs:
+      - build_windows
+      - build_macos
+      - build_linux
+      - build_web
+    steps:
+      - name: Install DotNet
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: |
+            10.0.x
+            11.0.x
 
       - name: Checkout
         uses: actions/checkout@v4
@@ -183,6 +251,12 @@ jobs:
         with:
           name: native_libs_windows
           path: ./Publishing/TinyFFR.NuGet/prebuilt_binaries/win-x64/
+
+      - name: Download Web Native Libs
+        uses: actions/download-artifact@v4
+        with:
+          name: native_libs_web
+          path: ./ThirdParty/build_output/web/
 
       - name: Build Main Lib
         run: |
@@ -256,6 +330,13 @@ jobs:
           dotnet restore
           dotnet pack -c Release --no-build --no-restore
 
+      - name: Build Web Lib + Nuget Package
+        run: |
+          cd ./Integrations/TinyFFR.Web/
+          dotnet restore -p:TffrBuildForPackaging=true
+          dotnet build -c Release --no-restore -p:TffrBuildForPackaging=true
+          dotnet pack -c Release --no-build --no-restore -p:TffrBuildForPackaging=true
+
       - name: Upload Nuget Packages
         uses: actions/upload-artifact@v4
         with:
@@ -267,6 +348,7 @@ jobs:
             ./Publishing/TinyFFR.Noesis.NuGet/build_output/*.nupkg
             ./Publishing/TinyFFR.Wpf.NuGet/build_output/*.nupkg
             ./Publishing/TinyFFR.WinForms.NuGet/build_output/*.nupkg
+            ./Integrations/TinyFFR.Web/bin/Release/*.nupkg
 
       - name: Build AI Assistance Package
         continue-on-error: true

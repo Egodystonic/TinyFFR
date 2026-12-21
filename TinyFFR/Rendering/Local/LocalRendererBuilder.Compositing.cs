@@ -159,6 +159,7 @@ sealed partial class LocalRendererBuilder {
 
 	public void RenderAll(ResourceHandle<RendererCompositor> handle) {
 		ThrowIfThisOrHandleIsDisposed(handle);
+		if (_pendingAsyncPicks.Count > 0 || _pendingAsyncScreenshots.Count > 0) PollPendingAsyncCaptures();
 		var compositorData = _loadedCompositors[handle];
 		if (compositorData.NumRenderersCurrentlyEnabled == 0) return;
 
@@ -195,6 +196,7 @@ sealed partial class LocalRendererBuilder {
 
 	public void WaitForGpu(ResourceHandle<RendererCompositor> handle) {
 		ThrowIfThisOrHandleIsDisposed(handle);
+		if (_globals.InBrowserEnvironment) return;
 		var compositorData = _loadedCompositors[handle];
 		if (compositorData.NumRenderersCurrentlyEnabled == 0) return;
 

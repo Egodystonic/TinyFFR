@@ -1973,7 +1973,9 @@ void WebGPUDriver::readTextureToBuffer(wgpu::Texture srcTexture, uint32_t level,
         const WebGPUBlitter::BlitArgs blitArgs{
                 .source = {
                         .texture = srcTexture,
-                        .origin = {.x = x, .y = y,},
+                        // === Begin TinyFFR Alteration ===
+                        .origin = {.x = x, .y = levelHeight - y - actualHeight,},
+                        // === End TinyFFR Alteration ===
                         .extent = {
                                 .width = actualWidth,
                                 .height = actualHeight,
