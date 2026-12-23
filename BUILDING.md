@@ -2,8 +2,8 @@
 
 ## Windows
 
-* Install .NET 10
-* Install latest Visual Studio, ensure the **.NET Desktop Development** and **Desktop Development with C++** workloads are installed
+* Install .NET 10 and .NET 11
+* Install latest Visual Studio (2026 or newer, older versions can't load the .NET 11 projects), ensure the **.NET Desktop Development** and **Desktop Development with C++** workloads are installed
 * Install [CMake](https://cmake.org/)
 * Open command prompt in `/ThirdParty/` folder
 	* Run `dotnet run build_and_copy_all_third_party.cs`; takes 30mins to an hour
@@ -11,7 +11,7 @@
 
 ## MacOS
 
-* Install .NET 10
+* Install .NET 10 and .NET 11
 * Install IDE(s) of your choice, Rider + CLion recommended
 * Install [CMake](https://cmake.org/) and [Ninja](https://ninja-build.org/)
 	* Via homebrew: `brew install cmake ninja`
@@ -24,7 +24,7 @@
 
 ## Linux
 
-* Install .NET 10
+* Install .NET 10 and .NET 11
 * Install IDE(s) of your choice, Rider + CLion recommended
 * Install required dependencies (alter the following commands if necessary according to your pre-existing environment):
 	* `sudo apt-get update`

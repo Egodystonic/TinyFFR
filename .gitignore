@@ -405,6 +405,8 @@ FodyWeavers.xsd
 *.orig
 
 # TinyFFR - ignore third party binaries and headers
+!ThirdParty/**
+!TinyFFR.Native/third_party/**
 TinyFFR.Native/third_party/binaries/**
 TinyFFR.Native/third_party/headers/assimp/**
 TinyFFR.Native/third_party/headers/sdl/**
@@ -419,6 +421,7 @@ Publishing/TinyFFR.Wpf.NuGet/build_output/**
 Publishing/TinyFFR.WinForms.NuGet/build_output/**
 Publishing/TinyFFR.ImGui.NuGet/build_output/**
 Publishing/TinyFFR.Noesis.NuGet/build_output/**
+Publishing/TinyFFR.Web.NuGet/build_output/**
 Publishing/AiAssistancePackage/build_output/**
 
 # TinyFFR - ignore generated documentation 

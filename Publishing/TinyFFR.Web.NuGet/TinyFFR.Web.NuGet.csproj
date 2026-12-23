@@ -1,0 +1,48 @@
+﻿<Project Sdk="Microsoft.NET.Sdk.Razor">
+
+  <PropertyGroup>
+    <TargetFramework>$(TffrWebTargetFramework)</TargetFramework>
+
+    <PackageIcon>package_logo.png</PackageIcon>
+    <PackageReadmeFile>PACKAGE_README.md</PackageReadmeFile>
+    <PackageLicenseFile>LICENSE.md</PackageLicenseFile>
+
+    <PackageVersion>$(TffrVersion)$(TffrVersionSuffix)</PackageVersion>
+    <PackageId>$(TffrPackageId).Web</PackageId>
+    <Authors>$(TffrAuthors)</Authors>
+    <Company>$(TffrCompany)</Company>
+    <Description>$(TffrDescription) Browser (WebAssembly + WebGPU) integration package.</Description>
+    <PackageTags>$(TffrPackageTags);webassembly;wasm;webgpu;browser</PackageTags>
+    <RepositoryUrl>$(TffrRepositoryUrl)</RepositoryUrl>
+
+    <GeneratePackageOnBuild>true</GeneratePackageOnBuild>
+    <IsPackable>true</IsPackable>
+    <OutputPath>build_output\</OutputPath>
+    <BaseIntermediateOutputPath>build_output\intermediate\</BaseIntermediateOutputPath>
+    <IncludeBuildOutput>false</IncludeBuildOutput>
+    <EnableDefaultItems>false</EnableDefaultItems>
+    <NoWarn>$(NoWarn);NU5100;NU5128</NoWarn>
+
+    <RestoreAdditionalProjectSources>..\TinyFFR.NuGet\build_output\</RestoreAdditionalProjectSources>
+
+    <Configurations>Release</Configurations>
+
+    <TffrWebPrebuiltNativeDir Condition="'$(TffrWebPrebuiltNativeDir)' == ''">..\..\ThirdParty\build_output\web\Release\lib\</TffrWebPrebuiltNativeDir>
+    <TffrWebPrebuiltJsLibraryDir Condition="'$(TffrWebPrebuiltJsLibraryDir)' == ''">..\..\ThirdParty\build_output\web\emdawnwebgpu\</TffrWebPrebuiltJsLibraryDir>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <None Include="..\PACKAGE_README.md" Pack="true" PackagePath="\" />
+    <None Include="..\..\LICENSE.md" Pack="true" PackagePath="\" />
+    <None Include="..\package_logo.png" Pack="true" PackagePath="\" />
+    <None Include="..\..\Integrations\TinyFFR.Web\bin\Release\TinyFFR.Web.dll" Pack="true" PackagePath="lib\$(TargetFramework)\" />
+    <None Include="..\..\Integrations\TinyFFR.Web\bin\Release\TinyFFR.Web.xml" Pack="true" PackagePath="lib\$(TargetFramework)\" />
+    <None Include="$(TffrWebPrebuiltNativeDir)*.a" Pack="true" PackagePath="native\browser-wasm\" />
+    <None Include="$(TffrWebPrebuiltJsLibraryDir)library_*.js" Pack="true" PackagePath="native\browser-wasm\emdawnwebgpu\" />
+    <None Include="Egodystonic.TinyFFR.Web.props" Pack="true" PackagePath="buildTransitive\" />
+    <Content Include="..\..\Integrations\TinyFFR.Web\wwwroot\**" Link="wwwroot\%(RecursiveDir)%(Filename)%(Extension)" />
+
+    <PackageReference Include="$(TffrPackageId)" Version="[$(TffrVersion)$(TffrVersionSuffix)]" />
+  </ItemGroup>
+
+</Project>

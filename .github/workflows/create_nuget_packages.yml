@@ -294,6 +294,12 @@ jobs:
           dotnet restore
           dotnet build -c Release --no-restore
 
+      - name: Build Web Lib
+        run: |
+          cd ./Integrations/TinyFFR.Web/
+          dotnet restore
+          dotnet build -c Release --no-restore
+
       - name: Build Main Nuget Package
         run: | 
           cd ./Publishing/TinyFFR.NuGet/
@@ -330,12 +336,11 @@ jobs:
           dotnet restore
           dotnet pack -c Release --no-build --no-restore
 
-      - name: Build Web Lib + Nuget Package
+      - name: Build Web Nuget Package
         run: |
-          cd ./Integrations/TinyFFR.Web/
-          dotnet restore -p:TffrBuildForPackaging=true
-          dotnet build -c Release --no-restore -p:TffrBuildForPackaging=true
-          dotnet pack -c Release --no-build --no-restore -p:TffrBuildForPackaging=true
+          cd ./Publishing/TinyFFR.Web.NuGet/
+          dotnet restore
+          dotnet build -c Release --no-restore
 
       - name: Upload Nuget Packages
         uses: actions/upload-artifact@v4
@@ -348,7 +353,7 @@ jobs:
             ./Publishing/TinyFFR.Noesis.NuGet/build_output/*.nupkg
             ./Publishing/TinyFFR.Wpf.NuGet/build_output/*.nupkg
             ./Publishing/TinyFFR.WinForms.NuGet/build_output/*.nupkg
-            ./Integrations/TinyFFR.Web/bin/Release/*.nupkg
+            ./Publishing/TinyFFR.Web.NuGet/build_output/*.nupkg
 
       - name: Build AI Assistance Package
         continue-on-error: true

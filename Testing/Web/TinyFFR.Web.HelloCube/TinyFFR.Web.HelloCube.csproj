@@ -9,7 +9,7 @@
 		<TinyFfrWebJsLibraryDir>$(MSBuildThisFileDirectory)../../../ThirdParty/build_output/web/emdawnwebgpu/</TinyFfrWebJsLibraryDir>
 	</PropertyGroup>
 
-	<Import Project="../../../Integrations/TinyFFR.Web/buildTransitive/Egodystonic.TinyFFR.Web.props" />
+	<Import Project="../../../Publishing/TinyFFR.Web.NuGet/Egodystonic.TinyFFR.Web.props" />
 
 	<ItemGroup>
 		<ProjectReference Include="../../../Integrations/TinyFFR.Web/TinyFFR.Web.csproj" />

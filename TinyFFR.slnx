@@ -19,6 +19,9 @@
     <Project Path="Integrations/TinyFFR.Integrations.Common/TinyFFR.Integrations.Common.csproj" Id="789fc824-141f-4b7a-8959-f389f704e7e1">
       <BuildType Solution="Optimized|*" Project="Release" />
     </Project>
+    <Project Path="Integrations/TinyFFR.Web/TinyFFR.Web.csproj">
+      <BuildType Solution="Optimized|*" Project="Release" />
+    </Project>
     <Project Path="Integrations/TinyFFR.WinForms/TinyFFR.WinForms.csproj" Id="21e18e16-4a8a-471b-a53e-c49df4b51e55">
       <BuildType Solution="Optimized|*" Project="Release" />
     </Project>
@@ -55,6 +58,10 @@
       <BuildType Project="Release" />
       <Platform Solution="*|ARM64" Project="ARM64" />
       <Platform Solution="*|x64" Project="x64" />
+      <Build Project="false" />
+    </Project>
+    <Project Path="Publishing/TinyFFR.Web.NuGet/TinyFFR.Web.NuGet.csproj">
+      <BuildType Project="Release" />
       <Build Project="false" />
     </Project>
     <Project Path="Publishing/TinyFFR.WinForms.NuGet/TinyFFR.WinForms.NuGet.csproj" Id="0d5f8103-ddb3-4c84-8ec6-dcafb9292cce">
