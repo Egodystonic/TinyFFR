@@ -91,6 +91,32 @@ unsafe class LocalNativeExportAbiTest {
 		}
 	}
 
+	[Test]
+	public void ShouldNotUseFunctionPointerTypesInImportSignatures() {
+		var imports = typeof(ITinyFfrFactory).Assembly.GetTypes()
+			.SelectMany(t => t.GetMethods(BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly))
+			.Where(m => m.Attributes.HasFlag(MethodAttributes.PinvokeImpl))
+			.ToArray();
+		Assert.That(imports, Is.Not.Empty);
+
+		var violations = imports
+			.SelectMany(m => m.GetParameters().Prepend(m.ReturnParameter), (m, p) => (Method: m, Parameter: p))
+			.Where(x => x.Parameter.ParameterType.IsFunctionPointer)
+			.Select(x => $"{x.Method.DeclaringType?.Name}.{x.Method.Name}: {(x.Parameter.Position < 0 ? "return value" : $"parameter '{x.Parameter.Name}'")}")
+			.ToArray();
+
+		if (violations.Length > 0) {
+			Assert.Fail(
+				$"{violations.Length} function pointer(s) (delegate*) found in P/Invoke signatures:\n{String.Join("\n", violations)}\n\n" +
+				"Declare these as void* instead, and cast at the call site: (void*) (delegate* unmanaged<int, void>) &MyCallback.\n\n" +
+				"Why: this works on desktop, but calling such a P/Invoke in a browser aborts the whole application. " +
+				"The .NET WebAssembly runtime looks up a precompiled caller for each P/Invoke according to its parameter types, " +
+				"but that lookup (type_to_c in the runtime's aot-runtime-wasm.c) does not recognize function pointer types, so no caller is found " +
+				"(\"CANNOT HANDLE INTERP ICALL SIG\"). It does recognize void*, which is passed in exactly the same way. Last confirmed in the source of .NET 11.0.1."
+			);
+		}
+	}
+
 	static AbiSignature DescribeNative(in NativeAbiFunction function) {
 		var parameters = new AbiShape[function.ParamCount];
 		for (var i = 0; i < function.ParamCount; ++i) parameters[i] = DescribeNative(function.Params[i]);

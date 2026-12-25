@@ -122,6 +122,9 @@
       <Platform Solution="*|ARM64" Project="ARM64" />
       <Platform Solution="*|x64" Project="x64" />
     </Project>
+    <Project Path="Testing/Integrations/TinyFFR.Tests.Integrations.Web/TinyFFR.Tests.Integrations.Web.csproj">
+      <BuildType Solution="Optimized|*" Project="Release" />
+    </Project>
     <Project Path="Testing/Integrations/TinyFFR.Tests.Integrations.WinForms/TinyFFR.Tests.Integrations.WinForms.csproj" Id="ca7c90a7-5dc6-4007-8bb3-2126bff1e9d4">
       <BuildType Solution="Optimized|*" Project="Release" />
     </Project>
@@ -153,6 +156,10 @@
     <BuildType Solution="Optimized|*" Project="Release" />
     <Platform Solution="*|ARM64" Project="ARM64" />
     <Platform Solution="*|x64" Project="x64" />
+    <Build Project="false" />
+  </Project>
+  <Project Path="Testing/NupkgTesting/TinyFFR.Tests.Nupkg.Web/TinyFFR.Tests.Nupkg.Web.csproj">
+    <BuildType Solution="Optimized|*" Project="Release" />
     <Build Project="false" />
   </Project>
   <Project Path="Testing/NupkgTesting/TinyFFR.Tests.Nupkg.WinForms/TinyFFR.Tests.Nupkg.WinForms.csproj">

@@ -14,10 +14,9 @@ const string NativeProjDirName = "TinyFFR.Native";
 const string BuildOutputDirName = "build_output";
 const string BuildSpaceDirName = "tffr_native_build_script_intermediate";
 const string ThirdPartyBinariesDirPath = "third_party/binaries/";
-const string WebArg = "web";
-const string WebLibraryFileName = "TinyFFR.Native.a";
 const string DebugConfiguration = "Debug";
 const string ReleaseConfiguration = "Release";
+const string WebArg = "web";
 var configurations = new[] { DebugConfiguration, ReleaseConfiguration };
 
 // Script actions
@@ -113,6 +112,60 @@ void ExecuteWindows(string nativeProjDir, string config, List<string> thirdParty
 		File.Copy(file, Path.Combine(ultimateOutputDir, fileName), overwrite: true);
 	}
 }
+void ExecuteWeb(string nativeProjDir, string repoRootDir, string config) {
+	const string WebLibraryFileName = "TinyFFR.Native.a";
+	
+	Console.WriteLine($"\tExecuting for Web / {config}...");
+	var webThirdPartyRoot = Path.Combine(repoRootDir, "ThirdParty", BuildOutputDirName, "web");
+	var webThirdPartyConfigDir = Path.Combine(webThirdPartyRoot, config);
+	if (!Directory.Exists(Path.Combine(webThirdPartyConfigDir, "lib"))) {
+		throw new InvalidOperationException($"'{webThirdPartyConfigDir}' does not exist. Build the web third-party libraries first: cd ThirdParty && dotnet run build_and_copy_all_third_party.cs -- web {config.ToLowerInvariant()}");
+	}
+
+	var packsDir = Path.GetFullPath(Path.Combine(System.Runtime.InteropServices.RuntimeEnvironment.GetRuntimeDirectory(), "..", "..", "..", "packs"));
+	string FindPackToolsDir(string packKind) {
+		var packDir = Directory.GetDirectories(packsDir, $"Microsoft.NET.Runtime.Emscripten.*.{packKind}.linux-x64")
+			.OrderByDescending(d => d, StringComparer.Ordinal)
+			.FirstOrDefault()
+			?? throw new InvalidOperationException($"Could not find the Emscripten {packKind} pack under '{packsDir}'. Install it with: dotnet workload install wasm-tools");
+		return Path.Combine(Directory.GetDirectories(packDir).OrderByDescending(d => d, StringComparer.Ordinal).First(), "tools");
+	}
+	var emsdkToolsDir = Environment.GetEnvironmentVariable("EMSDK_PATH");
+	if (String.IsNullOrWhiteSpace(emsdkToolsDir)) emsdkToolsDir = FindPackToolsDir("Sdk");
+	var writableCacheDir = Path.Combine(webThirdPartyRoot, "emscripten_cache");
+	if (!File.Exists(Path.Combine(writableCacheDir, "sysroot_install.stamp"))) {
+		throw new InvalidOperationException($"'{writableCacheDir}' is not seeded. Build the web third-party libraries first.");
+	}
+	Environment.SetEnvironmentVariable("CC", null);
+	Environment.SetEnvironmentVariable("CXX", null);
+	Environment.SetEnvironmentVariable("CXXFLAGS", null);
+	Environment.SetEnvironmentVariable("EMSDK_PATH", emsdkToolsDir);
+	Environment.SetEnvironmentVariable("DOTNET_EMSCRIPTEN_LLVM_ROOT", Path.Combine(emsdkToolsDir, "bin"));
+	Environment.SetEnvironmentVariable("DOTNET_EMSCRIPTEN_BINARYEN_ROOT", emsdkToolsDir);
+	Environment.SetEnvironmentVariable("DOTNET_EMSCRIPTEN_NODE_JS", Path.Combine(FindPackToolsDir("Node"), "bin", "node"));
+	Environment.SetEnvironmentVariable("EM_CACHE", writableCacheDir);
+	Environment.SetEnvironmentVariable("EM_FROZEN_CACHE", "0");
+	Environment.SetEnvironmentVariable("EMCC_CFLAGS", "-Wno-unused-template");
+	Environment.SetEnvironmentVariable("PATH", $"{Path.Combine(emsdkToolsDir, "emscripten")}:{Path.Combine(emsdkToolsDir, "bin")}:{Environment.GetEnvironmentVariable("PATH")}");
+
+	var buildDir = Path.Combine(repoRootDir, BuildOutputDirName, "tffr_native_web", config);
+	Directory.CreateDirectory(buildDir);
+	void Run(string command, string args) {
+		Console.WriteLine($"> {command} {args}");
+		var process = Process.Start(new ProcessStartInfo(command, args) { WorkingDirectory = buildDir }) ?? throw new InvalidOperationException($"Could not start '{command}'.");
+		process.WaitForExit();
+		if (process.ExitCode != 0) throw new InvalidOperationException($"'{command}' exited with code 0x{process.ExitCode:X}.");
+	}
+	if (!File.Exists(Path.Combine(buildDir, "build.ninja"))) {
+		Run("emcmake", $"cmake \"{nativeProjDir}\" -G Ninja -DCMAKE_BUILD_TYPE={config} \"-DTFFR_WEB_THIRD_PARTY_DIR={webThirdPartyConfigDir}\"");
+	}
+	Run("ninja", "");
+
+	var builtLibrary = Path.Combine(buildDir, "lib" + WebLibraryFileName);
+	if (!File.Exists(builtLibrary)) throw new InvalidOperationException($"Expected '{builtLibrary}' to exist after the web build.");
+	File.Copy(builtLibrary, Path.Combine(webThirdPartyConfigDir, "lib", WebLibraryFileName), overwrite: true);
+	Console.WriteLine($"Copied {WebLibraryFileName} to '{Path.Combine(webThirdPartyConfigDir, "lib")}'.");
+}
 
 // ===================================================================================================================================
 // Script starts here
@@ -166,15 +219,6 @@ else {
 	Console.WriteLine($"\tExecuting for '{commandLineConfigArg}' configuration only");
 }
 
-if (Environment.GetCommandLineArgs().Any(a => a.Equals(WebArg, StringComparison.OrdinalIgnoreCase))) {
-	if (!OperatingSystem.IsLinux()) throw new InvalidOperationException("The web build is only supported on Linux.");
-	foreach (var configuration in configurations) {
-		if (commandLineConfigArg != null && !configuration.Equals(commandLineConfigArg, StringComparison.OrdinalIgnoreCase)) continue;
-		ExecuteWeb(nativeProjDir.FullName, repoRootFullPath, configuration);
-	}
-	return;
-}
-
 foreach (var configuration in configurations) {
 	if (commandLineConfigArg != null && !configuration.Equals(commandLineConfigArg, StringComparison.OrdinalIgnoreCase)) continue;
 	Environment.CurrentDirectory = scriptDir;
@@ -195,6 +239,12 @@ foreach (var configuration in configurations) {
 		})
 		.ToList();
 
+	if (Environment.GetCommandLineArgs().Any(a => a.Equals(WebArg, StringComparison.OrdinalIgnoreCase))) {
+		if (!OperatingSystem.IsLinux()) throw new InvalidOperationException("The web build is only supported on Linux.");
+		ExecuteWeb(nativeProjDir.FullName, repoRootFullPath, configuration);
+		continue;
+	}
+
 	if (OperatingSystem.IsWindows()) {
 		Console.WriteLine($"\tExecuting for Windows / {configuration}...");
 		ExecuteWindows(nativeProjDir.FullName, configuration, thirdPartyFilesList, ultimateOutputDir);
@@ -210,57 +260,4 @@ foreach (var configuration in configurations) {
 	else {
 		throw new InvalidOperationException($"Unsupported OS '{Environment.OSVersion}'.");
 	}
-}
-
-void ExecuteWeb(string nativeProjDir, string repoRootDir, string config) {
-	Console.WriteLine($"\tExecuting for Web / {config}...");
-	var webThirdPartyRoot = Path.Combine(repoRootDir, "ThirdParty", BuildOutputDirName, "web");
-	var webThirdPartyConfigDir = Path.Combine(webThirdPartyRoot, config);
-	if (!Directory.Exists(Path.Combine(webThirdPartyConfigDir, "lib"))) {
-		throw new InvalidOperationException($"'{webThirdPartyConfigDir}' does not exist. Build the web third-party libraries first: cd ThirdParty && dotnet run build_and_copy_all_third_party.cs -- web {config.ToLowerInvariant()}");
-	}
-
-	var packsDir = Path.GetFullPath(Path.Combine(System.Runtime.InteropServices.RuntimeEnvironment.GetRuntimeDirectory(), "..", "..", "..", "packs"));
-	string FindPackToolsDir(string packKind) {
-		var packDir = Directory.GetDirectories(packsDir, $"Microsoft.NET.Runtime.Emscripten.*.{packKind}.linux-x64")
-			.OrderByDescending(d => d, StringComparer.Ordinal)
-			.FirstOrDefault()
-			?? throw new InvalidOperationException($"Could not find the Emscripten {packKind} pack under '{packsDir}'. Install it with: dotnet workload install wasm-tools");
-		return Path.Combine(Directory.GetDirectories(packDir).OrderByDescending(d => d, StringComparer.Ordinal).First(), "tools");
-	}
-	var emsdkToolsDir = Environment.GetEnvironmentVariable("EMSDK_PATH");
-	if (String.IsNullOrWhiteSpace(emsdkToolsDir)) emsdkToolsDir = FindPackToolsDir("Sdk");
-	var writableCacheDir = Path.Combine(webThirdPartyRoot, "emscripten_cache");
-	if (!File.Exists(Path.Combine(writableCacheDir, "sysroot_install.stamp"))) {
-		throw new InvalidOperationException($"'{writableCacheDir}' is not seeded. Build the web third-party libraries first.");
-	}
-	Environment.SetEnvironmentVariable("CC", null);
-	Environment.SetEnvironmentVariable("CXX", null);
-	Environment.SetEnvironmentVariable("CXXFLAGS", null);
-	Environment.SetEnvironmentVariable("EMSDK_PATH", emsdkToolsDir);
-	Environment.SetEnvironmentVariable("DOTNET_EMSCRIPTEN_LLVM_ROOT", Path.Combine(emsdkToolsDir, "bin"));
-	Environment.SetEnvironmentVariable("DOTNET_EMSCRIPTEN_BINARYEN_ROOT", emsdkToolsDir);
-	Environment.SetEnvironmentVariable("DOTNET_EMSCRIPTEN_NODE_JS", Path.Combine(FindPackToolsDir("Node"), "bin", "node"));
-	Environment.SetEnvironmentVariable("EM_CACHE", writableCacheDir);
-	Environment.SetEnvironmentVariable("EM_FROZEN_CACHE", "0");
-	Environment.SetEnvironmentVariable("EMCC_CFLAGS", "-Wno-unused-template");
-	Environment.SetEnvironmentVariable("PATH", $"{Path.Combine(emsdkToolsDir, "emscripten")}:{Path.Combine(emsdkToolsDir, "bin")}:{Environment.GetEnvironmentVariable("PATH")}");
-
-	var buildDir = Path.Combine(repoRootDir, BuildOutputDirName, "tffr_native_web", config);
-	Directory.CreateDirectory(buildDir);
-	void Run(string command, string args) {
-		Console.WriteLine($"> {command} {args}");
-		var process = Process.Start(new ProcessStartInfo(command, args) { WorkingDirectory = buildDir }) ?? throw new InvalidOperationException($"Could not start '{command}'.");
-		process.WaitForExit();
-		if (process.ExitCode != 0) throw new InvalidOperationException($"'{command}' exited with code 0x{process.ExitCode:X}.");
-	}
-	if (!File.Exists(Path.Combine(buildDir, "build.ninja"))) {
-		Run("emcmake", $"cmake \"{nativeProjDir}\" -G Ninja -DCMAKE_BUILD_TYPE={config} \"-DTFFR_WEB_THIRD_PARTY_DIR={webThirdPartyConfigDir}\"");
-	}
-	Run("ninja", "");
-
-	var builtLibrary = Path.Combine(buildDir, "lib" + WebLibraryFileName);
-	if (!File.Exists(builtLibrary)) throw new InvalidOperationException($"Expected '{builtLibrary}' to exist after the web build.");
-	File.Copy(builtLibrary, Path.Combine(webThirdPartyConfigDir, "lib", WebLibraryFileName), overwrite: true);
-	Console.WriteLine($"Copied {WebLibraryFileName} to '{Path.Combine(webThirdPartyConfigDir, "lib")}'.");
 }

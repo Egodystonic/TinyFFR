@@ -1,11 +1,11 @@
 ---
 name: tinyffr
-description: Documentation, API reference and example applications for TinyFFR {{VERSION}} (NuGet package Egodystonic.TinyFFR), a C#/.NET library for real-time 3D rendering with physically-based materials. Use when writing, reviewing or debugging C# code that uses TinyFFR or its Avalonia, WPF, WinForms or Dear ImGui integrations.
+description: Documentation, API reference and example applications for TinyFFR {{VERSION}} (NuGet package Egodystonic.TinyFFR), a C#/.NET library for real-time 3D rendering with physically-based materials. Use when writing, reviewing or debugging C# code that uses TinyFFR or its Avalonia, WPF, WinForms, Dear ImGui, NoesisGUI or web browser (WebAssembly) integrations.
 ---
 
 # TinyFFR {{VERSION}}
 
-TinyFFR (Tiny Fixed Function Renderer) is a C#/.NET 9 library for real-time 3D rendering, built on Google's Filament engine. It targets developers who want to render 3D scenes without adopting a full game engine. It supports Windows (x64), Linux (x64) and macOS (ARM64).
+TinyFFR (Tiny Fixed Function Renderer) is a C#/.NET 10 library for real-time 3D rendering, built on Google's Filament engine. It targets developers who want to render 3D scenes without adopting a full game engine. It supports Windows (x64), Linux (x64) and macOS (ARM64), as well as web browsers via an integration package.
 
 Everything in this package describes version **{{VERSION}}**. If the project you are working in references a different version, the API may differ.
 
@@ -17,6 +17,21 @@ This package is too large to read in full. Look up only what the task needs:
 * **`docs/`** holds the documentation website (https://tinyffr.dev) as markdown. Start with `docs/tutorials/hello_cube.md` for the shape of a minimal application, then use the `docs/reference/` page for the feature at hand. Most pages begin with an "In a nutshell" summary. `docs/glossary.md` defines the acronyms used throughout.
 * **`api/`** holds the XML documentation as one markdown file per namespace, named after the namespace (e.g. `api/Egodystonic.TinyFFR.Rendering.md`). Search these for exact member names and signatures. The original `.xml` files are in `api/xml/`.
 * **`examples/`** holds the source code of complete, working example applications. Prefer the patterns used there when writing new code.
+
+## Integration packages
+
+The core package is `Egodystonic.TinyFFR`. These optional packages build on it; use the same version for all of them:
+
+| Package | Use it to | Documentation |
+|---|---|---|
+| `Egodystonic.TinyFFR.Avalonia` | Show TinyFFR scenes inside an Avalonia application | `docs/reference/avalonia_integration.md` |
+| `Egodystonic.TinyFFR.Wpf` | Show TinyFFR scenes inside a WPF application | `docs/reference/wpf_integration.md` |
+| `Egodystonic.TinyFFR.WinForms` | Show TinyFFR scenes inside a Windows Forms application | `docs/reference/winforms_integration.md` |
+| `Egodystonic.TinyFFR.ImGui` | Draw Dear ImGui interfaces over TinyFFR scenes (namespace `Egodystonic.TinyFFR.DearImGui`) | `docs/reference/imgui_integration.md` |
+| `Egodystonic.TinyFFR.Noesis` | Draw NoesisGUI (XAML) interfaces over TinyFFR scenes (namespace `Egodystonic.TinyFFR.NoesisGui`) | `docs/reference/noesis_integration.md` |
+| `Egodystonic.TinyFFR.Web` | Run a TinyFFR application in a web browser | `docs/reference/web_integration.md` |
+
+For any other framework or engine, see `docs/reference/other_frameworks.md`.
 
 ## Rules worth knowing up front
 

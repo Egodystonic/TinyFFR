@@ -35,6 +35,52 @@
 	* Run `dotnet run build.cs` -- this builds TinyFFR.Native and can be repeated whenever you make changes
 * Build solution/C# projects with `dotnet` or your IDE
 
+## Web
+
+You only need this section if you want to run or package the web integration (**/Integrations/TinyFFR.Web/**). The web projects always compile as part of the solution, but without the steps below the result won't run in a browser.
+
+### 1: Install the WebAssembly tools
+
+* Install .NET 11
+* Run `dotnet workload install wasm-tools` (use an elevated terminal or `sudo` if .NET is installed system-wide)
+
+### 2: Get the web native libraries
+
+These can only be **built** on Linux, but can then be used on any platform. The web projects use the Release native libraries in every configuration, so there's no need for a Debug build.
+
+To build them on Linux:
+
+* Install the dependencies listed in the Linux section above, plus `python3`
+* Open terminal in `/ThirdParty/` folder
+	* Run `dotnet run build_and_copy_all_third_party.cs -- filament release webgpu` -- this builds the desktop tools that the web build needs. It also replaces your desktop Release build of Filament with one that includes the WebGPU backend; run it again without `webgpu` afterwards if you don't want that
+	* Run `dotnet run build_and_copy_all_third_party.cs -- web release`
+* Open terminal in `/TinyFFR.Native/build/` folder
+	* Run `dotnet run build.cs -- web release` -- this builds TinyFFR.Native for the web and can be repeated whenever you make changes
+
+To use them on Windows or MacOS, do one of the following:
+
+* Copy the two folders below from a Linux machine that has built them; or
+* Run the `create_nuget_packages.yml` GitHub workflow, then extract its `native_libs_web` artifact in to **/ThirdParty/build_output/web/**
+
+Either way, you should end up with:
+
+* **/ThirdParty/build_output/web/Release/lib/** containing the `.a` files
+* **/ThirdParty/build_output/web/emdawnwebgpu/** containing the `library_*.js` files
+
+### 3: Run the web test project
+
+* Open terminal in `/Testing/Integrations/TinyFFR.Tests.Integrations.Web/` folder
+	* Run `dotnet run`
+* Open the printed `App url` in a browser that supports WebGPU
+	* If you publish and host the page yourself instead, serve it from `localhost` or over HTTPS; WebGPU is unavailable otherwise
+
+### 4: Build the web NuGet package
+
+* Build **/Publishing/TinyFFR.NuGet/** and **/Integrations/TinyFFR.Web/** in `Release` mode
+* Open terminal in `/Publishing/TinyFFR.Web.NuGet/` folder
+	* Run `dotnet build -c Release`
+* The final .nupkg is placed in the **build_output** folder. To test it, see **/Testing/NupkgTesting/** below
+
 # Repository Structure
 
 ## /
@@ -88,6 +134,8 @@ Each project looks for NuGet packages in the usual sources (e.g. nuget.org) as w
 
 Additionally, the C# project imports the files from **/Testing/TestCommon/** as a reference under the virtual folder `TestCommonRef`. These are imported as file references rather than a project reference as the `TestCommon` project itself references the primary TinyFFR project (and the whole purpose of `NupkgTesting` is to import TinyFFR via NuGet package instead). Any edits to these files from within this project will change the files in **/Testing/TestCommon/** (and therefore alter the common test functions for all test projects).
 
+**TinyFFR.Tests.Nupkg.Web** is the exception: it doesn't import those files, because they load assets and native libraries from disk and it runs in a browser. It can't be restored until a `TinyFFR.Web` package is available from one of the sources above.
+
 ### /Testing/test_assets/
 
 This folder contains some rendering assets (textures, models, etc.) that are used by all tests.
@@ -103,6 +151,8 @@ This folder contains all of the unit and integration tests for TinyFFR.
 ### /Testing/Integrations/
 
 These folders contain specialized test projects for testing integrations with third-party libraries/platforms.
+
+**TinyFFR.Tests.Integrations.Web** runs in a browser and needs some extra setup; see the Web section above.
 
 ## /Documentation/
 
@@ -133,6 +183,8 @@ The other projects in the `Publishing` folder help publish integration packages 
 They expect their corresponding integration projects (e.g. the corresponding project in /Integrations/) to be built first (in `Release` mode).
 
 They also expect `TinyFFR.NuGet` to be built first.
+
+`TinyFFR.Web.NuGet` also expects the web native libraries to be in **/ThirdParty/build_output/web/**; see the Web section above.
 
 ## Updating Third-Party Dependencies
 

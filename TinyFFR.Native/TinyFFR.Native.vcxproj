@@ -104,11 +104,6 @@ xcopy /y "$(ProjectDir)third_party\binaries\filament\$(Configuration)\*.*" "$(So
 xcopy /y "$(ProjectDir)third_party\binaries\sdl\$(Configuration)\*.*" "$(SolutionDir)build_output\$(Configuration)\"</Command>
     </PostBuildEvent>
   </ItemDefinitionGroup>
-  <ItemDefinitionGroup Condition="Exists('$(ProjectDir)third_party\binaries\filament\$(Configuration.ToLower())\webgpu_dawn.lib')">
-    <ClCompile>
-      <PreprocessorDefinitions>TFFR_WEBGPU;%(PreprocessorDefinitions)</PreprocessorDefinitions>
-    </ClCompile>
-  </ItemDefinitionGroup>
   <ItemGroup>
     <ClInclude Include="pch.h" />
     <ClInclude Include="tffr\headers\assets\native_impl_backdrop_generator.h" />

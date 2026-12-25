@@ -1,0 +1,26 @@
+﻿<Project Sdk="Microsoft.NET.Sdk.WebAssembly">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>$(TffrWebTargetFramework)</TargetFramework>
+    <CompressionEnabled>false</CompressionEnabled>
+    <TinyFfrWebNativeDir>$(MSBuildThisFileDirectory)../../../ThirdParty/build_output/web/Release/lib/</TinyFfrWebNativeDir>
+    <TinyFfrWebJsLibraryDir>$(MSBuildThisFileDirectory)../../../ThirdParty/build_output/web/emdawnwebgpu/</TinyFfrWebJsLibraryDir>
+    <WasmBuildNative Condition="!Exists('$(TinyFfrWebNativeDir)')">false</WasmBuildNative>
+  </PropertyGroup>
+
+  <Import Project="..\..\..\Publishing\TinyFFR.Web.NuGet\Egodystonic.TinyFFR.Web.props" />
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\..\Integrations\TinyFFR.Web\TinyFFR.Web.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <WasmFilesToIncludeInFileSystem Include="models/BoxTextured.glb" />
+  </ItemGroup>
+
+  <Target Name="ReportMissingWebNativeLibraries" BeforeTargets="Build" Condition="!Exists('$(TinyFfrWebNativeDir)')">
+    <Message Importance="high" Text="$(MSBuildProjectName) was compiled without the web native libraries, so it will not run in a browser. See the Web section of BUILDING.md." />
+  </Target>
+
+</Project>

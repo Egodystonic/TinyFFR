@@ -25,7 +25,7 @@
         "--bind",
         "127.0.0.1",
         "--directory",
-        "Testing/Web/TinyFFR.Web.HelloCube/bin/Debug/net11.0/publish/wwwroot"
+        "Testing/Integrations/TinyFFR.Tests.Integrations.Web/bin/Debug/net11.0/publish/wwwroot"
       ],
       "port": 8766
     },
@@ -53,7 +53,7 @@
         "--bind",
         "127.0.0.1",
         "--directory",
-        "Testing/Web/TinyFFR.Web.HelloCube/bin/Release/net11.0/publish/wwwroot"
+        "Testing/Integrations/TinyFFR.Tests.Integrations.Web/bin/Release/net11.0/publish/wwwroot"
       ],
       "port": 8768
     }

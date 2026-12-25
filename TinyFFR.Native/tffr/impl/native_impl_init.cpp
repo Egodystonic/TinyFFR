@@ -84,13 +84,9 @@ void native_impl_init::on_factory_build(interop_bool enableVsync, uint32_t comma
 #else
 	auto backend = (renderingApiIndex == RENDERING_API_OPENGL ? filament::Engine::Backend::OPENGL : filament::Engine::Backend::VULKAN);
 #endif
-	if (renderingApiIndex == RENDERING_API_WEBGPU) {
-#if defined(TFFR_WEBGPU)
-		backend = filament::Engine::Backend::WEBGPU;
-#else
-		Throw("WebGPU rendering was requested but this build of TinyFFR.Native was built without the WebGPU backend (build Filament with the 'webgpu' third-party build argument).");
+#if !defined(TFFR_WEB)
+	if (renderingApiIndex == RENDERING_API_WEBGPU) Throw("WebGPU rendering is only supported in the web build of TinyFFR.Native.");
 #endif
-	}
 
 	auto builder = filament::Engine::Builder();
 	builder

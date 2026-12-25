@@ -1,9 +1,8 @@
-<Project Sdk="Microsoft.NET.Sdk.WebAssembly">
+﻿<Project Sdk="Microsoft.NET.Sdk.WebAssembly">
 
   <PropertyGroup>
-    <TargetFramework>$(TffrWebTargetFramework)</TargetFramework>
     <OutputType>Exe</OutputType>
-    <RootNamespace>$(TffrRootNamespace).Testing.Nupkg.Web</RootNamespace>
+    <TargetFramework>$(TffrWebTargetFramework)</TargetFramework>
     <RestoreAdditionalProjectSources>../local_packages/</RestoreAdditionalProjectSources>
   </PropertyGroup>
 

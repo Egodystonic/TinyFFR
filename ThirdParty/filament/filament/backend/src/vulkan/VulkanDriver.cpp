@@ -2248,9 +2248,9 @@ TimerQueryResult VulkanDriver::getTimerQueryValue(Handle<HwTimerQuery> tqh, uint
     if (begin >= end) {
         // TODO: queries might have ran on different command buffers.
         // === Begin TinyFFR Alteration ===
-#if 0
-        FVK_LOGW << "Timestamps are not monotonically increasing. ";
-#endif
+        if (begin > end) {
+            FVK_LOGW << "Timestamps are not monotonically increasing. ";
+        }
         // === End TinyFFR Alteration ===
         *elapsedTime = 0;
         return TimerQueryResult::ERROR;

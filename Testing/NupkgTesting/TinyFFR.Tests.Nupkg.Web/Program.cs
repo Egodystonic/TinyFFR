@@ -9,7 +9,7 @@ using Egodystonic.TinyFFR.Threading;
 using Egodystonic.TinyFFR.Web;
 using Egodystonic.TinyFFR.World;
 
-namespace Egodystonic.TinyFFR.Testing.Nupkg.Web;
+namespace TinyFFR.Tests.Nupkg.Web;
 
 [SupportedOSPlatform("browser")]
 static class Program {

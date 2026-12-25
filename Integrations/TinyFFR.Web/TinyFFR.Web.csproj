@@ -3,7 +3,6 @@
   <PropertyGroup>
     <TargetFramework>$(TffrWebTargetFramework)</TargetFramework>
     <RootNamespace>$(TffrRootNamespace).Web</RootNamespace>
-    <AssemblyName>TinyFFR.Web</AssemblyName>
     <StaticWebAssetBasePath>_content/$(TffrPackageId).Web</StaticWebAssetBasePath>
     <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
     <AppendRuntimeIdentifierToOutputPath>false</AppendRuntimeIdentifierToOutputPath>

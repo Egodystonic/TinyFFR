@@ -7,7 +7,6 @@
 	• Copy downloaded nupkgs to Testing/NupkgTesting/local_packages/ 
 	• The Nupkg projects must be built manually to run, so rebuild first then run
 	• TinyFFR.Tests.Nupkg.Web needs the .NET 11 SDK + wasm-tools workload: dotnet publish -c Release, serve bin/Release/net11.0/publish/wwwroot over http://localhost, open it in a WebGPU-capable browser
-		• Check the cube renders + rotates, left click logs a pick result and S logs a screenshot in the browser console
 • Set package version to non-rc in Directory.Build.props
 • Build nugets again and upload them to nuget.org
 	• dotnet nuget push Egodystonic.TinyFFR.etc.nupkg --api-key keyhere --source https://api.nuget.org/v3/index.json

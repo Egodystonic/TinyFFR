@@ -8,12 +8,13 @@ using Egodystonic.TinyFFR.Environment.Input;
 using Egodystonic.TinyFFR.Factory.Local;
 using Egodystonic.TinyFFR.Rendering;
 using Egodystonic.TinyFFR.Threading;
+using Egodystonic.TinyFFR.Web;
 using Egodystonic.TinyFFR.World;
 
-namespace Egodystonic.TinyFFR.Web.HelloCube;
+namespace TinyFFR.Tests.Integrations.Web;
 
 [SupportedOSPlatform("browser")]
-static class HelloCube {
+static class Program {
 	const string FileSystemModelPath = "models/BoxTextured.glb";
 	const string HttpModelPath = "models/EmissiveStrengthTest.glb";
 	static readonly Rotation CubeRotationPerSec = new Rotation(60f, Direction.Up) + new Rotation(25f, Direction.Right);
