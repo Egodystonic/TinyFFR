@@ -456,11 +456,13 @@ sealed unsafe class LocalMaterialBuilder : IMaterialBuilder, IMaterialImplProvid
 	}
 
 	UIntPtr GetOrLoadShaderPackageHandle(string resourceName) {
-		static Assembly SelectShaderPackageAssembly(Assembly defaultAssembly) => OperatingSystem.IsBrowser() ? Assembly.Load(BrowserShaderPackageAssemblyName) : defaultAssembly;
+		static Assembly SelectShaderPackageAssembly(LocalMaterialBuilder? @this, Assembly defaultAssembly) {
+			return @this!._globals.InBrowserEnvironment ? Assembly.Load(BrowserShaderPackageAssemblyName) : defaultAssembly;
+		}
 
 		if (_loadedShaderPackages.TryGetValue(resourceName, out var result)) return result;
 
-		var (bufferPtr, sizeBytes) = EmbeddedResourceResolver.GetResource(resourceName, null, &SelectShaderPackageAssembly);
+		var (bufferPtr, sizeBytes) = EmbeddedResourceResolver.GetResource(resourceName, this, null, &SelectShaderPackageAssembly);
 		LoadShaderPackage(
 			(byte*) bufferPtr,
 			sizeBytes,

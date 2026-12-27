@@ -2,7 +2,7 @@
 
 ## Windows
 
-* Install .NET 10 and .NET 11, then run `dotnet workload install wasm-tools` in an elevated terminal
+* Install .NET 10 + 11, then run `dotnet workload install wasm-tools` in an elevated terminal
 * Install latest Visual Studio (2026 or newer, older versions can't load the .NET 11 projects), ensure the **.NET Desktop Development** and **Desktop Development with C++** workloads are installed
 * Install [CMake](https://cmake.org/)
 * Open command prompt in `/ThirdParty/` folder
@@ -13,8 +13,7 @@
 
 ## MacOS
 
-* Install .NET 10 and .NET 11, then run `dotnet workload install wasm-tools` (with `sudo` if .NET is installed system-wide)
-* Install IDE(s) of your choice, Rider + CLion recommended
+* Install .NET 10 + 11, then run `dotnet workload install wasm-tools` (with `sudo` if .NET is installed system-wide)
 * Install [CMake](https://cmake.org/) and [Ninja](https://ninja-build.org/)
 	* Via homebrew: `brew install cmake ninja`
 * Install xcode-select (if XCode itself is not already installed) (`xcode-select --install`)
@@ -26,8 +25,7 @@
 
 ## Linux
 
-* Install .NET 10 and .NET 11, then run `dotnet workload install wasm-tools` (with `sudo` if .NET is installed system-wide)
-* Install IDE(s) of your choice, Rider + CLion recommended
+* Install .NET 10 + 11, then run `dotnet workload install wasm-tools` (with `sudo` if .NET is installed system-wide)
 * Install required dependencies (alter the following commands if necessary according to your pre-existing environment):
 	* `sudo apt-get update`
     * `sudo apt-get install -y cmake build-essential python3 libglu1-mesa-dev ninja-build libc++-dev libc++abi-dev clang mesa-common-dev libxi-dev libxxf86vm-dev libgl1-mesa-dev libgles2-mesa-dev libegl1-mesa-dev libwayland-dev libxkbcommon-dev wayland-protocols`
@@ -39,37 +37,12 @@
 
 ## Build Script Arguments
 
-With no arguments, the two scripts build all the native libraries used by the repository, in both `Debug` and `Release`. Add one or more of the following to build only part of it (e.g. `dotnet run build_and_copy_all_third_party.cs -- web filament release`):
+With no arguments, the two scripts (`build_and_copy_all_third_party.cs` and `build.cs`) build all the native libraries used by the repository, in both `Debug` and `Release`. Add one or more of the following to build only part of it (e.g. `dotnet run build_and_copy_all_third_party.cs -- web filament release`):
 
-* `desktop` or `web`: Only build for that platform. If you don't need the web integration, use `desktop`; the `wasm-tools` workload is then not required
+* `desktop` or `web`: Only build for that platform. If you don't need the web integration, use `desktop`
 * `debug` or `release`: Only build that configuration. The web projects always use the `Release` native libraries
 * `assimp`, `filament` or `sdl`: Only build that dependency (third party script only)
-* `build` or `copy`: Only execute that step (third party script only)
-
-On Windows, use a command prompt or PowerShell rather than Git Bash; Filament refuses to build there.
-
-## Web
-
-The build scripts above create everything the web integration (**/Integrations/TinyFFR.Web/**) needs:
-
-* **/ThirdParty/build_output/web/Release/lib/** containing the `.a` files
-* **/ThirdParty/build_output/web/emdawnwebgpu/** containing the `library_*.js` files
-
-If you'd rather not build them yourself, you can run the `create_nuget_packages.yml` GitHub workflow and extract its `native_libs_web` artifact in to **/ThirdParty/build_output/web/** instead.
-
-### 1: Run the web test project
-
-* Open terminal in `/Testing/Integrations/TinyFFR.Tests.Integrations.Web/` folder
-	* Run `dotnet run`
-* Open the printed `App url` in a browser that supports WebGPU
-	* If you publish and host the page yourself instead, serve it from `localhost` or over HTTPS; WebGPU is unavailable otherwise
-
-### 2: Build the web NuGet package
-
-* Build **/Publishing/TinyFFR.NuGet/** and **/Integrations/TinyFFR.Web/** in `Release` mode
-* Open terminal in `/Publishing/TinyFFR.Web.NuGet/` folder
-	* Run `dotnet build -c Release`
-* The final .nupkg is placed in the **build_output** folder. To test it, see **/Testing/NupkgTesting/** below
+* `build` or `copy`: Only execute that step (third party script only) -- most of the time you'll need both anyway
 
 # Repository Structure
 
@@ -124,8 +97,6 @@ Each project looks for NuGet packages in the usual sources (e.g. nuget.org) as w
 
 Additionally, the C# project imports the files from **/Testing/TestCommon/** as a reference under the virtual folder `TestCommonRef`. These are imported as file references rather than a project reference as the `TestCommon` project itself references the primary TinyFFR project (and the whole purpose of `NupkgTesting` is to import TinyFFR via NuGet package instead). Any edits to these files from within this project will change the files in **/Testing/TestCommon/** (and therefore alter the common test functions for all test projects).
 
-**TinyFFR.Tests.Nupkg.Web** is the exception: it doesn't import those files, because they load assets and native libraries from disk and it runs in a browser. It can't be restored until a `TinyFFR.Web` package is available from one of the sources above.
-
 ### /Testing/test_assets/
 
 This folder contains some rendering assets (textures, models, etc.) that are used by all tests.
@@ -141,8 +112,6 @@ This folder contains all of the unit and integration tests for TinyFFR.
 ### /Testing/Integrations/
 
 These folders contain specialized test projects for testing integrations with third-party libraries/platforms.
-
-**TinyFFR.Tests.Integrations.Web** runs in a browser and needs some extra setup; see the Web section above.
 
 ## /Documentation/
 
@@ -174,7 +143,7 @@ They expect their corresponding integration projects (e.g. the corresponding pro
 
 They also expect `TinyFFR.NuGet` to be built first.
 
-`TinyFFR.Web.NuGet` also expects the web native libraries to be in **/ThirdParty/build_output/web/**; see the Web section above.
+`TinyFFR.Web.NuGet` also expects the web native libraries to be in **/ThirdParty/build_output/web/**.
 
 ## Updating Third-Party Dependencies
 

@@ -59,7 +59,12 @@ static unsafe class LocalNativeUtils {
 
 	public static void InitializeNativeLibIfNecessary(bool headlessMode) {
 		if (!_nativeLibInitialized) {
-			if (UIntPtr.Size != 8 && !OperatingSystem.IsBrowser()) throw new InvalidOperationException("TinyFFR local factories are only supported on 64-bit platforms.");
+			var expectedPointerSize = OperatingSystem.IsBrowser() ? 4 : 8;
+			if (UIntPtr.Size != expectedPointerSize) {
+				throw new InvalidOperationException($"Factory construction failed: " +
+													$"Expected a platform with a pointer size of {expectedPointerSize * 4}-bit, " +
+													$"instead found one with a pointer size of {UIntPtr.Size * 4}-bit.");
+			}
 
 			// This curious invocation tells the NVIDIA drivers (if they exist) to force this application to run
 			// on the dedicated GPU in systems where that isn't always the default (e.g. gaming laptops).

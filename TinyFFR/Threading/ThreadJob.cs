@@ -8,13 +8,13 @@ using Egodystonic.TinyFFR.Resources;
 namespace Egodystonic.TinyFFR.Threading;
 
 readonly unsafe struct ThreadJob {
-	const int PointerSize = 8;
+	const int MaxPointerSize = 8;
 	const int MaxSerializedJobArgumentSizeBytes = 32; // Can be increased if necessary
-	const int WorkPtrOffset = PointerSize * 0;
-	const int ContextOffset = PointerSize * 1;
-	const int CompletionPtrOffset = PointerSize * 2;
-	const int AsyncOperationOffset = PointerSize * 2;
-	const int ResultOffset = PointerSize * 0;
+	const int WorkPtrOffset = MaxPointerSize * 0;
+	const int ContextOffset = MaxPointerSize * 1;
+	const int CompletionPtrOffset = MaxPointerSize * 2;
+	const int AsyncOperationOffset = MaxPointerSize * 2;
+	const int ResultOffset = MaxPointerSize * 0;
 	static ulong _prevJobId;
 	
 	public static void NoOpCompletion<TContext, TResult>(TContext _, Exception? __, TResult ___) {}
@@ -22,7 +22,7 @@ readonly unsafe struct ThreadJob {
 #if DEBUG
 #pragma warning disable CA1065 // "Do not raise exceptions in unexpected locations" -- Failing at type-load is the point: every offset below would be silently wrong
 	static ThreadJob() {
-		if (sizeof(nint) > PointerSize) throw new PlatformNotSupportedException($"Platform pointer size mismatch.");
+		if (sizeof(nint) > MaxPointerSize) throw new PlatformNotSupportedException($"Platform pointer size not supported (too large).");
 	}
 #pragma warning restore CA1065
 #endif

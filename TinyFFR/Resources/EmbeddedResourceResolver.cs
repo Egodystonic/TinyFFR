@@ -17,21 +17,22 @@ static unsafe class EmbeddedResourceResolver {
 	}
 
 	static readonly Lock _loadedResourcesLock = new();
-	static readonly ArrayPoolBackedMap<(string ResourceName, UIntPtr ManifestResourceNameSelector, UIntPtr AssemblySelector), ResourceDataRef> _loadedResources = new();
+	static readonly ArrayPoolBackedMap<string, ResourceDataRef> _loadedResources = new();
 
-	public static ResourceDataRef GetResource(string resourceName) => GetResource(resourceName, null, null);
-	public static ResourceDataRef GetResource(string resourceName, delegate* managed<string, string> manifestResourceNameSelector, delegate* managed<Assembly, Assembly> assemblySelector) {
-		lock (_loadedResourcesLock) return GetResourceWhileLocked(resourceName, manifestResourceNameSelector, assemblySelector);
+	public static ResourceDataRef GetResource(string resourceName) => GetResource<object>(resourceName, null, null, null);
+	public static ResourceDataRef GetResource<T>(string resourceName, T? context, delegate* managed<T?, string, string> manifestResourceNameSelector, delegate* managed<T?, Assembly, Assembly> assemblySelector) where T : class {
+		lock (_loadedResourcesLock) {
+			return GetResourceWhileLocked(resourceName, context, manifestResourceNameSelector, assemblySelector);
+		}
 	}
 
-	static ResourceDataRef GetResourceWhileLocked(string resourceName, delegate* managed<string, string> manifestResourceNameSelector, delegate* managed<Assembly, Assembly> assemblySelector) {
-		var cacheKey = (resourceName, (UIntPtr) manifestResourceNameSelector, (UIntPtr) assemblySelector);
-		if (_loadedResources.TryGetValue(cacheKey, out var cachedResource)) return cachedResource;
+	static ResourceDataRef GetResourceWhileLocked<T>(string resourceName, T? context, delegate* managed<T?, string, string> manifestResourceNameSelector, delegate* managed<T?, Assembly, Assembly> assemblySelector) where T : class {
+		if (_loadedResources.TryGetValue(resourceName, out var cachedResource)) return cachedResource;
 
 		var manifestResourceName = RootResourceNamespace + resourceName;
-		if (manifestResourceNameSelector != null) manifestResourceName = manifestResourceNameSelector(manifestResourceName);
+		if (manifestResourceNameSelector != null) manifestResourceName = manifestResourceNameSelector(context, manifestResourceName);
 		var assembly = typeof(EmbeddedResourceResolver).Assembly;
-		if (assemblySelector != null) assembly = assemblySelector(assembly);
+		if (assemblySelector != null) assembly = assemblySelector(context, assembly);
 
 		using var stream = assembly.GetManifestResourceStream(manifestResourceName)
 						?? throw new InvalidOperationException($"Resource '{manifestResourceName}' not found in assembly '{assembly.GetName().Name}' (this is a bug in TinyFFR).");
@@ -47,15 +48,15 @@ static unsafe class EmbeddedResourceResolver {
 			var dataLen = checked((int) entry.Length);
 			var dataPtr = checked(NativeMemory.Alloc((nuint) dataLen));
 			dataStream.ReadExactly(new Span<byte>(dataPtr, dataLen));
-			_loadedResources.Add(cacheKey, new((UIntPtr) dataPtr, dataLen));
+			_loadedResources.Add(resourceName, new((UIntPtr) dataPtr, dataLen));
 		}
 		else {
 			var dataLen = checked((int) stream.Length);
 			var dataPtr = checked(NativeMemory.Alloc((nuint) dataLen));
 			stream.ReadExactly(new Span<byte>(dataPtr, dataLen));
-			_loadedResources.Add(cacheKey, new((UIntPtr) dataPtr, dataLen));
+			_loadedResources.Add(resourceName, new((UIntPtr) dataPtr, dataLen));
 		}
 		
-		return _loadedResources[cacheKey];
+		return _loadedResources[resourceName];
 	}
 }

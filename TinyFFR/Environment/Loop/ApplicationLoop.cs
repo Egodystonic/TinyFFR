@@ -394,7 +394,7 @@ public readonly struct ApplicationLoop : IDisposableResource<ApplicationLoop, IA
 	/// </param>
 	/// <returns>The time elapsed since the previous iteration.</returns>
 	/// <exception cref="NotSupportedException">Thrown if calling this function when operating in an environment that does not permit stalling the primary thread
-	/// (as of now this refers only to browser-based deployments).</exception>
+	/// (e.g. web browsers).</exception>
 	[MethodImpl(MethodImplOptions.AggressiveInlining)]
 	public TimeSpan IterateOnce(bool executePendingPrimaryThreadCooperativeTasks = true) => Implementation.IterateOnce(_handle, executePendingPrimaryThreadCooperativeTasks);
 

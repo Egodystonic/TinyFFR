@@ -1,7 +1,7 @@
 ﻿<Project Sdk="Microsoft.NET.Sdk.Razor">
 
   <PropertyGroup>
-    <TargetFramework>$(TffrWebTargetFramework)</TargetFramework>
+    <TargetFramework>$(TffrTargetFrameworkWeb)</TargetFramework>
     <RootNamespace>$(TffrRootNamespace).Web</RootNamespace>
     <StaticWebAssetBasePath>_content/$(TffrPackageId).Web</StaticWebAssetBasePath>
     <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>

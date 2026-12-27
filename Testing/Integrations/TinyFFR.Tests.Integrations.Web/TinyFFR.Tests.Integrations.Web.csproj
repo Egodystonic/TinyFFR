@@ -2,7 +2,7 @@
 
   <PropertyGroup>
     <OutputType>Exe</OutputType>
-    <TargetFramework>$(TffrWebTargetFramework)</TargetFramework>
+    <TargetFramework>$(TffrTargetFrameworkWeb)</TargetFramework>
     <CompressionEnabled>false</CompressionEnabled>
     <TinyFfrWebNativeDir>$(MSBuildThisFileDirectory)../../../ThirdParty/build_output/web/Release/lib/</TinyFfrWebNativeDir>
     <TinyFfrWebJsLibraryDir>$(MSBuildThisFileDirectory)../../../ThirdParty/build_output/web/emdawnwebgpu/</TinyFfrWebJsLibraryDir>

@@ -3,7 +3,7 @@ import { dotnet } from '../../_framework/dotnet.js';
 const RequiredCanvasId = 'canvas';
 
 async function requestWebGpuDevice() {
-	if (!window.isSecureContext) throw new Error('WebGPU needs a secure context: open the page via http://localhost or https.');
+	if (!window.isSecureContext) throw new Error('WebGPU needs a secure context.');
 	if (!navigator.gpu) throw new Error('WebGPU is not available in this browser.');
 	const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' })
 		?? await navigator.gpu.requestAdapter();
@@ -11,15 +11,12 @@ async function requestWebGpuDevice() {
 		const compatibilityAdapter = await navigator.gpu.requestAdapter({ featureLevel: 'compatibility' });
 		if (compatibilityAdapter) {
 			throw new Error(
-				'Only a WebGPU compatibility-mode adapter is available (no core WebGPU adapter). ' +
-				'On Linux this usually means Chrome has Vulkan disabled, e.g. because it runs with --ozone-platform=wayland. ' +
-				'Chrome: relaunch with --ozone-platform=x11 --enable-features=Vulkan and check chrome://gpu "Dawn Info" for a Vulkan adapter.'
+				'Only a WebGPU compatibility-mode adapter is available (no core WebGPU adapter).'
 			);
 		}
 		throw new Error(
 			'No WebGPU adapter was found. The browser exposes WebGPU but refused to hand out a GPU ' +
-			'(usually a blocklisted GPU/driver or disabled hardware acceleration). ' +
-			'Chrome: check the "WebGPU" line in chrome://gpu; on Linux, enabling chrome://flags/#enable-unsafe-webgpu bypasses the blocklist.'
+			'(usually a blocklisted GPU/driver or disabled hardware acceleration).'
 		);
 	}
 	console.info('TinyFFR: WebGPU adapter', adapter.info?.vendor, adapter.info?.architecture, adapter.info?.description);

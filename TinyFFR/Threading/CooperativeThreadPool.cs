@@ -21,6 +21,7 @@ sealed unsafe class CooperativeThreadPool : IJobExecutionFacade, IPrimaryThreadD
 	readonly ThreadStart _workerThreadEntryRef;
 	readonly SynchronizationContext? _pumpableHostSyncContext;
 	readonly Lock _hostPumpLock = new();
+	readonly bool _inSingleThreadedEnvironment;
 	int _liveWorkerThreadCount;
 	bool _hostPumpRequestOutstanding;
 	bool _hasLoggedForeignThreadPump;
@@ -28,19 +29,18 @@ sealed unsafe class CooperativeThreadPool : IJobExecutionFacade, IPrimaryThreadD
 	volatile bool _isDisposing;
 	volatile bool _isDisposed;
 
-	readonly bool _inBrowserEnvironment;
 
 	public bool HasWorkerThreads { get; }
 	public int WorkerThreadCount => _workerThreads.Length;
 
-	public CooperativeThreadPool(ThreadingConfig config, bool inBrowserEnvironment = false) {
+	public CooperativeThreadPool(ThreadingConfig config, bool inSingleThreadedEnvironment = false) {
 		ArgumentNullException.ThrowIfNull(config);
-		if (inBrowserEnvironment && config.WorkerThreadCount is > 0) {
-			throw new ArgumentException($"Worker threads are not supported in browser mode; {nameof(ThreadingConfig.WorkerThreadCount)} must be null or 0.", nameof(config));
+		if (inSingleThreadedEnvironment && config.WorkerThreadCount is > 0) {
+			throw new ArgumentException($"Worker threads are not supported in the current environment; {nameof(ThreadingConfig.WorkerThreadCount)} must be null or 0.", nameof(config));
 		}
 
 		_config = config;
-		_inBrowserEnvironment = inBrowserEnvironment;
+		_inSingleThreadedEnvironment = inSingleThreadedEnvironment;
 		if (config.WakeHostMessageLoopForPrimaryThreadWork && SynchronizationContext.Current is { } hostSyncContext and not TinyFfrSynchronizationContext) {
 			_pumpableHostSyncContext = hostSyncContext;
 		}
@@ -48,7 +48,7 @@ sealed unsafe class CooperativeThreadPool : IJobExecutionFacade, IPrimaryThreadD
 		_workerJobQueue = new ArrayPoolBackedConcurrentBlockingQueue<ThreadJob>();
 		_completionRegistrar = new();
 
-		var threadCount = Int32.Max(0, config.WorkerThreadCount ?? (inBrowserEnvironment ? 0 : System.Environment.ProcessorCount));
+		var threadCount = Int32.Max(0, config.WorkerThreadCount ?? (inSingleThreadedEnvironment ? 0 : System.Environment.ProcessorCount));
 		HasWorkerThreads = threadCount > 0;
 		_workerThreads = new Thread[threadCount];
 		_workerThreadEntryRef = WorkerThreadEntry;
@@ -277,9 +277,9 @@ sealed unsafe class CooperativeThreadPool : IJobExecutionFacade, IPrimaryThreadD
 			return mre.IsSet || (versionOwner != null && versionOwner.Version != expectedVersion);
 		}
 
-		if (_inBrowserEnvironment && timeout != TimeSpan.Zero && !ConditionIsSatisfied(mre, versionOwner, expectedVersion)) {
+		if (_inSingleThreadedEnvironment && timeout != TimeSpan.Zero && !ConditionIsSatisfied(mre, versionOwner, expectedVersion)) {
 			throw new NotSupportedException(
-				"Blocking waits on asynchronous operations are not supported in browser mode, because the browser's single thread can not wait. " +
+				"Blocking waits on asynchronous operations are not supported in the current environment, because the platform's single thread can not wait. " +
 				$"Use 'await', poll {nameof(TinyFfrAsyncOperation.IsCompleted)} from your frame loop, or pass a zero timeout instead."
 			);
 		}

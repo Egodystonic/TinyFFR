@@ -27,8 +27,7 @@ public interface ILocalApplicationLoopBuilder : IApplicationLoopBuilder {
 	void StartDesktopLoop(Func<TimeSpan, ILatestInputRetriever, bool> tickCallback, int? frameRateCapHz = null, ReadOnlySpan<char> name = default) {
 		ArgumentNullException.ThrowIfNull(tickCallback);
 		using var loop = CreateLoop(frameRateCapHz, name);
-		var input = loop.Input;
-		while (tickCallback(loop.IterateOnce(), input)) { }
+		while (tickCallback(loop.IterateOnce(), loop.Input)) { }
 	}
 	unsafe void StartDesktopLoop<TContext>(delegate* managed<TimeSpan, TContext, bool> tickCallback, TContext context, int? frameRateCapHz = null, ReadOnlySpan<char> name = default) {
 		if (tickCallback == null) throw new ArgumentNullException(nameof(tickCallback));
@@ -38,7 +37,6 @@ public interface ILocalApplicationLoopBuilder : IApplicationLoopBuilder {
 	unsafe void StartDesktopLoop<TContext>(delegate* managed<TimeSpan, ILatestInputRetriever, TContext, bool> tickCallback, TContext context, int? frameRateCapHz = null, ReadOnlySpan<char> name = default) {
 		if (tickCallback == null) throw new ArgumentNullException(nameof(tickCallback));
 		using var loop = CreateLoop(frameRateCapHz, name);
-		var input = loop.Input;
-		while (tickCallback(loop.IterateOnce(), input, context)) { }
+		while (tickCallback(loop.IterateOnce(), loop.Input, context)) { }
 	}
 }
