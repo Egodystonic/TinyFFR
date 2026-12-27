@@ -25,12 +25,12 @@ jobs:
       - name: Build Third Party Libraries
         run: |
           cd ./ThirdParty/
-          dotnet run build_and_copy_all_third_party.cs -- Release
+          dotnet run build_and_copy_all_third_party.cs -- release desktop
 
       - name: Build First Party Native Lib
         run: |
           cd ./TinyFFR.Native/build/
-          dotnet run build.cs -- Release
+          dotnet run build.cs -- release desktop
 
       - name: Upload Artifacts
         uses: actions/upload-artifact@v4
@@ -81,12 +81,12 @@ jobs:
       - name: Build Third Party Libraries
         run: |
           cd ./ThirdParty/
-          dotnet run build_and_copy_all_third_party.cs -- Release
+          dotnet run build_and_copy_all_third_party.cs -- release desktop
 
       - name: Build First Party Native Lib
         run: |
           cd ./TinyFFR.Native/build/
-          dotnet run build.cs -- Release
+          dotnet run build.cs -- release desktop
 
       - name: Copy Clang/LLVM Runtime to Build Output
         run: | 
@@ -131,12 +131,12 @@ jobs:
       - name: Build Third Party Libraries
         run: |
           cd ./ThirdParty/
-          dotnet run build_and_copy_all_third_party.cs -- Release
+          dotnet run build_and_copy_all_third_party.cs -- release desktop
 
       - name: Build First Party Native Lib
         run: |
           cd ./TinyFFR.Native/build/
-          dotnet run build.cs -- Release
+          dotnet run build.cs -- release desktop
 
       - name: Upload Artifacts
         uses: actions/upload-artifact@v4
@@ -190,20 +190,15 @@ jobs:
             wayland-protocols
           sudo update-alternatives --install /usr/bin/c++ c++ /usr/bin/clang++ 100
 
-      - name: Build Desktop Filament Host Tools (WebGPU)
-        run: |
-          cd ./ThirdParty/
-          dotnet run build_and_copy_all_third_party.cs -- filament release webgpu
-
       - name: Build Web Third Party Libraries
         run: |
           cd ./ThirdParty/
-          dotnet run build_and_copy_all_third_party.cs -- web release
+          dotnet run build_and_copy_all_third_party.cs -- release web
 
       - name: Build Web First Party Native Lib
         run: |
           cd ./TinyFFR.Native/build/
-          dotnet run build.cs -- web release
+          dotnet run build.cs -- release web
 
       - name: Upload Artifacts
         uses: actions/upload-artifact@v4

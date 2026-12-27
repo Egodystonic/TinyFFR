@@ -8,8 +8,10 @@ using System.Text;
 
 namespace Egodystonic.TinyFFR;
 
+sealed record CompilationTarget(string Name, string DestinationDir, string MatcApiArgs, int FeatureLevel, bool IsWeb);
+
 static class CompilerRunner {
-	public static void Execute(string matcLocation, string destinationDir, string[] sourceFiles, string[] compiledObjectsToDelete, bool webTarget) {
+	public static void Execute(string matcLocation, CompilationTarget[] targets, string[] sourceFiles, string[] compiledObjectsToDelete) {
 		Console.WriteLine();
 		Console.WriteLine();
 		Console.WriteLine("==================================================");
@@ -25,23 +27,33 @@ static class CompilerRunner {
 		Console.WriteLine();
 		Console.WriteLine("Preprocessing:");
 		var processedFiles = ParseSourceFiles(sourceFiles).ToArray();
-		Console.WriteLine("\tTotal: " + processedFiles.Length + " target objects");
+		var compilationJobs = targets
+			.SelectMany(t => processedFiles.Where(f => !t.IsWeb || !f.SkipOnWeb).Select(f => new CompilationJob(t, f)))
+			.ToArray();
+		foreach (var target in targets) {
+			Console.WriteLine($"\tTotal ({target.Name}): {compilationJobs.Count(j => j.Target == target)} target objects");
+		}
 
 		Console.WriteLine();
 		Console.WriteLine("Compiling:");
-		CompileAll(matcLocation, destinationDir, processedFiles, webTarget);
+		CompileAll(matcLocation, compilationJobs);
 
 		Console.WriteLine();
 		Console.WriteLine("Completed.");
 	}
 
+	const string WebSkipComboDirective = "#webskipcombo ";
+
 	record FileOption(string Name, string[] Variants);
-	record ProcessedFileContents(string DestinationFileName, string ProcessedContents);
+	record SkipCombo(string[] Flags, (string Option, string Variant)[] Variants);
+	record ProcessedFileContents(string DestinationFileName, string ProcessedContents, bool SkipOnWeb);
+	record CompilationJob(CompilationTarget Target, ProcessedFileContents File);
 
 	static IEnumerable<ProcessedFileContents> ParseSourceFiles(string[] sourceFiles) {
 		foreach (var file in sourceFiles) {
 			var options = new List<FileOption>();
 			var flagLines = new List<(string FlagName, int IfLineIdx, int EndIfLineIdx)>();
+			var webSkipComboLines = new List<(string Tokens, int LineIdx)>();
 			
 			Console.WriteLine("\t" + Path.GetFileName(file) + "...");
 			var lines = File.ReadAllLines(file);
@@ -56,7 +68,12 @@ static class CompilerRunner {
 				var lineStartsOption = line.StartsWith("#option ");
 				var lineEndsOption = line.StartsWith("#endoption");
 				var lineDemarcatesVariant = line.StartsWith("#variant ");
+				var lineIsWebSkipCombo = line.StartsWith(WebSkipComboDirective);
 				
+				if (lineIsWebSkipCombo) {
+					webSkipComboLines.Add((line[WebSkipComboDirective.Length..], lineIndex));
+					continue;
+				}
 				if (lineStartsOption) {
 					if (openOption != null) {
 						throw new ApplicationException($"Can not embed options (line {lineIndex + 1})");
@@ -122,18 +139,44 @@ static class CompilerRunner {
 
 			var destinationFileNameStart = Path.GetFileNameWithoutExtension(file)["shader_".Length..];
 			var optionsArray = options.GroupBy(o => o.Name).Select(g => new FileOption(g.Key, g.SelectMany(o => o.Variants).Distinct().ToArray())).ToArray();
-			foreach (var result in ProcessFile(destinationFileNameStart, lines, flagLines.ToArray(), optionsArray)) {
+			var webSkipCombos = webSkipComboLines.Select(l => ParseSkipCombo(l.Tokens, l.LineIdx, flagLines.Select(f => f.FlagName).ToArray(), optionsArray)).ToArray();
+			foreach (var result in ProcessFile(destinationFileNameStart, lines, flagLines.ToArray(), optionsArray, webSkipCombos)) {
 				yield return result;
 			}
 		}
 	}
 
-	static IEnumerable<ProcessedFileContents> ProcessFile(string destinationFileNameStart, string[] fileLinesRaw, (string FlagName, int IfLineIdx, int EndIfLineIdx)[] flags, FileOption[] options) {
+	static SkipCombo ParseSkipCombo(string tokens, int lineIdx, string[] knownFlags, FileOption[] knownOptions) {
+		var flags = new List<string>();
+		var variants = new List<(string Option, string Variant)>();
+		foreach (var token in tokens.ToLowerInvariant().Split([' ', '\t'], StringSplitOptions.RemoveEmptyEntries)) {
+			var tokenSplit = token.Split(':');
+			if (tokenSplit.Length == 1) {
+				if (!knownFlags.Contains(token)) throw new ApplicationException($"Unknown flag '{token}' in skip combo (line {lineIdx + 1})");
+				flags.Add(token);
+				continue;
+			}
+
+			var option = knownOptions.FirstOrDefault(o => o.Name == tokenSplit[0]);
+			if (option == null || tokenSplit.Length != 2 || !option.Variants.Contains(tokenSplit[1])) {
+				throw new ApplicationException($"Unknown option/variant '{token}' in skip combo (line {lineIdx + 1})");
+			}
+			variants.Add((tokenSplit[0], tokenSplit[1]));
+		}
+		if (flags.Count == 0 && variants.Count == 0) throw new ApplicationException($"Empty skip combo (line {lineIdx + 1})");
+
+		Console.WriteLine("\t\tskipped on web: " + String.Join(" + ", flags.Concat(variants.Select(v => $"{v.Option}={v.Variant}"))));
+		return new(flags.ToArray(), variants.ToArray());
+	}
+
+	static IEnumerable<ProcessedFileContents> ProcessFile(string destinationFileNameStart, string[] fileLinesRaw, (string FlagName, int IfLineIdx, int EndIfLineIdx)[] flags, FileOption[] options, SkipCombo[] webSkipCombos) {
 		var linesWithActiveFlagStates = new List<(string Text, string[] ActiveFlags, (string Option, string Variant)? OptionVariant)>();
 		var currentlyActiveFlags = new List<string>();
 		var activeOption = (string?) null;
 		var activeVariant = (string?) null;
 		for (var i = 0; i < fileLinesRaw.Length; ++i) {
+			if (fileLinesRaw[i].StartsWith(WebSkipComboDirective)) continue;
+
 			var flagTuple = flags.SingleOrDefault(tuple => tuple.IfLineIdx == i || tuple.EndIfLineIdx == i);
 			if (flagTuple.FlagName != null) {
 				if (flagTuple.IfLineIdx == i && !currentlyActiveFlags.Contains(flagTuple.FlagName)) {
@@ -177,7 +220,8 @@ static class CompilerRunner {
 					processedContentsBuilder.AppendLine(line.Text.Replace("%NAME%", "\"" + nameToken + "\""));
 				}
 
-				yield return new ProcessedFileContents(destFileName, processedContentsBuilder.ToString());
+				var skipOnWeb = webSkipCombos.Any(c => c.Flags.All(enabledFlags.Contains) && c.Variants.All(v => activeVariants[v.Option] == v.Variant));
+				yield return new ProcessedFileContents(destFileName, processedContentsBuilder.ToString(), skipOnWeb);
 
 				yield break;
 			}
@@ -240,8 +284,7 @@ static class CompilerRunner {
 		}
 	}
 
-	static void CompileAll(string matcLocation, string destinationDir, ProcessedFileContents[] files, bool webTarget) {
-		var skippedWebVariants = new System.Collections.Concurrent.ConcurrentBag<string>();
+	static void CompileAll(string matcLocation, CompilationJob[] jobs) {
 		var errorLock = new Lock();
 		var errorBuilder = new StringBuilder();
 		var tempFolder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Egodystonic", "TinyFFR", "ShaderPrecompiler");
@@ -250,27 +293,24 @@ static class CompilerRunner {
 
 		Console.WriteLine("\tUsing temp folder: " + Environment.CurrentDirectory);
 
-		var completedFileCount = 0;
+		var completedJobCount = 0;
 		try {
-			Parallel.ForEach(files, file => {
-				var tempFileName = file.DestinationFileName + ".txt";
-				var destFileName = Path.Combine(destinationDir, file.DestinationFileName);
-				File.WriteAllText(tempFileName, webTarget ? file.ProcessedContents.Replace("featureLevel : 3", "featureLevel : 2") : file.ProcessedContents);
-				var proc = Process.Start(matcLocation, $"-p desktop {(webTarget ? "-a webgpu" : "-a opengl -a vulkan -a metal")} -o \"{destFileName}\" \"{tempFileName}\"");
+			Parallel.ForEach(jobs, job => {
+				var (target, file) = job;
+				var contents = file.ProcessedContents.Replace("%FEATURE_LEVEL%", target.FeatureLevel.ToString());
+				var tempFileName = $"{target.Name}_{file.DestinationFileName}.txt";
+				var destFileName = Path.Combine(target.DestinationDir, file.DestinationFileName);
+				File.WriteAllText(tempFileName, contents);
+				var proc = Process.Start(matcLocation, $"-p desktop {target.MatcApiArgs} -o \"{destFileName}\" \"{tempFileName}\"");
 				proc.WaitForExit();
-				Console.WriteLine("\t\t\t" + file.DestinationFileName);
-				if (proc.ExitCode != 0 && webTarget) {
-					skippedWebVariants.Add(file.DestinationFileName);
-					if (File.Exists(destFileName)) File.Delete(destFileName);
-					return;
-				}
+				Console.WriteLine($"\t\t\t[{target.Name}] {file.DestinationFileName}");
 				if (proc.ExitCode != 0) {
 					lock (errorLock) {
 						errorBuilder.AppendLine();
 						errorBuilder.AppendLine("===========================================");
-						errorBuilder.AppendLine($"Error ({file.DestinationFileName})");
+						errorBuilder.AppendLine($"Error ({target.Name}: {file.DestinationFileName})");
 						errorBuilder.AppendLine("===========================================");
-						errorBuilder.Append(file.ProcessedContents);
+						errorBuilder.Append(contents);
 						errorBuilder.AppendLine("===========================================");
 						errorBuilder.AppendLine();
 					}
@@ -282,20 +322,15 @@ static class CompilerRunner {
 				}
 
 				File.Delete(destFileName);
-				var numFilesCompleted = Interlocked.Increment(ref completedFileCount);
-				if (numFilesCompleted % 20 == 0) {
-					Console.WriteLine(Environment.NewLine + $"\t\t\tProgress: {(numFilesCompleted / (float) files.Length) * 100f:N0}%" + Environment.NewLine);
+				var numJobsCompleted = Interlocked.Increment(ref completedJobCount);
+				if (numJobsCompleted % 20 == 0) {
+					Console.WriteLine(Environment.NewLine + $"\t\t\tProgress: {(numJobsCompleted / (float) jobs.Length) * 100f:N0}%" + Environment.NewLine);
 				}
 			});
 		}
 		finally {
 			lock (errorLock) {
 				Console.Write(errorBuilder.ToString());
-			}
-			if (!skippedWebVariants.IsEmpty) {
-				Console.WriteLine();
-				Console.WriteLine($"\tSkipped {skippedWebVariants.Count} web variant(s) that exceed the WebGPU sampler budget (TinyFFR falls back at runtime):");
-				foreach (var skipped in skippedWebVariants.OrderBy(v => v, StringComparer.Ordinal)) Console.WriteLine("\t\t" + skipped);
 			}
 		}
 	}

@@ -900,7 +900,7 @@ sealed unsafe class LocalObjectBuilder : IObjectBuilder, IModelInstanceImplProvi
 	void DisposeMutationDataIfPresent(ResourceHandle<ModelInstance> handle) {
 		if (!_activeInstanceVertexMutationData.Remove(handle, out var mutationData)) return;
 		
-		LocalFrameSynchronizationManager.QueueResourceDisposal(mutationData.PrivateVertexBufferHandle, &DisposeVertexBuffer);
+		LocalFrameSynchronizationManager.QueueResourceDisposal(_globals.PrimaryThreadStallingSupported, mutationData.PrivateVertexBufferHandle, &DisposeVertexBuffer);
 		mutationData.CurrentVertices.Dispose();
 	}
 	

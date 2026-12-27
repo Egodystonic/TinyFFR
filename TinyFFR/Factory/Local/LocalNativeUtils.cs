@@ -35,8 +35,6 @@ static unsafe class LocalNativeUtils {
 	static nuint _nextTemporaryBufferId = 0;
 	static int _bufferDeallocationDepth = 0;
 
-	public static bool IsBrowserModeActive { get; set; }
-
 	[DllImport(NativeLibName, EntryPoint = "get_err_buffer")]
 	static extern byte* GetErrorBuffer();
 
@@ -44,10 +42,10 @@ static unsafe class LocalNativeUtils {
 	static extern int GetErrorBufferLength();
 
 	[DllImport(NativeLibName, EntryPoint = "inject_fake_error")]
-	internal static extern InteropResult InjectFakeError(byte* utf8Message);
+	public static extern InteropResult InjectFakeError(byte* utf8Message);
 
 	[DllImport(NativeLibName, EntryPoint = "inject_fake_filament_panic")]
-	internal static extern InteropResult InjectFakeFilamentPanic(byte* utf8Message);
+	public static extern InteropResult InjectFakeFilamentPanic(byte* utf8Message);
 
 	public static string GetLastError() {
 		var bufferLength = GetErrorBufferLength();
@@ -111,14 +109,15 @@ static unsafe class LocalNativeUtils {
 		if (allocator.IsDisposed) DisposeTemporaryCpuBufferPoolIfSafe(allocator);
 	}
 
-	static void ReleaseCompletedUploadsIfOverBudget(ILocalGpuHoldingBufferAllocator allocator, int sizeBytes) {
+	static void ReleaseCompletedUploadsIfOverBudget(ILocalGpuHoldingBufferAllocator allocator, int sizeBytes, bool permitStalling) {
 		var pool = allocator.GpuHoldingBufferPool;
 		if (pool.CurrentlyLeasedTotalBytes + sizeBytes <= allocator.GpuHoldingBufferFlushThresholdBytes) return;
 		FlushPendingUploads(false).ThrowIfFailure();
-		if (IsBrowserModeActive) return;
-		var stallThreshold = Int64.Max(allocator.GpuHoldingBufferStallThresholdBytes, 2L * sizeBytes);
-		if (LocalFrameSynchronizationManager.IsInOpenFrameScope || pool.CurrentlyLeasedTotalBytes + sizeBytes <= stallThreshold) return;
-		FlushPendingUploads(true).ThrowIfFailure();
+		
+		var shouldStall = permitStalling 
+					&& !LocalFrameSynchronizationManager.IsInMultiRenderFrameScope
+					&& pool.CurrentlyLeasedTotalBytes + sizeBytes > Int64.Max(allocator.GpuHoldingBufferStallThresholdBytes, 2L * sizeBytes);
+		if (shouldStall) FlushPendingUploads(true).ThrowIfFailure();
 	}
 
 	[UnmanagedCallersOnly]
@@ -152,7 +151,7 @@ static unsafe class LocalNativeUtils {
 #pragma warning restore CA1031
 	}
 
-	internal static void DisposeTemporaryCpuBufferPoolIfSafe(ILocalGpuHoldingBufferAllocator allocator) {
+	public static void DisposeTemporaryCpuBufferPoolIfSafe(ILocalGpuHoldingBufferAllocator allocator) {
 		foreach (var kvp in _activeTemporaryBuffers) {
 			if (ReferenceEquals(kvp.Value.Allocator, allocator)) return;
 		}
@@ -160,24 +159,26 @@ static unsafe class LocalNativeUtils {
 		allocator.GpuHoldingBufferPool.Dispose();
 	}
 
-	internal static TemporaryLoadSpaceBuffer CreateGpuHoldingBufferAndCopyData<T>(ILocalGpuHoldingBufferAllocator allocator, ReadOnlySpan<T> data) where T : unmanaged {
+	public static TemporaryLoadSpaceBuffer CreateGpuHoldingBufferAndCopyData<T>(ILocalGpuHoldingBufferAllocator allocator, ReadOnlySpan<T> data) where T : unmanaged {
 		var buffer = CreateGpuHoldingBuffer<T>(allocator, data.Length);
 		data.CopyTo(buffer.AsSpan<T>());
 		return buffer;
 	}
 
-	internal static TemporaryLoadSpaceBuffer CreateGpuHoldingBuffer<T>(ILocalGpuHoldingBufferAllocator allocator, int numElements) where T : unmanaged {
+	public static TemporaryLoadSpaceBuffer CreateGpuHoldingBuffer<T>(ILocalGpuHoldingBufferAllocator allocator, int numElements) where T : unmanaged {
 		var sizeBytes = sizeof(T) * numElements;
 		return CreateGpuHoldingBuffer(allocator, sizeBytes);
 	}
 
-	internal static TemporaryLoadSpaceBuffer CreateGpuHoldingBuffer(ILocalGpuHoldingBufferAllocator allocator, int sizeBytes) {
+	public static TemporaryLoadSpaceBuffer CreateGpuHoldingBuffer(ILocalGpuHoldingBufferAllocator allocator, int sizeBytes) {
 		return CreateGpuHoldingBuffer(allocator, sizeBytes, null);
 	}
 
-	internal static TemporaryLoadSpaceBuffer CreateGpuHoldingBuffer(ILocalGpuHoldingBufferAllocator allocator, int sizeBytes, delegate* managed<nuint, Span<byte>, void> optionalReadbackFunc) {
+	public static TemporaryLoadSpaceBuffer CreateGpuHoldingBuffer(ILocalGpuHoldingBufferAllocator allocator, int sizeBytes, delegate* managed<nuint, Span<byte>, void> optionalReadbackFunc) {
 		ObjectDisposedException.ThrowIf(allocator.IsDisposed, allocator);
-		if (optionalReadbackFunc == null && _bufferDeallocationDepth == 0) ReleaseCompletedUploadsIfOverBudget(allocator, sizeBytes);
+		if (optionalReadbackFunc == null && _bufferDeallocationDepth == 0) {
+			ReleaseCompletedUploadsIfOverBudget(allocator, sizeBytes, allocator.PermitStallingOnUpload);
+		}
 		var bufferId = _nextTemporaryBufferId++;
 		var rental = allocator.GpuHoldingBufferPool.Rent(sizeBytes);
 		_activeTemporaryBuffers.Add(bufferId, new(allocator, rental, optionalReadbackFunc));

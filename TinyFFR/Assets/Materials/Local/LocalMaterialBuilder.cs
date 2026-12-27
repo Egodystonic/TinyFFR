@@ -46,12 +46,14 @@ sealed unsafe class LocalMaterialBuilder : IMaterialBuilder, IMaterialImplProvid
 	internal const string TestMaterialName = "Test Material";
 	const string DefaultMaterialName = "Unnamed Material";
 	internal const string DefaultMaterialInstanceName = "Default Material";
+	const string BrowserShaderPackageAssemblyName = "TinyFFR.Web";
 	readonly ArrayPoolBackedMap<string, UIntPtr> _loadedShaderPackages = new();
 	readonly ArrayPoolBackedMap<ResourceHandle<Material>, MaterialData> _activeMaterials = new();
 	readonly ArrayPoolBackedMap<ResourceHandle<Material>, ArrayPoolBackedStringKeyMap<Texture>> _activeMaterialMappedTextures = new();
 	readonly StringKeyMapPool<Texture> _activeMaterialMappedTexturesPool = new();
 	readonly LocalFactoryGlobalObjectGroup _globals;
 	readonly Lazy<ResourceGroup> _testMaterialTexturesRef;
+	readonly int _shaderFeatureLevel;
 	bool _isDisposed = false;
 
 	public ITextureBuilder TextureBuilder => _isDisposed ? throw new ObjectDisposedException(nameof(IMaterialBuilder)) : field;
@@ -63,6 +65,7 @@ sealed unsafe class LocalMaterialBuilder : IMaterialBuilder, IMaterialImplProvid
 		_globals = globals;
 		TextureBuilder = texBuilderRef;
 		_testMaterialTexturesRef = testMaterialTexturesRef;
+		_shaderFeatureLevel = _globals.InBrowserEnvironment ? 2 : 3;
 
 		_globals.StoreResourceNameOrDefaultIfEmpty(default(ResourceHandle<Material>).Ident, DefaultMaterialInstanceName, DefaultMaterialName);
 		_activeMaterials.Add(default, new MaterialData(DefaultMaterialShader, SupportedEffectsFlags.None, null, null, null, null));
@@ -268,6 +271,7 @@ sealed unsafe class LocalMaterialBuilder : IMaterialBuilder, IMaterialImplProvid
 
 	public Material CreateTransmissiveMaterial(in TransmissiveMaterialCreationConfig config) {
 		const float ThinThickRefractionModelCrossoverThickness = 0.2f;
+		const TransmissiveMaterialShaderConstants.Flags MapFlagsExceedingBrowserSamplerLimitWithEffects = TransmissiveMaterialShaderConstants.Flags.Anisotropy | TransmissiveMaterialShaderConstants.Flags.Emissive | TransmissiveMaterialShaderConstants.Flags.Normals | TransmissiveMaterialShaderConstants.Flags.Orm;
 		ThrowIfThisIsDisposed();
 		config.ThrowIfInvalid();
 		ThrowIfNotLocal(config.ColorMap);
@@ -301,6 +305,9 @@ sealed unsafe class LocalMaterialBuilder : IMaterialBuilder, IMaterialImplProvid
 		}
 		if (config.RefractionThickness >= ThinThickRefractionModelCrossoverThickness) {
 			refractionTypeVariant = TransmissiveMaterialShaderConstants.RefractionTypeVariant.Thick;
+		}
+		if (_shaderFeatureLevel < 3 && config.EnablePerInstanceEffects && flags == MapFlagsExceedingBrowserSamplerLimitWithEffects) {
+			refractionQualityVariant = TransmissiveMaterialShaderConstants.RefractionQualityVariant.Low;
 		}
 
 		var shaderResourceName = shaderConstants.GetShaderResourceName(config.EnablePerInstanceEffects, flags, alphaModeVariant, refractionQualityVariant, refractionTypeVariant);
@@ -449,9 +456,11 @@ sealed unsafe class LocalMaterialBuilder : IMaterialBuilder, IMaterialImplProvid
 	}
 
 	UIntPtr GetOrLoadShaderPackageHandle(string resourceName) {
+		static Assembly SelectShaderPackageAssembly(Assembly defaultAssembly) => OperatingSystem.IsBrowser() ? Assembly.Load(BrowserShaderPackageAssemblyName) : defaultAssembly;
+
 		if (_loadedShaderPackages.TryGetValue(resourceName, out var result)) return result;
 
-		var (bufferPtr, sizeBytes) = EmbeddedResourceResolver.GetResource(resourceName);
+		var (bufferPtr, sizeBytes) = EmbeddedResourceResolver.GetResource(resourceName, null, &SelectShaderPackageAssembly);
 		LoadShaderPackage(
 			(byte*) bufferPtr,
 			sizeBytes,
@@ -862,7 +871,7 @@ sealed unsafe class LocalMaterialBuilder : IMaterialBuilder, IMaterialImplProvid
 		_globals.DependencyTracker.ThrowForPrematureDisposalIfTargetHasDependents(HandleToInstance(handle));
 		_globals.Bakery.DiscardBakeryDataIfPresent(HandleToInstance(handle));
 		_globals.DependencyTracker.DeregisterAllDependencies(HandleToInstance(handle));
-		LocalFrameSynchronizationManager.QueueResourceDisposal(handle, &DisposeMaterial);
+		LocalFrameSynchronizationManager.QueueResourceDisposal(_globals.PrimaryThreadStallingSupported, handle, &DisposeMaterial);
 		_globals.DisposeResourceNameIfExists(handle.Ident);
 		if (_activeMaterialMappedTextures.TryGetValue(handle, out var textureMap)) {
 			_activeMaterialMappedTexturesPool.Return(textureMap);

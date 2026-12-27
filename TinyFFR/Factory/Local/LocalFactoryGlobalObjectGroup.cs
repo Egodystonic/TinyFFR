@@ -28,6 +28,7 @@ sealed class LocalFactoryGlobalObjectGroup {
 	public bool InEnhancedSecurityEnvironment { get; }
 	public bool InHeadlessEnvironment { get; }
 	public bool InBrowserEnvironment { get; }
+	public bool PrimaryThreadStallingSupported => !InBrowserEnvironment;
 
 	public IJobExecutionFacade SynchronousWorkScheduler => IJobExecutionFacade.Synchronous;
 	public IJobExecutionFacade ThreadPoolWorkScheduler => _threadPool;

@@ -45,11 +45,17 @@ static unsafe class LocalFrameSynchronizationManager {
 	static readonly ArrayPoolBackedMap<UIntPtr, ArrayPoolBackedVector<QueuedResourceCallback>> _fenceCallbackMap = new();
 	static readonly ThreadSafeVectorPool<QueuedResourceCallback> _callbackQueuePool = new();
 	static ArrayPoolBackedVector<QueuedResourceCallback> _unassignedCallbacks = _callbackQueuePool.Rent();
-	static int _openFrameScopeDepth = 0;
 
-	public static bool IsInOpenFrameScope => _openFrameScopeDepth > 0;
-	public static void EnterOpenFrameScope() => ++_openFrameScopeDepth;
-	public static void ExitOpenFrameScope() => --_openFrameScopeDepth;
+	public static bool IsInMultiRenderFrameScope { get; private set; }
+	public static void EnterMultiRenderFrameScope() {
+		if (IsInMultiRenderFrameScope) throw new InvalidOperationException("Attempted to enter multi-render frame scope when already in one. This is a bug in TinyFFR.");
+		IsInMultiRenderFrameScope = true;
+	}
+
+	public static void ExitMultiRenderFrameScope() {
+		if (!IsInMultiRenderFrameScope) throw new InvalidOperationException("Attempted to exit multi-render frame scope when not in one. This is a bug in TinyFFR.");
+		IsInMultiRenderFrameScope = false;
+	}
 
 	public static void RegisterRenderer(ResourceHandle<Renderer> renderer, int bufferSize) {
 		if (bufferSize is < 0 or > MaxBufferSize) {
@@ -80,12 +86,12 @@ static unsafe class LocalFrameSynchronizationManager {
 		WaitForGpuFrameLatency(targetRendererHandle, fenceData.BufferSize).ThrowIfFailure();
 	}
 
-	public static void EmitFenceAndCycleBuffer(ResourceHandle<Renderer> renderer) {
+	public static void EmitFenceAndCycleBuffer(bool permitStalling, ResourceHandle<Renderer> renderer) {
 		if (!_rendererMap.TryGetValue(renderer, out var currentFenceData)) throw new InvalidOperationException($"Renderer '{renderer}' was not registered.");
 
 		// Special case handling for 0-buffer rendering
 		if (currentFenceData.BufferSize == 0) {
-			ExecuteUnassignedCallbacksBehindImmediateFence();
+			ExecuteUnassignedCallbacksBehindImmediateFence(permitStalling);
 			return;
 		}
 		
@@ -111,23 +117,23 @@ static unsafe class LocalFrameSynchronizationManager {
 		_rendererMap[renderer] = fenceData with { Buffer = new() };
 	}
 
-	public static void FlushAllPendingCallbacks(ResourceHandle<Renderer> renderer) {
+	public static void FlushAllPendingCallbacks(bool permitStalling, ResourceHandle<Renderer> renderer) {
 		if (!_rendererMap.ContainsKey(renderer)) throw new InvalidOperationException($"Renderer '{renderer}' was not registered.");
 
-		FlushAllPendingCallbacks();
+		FlushAllPendingCallbacks(permitStalling);
 	}
 
-	public static void FlushAllPendingCallbacksHeadless() => FlushAllPendingCallbacks();
+	public static void FlushAllPendingCallbacksHeadless(bool permitStalling) => FlushAllPendingCallbacks(permitStalling);
 
-	static void FlushAllPendingCallbacks() {
-		if (!LocalNativeUtils.IsBrowserModeActive) StallForPendingCallbacks().ThrowIfFailure();
-		if (IsInOpenFrameScope) return;
+	static void FlushAllPendingCallbacks(bool permitStalling) {
+		if (permitStalling) StallForPendingCallbacks().ThrowIfFailure();
+		if (IsInMultiRenderFrameScope) return;
 
 		foreach (var callback in _unassignedCallbacks) callback.Invoke();
 		_unassignedCallbacks.Clear();
 	}
 
-	public static void QueueResourceDisposal(UIntPtr handle, delegate*<UIntPtr, InteropResult> callback) {
+	public static void QueueResourceDisposal(bool permitStalling, UIntPtr handle, delegate*<UIntPtr, InteropResult> callback) {
 		var qrc = new QueuedResourceCallback(handle, callback);
 
 		// If there are no renderers registered we won't get any fences, so just dispose straight away
@@ -137,13 +143,13 @@ static unsafe class LocalFrameSynchronizationManager {
 		}
 
 		_unassignedCallbacks.Add(qrc);
-		if (_unassignedCallbacks.Count >= MaxUnassignedCallbacksBeforeImmediateFence && !IsInOpenFrameScope) {
-			ExecuteUnassignedCallbacksBehindImmediateFence();
+		if (_unassignedCallbacks.Count >= MaxUnassignedCallbacksBeforeImmediateFence && !IsInMultiRenderFrameScope) {
+			ExecuteUnassignedCallbacksBehindImmediateFence(permitStalling);
 		}
 	}
 
-	static void ExecuteUnassignedCallbacksBehindImmediateFence() {
-		if (!LocalNativeUtils.IsBrowserModeActive) {
+	static void ExecuteUnassignedCallbacksBehindImmediateFence(bool permitStalling) {
+		if (permitStalling) {
 			CreateGpuFence(out var immediateFenceHandle).ThrowIfFailure();
 			ExecuteFence(immediateFenceHandle);
 		}

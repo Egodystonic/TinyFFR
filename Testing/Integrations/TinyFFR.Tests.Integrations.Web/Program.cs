@@ -67,7 +67,7 @@ static class Program {
 		var elapsedSeconds = 0f;
 		var pickCoord = XYPair<int>.Zero;
 
-		await factory.ApplicationLoopBuilder.RunBrowserLoopAsync((deltaTime, input) => {
+		await factory.ApplicationLoopBuilder.StartWebBrowserUiLoopAsync((deltaTime, input) => {
 			elapsedSeconds += (float) deltaTime.TotalSeconds;
 			var blendDistance = MathF.Sin(elapsedSeconds) * 0.5f + 0.5f;
 			foreach (var cube in cubes) {

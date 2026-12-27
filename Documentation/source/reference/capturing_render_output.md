@@ -149,14 +149,9 @@ buffer.StartReadingFrames(CopyFrameToMyUiBitmap, presentFramesTopToBottom: true)
 
 2.	`CopyFrameToMyUiBitmap` is a hypothetical method of your own. Frames are handed to it without any extra copying.
 
-Set this to `true` if you'll mostly read the buffer top-to-bottom (the UI framework integrations do this). Two things to be aware of:
+Set this to `true` if you'll mostly read the buffer top-to-bottom (the UI framework integrations do this). One thing to be aware of:
 
 * A [dynamic texture](#using-a-buffer-as-a-texture) created from such a buffer appears upside-down when used in a material or on a canvas (though not in an [ImGui](imgui_integration.md) image). Leave this setting `false` for buffers you'll use as textures.
-
-??? warning "TopToBottom Optimisation Quirk on OpenGL"
-	On the OpenGL rendering backend, top-to-bottom reads from such a buffer still require the rows to be reversed (and bottom-to-top reads require it for buffers *without* this setting). 
-	
-	Every other backend, including the default backend on every platform, works as described above.
 
 ### Avoiding Allocations
 

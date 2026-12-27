@@ -211,7 +211,7 @@ sealed partial class LocalRendererBuilder {
 		var data = _loadedImportableSurfaces[handle];
 		_globals.DependencyTracker.DeregisterDependency(ImportableSurfaceTextureHandleToInstance(new ResourceHandle<Texture>(data.TextureHandle)), HandleToInstance(handle));
 		DisposeImportableSurface(data.SurfaceHandle).ThrowIfFailure();
-		LocalFrameSynchronizationManager.QueueResourceDisposal(data.TextureHandle, &DisposeRenderTargetBuffer);
+		LocalFrameSynchronizationManager.QueueResourceDisposal(_globals.PrimaryThreadStallingSupported, data.TextureHandle, &DisposeRenderTargetBuffer);
 		_globals.DisposeResourceNameIfExists(handle.Ident);
 		_loadedImportableSurfaces.Remove(handle);
 	}

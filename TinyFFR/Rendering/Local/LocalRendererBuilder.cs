@@ -216,7 +216,6 @@ sealed partial class LocalRendererBuilder : IRendererBuilder, IRendererImplProvi
 	readonly ArrayPoolBackedMap<ResourceHandle<Renderer>, RendererData> _loadedRenderers = new();
 	readonly LocalFactoryGlobalObjectGroup _globals;
 	readonly RendererBuilderConfig _config;
-	readonly bool _renderTargetsAreVerticallyFlipped;
 	readonly LocalRenderOutputBufferImplProvider _renderOutputBufferImplProvider;
 	readonly LocalRenderOutputBufferTextureImplProvider _textureImplProvider;
 	readonly UIntPtr _reclamationRendererHandle;
@@ -250,8 +249,6 @@ sealed partial class LocalRendererBuilder : IRendererBuilder, IRendererImplProvi
 		_textureImplProvider = new(this);
 		AllocateRenderer(out _reclamationRendererHandle).ThrowIfFailure();
 		AllocateReclamationSwapChain(out _reclamationSwapChainHandle).ThrowIfFailure();
-		GetRenderTargetsAreVerticallyFlipped(out var renderTargetsAreVerticallyFlipped).ThrowIfFailure();
-		_renderTargetsAreVerticallyFlipped = renderTargetsAreVerticallyFlipped;
 		lock (_loadedTargetDataMutationLock) {
 			_buildersWithPotentialLoadedTargets.Add(this);
 		}
@@ -332,7 +329,9 @@ sealed partial class LocalRendererBuilder : IRendererBuilder, IRendererImplProvi
 
 		_previousHandleId++;
 		var handle = new ResourceHandle<Renderer>(_previousHandleId);
-		var gpuSynchronizationFrameBufferCount = _globals.InBrowserEnvironment ? RendererCreationConfig.MinGpuSynchronizationFrameBufferCount : config.GpuSynchronizationFrameBufferCount;
+		var gpuSynchronizationFrameBufferCount = _globals.PrimaryThreadStallingSupported 
+			? config.GpuSynchronizationFrameBufferCount
+			: RendererCreationConfig.MinGpuSynchronizationFrameBufferCount;
 		_loadedRenderers.Add(handle, new(scene, camera, rtu, viewportData, config.AutoUpdateCameraAspectRatio, gpuSynchronizationFrameBufferCount, qualityConfig, null));
 
 		_globals.StoreResourceNameOrDefaultIfEmpty(handle.Ident, config.Name, DefaultRendererName);
@@ -464,7 +463,7 @@ sealed partial class LocalRendererBuilder : IRendererBuilder, IRendererImplProvi
 				// These next three lines ensure we don't hold on to the VRAM represented by this swap chain
 				// while allocating the next. If it's a 4K double back buffer that's a lot of memory.
 				if (_loadedRenderers[fenceEmittingHandle].EmitFences) LocalFrameSynchronizationManager.FlushAllPendingFences(fenceEmittingHandle);
-				LocalFrameSynchronizationManager.FlushAllPendingCallbacksHeadless();
+				LocalFrameSynchronizationManager.FlushAllPendingCallbacksHeadless(_globals.PrimaryThreadStallingSupported);
 				CollectGpuGarbageAndForceDisposalQueueDrain();
 				UIntPtr newSwapChainHandle;
 				if (rendererData.RenderTarget.IsWindow) {
@@ -576,13 +575,10 @@ sealed partial class LocalRendererBuilder : IRendererBuilder, IRendererImplProvi
 		
 		if (ordering is RenderOrdering.Standalone or RenderOrdering.Last) {
 			FixedByteSlabPool.NudgeLiveInstanceTimers();
-			if (_loadedRenderers[fenceEmittingHandle].EmitFences) {
-				LocalFrameSynchronizationManager.StallForGpuBacklogIfNecessary(fenceEmittingHandle, targetData.RendererPtr);
-				LocalFrameSynchronizationManager.EmitFenceAndCycleBuffer(fenceEmittingHandle);
-			}
-			else if (_globals.InBrowserEnvironment) {
-				LocalFrameSynchronizationManager.FlushAllPendingCallbacksHeadless();
-			}
+			if (!_loadedRenderers[fenceEmittingHandle].EmitFences) return;
+			
+			LocalFrameSynchronizationManager.StallForGpuBacklogIfNecessary(fenceEmittingHandle, targetData.RendererPtr);
+			LocalFrameSynchronizationManager.EmitFenceAndCycleBuffer(_globals.PrimaryThreadStallingSupported, fenceEmittingHandle);
 		}
 	}
 
@@ -615,14 +611,15 @@ sealed partial class LocalRendererBuilder : IRendererBuilder, IRendererImplProvi
 
 	public void WaitForGpu(ResourceHandle<Renderer> handle) {
 		ThrowIfThisOrHandleIsDisposed(handle);
-		if (_globals.InBrowserEnvironment) return;
+		// In places where primary thread stalling is not supported generally the GPU is in sync anyway so we can safely return this as a no-op
+		if (!_globals.PrimaryThreadStallingSupported) return;
 
 		var rendererData = _loadedRenderers[handle];
 		if (rendererData.EmitFences) {
 			LocalFrameSynchronizationManager.FlushAllPendingFences(handle);
 		}
 
-		LocalFrameSynchronizationManager.FlushAllPendingCallbacks(handle);
+		LocalFrameSynchronizationManager.FlushAllPendingCallbacks(_globals.PrimaryThreadStallingSupported, handle);
 		CollectGpuGarbageAndForceDisposalQueueDrain();
 	}
 	
@@ -646,7 +643,7 @@ sealed partial class LocalRendererBuilder : IRendererBuilder, IRendererImplProvi
 
 		var texelData = MemoryMarshal.Cast<byte, TexelRgba32>(data[..requiredLength]);
 
-		if (tuple.Callbacks.InvertRows != tuple.Builder.IsRenderVerticallyFlipped(tuple.Builder._loadedBuffers[tuple.BufferHandle])) { // Data arrives top-row-first unless the backend renders buffers upside-down (see render_scene_standalone), in which case it's already bottom-row-first
+		if (tuple.Callbacks.InvertRows != IsRenderVerticallyFlipped(tuple.Builder._loadedBuffers[tuple.BufferHandle])) { // Data arrives top-row-first unless the buffer was rendered upside-down (see render_scene_standalone), in which case it's already bottom-row-first
 			fixed (TexelRgba32* texelsPtr = texelData) {
 				ParallelizationProvider.Execute(
 					tuple.Builder._globals.ThreadPoolWorkScheduler,
@@ -755,8 +752,6 @@ sealed partial class LocalRendererBuilder : IRendererBuilder, IRendererImplProvi
 		return (bounds.BottomLeft, bounds.Size, curTargetSize);
 	}
 
-	internal bool RenderTargetsAreVerticallyFlipped => _renderTargetsAreVerticallyFlipped;
-
 	public bool GetRendersVerticallyFlipped(ResourceHandle<Renderer> handle) {
 		ThrowIfThisOrHandleIsDisposed(handle);
 		var renderTarget = _loadedRenderers[handle].RenderTarget;
@@ -768,7 +763,7 @@ sealed partial class LocalRendererBuilder : IRendererBuilder, IRendererImplProvi
 		return _loadedBuffers[handle].StoresRowsTopToBottom;
 	}
 
-	bool IsRenderVerticallyFlipped(in OutputBufferData bufferData) => _renderTargetsAreVerticallyFlipped != bufferData.StoresRowsTopToBottom;
+	static bool IsRenderVerticallyFlipped(in OutputBufferData bufferData) => !bufferData.StoresRowsTopToBottom;
 
 	public void MarkSubAreaAsHandledDownstream(ResourceHandle<Renderer> handle, bool isHandledDownstream) {
 		ThrowIfThisOrHandleIsDisposed(handle);
@@ -864,7 +859,7 @@ sealed partial class LocalRendererBuilder : IRendererBuilder, IRendererImplProvi
 	public unsafe void CaptureScreenshot(ResourceHandle<Renderer> handle, ReadOnlySpan<char> bitmapFilePath, BitmapSaveConfig? saveConfig, XYPair<int>? captureResolution) {
 		ThrowIfThisOrHandleIsDisposed(handle);
 
-		ThrowIfBrowserMode("Synchronous screenshot capture", "CaptureScreenshotAsync");
+		ThrowIfPrimaryThreadCanNotBeStalled("Synchronous screenshot capture", nameof(CaptureScreenshotAsync));
 		var (buffer, renderer) = SetUpScreenshotCapture(handle, captureResolution);
 
 		try {
@@ -901,7 +896,7 @@ sealed partial class LocalRendererBuilder : IRendererBuilder, IRendererImplProvi
 		ArgumentNullException.ThrowIfNull(handler);
 		ThrowIfThisOrHandleIsDisposed(handle);
 
-		ThrowIfBrowserMode("Synchronous screenshot capture", "CaptureScreenshotAsync");
+		ThrowIfPrimaryThreadCanNotBeStalled("Synchronous screenshot capture", nameof(CaptureScreenshotAsync));
 		var (buffer, renderer) = SetUpScreenshotCapture(handle, captureResolution);
 		
 		try {
@@ -917,7 +912,7 @@ sealed partial class LocalRendererBuilder : IRendererBuilder, IRendererImplProvi
 	public unsafe void CaptureScreenshot(ResourceHandle<Renderer> handle, delegate*<XYPair<int>, ReadOnlySpan<TexelRgba32>, void> handler, XYPair<int>? captureResolution, bool lowestAddressesRepresentFrameTop) {
 		ThrowIfThisOrHandleIsDisposed(handle);
 
-		ThrowIfBrowserMode("Synchronous screenshot capture", "CaptureScreenshotAsync");
+		ThrowIfPrimaryThreadCanNotBeStalled("Synchronous screenshot capture", nameof(CaptureScreenshotAsync));
 		var (buffer, renderer) = SetUpScreenshotCapture(handle, captureResolution);
 
 		try {
@@ -1042,18 +1037,10 @@ sealed partial class LocalRendererBuilder : IRendererBuilder, IRendererImplProvi
 		return pixelCoord;
 	}
 
-	void ThrowIfBrowserMode(string operationDescription, string alternativeMemberName) {
-		if (!_globals.InBrowserEnvironment) return;
-		throw new NotSupportedException(
-			$"{operationDescription} is not supported in browser mode, because it waits for the GPU and the browser's single thread can not wait. " +
-			$"Use {alternativeMemberName} instead."
-		);
-	}
-
 	PixelPickResult? PickModelInstanceAtPhysicalViewportCoord(ResourceHandle<Renderer> handle, XYPair<int> viewportCoord, bool includeTransparentObjects) {
-		ThrowIfBrowserMode("Synchronous model-instance picking", "PickModelInstanceFromRenderSurfaceAsync");
+		ThrowIfPrimaryThreadCanNotBeStalled("Synchronous model-instance picking", nameof(PickModelInstanceFromRenderSurfaceAsync));
 		var viewportSize = GetViewportPixelSize(handle);
-		if (viewportCoord.X < 0 || viewportCoord.Y < 0 || viewportCoord.X >= viewportSize.X || viewportCoord.Y >= viewportSize.Y) return default;
+		if (viewportCoord.X < 0 || viewportCoord.Y < 0 || viewportCoord.X >= viewportSize.X || viewportCoord.Y >= viewportSize.Y) return null;
 
 		var rendererData = _loadedRenderers[handle];
 		var (buffer, pickRenderer) = SetUpScreenshotCapture(handle, viewportSize, PickRenderQualityConfig, colorOutputIsDiscarded: true);
@@ -1075,7 +1062,7 @@ sealed partial class LocalRendererBuilder : IRendererBuilder, IRendererImplProvi
 			).ThrowIfFailure();
 
 			Render(pickRendererHandle);
-			LocalFrameSynchronizationManager.FlushAllPendingCallbacks(pickRendererHandle);
+			LocalFrameSynchronizationManager.FlushAllPendingCallbacks(_globals.PrimaryThreadStallingSupported, pickRendererHandle);
 
 			TryGetPickResult(pickId, out var pickedInstanceHandle, out _, out var worldPosition, out var found).ThrowIfFailure();
 			if (!found) return null;
@@ -1344,6 +1331,14 @@ sealed partial class LocalRendererBuilder : IRendererBuilder, IRendererImplProvi
 		localSceneImpl.SetUpFogForRender(sceneHandle, camera, _loadedRenderers[handle].Viewport.Handle);
 	}
 
+	void ThrowIfPrimaryThreadCanNotBeStalled(string operationDescription, string alternativeMemberName) {
+		if (_globals.PrimaryThreadStallingSupported) return;
+		throw new NotSupportedException(
+			$"{operationDescription} is not supported in the current environment because it blocks the primary thread. " +
+			$"Use {alternativeMemberName} instead."
+		);
+	}
+
 	#region Native Methods
 	[DllImport(LocalNativeUtils.NativeLibName, EntryPoint = "allocate_swap_chain")]
 	static extern InteropResult AllocateSwapChain(
@@ -1357,10 +1352,6 @@ sealed partial class LocalRendererBuilder : IRendererBuilder, IRendererImplProvi
 	[DllImport(LocalNativeUtils.NativeLibName, EntryPoint = "allocate_reclamation_swap_chain")]
 	static extern InteropResult AllocateReclamationSwapChain(
 		out UIntPtr swapChainHandle
-	);
-	[DllImport(LocalNativeUtils.NativeLibName, EntryPoint = "get_render_targets_are_vertically_flipped")]
-	static extern InteropResult GetRenderTargetsAreVerticallyFlipped(
-		out InteropBool outResult
 	);
 	[DllImport(LocalNativeUtils.NativeLibName, EntryPoint = "collect_gpu_garbage")]
 	static extern InteropResult CollectGpuGarbageAndForceDisposalQueueDrain(
@@ -1628,8 +1619,8 @@ sealed partial class LocalRendererBuilder : IRendererBuilder, IRendererImplProvi
 		var data = _loadedBuffers[handle];
 		_globals.DependencyTracker.ThrowForPrematureDisposalIfTargetHasDependents(HandleToInstance(handle));
 		_globals.DependencyTracker.DeregisterDependency(HandleToInstance(new ResourceHandle<Texture>(data.TextureHandle)), HandleToInstance(handle));
-		LocalFrameSynchronizationManager.QueueResourceDisposal(data.TextureHandle, &DisposeRenderTargetBuffer);
-		LocalFrameSynchronizationManager.QueueResourceDisposal(data.RenderTargetHandle, &DisposeRenderTarget);
+		LocalFrameSynchronizationManager.QueueResourceDisposal(_globals.PrimaryThreadStallingSupported, data.TextureHandle, &DisposeRenderTargetBuffer);
+		LocalFrameSynchronizationManager.QueueResourceDisposal(_globals.PrimaryThreadStallingSupported, data.RenderTargetHandle, &DisposeRenderTarget);
 		_globals.DisposeResourceNameIfExists(handle.Ident);
 
 		_loadedBuffers.Remove(handle);

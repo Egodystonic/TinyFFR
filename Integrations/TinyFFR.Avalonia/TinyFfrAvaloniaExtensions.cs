@@ -173,6 +173,19 @@ public static class TinyFfrAvaloniaExtensions {
 		}
 	}
 
+	public static Task StartAvaloniaUiLoopViaDispatcherAsync(this ILocalApplicationLoopBuilder @this, Action<TimeSpan> tickCallback, int tickRateHz = DefaultUiLoopTickRateHz, DispatcherPriority priority = default, ReadOnlySpan<char> name = default, CancellationToken cancellationToken = default) {
+		ArgumentNullException.ThrowIfNull(tickCallback);
+		var runner = new UiLoopTaskRunner(tickCallback, cancellationToken);
+		return runner.RunUntilStoppedAsync(@this.StartAvaloniaUiLoopViaDispatcher(runner.Tick, tickRateHz, priority, name));
+	}
+
+	public static Task StartAvaloniaUiLoopViaDispatcherAsync(this ILocalApplicationLoopBuilder @this, InputElement inputSource, Action<TimeSpan, ILatestInputRetriever> tickCallback, int tickRateHz = DefaultUiLoopTickRateHz, DispatcherPriority priority = default, ReadOnlySpan<char> name = default, CancellationToken cancellationToken = default) {
+		ArgumentNullException.ThrowIfNull(tickCallback);
+		ArgumentNullException.ThrowIfNull(inputSource);
+		var runner = new UiLoopTaskRunner(tickCallback, cancellationToken);
+		return runner.RunUntilStoppedAsync(@this.StartAvaloniaUiLoopViaDispatcher(inputSource, runner.Tick, tickRateHz, priority, name));
+	}
+
 	/// <summary>
 	/// Starts a render/animation loop that ticks once per Avalonia animation frame.
 	/// </summary>
@@ -250,6 +263,19 @@ public static class TinyFfrAvaloniaExtensions {
 			uiInputSource.Dispose();
 			throw;
 		}
+	}
+
+	public static Task StartAvaloniaUiLoopAsync(this ILocalApplicationLoopBuilder @this, Action<TimeSpan> tickCallback, int? frameRateCapHz = null, ReadOnlySpan<char> name = default, CancellationToken cancellationToken = default) {
+		ArgumentNullException.ThrowIfNull(tickCallback);
+		var runner = new UiLoopTaskRunner(tickCallback, cancellationToken);
+		return runner.RunUntilStoppedAsync(@this.StartAvaloniaUiLoop(runner.Tick, frameRateCapHz, name));
+	}
+
+	public static Task StartAvaloniaUiLoopAsync(this ILocalApplicationLoopBuilder @this, InputElement inputSource, Action<TimeSpan, ILatestInputRetriever> tickCallback, int? frameRateCapHz = null, ReadOnlySpan<char> name = default, CancellationToken cancellationToken = default) {
+		ArgumentNullException.ThrowIfNull(tickCallback);
+		ArgumentNullException.ThrowIfNull(inputSource);
+		var runner = new UiLoopTaskRunner(tickCallback, cancellationToken);
+		return runner.RunUntilStoppedAsync(@this.StartAvaloniaUiLoop(inputSource, runner.Tick, frameRateCapHz, name));
 	}
 
 	static Action<TimeSpan> CreateUiInputTickCallback(UiInputSource uiInputSource, Action<TimeSpan, ILatestInputRetriever> tickCallback) {

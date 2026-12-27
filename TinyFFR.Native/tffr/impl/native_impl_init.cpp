@@ -77,12 +77,10 @@ void native_impl_init::on_factory_build(interop_bool enableVsync, uint32_t comma
 	
 #if defined(TFFR_MACOS)
 	auto backend = filament::Engine::Backend::METAL;
-#elif defined(TFFR_LINUX)
-	auto backend = filament::Engine::Backend::VULKAN;
 #elif defined(TFFR_WEB)
 	auto backend = filament::Engine::Backend::WEBGPU;
 #else
-	auto backend = (renderingApiIndex == RENDERING_API_OPENGL ? filament::Engine::Backend::OPENGL : filament::Engine::Backend::VULKAN);
+	auto backend = filament::Engine::Backend::VULKAN;
 #endif
 #if !defined(TFFR_WEB)
 	if (renderingApiIndex == RENDERING_API_WEBGPU) Throw("WebGPU rendering is only supported in the web build of TinyFFR.Native.");
@@ -94,10 +92,8 @@ void native_impl_init::on_factory_build(interop_bool enableVsync, uint32_t comma
 		.featureLevel(filament::Engine::FeatureLevel::FEATURE_LEVEL_3)
 		.config(&config);
 #if defined(TFFR_LINUX) || defined(TFFR_WIN)
-	if (backend == filament::Engine::Backend::VULKAN) {
-		tffr_vulkan_platform::instance = new tffr_vulkan_platform();
-		builder.platform(tffr_vulkan_platform::instance);
-	}
+	tffr_vulkan_platform::instance = new tffr_vulkan_platform();
+	builder.platform(tffr_vulkan_platform::instance);
 #endif
 	filament_engine_ptr = builder.build();
 

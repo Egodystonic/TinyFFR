@@ -16,13 +16,13 @@ TinyFFR (Tiny Fixed Function Renderer) is a C#/.NET 10 rendering library providi
 ### Build Third-Party Dependencies (first time only)
 To rebuild a single dependency (e.g. assimp debug):
 ```bash
-cd ThirdParty && dotnet run build_and_copy_all_third_party.cs -- assimp debug
+cd ThirdParty && dotnet run build_and_copy_all_third_party.cs -- desktop assimp debug
 ```
 
 ### Build Native Library (macOS/Linux)
 To rebuild first-party native library (e.g. debug):
 ```bash
-cd TinyFFR.Native/build && dotnet run build.cs -- debug
+cd TinyFFR.Native/build && dotnet run build.cs -- desktop debug
 ```
 On Windows, build TinyFFR.Native through Visual Studio.
 

@@ -72,7 +72,6 @@ if(WIN32)
 			${FILAMENT_LIBS}
 			gdi32.lib
 			user32.lib
-			opengl32.lib
 	)
 	target_compile_options(TinyFFR.Native PRIVATE
         /permissive- /GS /W3 /Gy /Zc:wchar_t /Gm- /O2 /sdl /Zc:inline /fp:precise /WX- /Zc:forScope /Gd /Oi /MT /FC /EHsc /nologo /diagnostics:column 
@@ -82,7 +81,7 @@ elseif(EMSCRIPTEN)
 	if(NOT TFFR_WEB_THIRD_PARTY_DIR)
 		set(TFFR_WEB_THIRD_PARTY_DIR ${PROJECT_SOURCE_DIR}/../ThirdParty/build_output/web/${CMAKE_BUILD_TYPE})
 	endif()
-	target_include_directories(TinyFFR.Native BEFORE PUBLIC ${TFFR_WEB_THIRD_PARTY_DIR}/headers/)
+	target_include_directories(TinyFFR.Native BEFORE PUBLIC ${TFFR_WEB_THIRD_PARTY_DIR}/headers/ ${TFFR_WEB_THIRD_PARTY_DIR}/headers/filament/)
 	target_compile_options(TinyFFR.Native PRIVATE -fwasm-exceptions -sWASM_LEGACY_EXCEPTIONS=0 -msimd128)
 elseif(UNIX AND NOT APPLE)
 	target_compile_definitions(TinyFFR.Native PRIVATE TFFR_LINUX)
@@ -98,7 +97,6 @@ elseif(UNIX AND NOT APPLE)
 				${PROJECT_SOURCE_DIR}/third_party/binaries/sdl/$<LOWER_CASE:$<CONFIG>>/libSDL2.so
 			${PROJECT_SOURCE_DIR}/third_party/binaries/filament/$<LOWER_CASE:$<CONFIG>>/libfilament.a
 			${PROJECT_SOURCE_DIR}/third_party/binaries/filament/$<LOWER_CASE:$<CONFIG>>/libbackend.a
-			${PROJECT_SOURCE_DIR}/third_party/binaries/filament/$<LOWER_CASE:$<CONFIG>>/libbluegl.a
 			${PROJECT_SOURCE_DIR}/third_party/binaries/filament/$<LOWER_CASE:$<CONFIG>>/libbluevk.a
 			${PROJECT_SOURCE_DIR}/third_party/binaries/filament/$<LOWER_CASE:$<CONFIG>>/libfilabridge.a
 			${PROJECT_SOURCE_DIR}/third_party/binaries/filament/$<LOWER_CASE:$<CONFIG>>/libfilaflat.a
@@ -148,13 +146,4 @@ elseif(APPLE)
 			${PROJECT_SOURCE_DIR}/third_party/binaries/filament/$<LOWER_CASE:$<CONFIG>>/libzstd.a
 			${PROJECT_SOURCE_DIR}/third_party/binaries/filament/$<LOWER_CASE:$<CONFIG>>/libz.a
 	)
-endif()
-
-if(NOT WIN32 AND NOT EMSCRIPTEN)
-	string(TOLOWER "${CMAKE_BUILD_TYPE}" TFFR_CONFIG_LOWER)
-	set(TFFR_DAWN_LIB "${PROJECT_SOURCE_DIR}/third_party/binaries/filament/${TFFR_CONFIG_LOWER}/libwebgpu_dawn.a")
-	if(EXISTS "${TFFR_DAWN_LIB}")
-		message(STATUS "Linking Filament WebGPU backend (Dawn): ${TFFR_DAWN_LIB}")
-		target_link_libraries(TinyFFR.Native PRIVATE "${TFFR_DAWN_LIB}")
-	endif()
 endif()

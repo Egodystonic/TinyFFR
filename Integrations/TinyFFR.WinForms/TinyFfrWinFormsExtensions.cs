@@ -99,6 +99,19 @@ namespace Egodystonic.TinyFFR.WinForms {
 			}
 		}
 
+		public static Task StartWinFormsUiLoopAsync(this ILocalApplicationLoopBuilder @this, Action<TimeSpan> tickCallback, int tickRateHz = DefaultUiLoopTickRateHz, ReadOnlySpan<char> name = default, CancellationToken cancellationToken = default) {
+			ArgumentNullException.ThrowIfNull(tickCallback);
+			var runner = new UiLoopTaskRunner(tickCallback, cancellationToken);
+			return runner.RunUntilStoppedAsync(@this.StartWinFormsUiLoop(runner.Tick, tickRateHz, name));
+		}
+
+		public static Task StartWinFormsUiLoopAsync(this ILocalApplicationLoopBuilder @this, Control inputSource, Action<TimeSpan, ILatestInputRetriever> tickCallback, int tickRateHz = DefaultUiLoopTickRateHz, ReadOnlySpan<char> name = default, CancellationToken cancellationToken = default) {
+			ArgumentNullException.ThrowIfNull(tickCallback);
+			ArgumentNullException.ThrowIfNull(inputSource);
+			var runner = new UiLoopTaskRunner(tickCallback, cancellationToken);
+			return runner.RunUntilStoppedAsync(@this.StartWinFormsUiLoop(inputSource, runner.Tick, tickRateHz, name));
+		}
+
 		static IDisposable StartWinFormsUiLoop(ILocalApplicationLoopBuilder builder, Action<TimeSpan> tickCallback, IDisposable? inputSource, int tickRateHz, ReadOnlySpan<char> name) {
 			if (tickRateHz <= 0) tickRateHz = DefaultUiLoopTickRateHz;
 

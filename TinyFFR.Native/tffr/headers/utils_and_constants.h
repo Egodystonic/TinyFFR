@@ -104,7 +104,6 @@ static_assert(std::is_aggregate_v<interop_result_value> && std::is_trivially_cop
 #endif
 
 #define RENDERING_API_DEFAULT 0
-#define RENDERING_API_OPENGL 1
 #define RENDERING_API_VULKAN 2
 #define RENDERING_API_METAL 3
 #define RENDERING_API_WEBGPU 4

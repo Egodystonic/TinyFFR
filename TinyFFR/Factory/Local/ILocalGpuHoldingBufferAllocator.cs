@@ -13,4 +13,5 @@ interface ILocalGpuHoldingBufferAllocator {
 	long GpuHoldingBufferFlushThresholdBytes { get; }
 	long GpuHoldingBufferStallThresholdBytes { get; }
 	bool IsDisposed { get; }
+	bool PermitStallingOnUpload { get; }
 }

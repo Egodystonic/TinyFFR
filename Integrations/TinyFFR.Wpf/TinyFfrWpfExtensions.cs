@@ -139,6 +139,19 @@ namespace Egodystonic.TinyFFR.Wpf {
 			}
 		}
 
+		public static Task StartWpfUiLoopViaDispatcherAsync(this ILocalApplicationLoopBuilder @this, Action<TimeSpan> tickCallback, int tickRateHz = DefaultUiLoopTickRateHz, DispatcherPriority priority = DispatcherPriority.Normal, ReadOnlySpan<char> name = default, CancellationToken cancellationToken = default) {
+			ArgumentNullException.ThrowIfNull(tickCallback);
+			var runner = new UiLoopTaskRunner(tickCallback, cancellationToken);
+			return runner.RunUntilStoppedAsync(@this.StartWpfUiLoopViaDispatcher(runner.Tick, tickRateHz, priority, name));
+		}
+
+		public static Task StartWpfUiLoopViaDispatcherAsync(this ILocalApplicationLoopBuilder @this, UIElement inputSource, Action<TimeSpan, ILatestInputRetriever> tickCallback, int tickRateHz = DefaultUiLoopTickRateHz, DispatcherPriority priority = DispatcherPriority.Normal, ReadOnlySpan<char> name = default, CancellationToken cancellationToken = default) {
+			ArgumentNullException.ThrowIfNull(tickCallback);
+			ArgumentNullException.ThrowIfNull(inputSource);
+			var runner = new UiLoopTaskRunner(tickCallback, cancellationToken);
+			return runner.RunUntilStoppedAsync(@this.StartWpfUiLoopViaDispatcher(inputSource, runner.Tick, tickRateHz, priority, name));
+		}
+
 		/// <summary>
 		/// Starts a render/animation loop that ticks once per WPF composition frame.
 		/// </summary>
@@ -217,6 +230,19 @@ namespace Egodystonic.TinyFFR.Wpf {
 				uiInputSource.Dispose();
 				throw;
 			}
+		}
+
+		public static Task StartWpfUiLoopAsync(this ILocalApplicationLoopBuilder @this, Action<TimeSpan> tickCallback, int? frameRateCapHz = null, ReadOnlySpan<char> name = default, CancellationToken cancellationToken = default) {
+			ArgumentNullException.ThrowIfNull(tickCallback);
+			var runner = new UiLoopTaskRunner(tickCallback, cancellationToken);
+			return runner.RunUntilStoppedAsync(@this.StartWpfUiLoop(runner.Tick, frameRateCapHz, name));
+		}
+
+		public static Task StartWpfUiLoopAsync(this ILocalApplicationLoopBuilder @this, UIElement inputSource, Action<TimeSpan, ILatestInputRetriever> tickCallback, int? frameRateCapHz = null, ReadOnlySpan<char> name = default, CancellationToken cancellationToken = default) {
+			ArgumentNullException.ThrowIfNull(tickCallback);
+			ArgumentNullException.ThrowIfNull(inputSource);
+			var runner = new UiLoopTaskRunner(tickCallback, cancellationToken);
+			return runner.RunUntilStoppedAsync(@this.StartWpfUiLoop(inputSource, runner.Tick, frameRateCapHz, name));
 		}
 
 		static Action<TimeSpan> CreateUiInputTickCallback(UiInputSource uiInputSource, Action<TimeSpan, ILatestInputRetriever> tickCallback) {

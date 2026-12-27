@@ -37,7 +37,6 @@ WindowHandle native_impl_window::create_window(int32_t width, int32_t height, in
 #else
 	if (renderingApiIndex == RENDERING_API_METAL) windowFlags |= SDL_WINDOW_METAL;
 #endif
-	else if (renderingApiIndex == RENDERING_API_OPENGL) windowFlags |= SDL_WINDOW_OPENGL;
 	else windowFlags |= SDL_WINDOW_VULKAN;
 #endif
 	

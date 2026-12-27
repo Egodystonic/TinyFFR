@@ -610,7 +610,7 @@ sealed unsafe class LocalTextureBuilder : ITextureBuilder, ITextureImplProvider,
 		if (IsDisposed(handle)) return;
 		_globals.DependencyTracker.ThrowForPrematureDisposalIfTargetHasDependents(HandleToInstance(handle));
 		_globals.Bakery.DiscardBakeryDataIfPresent(HandleToInstance(handle));
-		LocalFrameSynchronizationManager.QueueResourceDisposal(handle, &DisposeTexture);
+		LocalFrameSynchronizationManager.QueueResourceDisposal(_globals.PrimaryThreadStallingSupported, handle, &DisposeTexture);
 		_globals.DisposeResourceNameIfExists(handle.Ident);
 		if (removeFromCollection) _loadedTextures.Remove(handle);
 	}

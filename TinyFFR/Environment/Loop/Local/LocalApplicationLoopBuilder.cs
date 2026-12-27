@@ -166,10 +166,10 @@ sealed class LocalApplicationLoopBuilder : ILocalApplicationLoopBuilder, IApplic
 
 	public TimeSpan IterateOnce(ResourceHandle<ApplicationLoop> handle, bool executePendingPrimaryThreadCooperativeTasks) {
 		ThrowIfThisOrHandleIsDisposed(handle);
-		if (_globals.InBrowserEnvironment) {
+		if (!_globals.PrimaryThreadStallingSupported) {
 			throw new NotSupportedException(
-				$"{nameof(ApplicationLoop.IterateOnce)} is not supported in browser mode, because it waits until the next frame is due and the browser's single thread can not wait. " +
-				$"Use {nameof(ApplicationLoop.TryIterateOnce)} from a browser frame callback instead (e.g. StartBrowserLoop or RunBrowserLoopAsync in Egodystonic.TinyFFR.Web)."
+				$"{nameof(ApplicationLoop.IterateOnce)} is not supported in the current environment. " +
+				$"Use {nameof(ApplicationLoop.TryIterateOnce)} or a built-in loop builder (e.g. StartWebBrowserUiLoopAsync or similar)."
 			);
 		}
 

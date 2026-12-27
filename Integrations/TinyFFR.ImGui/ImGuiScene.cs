@@ -277,7 +277,7 @@ public sealed unsafe class ImGuiScene : IDisposable {
 		ImGui.SetCurrentContext(_context);
 		_clipboardBridge.Source = input;
 
-		_lastFrameRendersVerticallyFlipped = window == null && (renderer?.RendersVerticallyFlipped ?? (_factory.RendererBuilder is LocalRendererBuilder localRendererBuilder && localRendererBuilder.RenderTargetsAreVerticallyFlipped));
+		_lastFrameRendersVerticallyFlipped = window == null && (renderer?.RendersVerticallyFlipped ?? _factory.RendererBuilder is LocalRendererBuilder);
 
 		_dpiScale = logicalSize is {X: > 0, Y: > 0}
 			? new XYPair<float>(framebufferSize.X / (float) logicalSize.X, framebufferSize.Y / (float) logicalSize.Y)

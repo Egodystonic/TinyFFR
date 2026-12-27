@@ -49,10 +49,6 @@ public readonly ref struct RenderOutputBufferCreationConfig : IConfigStruct<Rend
 	/// Frames can still be read in either order regardless of this setting; this only changes which order is cheaper.
 	/// </para>
 	/// <para>
-	/// On the OpenGL rendering backend, frames read top-to-bottom always require the rows to be inverted when this is <see langword="true"/>
-	/// (and frames read bottom-to-top always require it when this is <see langword="false"/>). On every other backend, the matching order is delivered without an inversion.
-	/// </para>
-	/// <para>
 	/// Because the rows are stored top-to-bottom, a texture created with <see cref="RenderOutputBuffer.CreateDynamicTexture"/> from a buffer with this setting
 	/// appears vertically flipped when used in a material or on a canvas (though not in an ImGui image).
 	/// </para>

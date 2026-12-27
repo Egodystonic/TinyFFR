@@ -8,51 +8,54 @@ while (!Path.GetFileName(solutionDir).Equals("Tooling")) {
 }
 solutionDir = Directory.GetParent(solutionDir)?.FullName ?? throw new ApplicationException("Can't find solution dir");
 
-var matcLocation = Path.Combine(
-	solutionDir, 
-	"ThirdParty", "build_output", "filament", "Release", "tools", "matc", "Release", "matc.exe"
-);
-if (!File.Exists(matcLocation)) {
-	matcLocation = Path.Combine(
-		solutionDir, 
-		"ThirdParty", "build_output", "filament", "Release", "tools", "matc", "matc.exe"
-	);
-}
-if (!File.Exists(matcLocation)) {
-	matcLocation = Path.Combine(
-		solutionDir, 
-		"ThirdParty", "build_output", "filament", "Release", "tools", "matc", "Release", "matc"
-	);
-}
-if (!File.Exists(matcLocation)) {
-	matcLocation = Path.Combine(
-		solutionDir, 
-		"ThirdParty", "build_output", "filament", "Release", "tools", "matc", "matc"
-	);
-}
+var matcBuildDir = Path.Combine(solutionDir, "ThirdParty", "build_output", "web", "host_tools", "tools", "matc");
+var matcFileName = OperatingSystem.IsWindows() ? "matc.exe" : "matc";
+string[] possibleMatcLocations = [
+	Path.Combine(matcBuildDir, "Release", matcFileName),
+	Path.Combine(matcBuildDir, matcFileName)
+];
+var matcLocation = possibleMatcLocations.FirstOrDefault(File.Exists) ?? possibleMatcLocations[0];
 
 var shaderSourcesLocation = Path.Combine(
 	solutionDir,
 	"TinyFFR", "Assets", "Materials", "Local", "Shaders"
 );
 
-var webTarget = args.Any(a => a.Equals("web", StringComparison.OrdinalIgnoreCase));
-var compiledShadersLocation = webTarget
-	? Path.Combine(solutionDir, "Integrations", "TinyFFR.Web", "Assets", "Materials", "CompiledObjects")
-	: Path.Combine(solutionDir, "TinyFFR", "Assets", "Materials", "Local", "Shaders", "CompiledObjects");
-Directory.CreateDirectory(compiledShadersLocation);
-Console.WriteLine(webTarget ? "Target: web (WebGPU only, feature level 2)" : "Target: desktop (OpenGL, Vulkan, Metal)");
+CompilationTarget[] targets = [
+	new(
+		Name: "desktop",
+		DestinationDir: Path.Combine(shaderSourcesLocation, "CompiledObjects"),
+		MatcApiArgs: "-a vulkan -a metal",
+		FeatureLevel: 3,
+		IsWeb: false
+	),
+	new(
+		Name: "web",
+		DestinationDir: Path.Combine(solutionDir, "Integrations", "TinyFFR.Web", "Assets", "Materials", "CompiledObjects"),
+		MatcApiArgs: "-a webgpu",
+		FeatureLevel: 2,
+		IsWeb: true
+	)
+];
+foreach (var target in targets) Directory.CreateDirectory(target.DestinationDir);
 
 Console.WriteLine("Key directories:");
 Console.WriteLine();
 Console.WriteLine("\tmatc");
 Console.WriteLine("\t\t" + matcLocation);
 Console.WriteLine("\t\tExists: " + File.Exists(matcLocation));
+if (!File.Exists(matcLocation)) {
+	Console.WriteLine();
+	Console.WriteLine("Build matc first: cd ThirdParty && dotnet run build_and_copy_all_third_party.cs -- web release");
+	return;
+}
 Console.WriteLine();
-Console.WriteLine("\tTarget folder");
-Console.WriteLine("\t\t" + compiledShadersLocation);
-Console.WriteLine("\t\tExists: " + Directory.Exists(compiledShadersLocation));
-Console.WriteLine();
+foreach (var target in targets) {
+	Console.WriteLine($"\tTarget folder ({target.Name})");
+	Console.WriteLine("\t\t" + target.DestinationDir);
+	Console.WriteLine("\t\tExists: " + Directory.Exists(target.DestinationDir));
+	Console.WriteLine();
+}
 Console.WriteLine("\tShaders");
 Console.WriteLine("\t\t" + shaderSourcesLocation);
 Console.WriteLine("\t\tExists: " + Directory.Exists(shaderSourcesLocation));
@@ -119,13 +122,13 @@ bool ObjectIsOwnedBySelectedSource(string objFilePath) {
 }
 
 Console.WriteLine();
-var allCompiledObjects = Directory.GetFiles(compiledShadersLocation, "*.zip");
+var allCompiledObjects = targets.SelectMany(t => Directory.GetFiles(t.DestinationDir, "*.zip")).ToArray();
 var compiledObjectsToDelete = filterIsActive
 	? allCompiledObjects.Where(ObjectIsOwnedBySelectedSource).ToArray()
 	: allCompiledObjects;
 Console.WriteLine("Previous compiled objects to be deleted:");
 foreach (var objFile in compiledObjectsToDelete) {
-	Console.WriteLine("\t" + Path.GetFileName(objFile));
+	Console.WriteLine("\t" + Path.GetRelativePath(solutionDir, objFile));
 }
 
 Console.WriteLine();
@@ -141,4 +144,4 @@ while (!userSelectedContinue) {
 }
 Console.WriteLine();
 
-CompilerRunner.Execute(matcLocation, compiledShadersLocation, shaderSourceFiles, compiledObjectsToDelete, webTarget);
+CompilerRunner.Execute(matcLocation, targets, shaderSourceFiles, compiledObjectsToDelete);

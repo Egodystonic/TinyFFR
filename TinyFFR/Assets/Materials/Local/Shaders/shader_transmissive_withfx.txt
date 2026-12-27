@@ -1,6 +1,7 @@
-﻿material {
+﻿#webskipcombo Anisotropy Normals Emissive Orm RefractionQuality:High
+material {
 	name : %NAME%,
-	featureLevel : 3,
+	featureLevel : %FEATURE_LEVEL%,
 	parameters : [
 		{
 			type : float4x4,

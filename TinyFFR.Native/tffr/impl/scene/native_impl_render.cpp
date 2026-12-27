@@ -679,15 +679,6 @@ StartExportedFunc(render_scene_standalone, RendererHandle renderer, ViewDescript
 	EndExportedFunc
 }
 
-bool native_impl_render::render_targets_are_vertically_flipped() {
-	return filament_engine->getBackend() != Engine::Backend::OPENGL;
-}
-StartExportedFunc(get_render_targets_are_vertically_flipped, interop_bool* outResult) {
-	ThrowIfNull(outResult, "Out result pointer was null.");
-	*outResult = native_impl_render::render_targets_are_vertically_flipped() ? interop_bool_true : interop_bool_false;
-	EndExportedFunc
-}
-
 void native_impl_render::submit_view_pick(ViewDescriptorHandle viewDescriptor, uint32_t x, uint32_t y, uint64_t pickId, interop_bool includeTransparentObjects, interop_bool renderedVerticallyFlipped) {
 	ThrowIfNull(viewDescriptor, "View was null.");
 

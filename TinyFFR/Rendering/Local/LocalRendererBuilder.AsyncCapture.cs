@@ -160,7 +160,7 @@ sealed unsafe partial class LocalRendererBuilder {
 	void FlushAndPollPendingAsyncCaptures() {
 		_pendingAsyncCaptureFlushIsScheduled = false;
 		if (_isDisposed || (_pendingAsyncPicks.Count == 0 && _pendingAsyncScreenshots.Count == 0)) return;
-		if (!_globals.InBrowserEnvironment) LocalFrameSynchronizationManager.FlushAllPendingCallbacksHeadless();
+		LocalFrameSynchronizationManager.FlushAllPendingCallbacksHeadless(_globals.PrimaryThreadStallingSupported);
 		PollPendingAsyncCaptures();
 	}
 

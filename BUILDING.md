@@ -2,79 +2,69 @@
 
 ## Windows
 
-* Install .NET 10 and .NET 11
+* Install .NET 10 and .NET 11, then run `dotnet workload install wasm-tools` in an elevated terminal
 * Install latest Visual Studio (2026 or newer, older versions can't load the .NET 11 projects), ensure the **.NET Desktop Development** and **Desktop Development with C++** workloads are installed
 * Install [CMake](https://cmake.org/)
 * Open command prompt in `/ThirdParty/` folder
-	* Run `dotnet run build_and_copy_all_third_party.cs`; takes 30mins to an hour
+	* Run `dotnet run build_and_copy_all_third_party.cs`; takes 1.5 to 2 hours the first time, around an hour of which is the web build (add `-- desktop` to skip it)
+* Open command prompt in `/TinyFFR.Native/build/` folder
+	* Run `dotnet run build.cs` -- this builds TinyFFR.Native and can be repeated whenever you make changes
 * Open `TinyFFR.slnx`, make sure `x64` configuration is selected, build all
 
 ## MacOS
 
-* Install .NET 10 and .NET 11
+* Install .NET 10 and .NET 11, then run `dotnet workload install wasm-tools` (with `sudo` if .NET is installed system-wide)
 * Install IDE(s) of your choice, Rider + CLion recommended
 * Install [CMake](https://cmake.org/) and [Ninja](https://ninja-build.org/)
 	* Via homebrew: `brew install cmake ninja`
 * Install xcode-select (if XCode itself is not already installed) (`xcode-select --install`)
 * Open terminal in `/ThirdParty/` folder
-	* Run `dotnet run build_and_copy_all_third_party.cs`; takes 30mins to an hour
+	* Run `dotnet run build_and_copy_all_third_party.cs`; takes 30mins to an hour for desktop, plus the web build (add `-- desktop` to skip it)
 * Open terminal in `/TinyFFR.Native/build/` folder
 	* Run `dotnet run build.cs` -- this builds TinyFFR.Native and can be repeated whenever you make changes
 * Build solution/C# projects with `dotnet` or your IDE
 
 ## Linux
 
-* Install .NET 10 and .NET 11
+* Install .NET 10 and .NET 11, then run `dotnet workload install wasm-tools` (with `sudo` if .NET is installed system-wide)
 * Install IDE(s) of your choice, Rider + CLion recommended
 * Install required dependencies (alter the following commands if necessary according to your pre-existing environment):
 	* `sudo apt-get update`
-    * `sudo apt-get install -y cmake build-essential libglu1-mesa-dev ninja-build libc++-dev libc++abi-dev clang mesa-common-dev libxi-dev libxxf86vm-dev libgl1-mesa-dev libgles2-mesa-dev libegl1-mesa-dev libwayland-dev libxkbcommon-dev wayland-protocols`
+    * `sudo apt-get install -y cmake build-essential python3 libglu1-mesa-dev ninja-build libc++-dev libc++abi-dev clang mesa-common-dev libxi-dev libxxf86vm-dev libgl1-mesa-dev libgles2-mesa-dev libegl1-mesa-dev libwayland-dev libxkbcommon-dev wayland-protocols`
 * Open terminal in `/ThirdParty/` folder
-	* Run `dotnet run build_and_copy_all_third_party.cs`; takes 30mins to an hour
+	* Run `dotnet run build_and_copy_all_third_party.cs`; takes 30mins to an hour for desktop, plus the web build (add `-- desktop` to skip it)
 * Open terminal in `/TinyFFR.Native/build/` folder
 	* Run `dotnet run build.cs` -- this builds TinyFFR.Native and can be repeated whenever you make changes
 * Build solution/C# projects with `dotnet` or your IDE
 
+## Build Script Arguments
+
+With no arguments, the two scripts build all the native libraries used by the repository, in both `Debug` and `Release`. Add one or more of the following to build only part of it (e.g. `dotnet run build_and_copy_all_third_party.cs -- web filament release`):
+
+* `desktop` or `web`: Only build for that platform. If you don't need the web integration, use `desktop`; the `wasm-tools` workload is then not required
+* `debug` or `release`: Only build that configuration. The web projects always use the `Release` native libraries
+* `assimp`, `filament` or `sdl`: Only build that dependency (third party script only)
+* `build` or `copy`: Only execute that step (third party script only)
+
+On Windows, use a command prompt or PowerShell rather than Git Bash; Filament refuses to build there.
+
 ## Web
 
-You only need this section if you want to run or package the web integration (**/Integrations/TinyFFR.Web/**). The web projects always compile as part of the solution, but without the steps below the result won't run in a browser.
-
-### 1: Install the WebAssembly tools
-
-* Install .NET 11
-* Run `dotnet workload install wasm-tools` (use an elevated terminal or `sudo` if .NET is installed system-wide)
-
-### 2: Get the web native libraries
-
-These can only be **built** on Linux, but can then be used on any platform. The web projects use the Release native libraries in every configuration, so there's no need for a Debug build.
-
-To build them on Linux:
-
-* Install the dependencies listed in the Linux section above, plus `python3`
-* Open terminal in `/ThirdParty/` folder
-	* Run `dotnet run build_and_copy_all_third_party.cs -- filament release webgpu` -- this builds the desktop tools that the web build needs. It also replaces your desktop Release build of Filament with one that includes the WebGPU backend; run it again without `webgpu` afterwards if you don't want that
-	* Run `dotnet run build_and_copy_all_third_party.cs -- web release`
-* Open terminal in `/TinyFFR.Native/build/` folder
-	* Run `dotnet run build.cs -- web release` -- this builds TinyFFR.Native for the web and can be repeated whenever you make changes
-
-To use them on Windows or MacOS, do one of the following:
-
-* Copy the two folders below from a Linux machine that has built them; or
-* Run the `create_nuget_packages.yml` GitHub workflow, then extract its `native_libs_web` artifact in to **/ThirdParty/build_output/web/**
-
-Either way, you should end up with:
+The build scripts above create everything the web integration (**/Integrations/TinyFFR.Web/**) needs:
 
 * **/ThirdParty/build_output/web/Release/lib/** containing the `.a` files
 * **/ThirdParty/build_output/web/emdawnwebgpu/** containing the `library_*.js` files
 
-### 3: Run the web test project
+If you'd rather not build them yourself, you can run the `create_nuget_packages.yml` GitHub workflow and extract its `native_libs_web` artifact in to **/ThirdParty/build_output/web/** instead.
+
+### 1: Run the web test project
 
 * Open terminal in `/Testing/Integrations/TinyFFR.Tests.Integrations.Web/` folder
 	* Run `dotnet run`
 * Open the printed `App url` in a browser that supports WebGPU
 	* If you publish and host the page yourself instead, serve it from `localhost` or over HTTPS; WebGPU is unavailable otherwise
 
-### 4: Build the web NuGet package
+### 2: Build the web NuGet package
 
 * Build **/Publishing/TinyFFR.NuGet/** and **/Integrations/TinyFFR.Web/** in `Release` mode
 * Open terminal in `/Publishing/TinyFFR.Web.NuGet/` folder

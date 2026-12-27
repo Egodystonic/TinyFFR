@@ -41,6 +41,7 @@ public sealed class LocalTinyFfrFactory : ILocalTinyFfrFactory, ILocalGpuHolding
 	readonly long _gpuHoldingBufferFlushThresholdBytes;
 	readonly long _gpuHoldingBufferStallThresholdBytes;
 
+	readonly LocalFactoryGlobalObjectGroup _globals;
 	readonly CooperativeThreadPool _threadPool;
 	readonly LocalDisplayDiscoverer _displayDiscoverer;
 	readonly LocalWindowBuilder _windowBuilder;
@@ -86,6 +87,7 @@ public sealed class LocalTinyFfrFactory : ILocalTinyFfrFactory, ILocalGpuHolding
 	FixedByteSlabPool ILocalGpuHoldingBufferAllocator.GpuHoldingBufferPool => _gpuHoldingBufferPool;
 	long ILocalGpuHoldingBufferAllocator.GpuHoldingBufferFlushThresholdBytes => _gpuHoldingBufferFlushThresholdBytes;
 	long ILocalGpuHoldingBufferAllocator.GpuHoldingBufferStallThresholdBytes => _gpuHoldingBufferStallThresholdBytes;
+	bool ILocalGpuHoldingBufferAllocator.PermitStallingOnUpload => _globals.PrimaryThreadStallingSupported;
 	IApplicationLoopBuilder ITinyFfrFactory.ApplicationLoopBuilder => ApplicationLoopBuilder;
 	/// <inheritdoc/>
 	public IResourceDirectory ResourceDirectory => IsDisposed ? throw new ObjectDisposedException(nameof(ILocalTinyFfrFactory)) : _resourceDirectory;
@@ -166,7 +168,6 @@ public sealed class LocalTinyFfrFactory : ILocalTinyFfrFactory, ILocalGpuHolding
 			LocalFileSystemUtils.EnsureThreadLocalBufferIsAllocated();
 			LocalFileSystemUtils.AttemptToEnsureApplicationDataFolderExists();
 			LocalNativeUtils.InitializeNativeLibIfNecessary(factoryConfig.HeadlessMode);
-			LocalNativeUtils.IsBrowserModeActive = factoryConfig.BrowserMode;
 			var actualRenderingApi = rendererBuilderConfig.GetActualRenderingApi();
 
 			OnFactoryBuild(
@@ -192,7 +193,7 @@ public sealed class LocalTinyFfrFactory : ILocalTinyFfrFactory, ILocalGpuHolding
 			_gpuHoldingBufferPool = new FixedByteSlabPool(factoryConfig.MaxRetainedUploadMemoryBytes, factoryConfig.UploadMemoryBufferMaxRetentionTime);
 			_gpuHoldingBufferFlushThresholdBytes = factoryConfig.UploadMemoryBufferFlushThresholdBytes;
 			_gpuHoldingBufferStallThresholdBytes = factoryConfig.UploadMemoryBufferStallThresholdBytes;
-			var globals = new LocalFactoryGlobalObjectGroup(
+			_globals = new LocalFactoryGlobalObjectGroup(
 				this,
 				_threadPool,
 				_resourceNameMap,
@@ -205,21 +206,21 @@ public sealed class LocalTinyFfrFactory : ILocalTinyFfrFactory, ILocalGpuHolding
 				factoryConfig.HeadlessMode,
 				factoryConfig.BrowserMode
 			);
-			_resourceGroupProvider = new(globals);
+			_resourceGroupProvider = new(_globals);
 			resourceGroupProviderRef.Resolve(_resourceGroupProvider);
 
-			_displayDiscoverer = new LocalDisplayDiscoverer(globals);
-			_windowBuilder = new LocalWindowBuilder(globals, windowBuilderConfig, actualRenderingApi, _displayDiscoverer.All.ToArray().AsMemory());
-			_applicationLoopBuilder = new LocalApplicationLoopBuilder(localLoopBuilderConfig, globals);
-			_assetLoader = new LocalAssetLoader(globals, assetLoaderConfig);
-			_assetBakery = new LocalAssetBakery(globals, assetBakeryConfig);
+			_displayDiscoverer = new LocalDisplayDiscoverer(_globals);
+			_windowBuilder = new LocalWindowBuilder(_globals, windowBuilderConfig, actualRenderingApi, _displayDiscoverer.All.ToArray().AsMemory());
+			_applicationLoopBuilder = new LocalApplicationLoopBuilder(localLoopBuilderConfig, _globals);
+			_assetLoader = new LocalAssetLoader(_globals, assetLoaderConfig);
+			_assetBakery = new LocalAssetBakery(_globals, assetBakeryConfig);
 			bakeryRef.Resolve(_assetBakery);
-			_cameraBuilder = new LocalCameraBuilder(globals);
-			_lightBuilder = new LocalLightBuilder(globals);
-			_objectBuilder = new LocalObjectBuilder(globals, (LocalMaterialBuilder) _assetLoader.MaterialBuilder);
-			_sceneBuilder = new LocalSceneBuilder(globals, _assetLoader, _cameraBuilder, _objectBuilder);
-			_rendererBuilder = new LocalRendererBuilder(globals, _sceneBuilder, rendererBuilderConfig);
-			_resourceAllocator = new LocalResourceAllocator(globals);
+			_cameraBuilder = new LocalCameraBuilder(_globals);
+			_lightBuilder = new LocalLightBuilder(_globals);
+			_objectBuilder = new LocalObjectBuilder(_globals, (LocalMaterialBuilder) _assetLoader.MaterialBuilder);
+			_sceneBuilder = new LocalSceneBuilder(_globals, _assetLoader, _cameraBuilder, _objectBuilder);
+			_rendererBuilder = new LocalRendererBuilder(_globals, _sceneBuilder, rendererBuilderConfig);
+			_resourceAllocator = new LocalResourceAllocator(_globals);
 		
 			_resourceDirectory = ConstructResourceDirectory();
 
@@ -231,7 +232,6 @@ public sealed class LocalTinyFfrFactory : ILocalTinyFfrFactory, ILocalGpuHolding
 			}
 			finally {
 				if (SynchronizationContext.Current is TinyFfrSynchronizationContext) SynchronizationContext.SetSynchronizationContext(null);
-				LocalNativeUtils.IsBrowserModeActive = false;
 				ThreadSafetyTracker.ClearPrimaryThread();
 				Log.Receiver = null;
 			}
@@ -306,7 +306,6 @@ public sealed class LocalTinyFfrFactory : ILocalTinyFfrFactory, ILocalGpuHolding
 					LocalFileSystemUtils.ReleaseThreadLocalBuffers();
 				}
 				finally {
-					LocalNativeUtils.IsBrowserModeActive = false;
 					ThreadSafetyTracker.ClearPrimaryThread();
 					Log.Receiver = null;
 				}

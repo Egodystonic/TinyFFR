@@ -749,8 +749,8 @@ unsafe partial class LocalAssetLoader : IResourceDirectory<BackdropTexture> {
 		_globals.DependencyTracker.ThrowForPrematureDisposalIfTargetHasDependents(HandleToInstance(handle));
 		_globals.Bakery.DiscardBakeryDataIfPresent(HandleToInstance(handle));
 		var data = _loadedBackdropTextures[handle];
-		LocalFrameSynchronizationManager.QueueResourceDisposal(data.IblTextureHandle, &UnloadIblFileFromMemory);
-		LocalFrameSynchronizationManager.QueueResourceDisposal(data.SkyboxTextureHandle, &UnloadSkyboxFileFromMemory);
+		LocalFrameSynchronizationManager.QueueResourceDisposal(_globals.PrimaryThreadStallingSupported, data.IblTextureHandle, &UnloadIblFileFromMemory);
+		LocalFrameSynchronizationManager.QueueResourceDisposal(_globals.PrimaryThreadStallingSupported, data.SkyboxTextureHandle, &UnloadSkyboxFileFromMemory);
 		_globals.DisposeResourceNameIfExists(handle.Ident);
 		if (removeFromCollection) _loadedBackdropTextures.Remove(handle);
 	}

@@ -895,7 +895,7 @@ sealed unsafe class LocalMeshBuilder : IMeshBuilder, IMeshImplProvider, IResourc
 		ThrowIfAnyActiveDynamicBufferLeases(handle);
 
 		_vertexBufferRefCounts.Remove(data.VertexBufferHandle);
-		LocalFrameSynchronizationManager.QueueResourceDisposal(data.VertexBufferHandle, &DisposeVertexBuffer);
+		LocalFrameSynchronizationManager.QueueResourceDisposal(_globals.PrimaryThreadStallingSupported, data.VertexBufferHandle, &DisposeVertexBuffer);
 		var newVbHandle = AllocateDynamicVertexBuffer(newBufferSize, data.UsesImGuiVertices);
 		_vertexBufferRefCounts.Add(newVbHandle, 1);
 
@@ -933,7 +933,7 @@ sealed unsafe class LocalMeshBuilder : IMeshBuilder, IMeshImplProvider, IResourc
 		ThrowIfAnyActiveDynamicBufferLeases(handle);
 
 		_indexBufferRefCounts.Remove(data.IndexBufferHandle);
-		LocalFrameSynchronizationManager.QueueResourceDisposal(data.IndexBufferHandle, &DisposeIndexBuffer);
+		LocalFrameSynchronizationManager.QueueResourceDisposal(_globals.PrimaryThreadStallingSupported, data.IndexBufferHandle, &DisposeIndexBuffer);
 		var newIbHandle = AllocateDynamicIndexBuffer(newIndexCount, data.UsesImGuiVertices);
 		_indexBufferRefCounts.Add(newIbHandle, 1);
 
@@ -1158,14 +1158,14 @@ sealed unsafe class LocalMeshBuilder : IMeshBuilder, IMeshImplProvider, IResourc
 		if (_vertexBufferRefCounts.TryGetValue(data.VertexBufferHandle, out var vbRefCount)) {
 			if (vbRefCount <= 1) {
 				_vertexBufferRefCounts.Remove(data.VertexBufferHandle);
-				LocalFrameSynchronizationManager.QueueResourceDisposal(data.VertexBufferHandle, &DisposeVertexBuffer);
+				LocalFrameSynchronizationManager.QueueResourceDisposal(_globals.PrimaryThreadStallingSupported, data.VertexBufferHandle, &DisposeVertexBuffer);
 			}
 			else _vertexBufferRefCounts[data.VertexBufferHandle] = vbRefCount - 1;
 		}
 		if (_indexBufferRefCounts.TryGetValue(data.IndexBufferHandle, out var ibRefCount)) {
 			if (ibRefCount <= 1) {
 				_indexBufferRefCounts.Remove(data.IndexBufferHandle);
-				LocalFrameSynchronizationManager.QueueResourceDisposal(data.IndexBufferHandle, &DisposeIndexBuffer);
+				LocalFrameSynchronizationManager.QueueResourceDisposal(_globals.PrimaryThreadStallingSupported, data.IndexBufferHandle, &DisposeIndexBuffer);
 			}
 			else _indexBufferRefCounts[data.IndexBufferHandle] = ibRefCount - 1;
 		}
@@ -1356,8 +1356,8 @@ sealed unsafe class LocalMeshBuilder : IMeshBuilder, IMeshImplProvider, IResourc
 			defaultTriangles.Dispose();
 		}
 		if (_activeMeshWireframeBufferData.Remove(handle, out var wireframeBufferData)) {
-			LocalFrameSynchronizationManager.QueueResourceDisposal(wireframeBufferData.VertexBufferHandle, &DisposeVertexBuffer);
-			LocalFrameSynchronizationManager.QueueResourceDisposal(wireframeBufferData.IndexBufferHandle, &DisposeIndexBuffer);
+			LocalFrameSynchronizationManager.QueueResourceDisposal(_globals.PrimaryThreadStallingSupported, wireframeBufferData.VertexBufferHandle, &DisposeVertexBuffer);
+			LocalFrameSynchronizationManager.QueueResourceDisposal(_globals.PrimaryThreadStallingSupported, wireframeBufferData.IndexBufferHandle, &DisposeIndexBuffer);
 		}
 		var meshData = _activeMeshes[handle];
 		var bufferData = meshData.BufferData;
@@ -1365,14 +1365,14 @@ sealed unsafe class LocalMeshBuilder : IMeshBuilder, IMeshImplProvider, IResourc
 		var curIbRefCount = _indexBufferRefCounts[bufferData.IndexBufferHandle];
 		if (curVbRefCount <= 1) {
 			_vertexBufferRefCounts.Remove(bufferData.VertexBufferHandle);
-			LocalFrameSynchronizationManager.QueueResourceDisposal(bufferData.VertexBufferHandle, &DisposeVertexBuffer);
+			LocalFrameSynchronizationManager.QueueResourceDisposal(_globals.PrimaryThreadStallingSupported, bufferData.VertexBufferHandle, &DisposeVertexBuffer);
 		}
 		else {
 			_vertexBufferRefCounts[bufferData.VertexBufferHandle] = curVbRefCount - 1;
 		}
 		if (curIbRefCount <= 1) {
 			_indexBufferRefCounts.Remove(bufferData.IndexBufferHandle);
-			LocalFrameSynchronizationManager.QueueResourceDisposal(bufferData.IndexBufferHandle, &DisposeIndexBuffer);
+			LocalFrameSynchronizationManager.QueueResourceDisposal(_globals.PrimaryThreadStallingSupported, bufferData.IndexBufferHandle, &DisposeIndexBuffer);
 		}
 		else {
 			_indexBufferRefCounts[bufferData.IndexBufferHandle] = curIbRefCount - 1;

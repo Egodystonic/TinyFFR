@@ -32,7 +32,7 @@ static class Program {
 		TinyFfrAsyncOperation<PixelPickResult?>? pendingPick = null;
 		TinyFfrAsyncOperation? pendingScreenshot = null;
 
-		await factory.ApplicationLoopBuilder.RunBrowserLoopAsync((deltaTime, input) => {
+		await factory.ApplicationLoopBuilder.StartWebBrowserUiLoopAsync((deltaTime, input) => {
 			cube.RotateBy(CubeRotationPerSec * deltaTime.AsDeltaTime());
 
 			if (pendingPick is null && input.KeyboardAndMouse.KeyWasPressedThisIteration(KeyboardOrMouseKey.MouseLeft)) {

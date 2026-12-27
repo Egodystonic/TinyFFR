@@ -175,7 +175,7 @@ sealed partial class LocalRendererBuilder {
 
 		var first = compositorData.AddedRenderers[compositorData.FirstEnabledRendererIndex];
 		var last = compositorData.AddedRenderers[compositorData.LastEnabledRendererIndex];
-		LocalFrameSynchronizationManager.EnterOpenFrameScope();
+		LocalFrameSynchronizationManager.EnterMultiRenderFrameScope();
 		try {
 			RenderInternal(GetCompositedRenderHandle(in first), RenderOrdering.First, first.CompositionType, fenceEmittingHandle);
 			try {
@@ -190,13 +190,15 @@ sealed partial class LocalRendererBuilder {
 			}
 		}
 		finally {
-			LocalFrameSynchronizationManager.ExitOpenFrameScope();
+			LocalFrameSynchronizationManager.ExitMultiRenderFrameScope();
 		}
 	}
 
 	public void WaitForGpu(ResourceHandle<RendererCompositor> handle) {
 		ThrowIfThisOrHandleIsDisposed(handle);
-		if (_globals.InBrowserEnvironment) return;
+		// In places where primary thread stalling is not supported generally the GPU is in sync anyway so we can safely return this as a no-op
+		if (!_globals.PrimaryThreadStallingSupported) return;
+
 		var compositorData = _loadedCompositors[handle];
 		if (compositorData.NumRenderersCurrentlyEnabled == 0) return;
 
@@ -205,7 +207,7 @@ sealed partial class LocalRendererBuilder {
 			WaitForGpu(fenceEmittingHandle);
 		}
 		else {
-			LocalFrameSynchronizationManager.FlushAllPendingCallbacksHeadless();
+			LocalFrameSynchronizationManager.FlushAllPendingCallbacksHeadless(_globals.PrimaryThreadStallingSupported);
 			CollectGpuGarbageAndForceDisposalQueueDrain();
 		}
 	}
