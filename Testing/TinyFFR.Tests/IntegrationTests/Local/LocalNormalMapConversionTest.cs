@@ -9,6 +9,7 @@ using Egodystonic.TinyFFR.Environment.Input;
 using Egodystonic.TinyFFR.Environment.Local;
 using Egodystonic.TinyFFR.Factory;
 using Egodystonic.TinyFFR.Factory.Local;
+using Egodystonic.TinyFFR.Testing;
 
 namespace Egodystonic.TinyFFR;
 
@@ -33,7 +34,7 @@ class LocalNormalMapConversionTest {
 	public void TearDownTest() { }
 
 	[Test]
-	public void Execute() {
+	public async Task Execute() {
 		using var factory = new LocalTinyFfrFactory();
 		var display = factory.DisplayDiscoverer.Primary!.Value;
 		using var window = factory.WindowBuilder.CreateWindow(display, title: "Expectation: Outdent Circles");
@@ -51,14 +52,13 @@ class LocalNormalMapConversionTest {
 		scene.Add(light);
 		scene.RemoveBackdrop();
 
-		using var loop = factory.ApplicationLoopBuilder.CreateLoop(60);
-		while (!loop.Input.UserQuitRequested && loop.TotalIteratedTime < TimeSpan.FromSeconds(8d)) {
-			_ = loop.IterateOnce();
-
+		await factory.ApplicationLoopBuilder.RunTestLoopAsync((_, loop) => {
 			light.Color = light.Color.WithHueAdjustedBy(1f);
 			light.Position = instance.Position + Direction.Backward * 1.1f + (Direction.Right * 1f * ((90f * (float) loop.TotalIteratedTime.TotalSeconds) % Direction.Forward));
 
 			renderer.Render();
-		}
+
+			return !loop.Input.UserQuitRequested && loop.TotalIteratedTime < TimeSpan.FromSeconds(8d);
+		}, 60);
 	}
 }

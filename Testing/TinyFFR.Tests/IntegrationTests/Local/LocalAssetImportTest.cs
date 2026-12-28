@@ -54,7 +54,7 @@ class LocalAssetImportTest {
 	}
 
 	[Test]
-	public void Execute() {
+	public async Task Execute() {
 		TestAnisotropyConversion();
 
 		using var factory = new LocalTinyFfrFactory();
@@ -122,9 +122,8 @@ class LocalAssetImportTest {
 		
 		var instanceToCameraVect = instance.Position >> camera.Position;
 
-		using var loop = factory.ApplicationLoopBuilder.CreateLoop(60);
-		while (!loop.Input.UserQuitRequested && loop.TotalIteratedTime < TimeSpan.FromSeconds(8.9d)) {
-			_ = loop.IterateOnce();
+		var quitRequested = false;
+		await factory.ApplicationLoopBuilder.RunTestLoopAsync((_, loop) => {
 			renderer.Render();
 
 			instanceToCameraVect = instanceToCameraVect.RotatedBy(2.3f % Direction.Up);
@@ -133,11 +132,14 @@ class LocalAssetImportTest {
 			var cbBrightness = (float) Math.Floor(loop.TotalIteratedTime.TotalSeconds) * 0.25f;
 			scene.SetBackdrop(cubemap, cbBrightness);
 			window.SetTitle("Backdrop brightness level " + PercentageUtils.ConvertFractionToPercentageString(cbBrightness));
-		}
+
+			quitRequested = loop.Input.UserQuitRequested;
+			return !quitRequested && loop.TotalIteratedTime < TimeSpan.FromSeconds(8.9d);
+		}, 60);
 
 		scene.SetBackdrop(cubemap, 0.77f);
 		scene.Remove(instance);
-		ExecuteMapLoadTests(factory, window, loop, camera, scene, renderer);
+		if (!quitRequested) await ExecuteMapLoadTests(factory, window, camera, scene, renderer);
 	}
 
 	void TestAnisotropyConversion() {
@@ -169,7 +171,7 @@ class LocalAssetImportTest {
 		Assert.AreEqual(ITextureBuilder.CreateAnisotropyTexel(-90f, 0.105f), texel);
 	}
 
-	void ExecuteMapLoadTests(LocalTinyFfrFactory factory, Window window, ApplicationLoop loop, Camera camera, Scene scene, Renderer renderer) {
+	async Task ExecuteMapLoadTests(LocalTinyFfrFactory factory, Window window, Camera camera, Scene scene, Renderer renderer) {
 		var cube = factory.MeshBuilder.CreateCuboid(Cuboid.UnitCube);
 		var defaultMat = factory.MaterialBuilder.CreateTestMaterial(false);
 		var instance = factory.ObjectBuilder.CreateModelInstance(cube, defaultMat);
@@ -193,8 +195,7 @@ class LocalAssetImportTest {
 
 		var resourcesToBeDisposed = new List<IDisposableResource>();
 
-		while (!loop.Input.UserQuitRequested) {
-			_ = loop.IterateOnce();
+		await factory.ApplicationLoopBuilder.RunTestLoopAsync((_, loop) => {
 			renderer.Render();
 
 			camera.Position = instance.Position + instanceToCameraVect * (Direction.Up % ((float) loop.TotalIteratedTime.TotalSeconds * 20f));
@@ -343,10 +344,12 @@ class LocalAssetImportTest {
 						window.SetTitle("Press Space // should be cube with clearcoat");
 						break;
 					}
-					default: return;
+					default: return false;
 				}
 			}
-		}
+
+			return !loop.Input.UserQuitRequested;
+		}, 60);
 
 		scene.Remove(instance);
 		foreach (var l in lights) {

@@ -22,7 +22,7 @@ class LocalRenderQualityTest {
 	public void TearDownTest() { }
 
 	[Test]
-	public void Execute() {
+	public async Task Execute() {
 		using var factory = new LocalTinyFfrFactory(rendererBuilderConfig: new RendererBuilderConfig { EnableVSync = false });
 		var display = factory.DisplayDiscoverer.Primary!.Value;
 		using var window = factory.WindowBuilder.CreateWindow(display, title: "Render Quality Test");
@@ -125,9 +125,8 @@ class LocalRenderQualityTest {
 
 		ApplyAndReport();
 
-		using var loop = factory.ApplicationLoopBuilder.CreateLoop();
-		while (!loop.Input.UserQuitRequested && !loop.Input.KeyboardAndMouse.KeyIsCurrentlyDown(KeyboardOrMouseKey.Escape)) {
-			var dt = loop.IterateOnce().AsDeltaTime();
+		await factory.ApplicationLoopBuilder.RunTestLoopAsync((frameTime, loop) => {
+			var dt = frameTime.AsDeltaTime();
 			var kbm = loop.Input.KeyboardAndMouse;
 
 			var changed = true;
@@ -170,7 +169,9 @@ class LocalRenderQualityTest {
 			DefaultCameraInputHandler.Progress(cameraController, dt);
 
 			renderer.Render();
-		}
+
+			return !loop.Input.UserQuitRequested && !loop.Input.KeyboardAndMouse.KeyIsCurrentlyDown(KeyboardOrMouseKey.Escape);
+		});
 		
 		scene.RemoveAll();
 	}

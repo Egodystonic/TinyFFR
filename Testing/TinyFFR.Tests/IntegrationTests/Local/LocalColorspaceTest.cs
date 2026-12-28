@@ -26,7 +26,7 @@ class LocalColorspaceTest {
 	public void TearDownTest() { }
 
 	[Test]
-	public void Execute() {
+	public async Task Execute() {
 		using var factory = new LocalTinyFfrFactory();
 
 		using var linearWallAlbedo = factory.AssetLoader.LoadTexture(
@@ -87,9 +87,7 @@ class LocalColorspaceTest {
 
 		var originToCam = camera.Position << Location.Origin;
 
-		using var loop = factory.ApplicationLoopBuilder.CreateLoop(null);
-		while (!loop.Input.UserQuitRequested && loop.TotalIteratedTime < TimeSpan.FromSeconds(10d)) {
-			_ = loop.IterateOnce();
+		await factory.ApplicationLoopBuilder.RunTestLoopAsync((_, loop) => {
 			renderer.Render();
 
 			camera.Position = Location.Origin + (originToCam * (Direction.Down % 18f * ((float) loop.TotalIteratedTime.TotalSeconds - 5f)));
@@ -98,7 +96,9 @@ class LocalColorspaceTest {
 			for (var i = 0; i < 6; ++i) {
 				lights.Span[i].Position = Location.Origin + (new Vect(0f, 3f, 3f) * (Direction.Down % (((float) loop.TotalIteratedTime.TotalSeconds * 120f) + 60f * i)));
 			}
-		}
+
+			return !loop.Input.UserQuitRequested && loop.TotalIteratedTime < TimeSpan.FromSeconds(10d);
+		});
 
 		foreach (var light in lights.Span) {
 			scene.Remove(light);

@@ -1,7 +1,6 @@
 using System.Runtime.InteropServices.JavaScript;
 using System.Runtime.Versioning;
 using Egodystonic.TinyFFR.Environment;
-using Egodystonic.TinyFFR.Environment.Input;
 
 namespace Egodystonic.TinyFFR.Web;
 
@@ -9,8 +8,8 @@ namespace Egodystonic.TinyFFR.Web;
 static partial class BrowserLoopDriver {
 	static readonly List<BrowserLoopRegistration> _registrations = new();
 
-	public static BrowserLoopRegistration Register(ApplicationLoop loop, Action<TimeSpan>? tickCallback, Action<TimeSpan, ILatestInputRetriever>? tickCallbackWithInput) {
-		var registration = new BrowserLoopRegistration(loop, tickCallback, tickCallbackWithInput);
+	public static BrowserLoopRegistration Register(ApplicationLoop loop, Action<TimeSpan>? tickCallback, Action<TimeSpan, ApplicationLoop>? tickCallbackWithLoop) {
+		var registration = new BrowserLoopRegistration(loop, tickCallback, tickCallbackWithLoop);
 		_registrations.Add(registration);
 		return registration;
 	}
@@ -30,15 +29,15 @@ static partial class BrowserLoopDriver {
 sealed class BrowserLoopRegistration : IDisposable {
 	readonly ApplicationLoop _loop;
 	readonly Action<TimeSpan>? _tickCallback;
-	readonly Action<TimeSpan, ILatestInputRetriever>? _tickCallbackWithInput;
+	readonly Action<TimeSpan, ApplicationLoop>? _tickCallbackWithLoop;
 	TaskCompletionSource? _completionSource;
 	CancellationTokenRegistration _cancellationRegistration;
 	bool _isDisposed;
 
-	public BrowserLoopRegistration(ApplicationLoop loop, Action<TimeSpan>? tickCallback, Action<TimeSpan, ILatestInputRetriever>? tickCallbackWithInput) {
+	public BrowserLoopRegistration(ApplicationLoop loop, Action<TimeSpan>? tickCallback, Action<TimeSpan, ApplicationLoop>? tickCallbackWithLoop) {
 		_loop = loop;
 		_tickCallback = tickCallback;
-		_tickCallbackWithInput = tickCallbackWithInput;
+		_tickCallbackWithLoop = tickCallbackWithLoop;
 	}
 
 	public Task RunUntilStoppedAsync(CancellationToken cancellationToken) {
@@ -50,9 +49,10 @@ sealed class BrowserLoopRegistration : IDisposable {
 	}
 
 	public void Tick() {
-		if (_isDisposed || !_loop.TryIterateOnce(out var deltaTime)) return;
+		if (_isDisposed) return;
 		try {
-			if (_tickCallbackWithInput != null) _tickCallbackWithInput(deltaTime, _loop.Input);
+			if (!_loop.TryIterateOnce(out var deltaTime)) return;
+			if (_tickCallbackWithLoop != null) _tickCallbackWithLoop(deltaTime, _loop);
 			else _tickCallback?.Invoke(deltaTime);
 		}
 		catch (Exception e) when (_completionSource != null) {

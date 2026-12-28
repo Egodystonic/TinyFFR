@@ -2,7 +2,6 @@
 // (c) Egodystonic / TinyFFR 2024
 
 using System;
-using Egodystonic.TinyFFR.Environment.Input;
 
 namespace Egodystonic.TinyFFR.Environment.Local;
 
@@ -24,19 +23,19 @@ public interface ILocalApplicationLoopBuilder : IApplicationLoopBuilder {
 		using var loop = CreateLoop(frameRateCapHz, name);
 		while (tickCallback(loop.IterateOnce())) { }
 	}
-	void StartDesktopLoop(Func<TimeSpan, ILatestInputRetriever, bool> tickCallback, int? frameRateCapHz = null, ReadOnlySpan<char> name = default) {
+	void StartDesktopLoop(Func<TimeSpan, ApplicationLoop, bool> tickCallback, int? frameRateCapHz = null, ReadOnlySpan<char> name = default) {
 		ArgumentNullException.ThrowIfNull(tickCallback);
 		using var loop = CreateLoop(frameRateCapHz, name);
-		while (tickCallback(loop.IterateOnce(), loop.Input)) { }
+		while (tickCallback(loop.IterateOnce(), loop)) { }
 	}
 	unsafe void StartDesktopLoop<TContext>(delegate* managed<TimeSpan, TContext, bool> tickCallback, TContext context, int? frameRateCapHz = null, ReadOnlySpan<char> name = default) {
 		if (tickCallback == null) throw new ArgumentNullException(nameof(tickCallback));
 		using var loop = CreateLoop(frameRateCapHz, name);
 		while (tickCallback(loop.IterateOnce(), context)) { }
 	}
-	unsafe void StartDesktopLoop<TContext>(delegate* managed<TimeSpan, ILatestInputRetriever, TContext, bool> tickCallback, TContext context, int? frameRateCapHz = null, ReadOnlySpan<char> name = default) {
+	unsafe void StartDesktopLoop<TContext>(delegate* managed<TimeSpan, ApplicationLoop, TContext, bool> tickCallback, TContext context, int? frameRateCapHz = null, ReadOnlySpan<char> name = default) {
 		if (tickCallback == null) throw new ArgumentNullException(nameof(tickCallback));
 		using var loop = CreateLoop(frameRateCapHz, name);
-		while (tickCallback(loop.IterateOnce(), loop.Input, context)) { }
+		while (tickCallback(loop.IterateOnce(), loop, context)) { }
 	}
 }

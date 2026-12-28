@@ -6,7 +6,9 @@ using Egodystonic.TinyFFR.Environment.Input;
 using Egodystonic.TinyFFR.Environment.Local;
 using Egodystonic.TinyFFR.Factory;
 using Egodystonic.TinyFFR.Factory.Local;
+using Egodystonic.TinyFFR.Rendering;
 using Egodystonic.TinyFFR.Testing;
+using Egodystonic.TinyFFR.Threading;
 using Egodystonic.TinyFFR.World;
 
 namespace Egodystonic.TinyFFR;
@@ -53,7 +55,7 @@ class LocalSceneQueryingTest {
 	public void TearDownTest() { }
 
 	[Test]
-	public void Execute() {
+	public async Task Execute() {
 		using var factory = new LocalTinyFfrFactory();
 		var display = factory.DisplayDiscoverer.Primary!.Value;
 		using var window = factory.WindowBuilder.CreateWindow(display, title: "Scene Querying");
@@ -124,9 +126,27 @@ class LocalSceneQueryingTest {
 		var frozenRay = BuildQueryRay();
 		var draggedShapeCentre = BuildQueryRay().StartPoint + BuildQueryRay().Direction * ShapeQueryDistance;
 
-		using var loop = factory.ApplicationLoopBuilder.CreateLoop(60);
-		while (!loop.Input.UserQuitRequested && !loop.Input.KeyboardAndMouse.KeyWasPressedThisIteration(KeyboardOrMouseKey.Escape)) {
-			var deltaTime = loop.IterateOnce().AsDeltaTime();
+		var pendingPicks = new List<Task>();
+		var quitRequested = false;
+
+		async Task PickAsync(TinyFfrAsyncOperation<PixelPickResult?> operation) {
+			var pickResult = await operation;
+			pickedInstance = pickResult?.ModelInstance;
+			if (pickResult is { } pr) {
+				if (pickPointPrimitive == null) {
+					pickPointPrimitive = scene.AddPrimitive();
+					pickPointPrimitive.Value.SetPaintbrush(in PickPointPaintbrush);
+				}
+				pickPointPrimitive.Value.SetGeometryPoint(pr.Position, PickPointSize, constantScreenSize: true);
+			}
+			else {
+				pickPointPrimitive?.Dispose();
+				pickPointPrimitive = null;
+			}
+		}
+
+		await factory.ApplicationLoopBuilder.RunTestLoopAsync((frameTime, loop) => {
+			var deltaTime = frameTime.AsDeltaTime();
 
 			if (loop.Input.KeyboardAndMouse.KeyWasPressedThisIteration(KeyboardOrMouseKey.Space)) {
 				queryMode = queryMode == QueryMode.RotatedCuboid ? QueryMode.Ray : queryMode + 1;
@@ -144,19 +164,7 @@ class LocalSceneQueryingTest {
 			DefaultCameraInputHandler.Progress(cameraController, deltaTime);
 
 			if (loop.Input.KeyboardAndMouse.KeyWasPressedThisIteration(KeyboardOrMouseKey.MouseRight)) {
-				var pickResult = renderer.PickModelInstanceFromRenderSurface(loop.Input.KeyboardAndMouse.MouseCursorPosition);
-				pickedInstance = pickResult?.ModelInstance;
-				if (pickResult is { } pr) {
-					if (pickPointPrimitive == null) {
-						pickPointPrimitive = scene.AddPrimitive();
-						pickPointPrimitive.Value.SetPaintbrush(in PickPointPaintbrush);
-					}
-					pickPointPrimitive.Value.SetGeometryPoint(pr.Position, PickPointSize, constantScreenSize: true);
-				}
-				else {
-					pickPointPrimitive?.Dispose();
-					pickPointPrimitive = null;
-				}
+				pendingPicks.Add(PickAsync(renderer.PickModelInstanceFromRenderSurfaceAsync(loop.Input.KeyboardAndMouse.MouseCursorPosition)));
 			}
 
 			rotatedCuboidAngle += deltaTime * 45f;
@@ -224,7 +232,11 @@ class LocalSceneQueryingTest {
 			);
 
 			renderer.Render();
-		}
+
+			quitRequested |= loop.Input.UserQuitRequested || loop.Input.KeyboardAndMouse.KeyWasPressedThisIteration(KeyboardOrMouseKey.Escape);
+			return !quitRequested || pendingPicks.Any(p => !p.IsCompleted);
+		}, 60);
+		await Task.WhenAll(pendingPicks);
 
 		pickPointPrimitive?.Dispose();
 		foreach (var primitive in boundingBoxPrimitives) primitive.Dispose();

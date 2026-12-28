@@ -17,7 +17,7 @@ using Egodystonic.TinyFFR.World;
 namespace Egodystonic.TinyFFR;
 
 [TestFixture, Explicit]
-unsafe class LocalMutableGridAndDynamicTextureTest {
+class LocalMutableGridAndDynamicTextureTest {
 	static readonly XYPair<int> Dimensions = (128, 128);
 	const float MaxHeight = 0.05f;
 	const float LateralPhaseNumVerticesMutatedPerSec = 300f;
@@ -50,6 +50,11 @@ unsafe class LocalMutableGridAndDynamicTextureTest {
 			));
 		}
 	}
+
+	static unsafe void WriteHeightsAndTexels(MutableGridInstance instance, Texture texture, HeightModeContext context) {
+		instance.WriteVerticesParallelized(&WriteHeightBlock, context, permitLateralDisplacement: false);
+		texture.OverwriteTexelsParallelized<TexelRgb24, HeightModeContext>(&WriteHeightTexelBlock, context);
+	}
 	
 	[SetUp]
 	public void SetUpTest() {
@@ -60,7 +65,7 @@ unsafe class LocalMutableGridAndDynamicTextureTest {
 	public void TearDownTest() { }
 
 	[Test]
-	public void Execute() {
+	public async Task Execute() {
 		MutableGridMesh? mesh = null;
 		MutableGridInstance? instance = null;
 		
@@ -133,10 +138,9 @@ unsafe class LocalMutableGridAndDynamicTextureTest {
 		using var renderer = factory.RendererBuilder.CreateRenderer(scene, camera, window);
 		using var camController = camera.CreateController<FreeFlyingCameraController>();
 
-		using var loop = factory.ApplicationLoopBuilder.CreateLoop();
 		var animationTime = 0f;
-		while (!loop.Input.UserQuitRequested && !loop.Input.KeyboardAndMouse.KeyIsCurrentlyDown(KeyboardOrMouseKey.Escape)) {
-			var dt = loop.IterateOnce().AsDeltaTime();
+		await factory.ApplicationLoopBuilder.RunTestLoopAsync((frameTime, loop) => {
+			var dt = frameTime.AsDeltaTime();
 			animationTime += dt;
 			
 			if (loop.Input.KeyboardAndMouse.KeyWasPressedThisIteration(KeyboardOrMouseKey.X)) {
@@ -174,8 +178,7 @@ unsafe class LocalMutableGridAndDynamicTextureTest {
 			if (instance is { } i) {
 				if (firstMode) {
 					heightModeContext.AnimationTime = animationTime;
-					i.WriteVerticesParallelized(&WriteHeightBlock, heightModeContext, permitLateralDisplacement: false);
-					texture.OverwriteTexelsParallelized<TexelRgb24, HeightModeContext>(&WriteHeightTexelBlock, heightModeContext);
+					WriteHeightsAndTexels(i, texture, heightModeContext);
 				}
 				else {
 					using var lease = i.BorrowVerticesSpan(true);
@@ -200,7 +203,9 @@ unsafe class LocalMutableGridAndDynamicTextureTest {
 			DefaultCameraInputHandler.Progress(camController, dt);
 			
 			renderer.Render();
-		}
+
+			return !loop.Input.UserQuitRequested && !loop.Input.KeyboardAndMouse.KeyIsCurrentlyDown(KeyboardOrMouseKey.Escape);
+		});
 		
 		if (instance != null) {
 			scene.Remove(instance.Value);

@@ -113,6 +113,19 @@ This folder contains all of the unit and integration tests for TinyFFR.
 
 These folders contain specialized test projects for testing integrations with third-party libraries/platforms.
 
+**TinyFFR.Tests.Integrations.Web** is a website with a page for every integration test in **TinyFFR.Tests** (the same set that **ManualIntegrationTestRunner** uses). To publish and open it:
+
+* Build the web native libraries first (see above)
+* Open command prompt/terminal in the `/Testing/Integrations/TinyFFR.Tests.Integrations.Web/` folder
+	* Run `dotnet publish -c Optimized`
+* Open command prompt/terminal in the publish folder (`bin/Optimized/net11.0/publish/`)
+	* Run `dotnet run run_web_test_server.cs`; the port is 63330 by default, add `-- <port>` to use another
+* Open `http://localhost:63330/` and pick a test from the list, or go straight to one with e.g. `http://localhost:63330/?test=LocalCanvasTest`
+
+Browsers only enable WebGPU for `localhost` or HTTPS addresses, so to open the site from another machine it must be served over HTTPS.
+
+Integration tests that can't work in a browser are marked with `[IgnoredOnWeb("reason")]`; the site lists them with the reason but doesn't run them.
+
 ## /Documentation/
 
 This folder contains the source for [the online manual](https://tinyffr.dev). The documentation is built using [Material for MKDocs](https://squidfunk.github.io/mkdocs-material/).

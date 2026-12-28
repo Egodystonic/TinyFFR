@@ -85,7 +85,7 @@ class LocalModelLoadingTest {
 	public void TearDownTest() { }
 
 	[Test]
-	public void Execute() {
+	public async Task Execute() {
 		using var factory = new LocalTinyFfrFactory();
 		var display = factory.DisplayDiscoverer.Primary!.Value;
 		using var window = factory.WindowBuilder.CreateWindow(display, title: "L controls camera light | X/Y/Z rotates models | B = show bounding boxes | Press Space");
@@ -130,9 +130,8 @@ class LocalModelLoadingTest {
 			}
 		}
 
-		using var loop = factory.ApplicationLoopBuilder.CreateLoop(60);
-		while (!loop.Input.UserQuitRequested && !loop.Input.KeyboardAndMouse.KeyWasPressedThisIteration(KeyboardOrMouseKey.Escape)) {
-			var deltaTime = (float) loop.IterateOnce().TotalSeconds;
+		await factory.ApplicationLoopBuilder.RunTestLoopAsync((frameTime, loop) => {
+			var deltaTime = (float) frameTime.TotalSeconds;
 			
 			if (loop.Input.KeyboardAndMouse.KeyWasPressedThisIteration(KeyboardOrMouseKey.Space)) {
 				boundingBoxesOn = false;
@@ -238,6 +237,8 @@ class LocalModelLoadingTest {
 			light.ConeDirection = camera.ViewDirection;
 			
 			renderer.Render();
-		}
+
+			return !loop.Input.UserQuitRequested && !loop.Input.KeyboardAndMouse.KeyWasPressedThisIteration(KeyboardOrMouseKey.Escape);
+		}, 60);
 	}
 }

@@ -3,22 +3,48 @@
 <head>
 	<meta charset="utf-8" />
 	<meta name="viewport" content="width=device-width, initial-scale=1.0" />
-	<title>TinyFFR Web Integration Test</title>
+	<title>TinyFFR Web Integration Tests</title>
 	<style>
-		html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
+		* { box-sizing: border-box; }
+		html, body { margin: 0; height: 100%; }
+		body { display: grid; grid-template-columns: 340px 1fr; background: #16181d; color: #d7dae0; font: 14px system-ui, sans-serif; }
+		nav { overflow-y: auto; height: 100vh; padding: 16px; border-right: 1px solid #333842; }
+		h1 { margin: 0 0 12px; font-size: 16px; }
+		a { color: #8ab4f8; text-decoration: none; }
+		a:hover { text-decoration: underline; }
+		ul { margin: 0; padding: 0; list-style: none; }
+		li { padding: 3px 8px; border-radius: 4px; }
+		li p { margin: 2px 0 4px; color: #8b919c; font-size: 12px; }
+		li.current { background: #2b303a; }
+		li.ignored a { color: #8b919c; }
+		main { display: grid; grid-template-rows: auto minmax(0, 1fr) 180px; height: 100vh; min-width: 0; }
+		header { display: flex; gap: 12px; align-items: baseline; padding: 8px 12px; }
+		#window-title { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+		#status { padding: 2px 8px; border-radius: 4px; background: #333842; overflow-wrap: anywhere; }
+		body[data-state="running"] #status { background: #1f4b8f; }
+		body[data-state="done"] #status { background: #1e6b3a; }
+		body[data-state="failed"] #status { background: #9b2c2c; }
+		#canvas-area { position: relative; overflow: hidden; background: #000; }
 		#canvas { display: block; width: 100%; height: 100%; }
-		#status { position: absolute; top: 8px; left: 8px; color: #ccc; font: 13px monospace; white-space: pre; pointer-events: none; }
+		#log { overflow: auto; padding: 8px 12px; border-top: 1px solid #333842; font: 12px ui-monospace, monospace; white-space: pre-wrap; }
+		#log div { min-height: 1.2em; }
+		#log .error { color: #f28b82; }
+		body:not(.test-page) #canvas-area { visibility: hidden; }
 	</style>
 </head>
 <body>
-	<canvas id="canvas" tabindex="-1"></canvas>
-	<div id="status">Loading...</div>
-	<script type="module">
-		import { startTinyFfr } from './_content/Egodystonic.TinyFFR.Web/tinyffr.js';
-
-		const status = document.getElementById('status');
-		const setStatus = text => { status.textContent = text; window.tffrStatus = text; };
-		startTinyFfr({ onStatus: setStatus }).catch(e => { console.error(e); setStatus(`Failed: ${e?.message ?? e}`); });
-	</script>
+	<nav>
+		<h1><a href="./">TinyFFR Web Integration Tests</a></h1>
+		<ul id="tests"></ul>
+	</nav>
+	<main>
+		<header>
+			<span id="window-title"></span>
+			<span id="status">Loading...</span>
+		</header>
+		<div id="canvas-area"><canvas id="canvas" tabindex="-1"></canvas></div>
+		<div id="log"></div>
+	</main>
+	<script type="module" src="./site.js"></script>
 </body>
 </html>

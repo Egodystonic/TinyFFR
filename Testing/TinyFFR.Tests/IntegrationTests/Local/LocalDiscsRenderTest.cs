@@ -8,6 +8,7 @@ using Egodystonic.TinyFFR.Environment.Local;
 using Egodystonic.TinyFFR.Factory;
 using Egodystonic.TinyFFR.Factory.Local;
 using Egodystonic.TinyFFR.World;
+using Egodystonic.TinyFFR.Testing;
 
 namespace Egodystonic.TinyFFR;
 
@@ -25,7 +26,7 @@ class LocalDiscsRenderTest {
 	Polygon CreateDisc(Direction normal) => CreatePolygon(normal, false, Enumerable.Range(0, 100).Select(i => normal.AnyOrthogonal().AsVect().RotatedBy((normal % 90f).ScaledBy(i / 25f)).AsLocation()).ToArray());
 
 	[Test]
-	public void Execute() {
+	public async Task Execute() {
 		using var factory = new LocalTinyFfrFactory();
 		var display = factory.DisplayDiscoverer.Primary!.Value;
 		using var window = factory.WindowBuilder.CreateWindow(display, title: "Local Disc Render Test");
@@ -61,9 +62,8 @@ class LocalDiscsRenderTest {
 		scene.Add(sunlight);
 		sunlight.SetSunDiscParameters(new() { Scaling = 10f, FringingScaling = 1.5f });
 
-		using var loop = factory.ApplicationLoopBuilder.CreateLoop(60);
-		while (!loop.Input.UserQuitRequested && loop.TotalIteratedTime < TimeSpan.FromSeconds(8.6d)) {
-			var dt = (float) loop.IterateOnce().TotalSeconds;
+		await factory.ApplicationLoopBuilder.RunTestLoopAsync((frameTime, loop) => {
+			var dt = (float) frameTime.TotalSeconds;
 			renderer.Render();
 
 			instance.MoveBy(Direction.Backward * 0.01f);
@@ -78,6 +78,8 @@ class LocalDiscsRenderTest {
 			if (loop.TotalIteratedTime > TimeSpan.FromSeconds(5d) && loop.TotalIteratedTime - TimeSpan.FromSeconds(dt) < TimeSpan.FromSeconds(5d)) {
 				window.Size = window.Size.ScaledByReal(1.2f);
 			}
-		}
+
+			return !loop.Input.UserQuitRequested && loop.TotalIteratedTime < TimeSpan.FromSeconds(8.6d);
+		}, 60);
 	}
 }

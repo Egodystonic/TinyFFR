@@ -11,6 +11,7 @@ using Egodystonic.TinyFFR.Environment.Local;
 using Egodystonic.TinyFFR.Factory;
 using Egodystonic.TinyFFR.Factory.Local;
 using Egodystonic.TinyFFR.World;
+using Egodystonic.TinyFFR.Testing;
 
 namespace Egodystonic.TinyFFR;
 
@@ -23,12 +24,12 @@ class LocalMeshVertexMutationTest {
 	public void TearDownTest() { }
 	
 	[Test]
-	public void Execute() {
-		DoStandardCubeTest();
-		DoMinefieldTest();
+	public async Task Execute() {
+		await DoStandardCubeTest();
+		await DoMinefieldTest();
 	}
 	
-	public void DoStandardCubeTest() {
+	public async Task DoStandardCubeTest() {
 		using var factory = new LocalTinyFfrFactory();
 		var display = factory.DisplayDiscoverer.Primary!.Value;
 		using var window = factory.WindowBuilder.CreateWindow(display, title: "Local Mesh Vertex Mutation Test Part 1/2 (Standard Cube)");
@@ -53,9 +54,8 @@ class LocalMeshVertexMutationTest {
 		
 		for (var i = 0; i < vertexBuffer.Length; ++i) Console.WriteLine(i + " : " + vertexBuffer[i].Location);
 	
-		using var loop = factory.ApplicationLoopBuilder.CreateLoop();
-		while (!loop.Input.UserQuitRequested && !loop.Input.KeyboardAndMouse.KeyWasPressedThisIteration(KeyboardOrMouseKey.Escape)) {
-			var dt = loop.IterateOnce().AsDeltaTime();
+		await factory.ApplicationLoopBuilder.RunTestLoopAsync((frameTime, loop) => {
+			var dt = frameTime.AsDeltaTime();
 			
 			const float MutationSpeed = 0.2f;
 			using (var leaseA = instance.BorrowVerticesSpan(true))
@@ -73,12 +73,14 @@ class LocalMeshVertexMutationTest {
 			cameraController.Progress(dt);
 			
 			renderer.Render();
-		}
+
+			return !loop.Input.UserQuitRequested && !loop.Input.KeyboardAndMouse.KeyWasPressedThisIteration(KeyboardOrMouseKey.Escape);
+		});
 		
 		scene.Remove(instance);
 	}
 
-	public void DoMinefieldTest() {
+	public async Task DoMinefieldTest() {
 		const int NumInstances = 5;
 		const float TimeBetweenVertexSelectionsSecs = 0.05f;
 		const float VertexAnimationTime = 1f;
@@ -117,9 +119,8 @@ class LocalMeshVertexMutationTest {
 		
 		var interpAlgo = InterpolationAlgorithm<Real>.DecelerateFromFastWithOvershoot();
 	
-		using var loop = factory.ApplicationLoopBuilder.CreateLoop();
-		while (!loop.Input.UserQuitRequested && !loop.Input.KeyboardAndMouse.KeyWasPressedThisIteration(KeyboardOrMouseKey.Escape)) {
-			var dt = loop.IterateOnce().AsDeltaTime();
+		await factory.ApplicationLoopBuilder.RunTestLoopAsync((frameTime, loop) => {
+			var dt = frameTime.AsDeltaTime();
 			
 			timeUntilNextVerticesSelected -= dt;
 			while (timeUntilNextVerticesSelected <= 0f) {
@@ -163,7 +164,9 @@ class LocalMeshVertexMutationTest {
 			cameraController.Progress(dt);
 			
 			renderer.Render();
-		}
+
+			return !loop.Input.UserQuitRequested && !loop.Input.KeyboardAndMouse.KeyWasPressedThisIteration(KeyboardOrMouseKey.Escape);
+		});
 		
 		scene.Remove(instances);
 	}

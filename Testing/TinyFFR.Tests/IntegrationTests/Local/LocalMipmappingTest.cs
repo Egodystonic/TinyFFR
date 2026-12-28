@@ -26,7 +26,7 @@ class LocalMipmappingTest {
 	public void TearDownTest() { }
 
 	[Test]
-	public void Execute() {
+	public async Task Execute() {
 		using var factory = new LocalTinyFfrFactory();
 
 		using var mipmappedWallAlbedo = factory.AssetLoader.LoadTexture(
@@ -79,10 +79,7 @@ class LocalMipmappingTest {
 		scene.Add(nonMipmapInstance);
 		var currentlyMipmapped = false;
 		
-		using var loop = factory.ApplicationLoopBuilder.CreateLoop(null);
-		while (!loop.Input.UserQuitRequested && !loop.Input.KeyboardAndMouse.KeyIsCurrentlyDown(KeyboardOrMouseKey.Escape)) {
-			_ = loop.IterateOnce();
-			
+		await factory.ApplicationLoopBuilder.RunTestLoopAsync((_, loop) => {
 			if (loop.Input.KeyboardAndMouse.KeyWasPressedThisIteration(KeyboardOrMouseKey.Space)) {
 				if (currentlyMipmapped) {
 					scene.Remove(mipmapInstance);
@@ -99,6 +96,8 @@ class LocalMipmappingTest {
 			}
 			
 			renderer.Render();
-		}
+
+			return !loop.Input.UserQuitRequested && !loop.Input.KeyboardAndMouse.KeyIsCurrentlyDown(KeyboardOrMouseKey.Escape);
+		});
 	}
 }

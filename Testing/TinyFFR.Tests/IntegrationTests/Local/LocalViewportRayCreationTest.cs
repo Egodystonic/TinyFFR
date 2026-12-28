@@ -13,6 +13,7 @@ using Egodystonic.TinyFFR.Factory;
 using Egodystonic.TinyFFR.Factory.Local;
 using Egodystonic.TinyFFR.Rendering;
 using Egodystonic.TinyFFR.World;
+using Egodystonic.TinyFFR.Testing;
 
 namespace Egodystonic.TinyFFR;
 
@@ -25,7 +26,7 @@ class LocalViewportRayCreationTest {
 	public void TearDownTest() { }
 	
 	[Test]
-	public void Execute() {
+	public async Task Execute() {
 		using var factory = new LocalTinyFfrFactory();
 		var display = factory.DisplayDiscoverer.Primary!.Value;
 		using var window = factory.WindowBuilder.CreateWindow(display, title: "LMB = entire surface, RMB = sub surface (hold LShift to test inverted coord)");
@@ -63,10 +64,8 @@ class LocalViewportRayCreationTest {
 				return result;
 			});
 		
-		using var loop = factory.ApplicationLoopBuilder.CreateLoop();
-		
-		while (!loop.Input.UserQuitRequested && !loop.Input.KeyboardAndMouse.KeyWasPressedThisIteration(KeyboardOrMouseKey.Escape)) {
-			var dt = loop.IterateOnce().AsDeltaTime();
+		await factory.ApplicationLoopBuilder.RunTestLoopAsync((frameTime, loop) => {
+			var dt = frameTime.AsDeltaTime();
 			
 			foreach (var kvp in renderers) {
 				var renderer = kvp.Value;
@@ -95,7 +94,9 @@ class LocalViewportRayCreationTest {
 			}
 
 			compositor.RenderAll();
-		}
+
+			return !loop.Input.UserQuitRequested && !loop.Input.KeyboardAndMouse.KeyWasPressedThisIteration(KeyboardOrMouseKey.Escape);
+		});
 		
 		foreach (var s in spheres.Values) {
 			scene.Remove(s);

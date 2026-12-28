@@ -31,7 +31,7 @@ class LocalFogAndShadowingTest {
 	public void TearDownTest() { }
 
 	[Test]
-	public void Execute() {
+	public async Task Execute() {
 		using var factory = new LocalTinyFfrFactory(rendererBuilderConfig: new RendererBuilderConfig { EnableVSync = false });
 		var display = factory.DisplayDiscoverer.Primary!.Value;
 		using var window = factory.WindowBuilder.CreateWindow(display, title: "Fog And Shadowing Test");
@@ -158,10 +158,9 @@ class LocalFogAndShadowingTest {
 
 		var fogIndex = -1; // -1 == off
 
-		using var loop = factory.ApplicationLoopBuilder.CreateLoop();
 		try {
-			while (!loop.Input.UserQuitRequested && !loop.Input.KeyboardAndMouse.KeyIsCurrentlyDown(KeyboardOrMouseKey.Escape)) {
-				var dt = loop.IterateOnce().AsDeltaTime();
+			await factory.ApplicationLoopBuilder.RunTestLoopAsync((frameTime, loop) => {
+				var dt = frameTime.AsDeltaTime();
 				var kbm = loop.Input.KeyboardAndMouse;
 
 				if (kbm.KeyWasPressedThisIteration(KeyboardOrMouseKey.NumberRow1)) {
@@ -254,7 +253,9 @@ class LocalFogAndShadowingTest {
 				DefaultCameraInputHandler.Progress(cameraController, dt);
 
 				renderer.Render();
-			}
+
+				return !loop.Input.UserQuitRequested && !loop.Input.KeyboardAndMouse.KeyIsCurrentlyDown(KeyboardOrMouseKey.Escape);
+			});
 		}
 		finally {
 			ClearDroppedLights();

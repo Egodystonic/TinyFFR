@@ -29,8 +29,8 @@ class LocalAssetStreamingTest {
 		BakedKind Kind,
 		Action<string> SyncFileLoadAndBake,
 		Action<string> SyncDataLoadAndBake,
-		Action<string> AsyncFileLoadAndBake,
-		Action<string> AsyncDataLoadAndBake
+		Func<string, Task> AsyncFileLoadAndBake,
+		Func<string, Task> AsyncDataLoadAndBake
 	);
 
 	const byte ClobberByte = 0xCD;
@@ -69,18 +69,25 @@ class LocalAssetStreamingTest {
 	public void TearDownTest() => DisposeFactory();
 
 	[Test]
-	public void Execute() {
+	public async Task Execute() {
 		_testDir = TestUtils.SetUpCleanTestDir(nameof(LocalAssetStreamingTest));
-		RunWithFreshFactory(BakedOutputFromDataLoadsMatchesFileLoads);
-		RunWithFreshFactory(ReadApisFromDataMatchFileReads);
-		RunWithFreshFactory(HdrPreprocessingFromDataMatchesFilePreprocessing);
-		RunWithFreshFactory(InvalidDataIsRejected);
+		await RunWithFreshFactory(BakedOutputFromDataLoadsMatchesFileLoads);
+		await RunWithFreshFactory(ReadApisFromDataMatchFileReads);
+		await RunWithFreshFactory(HdrPreprocessingFromDataMatchesFilePreprocessing);
+		await RunWithFreshFactory(InvalidDataIsRejected);
 	}
 
-	void RunWithFreshFactory(Action subTest) {
+	Task RunWithFreshFactory(Action subTest) {
+		return RunWithFreshFactory(() => {
+			subTest();
+			return Task.CompletedTask;
+		});
+	}
+
+	async Task RunWithFreshFactory(Func<Task> subTest) {
 		CreateFactory();
 		try {
-			subTest();
+			await subTest();
 		}
 		finally {
 			DisposeFactory();
@@ -112,7 +119,7 @@ class LocalAssetStreamingTest {
 		for (var i = 0; i < 3; ++i) _reclamationRenderer.RenderAndWaitForGpu();
 	}
 
-	void BakedOutputFromDataLoadsMatchesFileLoads() {
+	async Task BakedOutputFromDataLoadsMatchesFileLoads() {
 		var failures = new List<string>();
 		var cases = CreateCases();
 
@@ -122,7 +129,7 @@ class LocalAssetStreamingTest {
 
 		foreach (var c in cases) {
 			var controlMatched = false;
-			RunCase(failures, c.Name, "sync control", () => {
+			await RunCase(failures, c.Name, "sync control", () => {
 				c.SyncFileLoadAndBake(BakedPath("sync/file", c));
 				c.SyncFileLoadAndBake(BakedPath("sync/control", c));
 				controlMatched = FilesMatch(BakedPath("sync/file", c), BakedPath("sync/control", c), out var controlDifference);
@@ -130,26 +137,26 @@ class LocalAssetStreamingTest {
 			});
 			if (!controlMatched) continue;
 
-			RunCase(failures, c.Name, "sync data", () => {
+			await RunCase(failures, c.Name, "sync data", () => {
 				c.SyncDataLoadAndBake(BakedPath("sync/data", c));
 				CompareFiles(failures, $"{c.Name} [sync file vs sync data]", BakedPath("sync/file", c), BakedPath("sync/data", c));
 			});
-			RunCase(failures, c.Name, "async", () => {
-				c.AsyncFileLoadAndBake(BakedPath("async/file", c));
-				c.AsyncDataLoadAndBake(BakedPath("async/data", c));
+			await RunCase(failures, c.Name, "async", async () => {
+				await c.AsyncFileLoadAndBake(BakedPath("async/file", c));
+				await c.AsyncDataLoadAndBake(BakedPath("async/data", c));
 				CompareFiles(failures, $"{c.Name} [async file vs async data]", BakedPath("async/file", c), BakedPath("async/data", c));
 			});
 			var isRebakeable = c.Kind != BakedKind.BackdropTexture;
-			RunCase(failures, c.Name, "baked sync", () => {
+			await RunCase(failures, c.Name, "baked sync", async () => {
 				var source = BakedPath("sync/file", c);
-				LoadBakedAndRebake(c.Kind, source, asData: false, isAsync: false, BakedPath("baked/sync/file", c));
-				LoadBakedAndRebake(c.Kind, source, asData: true, isAsync: false, BakedPath("baked/sync/data", c));
+				await LoadBakedAndRebake(c.Kind, source, asData: false, isAsync: false, BakedPath("baked/sync/file", c));
+				await LoadBakedAndRebake(c.Kind, source, asData: true, isAsync: false, BakedPath("baked/sync/data", c));
 				if (isRebakeable) CompareFiles(failures, $"{c.Name} [baked sync file vs baked sync data]", BakedPath("baked/sync/file", c), BakedPath("baked/sync/data", c));
 			});
-			RunCase(failures, c.Name, "baked async", () => {
+			await RunCase(failures, c.Name, "baked async", async () => {
 				var source = BakedPath("sync/file", c);
-				LoadBakedAndRebake(c.Kind, source, asData: false, isAsync: true, BakedPath("baked/async/file", c));
-				LoadBakedAndRebake(c.Kind, source, asData: true, isAsync: true, BakedPath("baked/async/data", c));
+				await LoadBakedAndRebake(c.Kind, source, asData: false, isAsync: true, BakedPath("baked/async/file", c));
+				await LoadBakedAndRebake(c.Kind, source, asData: true, isAsync: true, BakedPath("baked/async/data", c));
 				if (isRebakeable) CompareFiles(failures, $"{c.Name} [baked async file vs baked async data]", BakedPath("baked/async/file", c), BakedPath("baked/async/data", c));
 			});
 		}
@@ -223,18 +230,18 @@ class LocalAssetStreamingTest {
 		Assert.IsTrue(fileCombined.AsSpan().SequenceEqual(dataCombined));
 	}
 
-	void HdrPreprocessingFromDataMatchesFilePreprocessing() {
+	async Task HdrPreprocessingFromDataMatchesFilePreprocessing() {
 		var hdrPath = CommonTestAssets.FindAsset(KnownTestAsset.CloudsHdr);
 		var dirs = new[] { "pre/sync/file", "pre/sync/data", "pre/async/file", "pre/async/data" }.Select(d => Path.Combine(_testDir, d)).ToArray();
 		foreach (var d in dirs) Directory.CreateDirectory(d);
 
 		L.PreprocessHdrOrExrTextureToBackdropTextureDirectory(hdrPath, dirs[0], Quality.VeryLow);
 		L.PreprocessHdrOrExrTextureToBackdropTextureDirectory(File.ReadAllBytes(hdrPath), dirs[1], Quality.VeryLow);
-		AwaitOperation(L.PreprocessHdrOrExrTextureToBackdropTextureDirectoryAsync(hdrPath, dirs[2], Quality.VeryLow));
+		await AwaitOperation(L.PreprocessHdrOrExrTextureToBackdropTextureDirectoryAsync(hdrPath, dirs[2], Quality.VeryLow));
 		var asyncData = File.ReadAllBytes(hdrPath);
 		var asyncOp = L.PreprocessHdrOrExrTextureToBackdropTextureDirectoryAsync(asyncData, dirs[3], Quality.VeryLow);
 		Array.Fill(asyncData, ClobberByte);
-		AwaitOperation(asyncOp);
+		await AwaitOperation(asyncOp);
 
 		var failures = new List<string>();
 		foreach (var pattern in new[] { "*_skybox.ktx", "*_ibl.ktx" }) {
@@ -245,7 +252,7 @@ class LocalAssetStreamingTest {
 		Assert.IsEmpty(failures, String.Join(System.Environment.NewLine, failures));
 	}
 
-	void InvalidDataIsRejected() {
+	async Task InvalidDataIsRejected() {
 		var companionDir = Path.Combine(_testDir, "companion_files");
 		Directory.CreateDirectory(companionDir);
 		File.Copy(CommonTestAssets.FindAsset("ELCrate.png"), Path.Combine(companionDir, "ELCrate.png"));
@@ -298,9 +305,9 @@ class LocalAssetStreamingTest {
 		Assert.Catch<ArgumentException>(() => L.LoadBackdropTexture(garbage, Quality.VeryLow, "Garbage").Dispose());
 
 		var foxData = File.ReadAllBytes(CommonTestAssets.FindAsset("models/Fox.glb"));
-		Assert.Catch<ArgumentException>(() => L.LoadMeshAsync(foxData, "glé", "Fox").GetResultAndDisposeOperation().Dispose());
-		Assert.Catch<ArgumentException>(() => L.LoadMeshAsync(foxData, new String('a', 201), "Fox").GetResultAndDisposeOperation().Dispose());
-		Assert.Catch<ArgumentException>(() => L.LoadBundledAssetAsync(foxData, "glé", "Fox").GetResultAndDisposeOperation().Dispose());
+		await AssertThrowsAsync<ArgumentException>(async () => (await Await(L.LoadMeshAsync(foxData, "glé", "Fox"))).Dispose());
+		await AssertThrowsAsync<ArgumentException>(async () => (await Await(L.LoadMeshAsync(foxData, new String('a', 201), "Fox"))).Dispose());
+		await AssertThrowsAsync<ArgumentException>(async () => (await Await(L.LoadBundledAssetAsync(foxData, "glé", "Fox"))).Dispose());
 		Assert.Catch<ArgumentException>(() => L.LoadMesh(foxData, "glé", "Fox").Dispose());
 		Assert.Catch<ArgumentException>(() => L.LoadBundledAsset(foxData, new String('a', 201), "Fox").Dispose());
 		Assert.Catch<ArgumentException>(() => L.ReadMeshMetadata(foxData, "glé"));
@@ -553,48 +560,40 @@ class LocalAssetStreamingTest {
 			kind,
 			outPath => bake(syncFileLoad(Paths()), outPath),
 			outPath => bake(syncDataLoad(ReadAll()), outPath),
-			outPath => bake(Await(asyncFileLoad(Paths())), outPath),
-			outPath => {
+			async outPath => bake(await Await(asyncFileLoad(Paths())), outPath),
+			async outPath => {
 				var data = ReadAll();
 				var op = asyncDataLoad(data);
 				foreach (var d in data) Array.Fill(d, ClobberByte);
-				bake(Await(op), outPath);
+				bake(await Await(op), outPath);
 			}
 		);
 	}
 
-	void LoadBakedAndRebake(BakedKind kind, string bakedFilePath, bool asData, bool isAsync, string outPath) {
+	Task LoadBakedAndRebake(BakedKind kind, string bakedFilePath, bool asData, bool isAsync, string outPath) {
 		switch (kind) {
 			case BakedKind.Mesh:
-				LoadBakedAndRebake(bakedFilePath, asData, isAsync, outPath, Bake, p => L.LoadBakedMesh(p), d => L.LoadBakedMesh(d), p => L.LoadBakedMeshAsync(p), d => L.LoadBakedMeshAsync(d));
-				break;
+				return LoadBakedAndRebake(bakedFilePath, asData, isAsync, outPath, Bake, p => L.LoadBakedMesh(p), d => L.LoadBakedMesh(d), p => L.LoadBakedMeshAsync(p), d => L.LoadBakedMeshAsync(d));
 			case BakedKind.ResourceGroup:
-				LoadBakedAndRebake(bakedFilePath, asData, isAsync, outPath, Bake, p => L.LoadBakedResourceGroup(p), d => L.LoadBakedResourceGroup(d), p => L.LoadBakedResourceGroupAsync(p), d => L.LoadBakedResourceGroupAsync(d));
-				break;
+				return LoadBakedAndRebake(bakedFilePath, asData, isAsync, outPath, Bake, p => L.LoadBakedResourceGroup(p), d => L.LoadBakedResourceGroup(d), p => L.LoadBakedResourceGroupAsync(p), d => L.LoadBakedResourceGroupAsync(d));
 			case BakedKind.BundledAsset:
-				LoadBakedAndRebake(bakedFilePath, asData, isAsync, outPath, Bake, p => L.LoadBakedBundledAsset(p), d => L.LoadBakedBundledAsset(d), p => L.LoadBakedBundledAssetAsync(p), d => L.LoadBakedBundledAssetAsync(d));
-				break;
+				return LoadBakedAndRebake(bakedFilePath, asData, isAsync, outPath, Bake, p => L.LoadBakedBundledAsset(p), d => L.LoadBakedBundledAsset(d), p => L.LoadBakedBundledAssetAsync(p), d => L.LoadBakedBundledAssetAsync(d));
 			case BakedKind.Model:
-				LoadBakedAndRebake(bakedFilePath, asData, isAsync, outPath, BakeFirstModel, p => L.LoadBakedModel(p), d => L.LoadBakedModel(d), p => L.LoadBakedModelAsync(p), d => L.LoadBakedModelAsync(d));
-				break;
+				return LoadBakedAndRebake(bakedFilePath, asData, isAsync, outPath, BakeFirstModel, p => L.LoadBakedModel(p), d => L.LoadBakedModel(d), p => L.LoadBakedModelAsync(p), d => L.LoadBakedModelAsync(d));
 			case BakedKind.Material:
-				LoadBakedAndRebake(bakedFilePath, asData, isAsync, outPath, BakeFirstMaterial, p => L.LoadBakedMaterial(p), d => L.LoadBakedMaterial(d), p => L.LoadBakedMaterialAsync(p), d => L.LoadBakedMaterialAsync(d));
-				break;
+				return LoadBakedAndRebake(bakedFilePath, asData, isAsync, outPath, BakeFirstMaterial, p => L.LoadBakedMaterial(p), d => L.LoadBakedMaterial(d), p => L.LoadBakedMaterialAsync(p), d => L.LoadBakedMaterialAsync(d));
 			case BakedKind.Texture:
-				LoadBakedAndRebake(bakedFilePath, asData, isAsync, outPath, Bake, p => L.LoadBakedTexture(p), d => L.LoadBakedTexture(d), p => L.LoadBakedTextureAsync(p), d => L.LoadBakedTextureAsync(d));
-				break;
+				return LoadBakedAndRebake(bakedFilePath, asData, isAsync, outPath, Bake, p => L.LoadBakedTexture(p), d => L.LoadBakedTexture(d), p => L.LoadBakedTextureAsync(p), d => L.LoadBakedTextureAsync(d));
 			case BakedKind.Font:
-				LoadBakedAndRebake(bakedFilePath, asData, isAsync, outPath, Bake, p => L.LoadBakedFont(p), d => L.LoadBakedFont(d), p => L.LoadBakedFontAsync(p), d => L.LoadBakedFontAsync(d));
-				break;
+				return LoadBakedAndRebake(bakedFilePath, asData, isAsync, outPath, Bake, p => L.LoadBakedFont(p), d => L.LoadBakedFont(d), p => L.LoadBakedFontAsync(p), d => L.LoadBakedFontAsync(d));
 			case BakedKind.BackdropTexture:
-				LoadBakedAndRebake(bakedFilePath, asData, isAsync, outPath, DisposeWithoutBaking, p => L.LoadBakedBackdropTexture(p), d => L.LoadBakedBackdropTexture(d), p => L.LoadBakedBackdropTextureAsync(p), d => L.LoadBakedBackdropTextureAsync(d));
-				break;
+				return LoadBakedAndRebake(bakedFilePath, asData, isAsync, outPath, DisposeWithoutBaking, p => L.LoadBakedBackdropTexture(p), d => L.LoadBakedBackdropTexture(d), p => L.LoadBakedBackdropTextureAsync(p), d => L.LoadBakedBackdropTextureAsync(d));
 			default:
 				throw new ArgumentOutOfRangeException(nameof(kind), kind, null);
 		}
 	}
 
-	static void LoadBakedAndRebake<T>(
+	async Task LoadBakedAndRebake<T>(
 		string bakedFilePath,
 		bool asData,
 		bool isAsync,
@@ -606,7 +605,7 @@ class LocalAssetStreamingTest {
 		Func<byte[], TinyFfrAsyncOperation<T>> asyncDataLoad
 	) {
 		if (!asData) {
-			bake(isAsync ? Await(asyncFileLoad(bakedFilePath)) : syncFileLoad(bakedFilePath), outPath);
+			bake(isAsync ? await Await(asyncFileLoad(bakedFilePath)) : syncFileLoad(bakedFilePath), outPath);
 			return;
 		}
 
@@ -617,7 +616,7 @@ class LocalAssetStreamingTest {
 		}
 		var op = asyncDataLoad(data);
 		Array.Fill(data, ClobberByte);
-		bake(Await(op), outPath);
+		bake(await Await(op), outPath);
 	}
 
 	void Bake(Mesh resource, string path) {
@@ -672,18 +671,30 @@ class LocalAssetStreamingTest {
 
 	string BakedPath(string phase, StreamingCase c) => Path.Combine(_testDir, phase, c.Name + ".tinyffr");
 
-	static T Await<T>(TinyFfrAsyncOperation<T> op) {
-		Assert.IsTrue(op.GetResultAndDisposeOperation(AsyncTimeout, out var result), "Async operation timed out.");
-		return result;
-	}
+	Task<T> Await<T>(TinyFfrAsyncOperation<T> op) => _factory.ApplicationLoopBuilder.RunTestLoopUntilCompleteAsync(op, AsyncTimeout);
 
-	static void AwaitOperation(TinyFfrAsyncOperation op) {
-		Assert.IsTrue(op.DisposeOperation(AsyncTimeout), "Async operation timed out.");
-	}
+	Task AwaitOperation(TinyFfrAsyncOperation op) => _factory.ApplicationLoopBuilder.RunTestLoopUntilCompleteAsync(op, AsyncTimeout);
 
-	static void RunCase(List<string> failures, string caseName, string stage, Action action) {
+	static async Task AssertThrowsAsync<TException>(Func<Task> action) where TException : Exception {
 		try {
+			await action();
+		}
+		catch (TException) {
+			return;
+		}
+		Assert.Fail($"Expected {typeof(TException).Name} but nothing was thrown.");
+	}
+
+	static Task RunCase(List<string> failures, string caseName, string stage, Action action) {
+		return RunCase(failures, caseName, stage, () => {
 			action();
+			return Task.CompletedTask;
+		});
+	}
+
+	static async Task RunCase(List<string> failures, string caseName, string stage, Func<Task> action) {
+		try {
+			await action();
 		}
 		catch (Exception e) {
 			failures.Add($"{caseName} [{stage}] threw {e}");

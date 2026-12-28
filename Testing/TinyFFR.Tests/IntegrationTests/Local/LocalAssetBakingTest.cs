@@ -878,7 +878,7 @@ class LocalAssetBakingTest {
 	public void TearDownTest() { }
 
 	[Test]
-	public void Execute() {
+	public async Task Execute() {
 		var entries = CreateEntries();
 		var bakedDir = SetUpCleanTestDir(BakedAssetDirName);
 		Console.WriteLine($"Baked asset directory: {bakedDir}");
@@ -958,10 +958,7 @@ class LocalAssetBakingTest {
 			RefreshMetrics();
 			BeginPhaseLoad();
 
-			using var loop = factory.ApplicationLoopBuilder.CreateLoop();
-			while (!loop.Input.UserQuitRequested && loop.TotalIteratedTime < MaxSceneDuration && !loop.Input.KeyboardAndMouse.KeyWasPressedThisIteration(KeyboardOrMouseKey.Escape)) {
-				_ = loop.IterateOnce();
-
+			await factory.ApplicationLoopBuilder.RunTestLoopAsync((_, loop) => {
 				if (loadInProgress) {
 					allPendingOperations.Clear();
 					for (var i = 0; i < entries.Length; ++i) {
@@ -1012,7 +1009,9 @@ class LocalAssetBakingTest {
 				}
 
 				compositor.RenderAll();
-			}
+
+				return !loop.Input.UserQuitRequested && loop.TotalIteratedTime < MaxSceneDuration && !loop.Input.KeyboardAndMouse.KeyWasPressedThisIteration(KeyboardOrMouseKey.Escape);
+			});
 		}
 		finally {
 			foreach (var entry in entries) entry.RemoveFromScene(scene, canvas);

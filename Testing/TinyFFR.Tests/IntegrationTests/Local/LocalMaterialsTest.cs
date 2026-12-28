@@ -12,7 +12,6 @@ using Egodystonic.TinyFFR.Factory.Local;
 using Egodystonic.TinyFFR.Resources;
 using Egodystonic.TinyFFR.Testing;
 using System.Reflection.PortableExecutable;
-using Castle.Components.DictionaryAdapter.Xml;
 using Egodystonic.TinyFFR.Rendering;
 using Egodystonic.TinyFFR.World;
 
@@ -102,7 +101,7 @@ class LocalMaterialsTest {
 	public void TearDownTest() { }
 
 	[Test]
-	public void Execute() {
+	public async Task Execute() {
 		var curUserOptions = new UserOptions();
 
 		using var factory = new LocalTinyFfrFactory();
@@ -170,8 +169,6 @@ class LocalMaterialsTest {
 		Assert.Contains(sphereFrontInstance, scene.ContainedModelInstances.ToArray());
 		Assert.Contains(cubeBackInstance, scene.ContainedModelInstances.ToArray());
 		Assert.Contains(sphereBackInstance, scene.ContainedModelInstances.ToArray());
-
-		using var loop = factory.ApplicationLoopBuilder.CreateLoop();
 
 		void RecreateMaterial() {
 			ResourceGroup newMaterialResources;
@@ -358,8 +355,8 @@ class LocalMaterialsTest {
 		}
 
 		try {
-			while (!loop.Input.UserQuitRequested && !loop.Input.KeyboardAndMouse.KeyWasPressedThisIteration(KeyboardOrMouseKey.Escape)) {
-				var dt = (float) loop.IterateOnce().TotalSeconds;
+			await factory.ApplicationLoopBuilder.RunTestLoopAsync((frameTime, loop) => {
+				var dt = (float) frameTime.TotalSeconds;
 				var tt = (float) loop.TotalIteratedTime.TotalSeconds;
 			
 				var kbm = loop.Input.KeyboardAndMouse;
@@ -378,7 +375,9 @@ class LocalMaterialsTest {
 				rightLight.Position = rightLight.Position with { Y = MathF.Sin(tt) };
 
 				renderer.Render();
-			}
+
+				return !loop.Input.UserQuitRequested && !loop.Input.KeyboardAndMouse.KeyWasPressedThisIteration(KeyboardOrMouseKey.Escape);
+			});
 		}
 		finally {
 			scene.Remove(cubeFrontInstance);

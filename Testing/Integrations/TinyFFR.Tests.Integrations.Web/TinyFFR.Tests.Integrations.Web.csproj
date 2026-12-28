@@ -7,12 +7,34 @@
     <TinyFfrWebNativeDir>$(MSBuildThisFileDirectory)../../../ThirdParty/build_output/web/Release/lib/</TinyFfrWebNativeDir>
     <TinyFfrWebJsLibraryDir>$(MSBuildThisFileDirectory)../../../ThirdParty/build_output/web/emdawnwebgpu/</TinyFfrWebJsLibraryDir>
     <WasmBuildNative Condition="!Exists('$(TinyFfrWebNativeDir)')">false</WasmBuildNative>
+    <TrimMode>partial</TrimMode>
+    <NoWarn>
+      $(NoWarn);
+      NUnit2049;
+      NUnit2048;
+      NUnit2006;
+    </NoWarn>
   </PropertyGroup>
 
   <Import Project="..\..\..\Publishing\TinyFFR.Web.NuGet\Egodystonic.TinyFFR.Web.props" />
 
   <ItemGroup>
+    <PackageReference Include="NUnit" Version="3.14.0" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\..\..\Integrations\TinyFFR.Web\TinyFFR.Web.csproj" />
+    <ProjectReference Include="..\..\TestCommon\TestCommon.csproj" />
+    <TrimmerRootAssembly Include="TinyFFR" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Compile Include="..\..\TinyFFR.Tests\IntegrationTests\**\*.cs" LinkBase="IntegrationTests" />
+    <Compile Include="..\..\TinyFFR.Tests\GlobalUsings.cs" Link="GlobalUsings.cs" />
+    <Compile Include="..\..\TinyFFR.Tests\TestUtils.cs" Link="TestUtils.cs" />
+    <Compile Remove="run_web_test_server.cs" />
+    <None Include="run_web_test_server.cs" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="..\..\test_assets\**" Link="wwwroot\test_assets\%(RecursiveDir)%(Filename)%(Extension)" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
 
   <ItemGroup>

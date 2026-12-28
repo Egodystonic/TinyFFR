@@ -22,7 +22,7 @@ class LocalCanvasTest {
 	public void TearDownTest() { }
 
 	[Test]
-	public void Execute() {
+	public async Task Execute() {
 		using var factory = new LocalTinyFfrFactory();
 		var display = factory.DisplayDiscoverer.Primary!.Value;
 		using var window = factory.WindowBuilder.CreateWindow(display, title: "Local Canvas Test");
@@ -315,9 +315,8 @@ class LocalCanvasTest {
 		
 		Assert.Throws<ResourceDependencyException>(() => canvas.Camera.Dispose());
 
-		using var loop = factory.ApplicationLoopBuilder.CreateLoop();
-		while (!loop.Input.UserQuitRequested && !loop.Input.KeyboardAndMouse.KeyIsCurrentlyDown(KeyboardOrMouseKey.Escape)) {
-			var dt = loop.IterateOnce().AsDeltaTime();
+		await factory.ApplicationLoopBuilder.RunTestLoopAsync((frameTime, loop) => {
+			var dt = frameTime.AsDeltaTime();
 			var kbm = loop.Input.KeyboardAndMouse;
 			
 			if (kbm.KeyWasPressedThisIteration(KeyboardOrMouseKey.Return)) {
@@ -478,6 +477,8 @@ class LocalCanvasTest {
 			window.SetTitle("Canvas Test | " + loop.FramesPerSecondRecentAverage.ToString("N0") + " FPS avg");
 			
 			compositor.RenderAll();
-		}
+
+			return !loop.Input.UserQuitRequested && !loop.Input.KeyboardAndMouse.KeyIsCurrentlyDown(KeyboardOrMouseKey.Escape);
+		});
 	}
 }

@@ -9,7 +9,7 @@ using Egodystonic.TinyFFR.Rendering;
 
 namespace Egodystonic.TinyFFR;
 
-[TestFixture, Explicit]
+[TestFixture, Explicit, IgnoredOnWeb("Needs a real desktop window to move, resize, minimize and close.")]
 class LocalWindowEventTest {
 	static readonly List<(Window Window, WindowEvent Event)> _functionPointerEvents = new();
 

@@ -71,7 +71,7 @@ class LocalResourceDisposalTest {
 			v => _ = v.Input,
 			v => _ = v.TimeUntilNextIteration,
 			v => _ = v.TotalIteratedTime,
-			v => _ = v.IterateOnce(),
+			v => _ = v.TryIterateOnce(out _),
 			v => _ = v.TryIterateOnce(out _)
 		};
 		AssertUseAfterDisposalThrowsException(loopBuilder.CreateLoop(), objectIsAlreadyDisposed: false, loopActions);

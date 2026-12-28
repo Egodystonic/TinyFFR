@@ -19,7 +19,8 @@ using static Egodystonic.TinyFFR.ColorChannel;
 namespace Egodystonic.TinyFFR;
 
 [TestFixture, Explicit]
-unsafe class LocalAsyncLoadingTest {
+class LocalAsyncLoadingTest {
+	const float BrowserBoundingBoxTolerance = 1E-6f;
 	static readonly TimeSpan AsyncTimeout = TimeSpan.FromSeconds(60d);
 
 	static string CrateColorFile => CommonTestAssets.FindAsset("ELCrate.png");
@@ -78,9 +79,19 @@ unsafe class LocalAsyncLoadingTest {
 		("Mixamo.fbx", 0.01f),
 	};
 
-	static T AwaitLoad<T>(TinyFfrAsyncOperation<T> op) {
-		Assert.IsTrue(op.WaitForCompletion(AsyncTimeout), "Async load timed out.");
-		return op.GetResultAndDisposeOperation();
+	static Task<T> LoadAsync<T>(LocalTinyFfrFactory factory, TinyFfrAsyncOperation<T> op) {
+		return factory.ApplicationLoopBuilder.RunTestLoopUntilCompleteAsync(op, AsyncTimeout);
+	}
+
+	static async Task<List<T>> LoadAllAsync<T>(LocalTinyFfrFactory factory, IEnumerable<TinyFfrAsyncOperation<T>> ops) {
+		var results = new List<T>();
+		foreach (var op in ops) results.Add(await LoadAsync(factory, op));
+		return results;
+	}
+
+	static void AssertBoundingBoxesEquivalent(PositionedCuboid expected, PositionedCuboid actual, string message) {
+		if (OperatingSystem.IsBrowser() && expected.Equals(actual, BrowserBoundingBoxTolerance)) return;
+		Assert.AreEqual(expected, actual, message);
 	}
 
 	static void AssertTexturesEquivalent(Texture expected, Texture actual, string context) {
@@ -93,9 +104,9 @@ unsafe class LocalAsyncLoadingTest {
 	}
 	
 	[Test]
-	public void Execute() {
-		RunAllAutomatedTests();
-		RunInteractiveTest();
+	public async Task Execute() {
+		await RunAllAutomatedTests();
+		await RunInteractiveTest();
 	}
 
 	static string FormatProgressBar(int completed, int total) {
@@ -105,7 +116,7 @@ unsafe class LocalAsyncLoadingTest {
 		return "[" + PercentageUtils.ConvertFractionToPercentageString(completed / (float) total, "N0") + "]";
 	}
 
-	void RunInteractiveTest() {
+	async Task RunInteractiveTest() {
 		using var factory = new LocalTinyFfrFactory(factoryConfig: new LocalTinyFfrFactoryConfig { ThreadingConfig = new ThreadingConfig { MaxShutdownWaitTime = TimeSpan.FromSeconds(2d) }});
 		var display = factory.DisplayDiscoverer.Primary!.Value;
 		using var window = factory.WindowBuilder.CreateWindow(display, title: "Async Model Viewer | SPACE = next loaded model | A = cycle anim | S = play/stop anim | L = camera light | ESC = quit");
@@ -142,8 +153,6 @@ unsafe class LocalAsyncLoadingTest {
 		var loadDurations = new TimeSpan[fileCount];
 		var loadedCount = 0;
 		var failedCount = 0;
-
-		using var loop = factory.ApplicationLoopBuilder.CreateLoop();
 
 		// Everything is dispatched up front; the point of the test is that the loop below stays
 		// responsive while all of it streams in on worker threads.
@@ -212,8 +221,8 @@ unsafe class LocalAsyncLoadingTest {
 			return -1;
 		}
 
-		while (!loop.Input.UserQuitRequested && !loop.Input.KeyboardAndMouse.KeyWasPressedThisIteration(KeyboardOrMouseKey.Escape)) {
-			var deltaTime = loop.IterateOnce().AsDeltaTime();
+		await factory.ApplicationLoopBuilder.RunTestLoopAsync((frameTime, loop) => {
+			var deltaTime = frameTime.AsDeltaTime();
 			var somethingCompleted = false;
 
 			for (var i = 0; i < fileCount; ++i) {
@@ -300,7 +309,9 @@ unsafe class LocalAsyncLoadingTest {
 			light.ConeDirection = camera.ViewDirection;
 
 			compositor.RenderAll();
-		}
+
+			return !loop.Input.UserQuitRequested && !loop.Input.KeyboardAndMouse.KeyWasPressedThisIteration(KeyboardOrMouseKey.Escape);
+		});
 		
 		if (modelInstances is { } finalGroup) {
 			scene.Remove(finalGroup);
@@ -310,10 +321,9 @@ unsafe class LocalAsyncLoadingTest {
 		for (var i = 0; i < fileCount; ++i) {
 			if (ops[i] is not { } op) continue;
 			try {
-				if (!op.GetResultAndDisposeOperation(TimeSpan.FromSeconds(2d), out var rg)) {
-					throw new InvalidOperationException("Closing test early to prevent tedious wait.");
-				}
-				groups[i] = rg.UnderlyingResourceGroup;
+				await factory.ApplicationLoopBuilder.RunTestLoopAsync((_, loop) => !op.IsCompleted && loop.TotalIteratedTime < TimeSpan.FromSeconds(2d));
+				if (!op.IsCompleted) throw new InvalidOperationException("Closing test early to prevent tedious wait.");
+				groups[i] = (await op).UnderlyingResourceGroup;
 			}
 #pragma warning disable CA1031 // Shutting down; a load that failed on the way out is not interesting
 			catch (Exception e) {
@@ -325,29 +335,29 @@ unsafe class LocalAsyncLoadingTest {
 		foreach (var group in groups) group?.Dispose();
 	}
 
-	void RunAllAutomatedTests() {
-		SyncAndAsyncShouldProduceEquivalentTextures();
-		SyncAndAsyncShouldApplyProcessingIdentically();
-		SyncAndAsyncShouldProduceEquivalentCombinedTextures();
-		CanvasTextureShouldKeepZeroAnisotropyThroughBothPaths();
-		BuiltInTexturesShouldLoadThroughBothPaths();
-		MapLoadersShouldWorkThroughBothPaths();
-		ConcurrentAsyncTextureLoadsShouldAllSucceed();
-		RepeatedAlternatingLoadsShouldRemainConsistent();
-		SyncAndAsyncShouldProduceIdenticalNonSkeletalMeshes();
-		SyncAndAsyncShouldApplyCreationConfigTransformsIdentically();
-		SyncAndAsyncShouldProduceIdenticalSkeletalMeshes();
-		ConcurrentAsyncMeshLoadsShouldAllSucceed();
-		RepeatedLoadsShouldNotLeakOrCorrupt();
+	async Task RunAllAutomatedTests() {
+		await SyncAndAsyncShouldProduceEquivalentTextures();
+		await SyncAndAsyncShouldApplyProcessingIdentically();
+		await SyncAndAsyncShouldProduceEquivalentCombinedTextures();
+		await CanvasTextureShouldKeepZeroAnisotropyThroughBothPaths();
+		await BuiltInTexturesShouldLoadThroughBothPaths();
+		await MapLoadersShouldWorkThroughBothPaths();
+		await ConcurrentAsyncTextureLoadsShouldAllSucceed();
+		await RepeatedAlternatingLoadsShouldRemainConsistent();
+		await SyncAndAsyncShouldProduceIdenticalNonSkeletalMeshes();
+		await SyncAndAsyncShouldApplyCreationConfigTransformsIdentically();
+		await SyncAndAsyncShouldProduceIdenticalSkeletalMeshes();
+		await ConcurrentAsyncMeshLoadsShouldAllSucceed();
+		await RepeatedLoadsShouldNotLeakOrCorrupt();
 		LoadAllShouldStillWorkAfterModelsRework();
-		SyncAndAsyncShouldProduceEquivalentModelGroups();
-		AssetMapSlotsShouldBeWiredToTheCorrectMapTypes();
-		ConcurrentAsyncModelLoadsShouldAllSucceed();
+		await SyncAndAsyncShouldProduceEquivalentModelGroups();
+		await AssetMapSlotsShouldBeWiredToTheCorrectMapTypes();
+		await ConcurrentAsyncModelLoadsShouldAllSucceed();
 		FailedModelLoadShouldNotLeakPartialResources();
 		ReadMeshShouldStillPopulateCallerBuffers();
 	}
 
-	void SyncAndAsyncShouldProduceEquivalentTextures() {
+	async Task SyncAndAsyncShouldProduceEquivalentTextures() {
 		using var factory = new LocalTinyFfrFactory();
 		var loader = factory.AssetLoader;
 
@@ -355,7 +365,7 @@ unsafe class LocalAsyncLoadingTest {
 		Console.WriteLine($"ELCrate.png: {metadata.Dimensions}, alpha={metadata.IncludesAlphaChannel}");
 
 		using var syncTex = loader.LoadTexture(CrateColorFile, dataType: TextureDataType.ColorSrgb, "tex-sync");
-		using var asyncTex = AwaitLoad(loader.LoadTextureAsync(CrateColorFile, dataType: TextureDataType.ColorSrgb, "tex-async"));
+		using var asyncTex = await LoadAsync(factory, loader.LoadTextureAsync(CrateColorFile, dataType: TextureDataType.ColorSrgb, "tex-async"));
 
 		AssertTexturesEquivalent(syncTex, asyncTex, "plain load");
 		Assert.AreEqual(metadata.Dimensions, syncTex.Dimensions);
@@ -363,7 +373,7 @@ unsafe class LocalAsyncLoadingTest {
 		Assert.AreEqual("tex-async", asyncTex.GetNameAsNewStringObject());
 	}
 
-	void SyncAndAsyncShouldApplyProcessingIdentically() {
+	async Task SyncAndAsyncShouldApplyProcessingIdentically() {
 		using var factory = new LocalTinyFfrFactory();
 		var loader = factory.AssetLoader;
 
@@ -379,11 +389,11 @@ unsafe class LocalAsyncLoadingTest {
 		};
 
 		using var syncTex = loader.LoadTexture(CrateColorFile, in config);
-		using var asyncTex = AwaitLoad(loader.LoadTextureAsync(CrateColorFile, in config));
+		using var asyncTex = await LoadAsync(factory, loader.LoadTextureAsync(CrateColorFile, in config));
 		AssertTexturesEquivalent(syncTex, asyncTex, "processed load");
 	}
 
-	void SyncAndAsyncShouldProduceEquivalentCombinedTextures() {
+	async Task SyncAndAsyncShouldProduceEquivalentCombinedTextures() {
 		using var factory = new LocalTinyFfrFactory();
 		var loader = factory.AssetLoader;
 
@@ -393,7 +403,7 @@ unsafe class LocalAsyncLoadingTest {
 			OutputTextureZBlueChannelSource = new(TextureB, R)
 		};
 		using var sync2 = loader.LoadCombinedTexture(CrateColorFile, CrateNormalFile, twoSource, TextureCreationConfig.ForDataTexture(TextureDataType.LinearData, "combine2"));
-		using var async2 = AwaitLoad(loader.LoadCombinedTextureAsync(CrateColorFile, CrateNormalFile, twoSource, TextureCreationConfig.ForDataTexture(TextureDataType.LinearData, "combine2")));
+		using var async2 = await LoadAsync(factory, loader.LoadCombinedTextureAsync(CrateColorFile, CrateNormalFile, twoSource, TextureCreationConfig.ForDataTexture(TextureDataType.LinearData, "combine2")));
 		AssertTexturesEquivalent(sync2, async2, "2-source combine");
 
 		var threeSource = new TextureCombinationConfig {
@@ -402,7 +412,7 @@ unsafe class LocalAsyncLoadingTest {
 			OutputTextureZBlueChannelSource = new(TextureC, R)
 		};
 		using var sync3 = loader.LoadCombinedTexture(CrateColorFile, CrateNormalFile, CrateOrmFile, threeSource, TextureCreationConfig.ForDataTexture(TextureDataType.LinearData, "combine3"));
-		using var async3 = AwaitLoad(loader.LoadCombinedTextureAsync(CrateColorFile, CrateNormalFile, CrateOrmFile, threeSource, TextureCreationConfig.ForDataTexture(TextureDataType.LinearData, "combine3")));
+		using var async3 = await LoadAsync(factory, loader.LoadCombinedTextureAsync(CrateColorFile, CrateNormalFile, CrateOrmFile, threeSource, TextureCreationConfig.ForDataTexture(TextureDataType.LinearData, "combine3")));
 		AssertTexturesEquivalent(sync3, async3, "3-source combine");
 
 		var fourSource = new TextureCombinationConfig {
@@ -412,18 +422,18 @@ unsafe class LocalAsyncLoadingTest {
 			OutputTextureWAlphaChannelSource = new(TextureD, R)
 		};
 		using var sync4 = loader.LoadCombinedTexture(CrateColorFile, CrateNormalFile, CrateOrmFile, CrateColorFile, fourSource, TextureCreationConfig.ForDataTexture(TextureDataType.LinearData, "combine4"));
-		using var async4 = AwaitLoad(loader.LoadCombinedTextureAsync(CrateColorFile, CrateNormalFile, CrateOrmFile, CrateColorFile, fourSource, TextureCreationConfig.ForDataTexture(TextureDataType.LinearData, "combine4")));
+		using var async4 = await LoadAsync(factory, loader.LoadCombinedTextureAsync(CrateColorFile, CrateNormalFile, CrateOrmFile, CrateColorFile, fourSource, TextureCreationConfig.ForDataTexture(TextureDataType.LinearData, "combine4")));
 		AssertTexturesEquivalent(sync4, async4, "4-source combine");
 		Assert.AreEqual(TexelType.Rgba32, sync4.TexelType, "A combine with an alpha source should produce an Rgba32 texture.");
 		Assert.AreEqual(TexelType.Rgb24, sync3.TexelType, "A combine without an alpha source should produce an Rgb24 texture.");
 	}
 
-	void CanvasTextureShouldKeepZeroAnisotropyThroughBothPaths() {
+	async Task CanvasTextureShouldKeepZeroAnisotropyThroughBothPaths() {
 		using var factory = new LocalTinyFfrFactory();
 		var loader = factory.AssetLoader;
 
 		using var syncTex = loader.LoadCanvasTexture(CrateColorFile);
-		using var asyncTex = AwaitLoad(loader.LoadCanvasTextureAsync(CrateColorFile));
+		using var asyncTex = await LoadAsync(factory, loader.LoadCanvasTextureAsync(CrateColorFile));
 
 		Console.WriteLine($"  sync aniso={syncTex.RenderingConfig.AnisotropyLevel} async aniso={asyncTex.RenderingConfig.AnisotropyLevel}");
 		Assert.AreEqual(0f, syncTex.RenderingConfig.AnisotropyLevel, "Sync canvas texture lost its explicit zero anisotropy.");
@@ -431,48 +441,48 @@ unsafe class LocalAsyncLoadingTest {
 		AssertTexturesEquivalent(syncTex, asyncTex, "canvas texture");
 	}
 
-	void BuiltInTexturesShouldLoadThroughBothPaths() {
+	async Task BuiltInTexturesShouldLoadThroughBothPaths() {
 		using var factory = new LocalTinyFfrFactory();
 		var loader = factory.AssetLoader;
 
 		using var syncTex = loader.LoadTexture(loader.BuiltInTexturePaths.DefaultReflectanceValue, dataType: TextureDataType.LinearData, "builtin-sync");
-		using var asyncTex = AwaitLoad(loader.LoadTextureAsync(loader.BuiltInTexturePaths.DefaultReflectanceValue, dataType: TextureDataType.LinearData, "builtin-async"));
+		using var asyncTex = await LoadAsync(factory, loader.LoadTextureAsync(loader.BuiltInTexturePaths.DefaultReflectanceValue, dataType: TextureDataType.LinearData, "builtin-async"));
 		AssertTexturesEquivalent(syncTex, asyncTex, "built-in texel");
 
 		using var syncEmbedded = loader.LoadTexture(loader.BuiltInTexturePaths.UvTestingTexture, dataType: TextureDataType.ColorSrgb, "embedded-sync");
-		using var asyncEmbedded = AwaitLoad(loader.LoadTextureAsync(loader.BuiltInTexturePaths.UvTestingTexture, dataType: TextureDataType.ColorSrgb, "embedded-async"));
+		using var asyncEmbedded = await LoadAsync(factory, loader.LoadTextureAsync(loader.BuiltInTexturePaths.UvTestingTexture, dataType: TextureDataType.ColorSrgb, "embedded-async"));
 		AssertTexturesEquivalent(syncEmbedded, asyncEmbedded, "built-in embedded resource");
 	}
 
-	void MapLoadersShouldWorkThroughBothPaths() {
+	async Task MapLoadersShouldWorkThroughBothPaths() {
 		using var factory = new LocalTinyFfrFactory();
 		var loader = factory.AssetLoader;
 
 		using var syncNormal = loader.LoadNormalMap(CrateNormalFile);
-		using var asyncNormal = AwaitLoad(loader.LoadNormalMapAsync(CrateNormalFile));
+		using var asyncNormal = await LoadAsync(factory, loader.LoadNormalMapAsync(CrateNormalFile));
 		AssertTexturesEquivalent(syncNormal, asyncNormal, "normal map");
 
 		using var syncOrm = loader.LoadOcclusionRoughnessMetallicMap(CrateOrmFile);
-		using var asyncOrm = AwaitLoad(loader.LoadOcclusionRoughnessMetallicMapAsync(CrateOrmFile));
+		using var asyncOrm = await LoadAsync(factory, loader.LoadOcclusionRoughnessMetallicMapAsync(CrateOrmFile));
 		AssertTexturesEquivalent(syncOrm, asyncOrm, "ORM map");
 
 		using var syncOrmr = loader.LoadOcclusionRoughnessMetallicReflectanceMap(CrateOrmFile);
-		using var asyncOrmr = AwaitLoad(loader.LoadOcclusionRoughnessMetallicReflectanceMapAsync(CrateOrmFile));
+		using var asyncOrmr = await LoadAsync(factory, loader.LoadOcclusionRoughnessMetallicReflectanceMapAsync(CrateOrmFile));
 		AssertTexturesEquivalent(syncOrmr, asyncOrmr, "ORMR map (metadata-branching)");
 
 		using var syncAniso = loader.LoadAnisotropyMapRadialAngleFormatted(CrateOrmFile, Orientation2D.Right, AnisotropyRadialAngleRange.ZeroTo360, true, R);
-		using var asyncAniso = AwaitLoad(loader.LoadAnisotropyMapRadialAngleFormattedAsync(CrateOrmFile, Orientation2D.Right, AnisotropyRadialAngleRange.ZeroTo360, true, R));
+		using var asyncAniso = await LoadAsync(factory, loader.LoadAnisotropyMapRadialAngleFormattedAsync(CrateOrmFile, Orientation2D.Right, AnisotropyRadialAngleRange.ZeroTo360, true, R));
 		AssertTexturesEquivalent(syncAniso, asyncAniso, "radial-angle anisotropy map");
 		AssertRadialAngleAnisotropyTexelType(loader, CrateOrmFile, syncAniso);
 
 		Assert.IsTrue(loader.ReadTextureMetadata(AlphaLogoFile).IncludesAlphaChannel, "Expected an alpha-bearing asset; the Rgba32 anisotropy branch would otherwise go untested.");
 		using var syncAnisoAlpha = loader.LoadAnisotropyMapRadialAngleFormatted(AlphaLogoFile, Orientation2D.Up, AnisotropyRadialAngleRange.ZeroTo180, false, A);
-		using var asyncAnisoAlpha = AwaitLoad(loader.LoadAnisotropyMapRadialAngleFormattedAsync(AlphaLogoFile, Orientation2D.Up, AnisotropyRadialAngleRange.ZeroTo180, false, A));
+		using var asyncAnisoAlpha = await LoadAsync(factory, loader.LoadAnisotropyMapRadialAngleFormattedAsync(AlphaLogoFile, Orientation2D.Up, AnisotropyRadialAngleRange.ZeroTo180, false, A));
 		AssertTexturesEquivalent(syncAnisoAlpha, asyncAnisoAlpha, "radial-angle anisotropy map (alpha strength channel)");
 		AssertRadialAngleAnisotropyTexelType(loader, AlphaLogoFile, syncAnisoAlpha);
 
 		using var syncAniso2 = loader.LoadAnisotropyMapRadialAngleFormatted(CrateOrmFile, CrateColorFile, Orientation2D.Right, AnisotropyRadialAngleRange.ZeroTo180, false);
-		using var asyncAniso2 = AwaitLoad(loader.LoadAnisotropyMapRadialAngleFormattedAsync(CrateOrmFile, CrateColorFile, Orientation2D.Right, AnisotropyRadialAngleRange.ZeroTo180, false));
+		using var asyncAniso2 = await LoadAsync(factory, loader.LoadAnisotropyMapRadialAngleFormattedAsync(CrateOrmFile, CrateColorFile, Orientation2D.Right, AnisotropyRadialAngleRange.ZeroTo180, false));
 		AssertTexturesEquivalent(syncAniso2, asyncAniso2, "radial-angle anisotropy map (two-source)");
 		Assert.AreEqual(TexelType.Rgb24, syncAniso2.TexelType, "A two-source radial-angle anisotropy map has no alpha source and must always be Rgb24.");
 	}
@@ -487,7 +497,7 @@ unsafe class LocalAsyncLoadingTest {
 		);
 	}
 
-	void ConcurrentAsyncTextureLoadsShouldAllSucceed() {
+	async Task ConcurrentAsyncTextureLoadsShouldAllSucceed() {
 		using var factory = new LocalTinyFfrFactory();
 		var loader = factory.AssetLoader;
 
@@ -498,7 +508,7 @@ unsafe class LocalAsyncLoadingTest {
 			loader.LoadTextureAsync(CrateColorFile, TextureDataType.ColorSrgb, "c3")
 		};
 
-		var textures = ops.Select(AwaitLoad).ToList();
+		var textures = await LoadAllAsync(factory, ops);
 		for (var i = 0; i < textures.Count; ++i) {
 			Console.WriteLine($"  concurrent[{i}] '{textures[i].GetNameAsNewStringObject()}' {textures[i].Dimensions}");
 			Assert.AreEqual($"c{i}", textures[i].GetNameAsNewStringObject());
@@ -506,7 +516,7 @@ unsafe class LocalAsyncLoadingTest {
 		foreach (var texture in textures) texture.Dispose();
 	}
 
-	void RepeatedAlternatingLoadsShouldRemainConsistent() {
+	async Task RepeatedAlternatingLoadsShouldRemainConsistent() {
 		using var factory = new LocalTinyFfrFactory();
 		var loader = factory.AssetLoader;
 
@@ -514,7 +524,7 @@ unsafe class LocalAsyncLoadingTest {
 		for (var i = 0; i < 12; ++i) {
 			using var texture = (i % 2 == 0)
 				? loader.LoadTexture(CrateColorFile, dataType: TextureDataType.ColorSrgb, "repeat")
-				: AwaitLoad(loader.LoadTextureAsync(CrateColorFile, dataType: TextureDataType.ColorSrgb, "repeat"));
+				: await LoadAsync(factory, loader.LoadTextureAsync(CrateColorFile, dataType: TextureDataType.ColorSrgb, "repeat"));
 			expectedDimensions ??= texture.Dimensions;
 			Assert.AreEqual(expectedDimensions.Value, texture.Dimensions, $"Iteration {i} produced different dimensions.");
 		}
@@ -525,7 +535,7 @@ unsafe class LocalAsyncLoadingTest {
 		Console.WriteLine($"  {label}: name='{mesh.GetNameAsNewStringObject()}' bounds={mesh.BoundingBox} animations={mesh.Animations.Count()} nodes={mesh.Skeleton.Nodes.Count()}");
 	}
 
-	void SyncAndAsyncShouldProduceIdenticalNonSkeletalMeshes() {
+	async Task SyncAndAsyncShouldProduceIdenticalNonSkeletalMeshes() {
 		using var factory = new LocalTinyFfrFactory();
 		var loader = factory.AssetLoader;
 
@@ -535,7 +545,7 @@ unsafe class LocalAsyncLoadingTest {
 		Assert.Greater(metadata.TotalTriangleCount, 0);
 
 		using var syncMesh = loader.LoadMesh(CrateFile, "crate-sync");
-		using var asyncMesh = AwaitLoad(loader.LoadMeshAsync(CrateFile, "crate-async"));
+		using var asyncMesh = await LoadAsync(factory, loader.LoadMeshAsync(CrateFile, "crate-async"));
 
 		DescribeMesh("sync ", loader, syncMesh);
 		DescribeMesh("async", loader, asyncMesh);
@@ -545,7 +555,7 @@ unsafe class LocalAsyncLoadingTest {
 		Assert.AreEqual("crate-async", asyncMesh.GetNameAsNewStringObject());
 	}
 
-	void SyncAndAsyncShouldApplyCreationConfigTransformsIdentically() {
+	async Task SyncAndAsyncShouldApplyCreationConfigTransformsIdentically() {
 		using var factory = new LocalTinyFfrFactory();
 		var loader = factory.AssetLoader;
 
@@ -561,7 +571,7 @@ unsafe class LocalAsyncLoadingTest {
 
 		using var plainMesh = loader.LoadMesh(CrateFile, "plain");
 		using var syncMesh = loader.LoadMesh(CrateFile, config);
-		using var asyncMesh = AwaitLoad(loader.LoadMeshAsync(CrateFile, config));
+		using var asyncMesh = await LoadAsync(factory, loader.LoadMeshAsync(CrateFile, config));
 
 		Console.WriteLine($"  plain bounds:       {plainMesh.BoundingBox}");
 		Console.WriteLine($"  sync transformed:   {syncMesh.BoundingBox}");
@@ -571,19 +581,19 @@ unsafe class LocalAsyncLoadingTest {
 		Assert.AreNotEqual(plainMesh.BoundingBox, syncMesh.BoundingBox, "Transform config had no effect at all; test is vacuous.");
 	}
 
-	void SyncAndAsyncShouldProduceIdenticalSkeletalMeshes() {
+	async Task SyncAndAsyncShouldProduceIdenticalSkeletalMeshes() {
 		using var factory = new LocalTinyFfrFactory();
 		var loader = factory.AssetLoader;
 
 		foreach (var file in new[] { RiggedFile, CesiumManFile }) {
 			Console.WriteLine($"--- {Path.GetFileName(file)} ---");
 			using var syncMesh = loader.LoadMesh(file, "skel-sync");
-			using var asyncMesh = AwaitLoad(loader.LoadMeshAsync(file, "skel-async"));
+			using var asyncMesh = await LoadAsync(factory, loader.LoadMeshAsync(file, "skel-async"));
 
 			DescribeMesh("sync ", loader, syncMesh);
 			DescribeMesh("async", loader, asyncMesh);
 
-			Assert.AreEqual(syncMesh.BoundingBox, asyncMesh.BoundingBox, $"{file}: bounding boxes differ.");
+			AssertBoundingBoxesEquivalent(syncMesh.BoundingBox, asyncMesh.BoundingBox, $"{file}: bounding boxes differ.");
 
 			var syncAnims = syncMesh.Animations.Select(a => a.GetNameAsNewStringObject()).ToList();
 			var asyncAnims = asyncMesh.Animations.Select(a => a.GetNameAsNewStringObject()).ToList();
@@ -599,7 +609,7 @@ unsafe class LocalAsyncLoadingTest {
 		}
 	}
 
-	void ConcurrentAsyncMeshLoadsShouldAllSucceed() {
+	async Task ConcurrentAsyncMeshLoadsShouldAllSucceed() {
 		using var factory = new LocalTinyFfrFactory();
 		var loader = factory.AssetLoader;
 
@@ -610,7 +620,7 @@ unsafe class LocalAsyncLoadingTest {
 			loader.LoadMeshAsync(CrateFile, "c3")
 		};
 
-		var meshes = ops.Select(AwaitLoad).ToList();
+		var meshes = await LoadAllAsync(factory, ops);
 		for (var i = 0; i < meshes.Count; ++i) {
 			Console.WriteLine($"  concurrent[{i}] name='{meshes[i].GetNameAsNewStringObject()}' bounds={meshes[i].BoundingBox}");
 			Assert.AreEqual($"c{i}", meshes[i].GetNameAsNewStringObject());
@@ -618,7 +628,7 @@ unsafe class LocalAsyncLoadingTest {
 		foreach (var mesh in meshes) mesh.Dispose();
 	}
 
-	void RepeatedLoadsShouldNotLeakOrCorrupt() {
+	async Task RepeatedLoadsShouldNotLeakOrCorrupt() {
 		using var factory = new LocalTinyFfrFactory();
 		var loader = factory.AssetLoader;
 
@@ -626,7 +636,7 @@ unsafe class LocalAsyncLoadingTest {
 		for (var i = 0; i < 12; ++i) {
 			using var mesh = (i % 2 == 0)
 				? loader.LoadMesh(CrateFile, "repeat")
-				: AwaitLoad(loader.LoadMeshAsync(CrateFile, "repeat"));
+				: await LoadAsync(factory, loader.LoadMeshAsync(CrateFile, "repeat"));
 			expectedBounds ??= mesh.BoundingBox;
 			Assert.AreEqual(expectedBounds.Value, mesh.BoundingBox, $"Iteration {i} produced different geometry.");
 		}
@@ -653,7 +663,7 @@ unsafe class LocalAsyncLoadingTest {
 		Assert.AreEqual(expected.ResourceCount, actual.ResourceCount, $"{label}: total resource count differs.");
 
 		for (var i = 0; i < expected.Meshes.Count; ++i) {
-			Assert.AreEqual(expected.Meshes[i].BoundingBox, actual.Meshes[i].BoundingBox, $"{label}: mesh {i} bounding box differs.");
+			AssertBoundingBoxesEquivalent(expected.Meshes[i].BoundingBox, actual.Meshes[i].BoundingBox, $"{label}: mesh {i} bounding box differs.");
 			Assert.AreEqual(expected.Meshes[i].GetNameAsNewStringObject(), actual.Meshes[i].GetNameAsNewStringObject(), $"{label}: mesh {i} name differs.");
 			Assert.AreEqual(expected.Meshes[i].Animations.Count(), actual.Meshes[i].Animations.Count(), $"{label}: mesh {i} animation count differs.");
 			Assert.AreEqual(expected.Meshes[i].Skeleton.Nodes.Count(), actual.Meshes[i].Skeleton.Nodes.Count(), $"{label}: mesh {i} skeleton node count differs.");
@@ -663,14 +673,14 @@ unsafe class LocalAsyncLoadingTest {
 		}
 	}
 
-	void SyncAndAsyncShouldProduceEquivalentModelGroups() {
+	async Task SyncAndAsyncShouldProduceEquivalentModelGroups() {
 		using var factory = new LocalTinyFfrFactory();
 		var loader = factory.AssetLoader;
 
 		foreach (var file in new[] { CesiumManFile, HelmetFile, CarConceptFile }) {
 			var label = Path.GetFileName(file);
 			using var syncGroup = loader.LoadBundledAsset(file, "grp");
-			using var asyncGroup = AwaitLoad(loader.LoadBundledAssetAsync(file, "grp"));
+			using var asyncGroup = await LoadAsync(factory, loader.LoadBundledAssetAsync(file, "grp"));
 
 			Assert.Greater(syncGroup.Meshes.Count, 0, $"{label}: LoadAll produced no meshes.");
 			Assert.Greater(syncGroup.Materials.Count, 0, $"{label}: LoadAll produced no materials.");
@@ -680,7 +690,7 @@ unsafe class LocalAsyncLoadingTest {
 		}
 	}
 
-	void AssetMapSlotsShouldBeWiredToTheCorrectMapTypes() {
+	async Task AssetMapSlotsShouldBeWiredToTheCorrectMapTypes() {
 		using var factory = new LocalTinyFfrFactory();
 		var loader = factory.AssetLoader;
 
@@ -699,12 +709,12 @@ unsafe class LocalAsyncLoadingTest {
 		using (var cesiumGroup = loader.LoadBundledAsset(CesiumManFile, "grp")) {
 			AssertMapTypes(cesiumGroup.UnderlyingResourceGroup, "CesiumMan", "texture map_color", "texture map_orm");
 		}
-		using (var helmetGroup = AwaitLoad(loader.LoadBundledAssetAsync(HelmetFile, "grp"))) {
+		using (var helmetGroup = await LoadAsync(factory, loader.LoadBundledAssetAsync(HelmetFile, "grp"))) {
 			AssertMapTypes(helmetGroup.UnderlyingResourceGroup, "DamagedHelmet", "texture map_color", "texture map_norm", "texture map_orm", "texture map_emissive");
 		}
 	}
 
-	void ConcurrentAsyncModelLoadsShouldAllSucceed() {
+	async Task ConcurrentAsyncModelLoadsShouldAllSucceed() {
 		using var factory = new LocalTinyFfrFactory();
 		var loader = factory.AssetLoader;
 
@@ -720,9 +730,9 @@ unsafe class LocalAsyncLoadingTest {
 			loader.LoadBundledAssetAsync(CarConceptFile, "concurrent2")
 		};
 
-		var groups = operations.Select(AwaitLoad).ToArray();
+		var groups = await LoadAllAsync(factory, operations);
 		try {
-			for (var i = 0; i < groups.Length; ++i) {
+			for (var i = 0; i < groups.Count; ++i) {
 				Assert.AreEqual(expectedMeshCounts[i], groups[i].Meshes.Count, $"Concurrent load {i} produced a different mesh count.");
 			}
 			Console.WriteLine($"  3 concurrent LoadAllAsync operations produced mesh counts {String.Join(", ", groups.Select(g => g.Meshes.Count))}");
@@ -738,7 +748,7 @@ unsafe class LocalAsyncLoadingTest {
 		if (_postProcessInvocationsBeforeFailure-- <= 0) throw new InvalidOperationException("Deliberate failure raised by the test's post-processing hook.");
 	}
 
-	void FailedModelLoadShouldNotLeakPartialResources() {
+	unsafe void FailedModelLoadShouldNotLeakPartialResources() {
 		using var factory = new LocalTinyFfrFactory();
 		var loader = factory.AssetLoader;
 		var directory = factory.ResourceDirectory;

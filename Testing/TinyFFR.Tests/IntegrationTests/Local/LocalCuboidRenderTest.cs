@@ -10,6 +10,7 @@ using Egodystonic.TinyFFR.Environment.Input;
 using Egodystonic.TinyFFR.Environment.Local;
 using Egodystonic.TinyFFR.Factory;
 using Egodystonic.TinyFFR.Factory.Local;
+using Egodystonic.TinyFFR.Testing;
 
 namespace Egodystonic.TinyFFR;
 
@@ -41,7 +42,7 @@ class LocalCuboidRenderTest {
 	public void TearDownTest() { }
 
 	[Test]
-	public void Execute() {
+	public async Task Execute() {
 		using var factory = new LocalTinyFfrFactory();
 		var display = factory.DisplayDiscoverer.Primary!.Value;
 		using var window = factory.WindowBuilder.CreateWindow(display, title: "Local Cuboid Render Test");
@@ -60,9 +61,7 @@ class LocalCuboidRenderTest {
 		scene.Add(instance);
 		scene.Add(light);
 
-		using var loop = factory.ApplicationLoopBuilder.CreateLoop(60);
-		while (!loop.Input.UserQuitRequested && loop.TotalIteratedTime < TimeSpan.FromSeconds(8d)) {
-			_ = loop.IterateOnce();
+		await factory.ApplicationLoopBuilder.RunTestLoopAsync((_, loop) => {
 			renderer.Render();
 
 			instance.RotateBy(1.3f % Direction.Up);
@@ -74,6 +73,8 @@ class LocalCuboidRenderTest {
 
 			backdropColor = backdropColor.WithHueAdjustedBy(-1f);
 			scene.SetBackdrop(backdropColor);
-		}
+
+			return !loop.Input.UserQuitRequested && loop.TotalIteratedTime < TimeSpan.FromSeconds(8d);
+		}, 60);
 	}
 }

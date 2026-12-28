@@ -11,6 +11,7 @@ using Egodystonic.TinyFFR.Environment.Local;
 using Egodystonic.TinyFFR.Factory;
 using Egodystonic.TinyFFR.Factory.Local;
 using Egodystonic.TinyFFR.World;
+using Egodystonic.TinyFFR.Testing;
 
 namespace Egodystonic.TinyFFR;
 
@@ -25,7 +26,7 @@ class LocalCameraRayCreationTest {
 	public void TearDownTest() { }
 
 	[Test]
-	public void Execute() {
+	public async Task Execute() {
 		using var factory = new LocalTinyFfrFactory();
 		var display = factory.DisplayDiscoverer.Primary!.Value;
 		using var window = factory.WindowBuilder.CreateWindow(display, title: "Keys: Mouse1 / Space / Enter");
@@ -35,9 +36,8 @@ class LocalCameraRayCreationTest {
 		using var renderer = factory.RendererBuilder.CreateRenderer(scene, camera, window);
 		ScenePrimitive? sceneRay = null;
 
-		using var loop = factory.ApplicationLoopBuilder.CreateLoop(null);
-		while (!loop.Input.UserQuitRequested && !loop.Input.KeyboardAndMouse.KeyIsCurrentlyDown(KeyboardOrMouseKey.Escape)) {
-			var deltaTime = (float) loop.IterateOnce().TotalSeconds;
+		await factory.ApplicationLoopBuilder.RunTestLoopAsync((frameTime, loop) => {
+			var deltaTime = (float) frameTime.TotalSeconds;
 			
 			if (loop.Input.KeyboardAndMouse.KeyWasPressedThisIteration(KeyboardOrMouseKey.Return)) {
 				var curProjectionStyle = camera.ProjectionType;
@@ -58,6 +58,8 @@ class LocalCameraRayCreationTest {
 			}
 			
 			renderer.Render();
-		}
+
+			return !loop.Input.UserQuitRequested && !loop.Input.KeyboardAndMouse.KeyIsCurrentlyDown(KeyboardOrMouseKey.Escape);
+		});
 	}
 }

@@ -10,6 +10,8 @@ using Egodystonic.TinyFFR.Environment.Local;
 using Egodystonic.TinyFFR.Factory;
 using Egodystonic.TinyFFR.Factory.Local;
 using Egodystonic.TinyFFR.Rendering;
+using Egodystonic.TinyFFR.Testing;
+using Egodystonic.TinyFFR.Threading;
 using Egodystonic.TinyFFR.World;
 using System;
 using System.Numerics;
@@ -21,6 +23,7 @@ class LocalRenderOutputBufferTest {
 	static readonly double MaxHslAverageDiffFraction = 0.00075d;
 	static readonly float MinHueComparisonSaturation = 0.15f;
 	static readonly XYPair<int> RenderDimensions = (480, 270);
+	static readonly TimeSpan AsyncTimeout = TimeSpan.FromSeconds(30d);
 	static readonly (string Name, ColorVect Color)[] SceneColors = [
 		("purple", new(0.3f, 0f, 0.3f)),
 		("green", new(0f, 0.3f, 0f))
@@ -47,15 +50,14 @@ class LocalRenderOutputBufferTest {
 	}
 
 	[Test]
-	public void Execute() {
-		TestRenderTargetAsTexture();
-		TestReadbacksAndBitmapWriting();
+	public async Task Execute() {
+		await TestRenderTargetAsTexture();
+		await TestReadbacksAndBitmapWriting();
 	}
 
-	unsafe void TestRenderTargetAsTexture() {
+	async Task TestRenderTargetAsTexture() {
 		using var factory = new LocalTinyFfrFactory();
 		using var cubeMesh = factory.AssetLoader.MeshBuilder.CreateCuboid(Cuboid.UnitCube);
-		using var loop = factory.ApplicationLoopBuilder.CreateLoop(null);
 
 		// RenderBuffer Scene
 		using var renderBufferCamera = factory.CameraBuilder.CreateCamera(Location.Origin);
@@ -110,27 +112,39 @@ class LocalRenderOutputBufferTest {
 		Assert.AreEqual(null, windowRenderer.TargetBuffer);
 		Assert.AreEqual(windowCamera, windowRenderer.TargetCamera);
 
-		loop.ResetTotalIteratedTime();
-		while (loop.TotalIteratedTime < TimeSpan.FromSeconds(10d)) {
-			var dt = (float) loop.IterateOnce().TotalSeconds;
+		await factory.ApplicationLoopBuilder.RunTestLoopAsync((frameTime, loop) => {
+			var dt = (float) frameTime.TotalSeconds;
 			renderBufferModel.RotateBy(dt * (Direction.Down % 90f));
 			renderBufferRenderer.Render();
 			windowRenderer.Render();
-		}
 
-		static void WriteRbbFnPtr(XYPair<int> dim, ReadOnlySpan<TexelRgba32> tex) => ImageUtils.SaveBitmap(Path.Combine(_screenshotsDir, "rbb_fnptr.bmp"), dim, tex);
-		static void WriteWindowFnPtr(XYPair<int> dim, ReadOnlySpan<TexelRgba32> tex) => ImageUtils.SaveBitmap(Path.Combine(_screenshotsDir, "window_fnptr.bmp"), dim, tex);
+			return loop.TotalIteratedTime < TimeSpan.FromSeconds(10d);
+		});
 
-		renderBufferRenderer.CaptureScreenshot(Path.Combine(_screenshotsDir, "rbb_direct.bmp"));
-		renderBufferRenderer.CaptureScreenshot((dim, tex) => ImageUtils.SaveBitmap(Path.Combine(_screenshotsDir, "rbb_delegate.bmp"), dim, tex));
-		renderBufferRenderer.CaptureScreenshot(&WriteRbbFnPtr, captureResolution: (800, 600));
+		Task AwaitScreenshot(TinyFfrAsyncOperation operation) => factory.ApplicationLoopBuilder.RunTestLoopUntilCompleteAsync(operation, AsyncTimeout, windowRenderer.Render);
 
-		windowRenderer.CaptureScreenshot(Path.Combine(_screenshotsDir, "window_direct.bmp"));
-		windowRenderer.CaptureScreenshot((dim, tex) => ImageUtils.SaveBitmap(Path.Combine(_screenshotsDir, "window_delegate.bmp"), dim, tex));
-		windowRenderer.CaptureScreenshot(&WriteWindowFnPtr, captureResolution: (800, 600));
+		await AwaitScreenshot(renderBufferRenderer.CaptureScreenshotAsync(Path.Combine(_screenshotsDir, "rbb_direct.bmp")));
+		await AwaitScreenshot(renderBufferRenderer.CaptureScreenshotAsync((dim, tex) => ImageUtils.SaveBitmap(Path.Combine(_screenshotsDir, "rbb_delegate.bmp"), dim, tex)));
+		await AwaitScreenshot(CaptureRenderBufferViaFunctionPointer(renderBufferRenderer));
+
+		await AwaitScreenshot(windowRenderer.CaptureScreenshotAsync(Path.Combine(_screenshotsDir, "window_direct.bmp")));
+		await AwaitScreenshot(windowRenderer.CaptureScreenshotAsync((dim, tex) => ImageUtils.SaveBitmap(Path.Combine(_screenshotsDir, "window_delegate.bmp"), dim, tex)));
+		await AwaitScreenshot(CaptureWindowViaFunctionPointer(windowRenderer));
+
+		Assert.AreEqual(6, Directory.GetFiles(_screenshotsDir, "*.bmp").Length);
 	}
 
-	void TestReadbacksAndBitmapWriting() {
+	static unsafe TinyFfrAsyncOperation CaptureRenderBufferViaFunctionPointer(Renderer renderer) {
+		static void WriteScreenshot(XYPair<int> dim, ReadOnlySpan<TexelRgba32> tex) => ImageUtils.SaveBitmap(Path.Combine(_screenshotsDir, "rbb_fnptr.bmp"), dim, tex);
+		return renderer.CaptureScreenshotAsync(&WriteScreenshot, captureResolution: (800, 600));
+	}
+
+	static unsafe TinyFfrAsyncOperation CaptureWindowViaFunctionPointer(Renderer renderer) {
+		static void WriteScreenshot(XYPair<int> dim, ReadOnlySpan<TexelRgba32> tex) => ImageUtils.SaveBitmap(Path.Combine(_screenshotsDir, "window_fnptr.bmp"), dim, tex);
+		return renderer.CaptureScreenshotAsync(&WriteScreenshot, captureResolution: (800, 600));
+	}
+
+	async Task TestReadbacksAndBitmapWriting() {
 		using var factory = new LocalTinyFfrFactory();
 		using var camera = factory.CameraBuilder.CreateCamera(Location.Origin);
 		using var colorTex = factory.TextureBuilder.CreateColorMap(TexturePattern.PlainFill(ColorVect.WhiteOpaque), includeAlpha: false, name: "color");
@@ -155,7 +169,6 @@ class LocalRenderOutputBufferTest {
 			Direction.Up % 30f + Direction.Right % 14f
 		);
 		using var light = factory.LightBuilder.CreatePointLight(camera.Position);
-		using var loop = factory.ApplicationLoopBuilder.CreateLoop(null);
 
 		var texelDumps = SceneColors.ToDictionary(tuple => tuple.Name, _ => new List<TexelRgba32[]>());
 		for (var frameBufferCount = 0; frameBufferCount <= RendererCreationConfig.MaxGpuSynchronizationFrameBufferCount; ++frameBufferCount) {
@@ -169,9 +182,9 @@ class LocalRenderOutputBufferTest {
 
 			try {
 				foreach (var kvp in scenes) {
-					RenderSceneToBitmapAndStoreTexels(
+					await RenderSceneToBitmapAndStoreTexels(
 						factory.RendererBuilder,
-						loop,
+						factory.ApplicationLoopBuilder,
 						kvp.Value,
 						camera,
 						texelDumps[kvp.Key],
@@ -179,9 +192,9 @@ class LocalRenderOutputBufferTest {
 						frameBufferCount,
 						waitExplicitly: true
 					);
-					RenderSceneToBitmapAndStoreTexels(
+					await RenderSceneToBitmapAndStoreTexels(
 						factory.RendererBuilder,
-						loop,
+						factory.ApplicationLoopBuilder,
 						kvp.Value,
 						camera,
 						texelDumps[kvp.Key],
@@ -257,7 +270,7 @@ class LocalRenderOutputBufferTest {
 		_ = scene.AddPrimitiveString(labelColumn + Direction.Down * 0.55f, "Bottom", new PrimitivePaintbrush(StandardColor.Blue), ScenePrimitiveSize.VeryLarge);
 	}
 
-	void RenderSceneToBitmapAndStoreTexels(IRendererBuilder builder, ApplicationLoop loop, Scene scene, Camera camera, List<TexelRgba32[]> renderDumpList, string bitmapFilePath, int frameBufferCount, bool waitExplicitly) {
+	async Task RenderSceneToBitmapAndStoreTexels(IRendererBuilder builder, ILocalApplicationLoopBuilder loopBuilder, Scene scene, Camera camera, List<TexelRgba32[]> renderDumpList, string bitmapFilePath, int frameBufferCount, bool waitExplicitly) {
 		Console.WriteLine("..." + Path.GetFileNameWithoutExtension(bitmapFilePath));
 
 		using var buffer = builder.CreateRenderOutputBuffer(textureDimensions: RenderDimensions);
@@ -271,15 +284,15 @@ class LocalRenderOutputBufferTest {
 			ImageUtils.SaveBitmap(bitmapFilePath, size, texels, new() { IncludeAlphaChannel = false });
 		});
 
-		_ = loop.IterateOnce();
-		if (waitExplicitly) {
-			renderer.RenderAndWaitForGpu();
-		}
-		else {
-			for (var i = 0; i < frameBufferCount + 1; ++i) {
-				_ = loop.IterateOnce();
-				renderer.Render();
-			}
-		}
+		var targetDumpCount = renderDumpList.Count + 1;
+		var numFramesToRender = waitExplicitly ? 1 : frameBufferCount + 1;
+		var numFramesRendered = 0;
+		await loopBuilder.RunTestLoopAsync((_, loop) => {
+			if (waitExplicitly) renderer.RenderAndWaitForGpu();
+			else renderer.Render();
+
+			if (++numFramesRendered < numFramesToRender) return true;
+			return OperatingSystem.IsBrowser() && renderDumpList.Count < targetDumpCount && loop.TotalIteratedTime < AsyncTimeout;
+		});
 	}
 }

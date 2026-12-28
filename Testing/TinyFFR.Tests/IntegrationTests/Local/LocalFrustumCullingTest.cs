@@ -11,6 +11,7 @@ using Egodystonic.TinyFFR.Environment.Local;
 using Egodystonic.TinyFFR.Factory;
 using Egodystonic.TinyFFR.Factory.Local;
 using Egodystonic.TinyFFR.World;
+using Egodystonic.TinyFFR.Testing;
 
 namespace Egodystonic.TinyFFR;
 
@@ -26,7 +27,7 @@ class LocalFrustumCullingTest {
 	public void TearDownTest() { }
 
 	[Test]
-	public void Execute() {
+	public async Task Execute() {
 		using var factory = new LocalTinyFfrFactory(rendererBuilderConfig: new() { EnableVSync = false });
 		var display = factory.DisplayDiscoverer.Primary!.Value;
 		using var window = factory.WindowBuilder.CreateWindow(display, title: "Frustum Culling ");
@@ -55,9 +56,8 @@ class LocalFrustumCullingTest {
 
 		var cullingEnabled = true;
 		var rotateCamera = true;
-		using var loop = factory.ApplicationLoopBuilder.CreateLoop(null);
-		while (!loop.Input.UserQuitRequested && !loop.Input.KeyboardAndMouse.KeyWasPressedThisIteration(KeyboardOrMouseKey.Escape)) {
-			var dt = loop.IterateOnce().AsDeltaTime();
+		await factory.ApplicationLoopBuilder.RunTestLoopAsync((frameTime, loop) => {
+			var dt = frameTime.AsDeltaTime();
 			
 			if (loop.Input.KeyboardAndMouse.KeyWasPressedThisIteration(KeyboardOrMouseKey.Space)) {
 				renderer.SetFrustumCullingEnabled(cullingEnabled = !cullingEnabled);
@@ -70,7 +70,9 @@ class LocalFrustumCullingTest {
 			window.SetTitle($"Frustum Culling {(cullingEnabled ? "Enabled" : "Disabled")} | Space, C | {loop.FramesPerSecondRecentAverage:N0} FPS average"); 
 
 			renderer.Render();
-		}
+
+			return !loop.Input.UserQuitRequested && !loop.Input.KeyboardAndMouse.KeyWasPressedThisIteration(KeyboardOrMouseKey.Escape);
+		});
 		
 		foreach (var instance in instances) {
 			scene.Remove(instance);

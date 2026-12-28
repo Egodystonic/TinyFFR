@@ -12,6 +12,7 @@ using Egodystonic.TinyFFR.Factory;
 using Egodystonic.TinyFFR.Factory.Local;
 using Egodystonic.TinyFFR.Rendering;
 using Egodystonic.TinyFFR.World;
+using Egodystonic.TinyFFR.Testing;
 
 namespace Egodystonic.TinyFFR;
 
@@ -54,17 +55,16 @@ class LocalViewportAnchoringTest {
 	}
 	
 	[Test]
-	public void Execute() {
+	public async Task Execute() {
 		using var factory = new LocalTinyFfrFactory();
 		var display = factory.DisplayDiscoverer.Primary!.Value;
 		using var window = factory.WindowBuilder.CreateWindow(display);
 		using var camera = factory.CameraBuilder.CreateCamera(Location.Origin);
 		using var scene = factory.SceneBuilder.CreateScene(BuiltInSceneBackdrop.Clouds);
 		using var renderer = factory.RendererBuilder.CreateRenderer(scene, camera, window);
-		using var loop = factory.ApplicationLoopBuilder.CreateLoop();
 		
-		void AdjustSizeX(KeyboardOrMouseKey keyToTest, float dt) {
-			if (!loop.Input.KeyboardAndMouse.KeyIsCurrentlyDown(keyToTest)) return;
+		void AdjustSizeX(ILatestKeyboardAndMouseInputRetriever kbm, KeyboardOrMouseKey keyToTest, float dt) {
+			if (!kbm.KeyIsCurrentlyDown(keyToTest)) return;
 			
 			if (_useFractional) _sizeFrac = _sizeFrac with { X = _sizeFrac.X + dt * 0.2f };
 			else _sizePx = _sizePx with { X = _sizePx.X + (int) (dt * 400f) };
@@ -72,8 +72,8 @@ class LocalViewportAnchoringTest {
 			window.SetTitle(BuildWindowString());
 			SetRendererSubArea(renderer);
 		}
-		void AdjustSizeY(KeyboardOrMouseKey keyToTest, float dt) {
-			if (!loop.Input.KeyboardAndMouse.KeyIsCurrentlyDown(keyToTest)) return;
+		void AdjustSizeY(ILatestKeyboardAndMouseInputRetriever kbm, KeyboardOrMouseKey keyToTest, float dt) {
+			if (!kbm.KeyIsCurrentlyDown(keyToTest)) return;
 			
 			if (_useFractional) _sizeFrac = _sizeFrac with { Y = _sizeFrac.Y + dt * 0.2f };
 			else _sizePx = _sizePx with { Y = _sizePx.Y + (int) (dt * 400f) };
@@ -81,8 +81,8 @@ class LocalViewportAnchoringTest {
 			window.SetTitle(BuildWindowString());
 			SetRendererSubArea(renderer);
 		}
-		void AdjustOffsetX(KeyboardOrMouseKey keyToTest, float dt) {
-			if (!loop.Input.KeyboardAndMouse.KeyIsCurrentlyDown(keyToTest)) return;
+		void AdjustOffsetX(ILatestKeyboardAndMouseInputRetriever kbm, KeyboardOrMouseKey keyToTest, float dt) {
+			if (!kbm.KeyIsCurrentlyDown(keyToTest)) return;
 			
 			if (_useFractional) _offsetFrac = _offsetFrac with { X = _offsetFrac.X + dt * 0.2f };
 			else _offsetPx = _offsetPx with { X = _offsetPx.X + (int) (dt * 400f) };
@@ -90,8 +90,8 @@ class LocalViewportAnchoringTest {
 			window.SetTitle(BuildWindowString());
 			SetRendererSubArea(renderer);
 		}
-		void AdjustOffsetY(KeyboardOrMouseKey keyToTest, float dt) {
-			if (!loop.Input.KeyboardAndMouse.KeyIsCurrentlyDown(keyToTest)) return;
+		void AdjustOffsetY(ILatestKeyboardAndMouseInputRetriever kbm, KeyboardOrMouseKey keyToTest, float dt) {
+			if (!kbm.KeyIsCurrentlyDown(keyToTest)) return;
 			
 			if (_useFractional) _offsetFrac = _offsetFrac with { Y = _offsetFrac.Y + dt * 0.2f };
 			else _offsetPx = _offsetPx with { Y = _offsetPx.Y + (int) (dt * 400f) };
@@ -103,10 +103,11 @@ class LocalViewportAnchoringTest {
 		window.SetTitle(BuildWindowString());
 		SetRendererSubArea(renderer);
 
-		while (!loop.Input.UserQuitRequested && !loop.Input.KeyboardAndMouse.KeyWasPressedThisIteration(KeyboardOrMouseKey.Escape)) {
-			var dt = loop.IterateOnce().AsDeltaTime();
+		await factory.ApplicationLoopBuilder.RunTestLoopAsync((frameTime, loop) => {
+			var dt = frameTime.AsDeltaTime();
+			var kbm = loop.Input.KeyboardAndMouse;
 			
-			if (loop.Input.KeyboardAndMouse.KeyWasPressedThisIteration(KeyboardOrMouseKey.A)) {
+			if (kbm.KeyWasPressedThisIteration(KeyboardOrMouseKey.A)) {
 				++_lastAnchoringIndex;
 				if (_lastAnchoringIndex == OrientationUtils.All2DOrientations.Length) _lastAnchoringIndex = -1;
 				_anchoring = _lastAnchoringIndex < 0 ? Orientation2D.None : OrientationUtils.All2DOrientations[_lastAnchoringIndex];
@@ -119,24 +120,26 @@ class LocalViewportAnchoringTest {
 				window.SetTitle(BuildWindowString());
 				SetRendererSubArea(renderer);
 			}
-			if (loop.Input.KeyboardAndMouse.KeyWasPressedThisIteration(KeyboardOrMouseKey.F)) {
+			if (kbm.KeyWasPressedThisIteration(KeyboardOrMouseKey.F)) {
 				_useFractional = !_useFractional;
 				window.SetTitle(BuildWindowString());
 				SetRendererSubArea(renderer);
 			}
 			
-			AdjustOffsetY(KeyboardOrMouseKey.ArrowUp, dt);
-			AdjustOffsetY(KeyboardOrMouseKey.ArrowDown, -dt);
-			AdjustOffsetX(KeyboardOrMouseKey.ArrowRight, dt);
-			AdjustOffsetX(KeyboardOrMouseKey.ArrowLeft, -dt);
+			AdjustOffsetY(kbm, KeyboardOrMouseKey.ArrowUp, dt);
+			AdjustOffsetY(kbm, KeyboardOrMouseKey.ArrowDown, -dt);
+			AdjustOffsetX(kbm, KeyboardOrMouseKey.ArrowRight, dt);
+			AdjustOffsetX(kbm, KeyboardOrMouseKey.ArrowLeft, -dt);
 			
-			AdjustSizeY(KeyboardOrMouseKey.PageUp, dt);
-			AdjustSizeY(KeyboardOrMouseKey.PageDown, -dt);
-			AdjustSizeX(KeyboardOrMouseKey.Home, dt);
-			AdjustSizeX(KeyboardOrMouseKey.End, -dt);
+			AdjustSizeY(kbm, KeyboardOrMouseKey.PageUp, dt);
+			AdjustSizeY(kbm, KeyboardOrMouseKey.PageDown, -dt);
+			AdjustSizeX(kbm, KeyboardOrMouseKey.Home, dt);
+			AdjustSizeX(kbm, KeyboardOrMouseKey.End, -dt);
 			
 			camera.RotateBy(360f % Direction.Down * dt);
 			renderer.Render();
-		}
+
+			return !loop.Input.UserQuitRequested && !kbm.KeyWasPressedThisIteration(KeyboardOrMouseKey.Escape);
+		});
 	}
 }

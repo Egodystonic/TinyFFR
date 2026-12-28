@@ -69,7 +69,7 @@ class LocalMaterialEffectsTest {
 	}
 
 	[Test]
-	public void Execute() {
+	public async Task Execute() {
 		using var factory = new LocalTinyFfrFactory();
 		var display = factory.DisplayDiscoverer.Primary!.Value;
 		using var window = factory.WindowBuilder.CreateWindow(
@@ -193,8 +193,6 @@ class LocalMaterialEffectsTest {
 		scene.Add(midInstance);
 		scene.Add(rightInstance);
 
-		using var loop = factory.ApplicationLoopBuilder.CreateLoop(144);
-
 		var materialsTransform = Transform2D.None;
 		var cycleColorTex = false;
 		var cycleEmissiveTex = false;
@@ -213,8 +211,8 @@ class LocalMaterialEffectsTest {
 			rightInstance.MaterialEffects?.SetBlendDistance(mapType, dist);
 		}
 
-		while (!loop.Input.UserQuitRequested && !loop.Input.KeyboardAndMouse.KeyWasPressedThisIteration(KeyboardOrMouseKey.Escape)) {
-			var dt = (float) loop.IterateOnce().TotalSeconds;
+		await factory.ApplicationLoopBuilder.RunTestLoopAsync((frameTime, loop) => {
+			var dt = (float) frameTime.TotalSeconds;
 			var tt = (float) loop.TotalIteratedTime.TotalSeconds;
 
 			var kbm = loop.Input.KeyboardAndMouse;
@@ -302,6 +300,8 @@ class LocalMaterialEffectsTest {
 			}
 
 			renderer.Render();
-		}
+
+			return !loop.Input.UserQuitRequested && !loop.Input.KeyboardAndMouse.KeyWasPressedThisIteration(KeyboardOrMouseKey.Escape);
+		}, 144);
 	}
 }

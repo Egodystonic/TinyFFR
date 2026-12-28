@@ -12,6 +12,7 @@ using Egodystonic.TinyFFR.Factory;
 using Egodystonic.TinyFFR.Factory.Local;
 using Egodystonic.TinyFFR.Rendering;
 using Egodystonic.TinyFFR.World;
+using Egodystonic.TinyFFR.Testing;
 
 namespace Egodystonic.TinyFFR;
 
@@ -25,7 +26,7 @@ class LocalSceneCompositingTest {
 	public void TearDownTest() { }
 
 	[Test]
-	public void Execute() {
+	public async Task Execute() {
 		using var factory = new LocalTinyFfrFactory(rendererBuilderConfig: new RendererBuilderConfig { EnableVSync = false });
 		var display = factory.DisplayDiscoverer.Primary!.Value;
 		using var window = factory.WindowBuilder.CreateWindow(display, title: "Local Compositor Frame Rate Limit Test");
@@ -119,9 +120,8 @@ class LocalSceneCompositingTest {
 		Assert.Throws<ArgumentOutOfRangeException>(() => compositor.SetRendererFrameRateCap(hudRenderer, 0));
 		Assert.Throws<ArgumentOutOfRangeException>(() => compositor.SetRendererFrameRateRatio(hudRenderer, 0));
 
-		using var loop = factory.ApplicationLoopBuilder.CreateLoop();
-		while (!loop.Input.UserQuitRequested && !loop.Input.KeyboardAndMouse.KeyWasPressedThisIteration(KeyboardOrMouseKey.Escape)) {
-			var dt = loop.IterateOnce().AsDeltaTime();
+		await factory.ApplicationLoopBuilder.RunTestLoopAsync((frameTime, loop) => {
+			var dt = frameTime.AsDeltaTime();
 			var kbm = loop.Input.KeyboardAndMouse;
 
 			for (var i = 0; i < cycledRenderers.Length; ++i) {
@@ -148,7 +148,9 @@ class LocalSceneCompositingTest {
 				$"FPS: {loop.FramesPerSecondRecentAverage:0000} avg, {loop.FramesPerSecondRecentMin:0000} min, {loop.FramesPerSecondRecentMax:0000} max | " +
 				rateLimitSummary
 			);
-		}
+
+			return !loop.Input.UserQuitRequested && !loop.Input.KeyboardAndMouse.KeyWasPressedThisIteration(KeyboardOrMouseKey.Escape);
+		});
 
 		pipScene.Remove(pipLight);
 		pipScene.Remove(pipInstances);

@@ -9,7 +9,7 @@ using Egodystonic.TinyFFR.Factory.Local;
 
 namespace Egodystonic.TinyFFR;
 
-[TestFixture, Explicit]
+[TestFixture, Explicit, IgnoredOnWeb("Measures ApplicationLoop.IterateOnce(), which has to block the thread and so is not supported in a browser.")]
 class LocalLoopTimingTest {
 	const double MaxJitterFraction = 0.03f;
 

@@ -10,6 +10,7 @@ using Egodystonic.TinyFFR.Environment.Local;
 using Egodystonic.TinyFFR.Factory;
 using Egodystonic.TinyFFR.Factory.Local;
 using Egodystonic.TinyFFR.Resources.Memory;
+using Egodystonic.TinyFFR.Testing;
 
 namespace Egodystonic.TinyFFR;
 
@@ -22,7 +23,7 @@ class LocalInputTest {
 	public void TearDownTest() { }
 
 	[Test]
-	public void Execute() {
+	public async Task Execute() {
 		using var factory = new LocalTinyFfrFactory();
 
 		var displayDiscoverer = factory.DisplayDiscoverer;
@@ -38,25 +39,28 @@ class LocalInputTest {
 
 		var loopBuilder = factory.ApplicationLoopBuilder;
 		using var beforeLoop = loopBuilder.CreateLoop(new() { IterationShouldPumpSystemEventQueue = false });
-		using var loop = loopBuilder.CreateLoop(new() { FrameRateCapHz = 60 });
 		using var afterLoop = loopBuilder.CreateLoop(new() { IterationShouldPumpSystemEventQueue = false });
 		using var camera = factory.CameraBuilder.CreateCamera();
 		using var scene = factory.SceneBuilder.CreateScene();
 		using var renderer = factory.RendererBuilder.CreateRenderer(scene, camera, window);
 
 		_numControllers = 0;
-		while (!loop.Input.UserQuitRequested && loop.TotalIteratedTime < TimeSpan.FromSeconds(10d)) {
-			if (loop.Input.KeyboardAndMouse.KeyWasPressedThisIteration(KeyboardOrMouseKey.Space)) window.LockCursor = !window.LockCursor;
+		await loopBuilder.RunTestLoopAsync((_, loop) => {
+			afterLoop.TryIterateOnce(out var _);
+			renderer.Render();
+
 			HandleInput(loop.Input);
+			if (loop.Input.UserQuitRequested || loop.TotalIteratedTime >= TimeSpan.FromSeconds(10d)) {
+				Console.WriteLine($"Quit requested: {loop.Input.UserQuitRequested}");
+				return false;
+			}
+
+			if (loop.Input.KeyboardAndMouse.KeyWasPressedThisIteration(KeyboardOrMouseKey.Space)) window.LockCursor = !window.LockCursor;
 			AssertInputStatesAreEqual(loop.Input, beforeLoop.Input);
 			AssertInputStatesAreEqual(loop.Input, afterLoop.Input);
-			beforeLoop.IterateOnce();
-			loop.IterateOnce();
-			afterLoop.IterateOnce();
-			renderer.Render();
-		}
-		HandleInput(loop.Input);
-		Console.WriteLine($"Quit requested: {loop.Input.UserQuitRequested}");
+			beforeLoop.TryIterateOnce(out var _);
+			return true;
+		}, 60);
 	}
 
 	int _numControllers;

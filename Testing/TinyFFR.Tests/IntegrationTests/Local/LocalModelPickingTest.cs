@@ -8,6 +8,7 @@ using Egodystonic.TinyFFR.Factory;
 using Egodystonic.TinyFFR.Factory.Local;
 using Egodystonic.TinyFFR.Rendering;
 using Egodystonic.TinyFFR.Testing;
+using Egodystonic.TinyFFR.Threading;
 using Egodystonic.TinyFFR.World;
 
 namespace Egodystonic.TinyFFR;
@@ -41,7 +42,7 @@ class LocalModelPickingTest {
 	public void TearDownTest() { }
 
 	[Test]
-	public void Execute() {
+	public async Task Execute() {
 		using var factory = new LocalTinyFfrFactory();
 		var display = factory.DisplayDiscoverer.Primary!.Value;
 		using var window = factory.WindowBuilder.CreateWindow(display, title: "Model Picking");
@@ -120,10 +121,12 @@ class LocalModelPickingTest {
 			}
 		}
 
-		using var loop = factory.ApplicationLoopBuilder.CreateLoop(60);
-		while (!loop.Input.UserQuitRequested && !loop.Input.KeyboardAndMouse.KeyWasPressedThisIteration(KeyboardOrMouseKey.Escape)) {
-			_ = loop.IterateOnce();
+		var pendingPicks = new List<Task>();
+		var quitRequested = false;
 
+		async Task PickAsync(PickSource source, TinyFfrAsyncOperation<PixelPickResult?> operation) => RecordPick(source, await operation);
+
+		await factory.ApplicationLoopBuilder.RunTestLoopAsync((_, loop) => {
 			if (loop.Input.KeyboardAndMouse.KeyWasPressedThisIteration(KeyboardOrMouseKey.R)) {
 				pipRateLimited = !pipRateLimited;
 				compositor.SetRendererFrameRateRatio(pipRenderer, pipRateLimited ? PipRateLimitRatio : 1);
@@ -137,13 +140,13 @@ class LocalModelPickingTest {
 			foreach (var click in loop.Input.KeyboardAndMouse.NewMouseClicks) {
 				switch (click.Key) {
 					case MouseKey.MouseLeft:
-						RecordPick(PickSource.MainSurface, mainRenderer.PickModelInstanceFromRenderSurface(click.Location));
+						pendingPicks.Add(PickAsync(PickSource.MainSurface, mainRenderer.PickModelInstanceFromRenderSurfaceAsync(click.Location)));
 						break;
 					case MouseKey.MouseRight:
-						RecordPick(PickSource.PipSubArea, pipRenderer.PickModelInstanceFromRenderSubAreaSurface(click.Location - pipLogicalOffset));
+						pendingPicks.Add(PickAsync(PickSource.PipSubArea, pipRenderer.PickModelInstanceFromRenderSubAreaSurfaceAsync(click.Location - pipLogicalOffset)));
 						break;
 					case MouseKey.MouseMiddle:
-						RecordPick(PickSource.PipSurface, pipRenderer.PickModelInstanceFromRenderSurface(click.Location));
+						pendingPicks.Add(PickAsync(PickSource.PipSurface, pipRenderer.PickModelInstanceFromRenderSurfaceAsync(click.Location)));
 						break;
 				}
 			}
@@ -162,7 +165,11 @@ class LocalModelPickingTest {
 			);
 
 			compositor.RenderAll();
-		}
+
+			quitRequested |= loop.Input.UserQuitRequested || loop.Input.KeyboardAndMouse.KeyWasPressedThisIteration(KeyboardOrMouseKey.Escape);
+			return !quitRequested || pendingPicks.Any(p => !p.IsCompleted);
+		}, 60);
+		await Task.WhenAll(pendingPicks);
 
 		foreach (var primitive in pickPointPrimitives) primitive?.Dispose();
 		foreach (var instance in instances) {

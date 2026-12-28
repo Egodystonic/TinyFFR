@@ -1,6 +1,5 @@
 using System.Runtime.Versioning;
 using Egodystonic.TinyFFR.Environment;
-using Egodystonic.TinyFFR.Environment.Input;
 using Egodystonic.TinyFFR.Environment.Local;
 
 namespace Egodystonic.TinyFFR.Web;
@@ -13,7 +12,7 @@ public static class TinyFfrWebExtensions {
 		return BrowserLoopDriver.Register(CreateBrowserLoop(@this, frameRateCapHz, name), tickCallback, null);
 	}
 
-	public static IDisposable StartWebBrowserUiLoop(this ILocalApplicationLoopBuilder @this, Action<TimeSpan, ILatestInputRetriever> tickCallback, int? frameRateCapHz = null, ReadOnlySpan<char> name = default) {
+	public static IDisposable StartWebBrowserUiLoop(this ILocalApplicationLoopBuilder @this, Action<TimeSpan, ApplicationLoop> tickCallback, int? frameRateCapHz = null, ReadOnlySpan<char> name = default) {
 		ArgumentNullException.ThrowIfNull(@this);
 		ArgumentNullException.ThrowIfNull(tickCallback);
 		return BrowserLoopDriver.Register(CreateBrowserLoop(@this, frameRateCapHz, name), null, tickCallback);
@@ -25,7 +24,7 @@ public static class TinyFfrWebExtensions {
 		return BrowserLoopDriver.Register(CreateBrowserLoop(@this, frameRateCapHz, name), tickCallback, null).RunUntilStoppedAsync(cancellationToken);
 	}
 
-	public static Task StartWebBrowserUiLoopAsync(this ILocalApplicationLoopBuilder @this, Action<TimeSpan, ILatestInputRetriever> tickCallback, int? frameRateCapHz = null, ReadOnlySpan<char> name = default, CancellationToken cancellationToken = default) {
+	public static Task StartWebBrowserUiLoopAsync(this ILocalApplicationLoopBuilder @this, Action<TimeSpan, ApplicationLoop> tickCallback, int? frameRateCapHz = null, ReadOnlySpan<char> name = default, CancellationToken cancellationToken = default) {
 		ArgumentNullException.ThrowIfNull(@this);
 		ArgumentNullException.ThrowIfNull(tickCallback);
 		return BrowserLoopDriver.Register(CreateBrowserLoop(@this, frameRateCapHz, name), null, tickCallback).RunUntilStoppedAsync(cancellationToken);

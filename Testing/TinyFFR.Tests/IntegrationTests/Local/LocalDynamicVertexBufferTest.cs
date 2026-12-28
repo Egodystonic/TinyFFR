@@ -14,11 +14,12 @@ using Egodystonic.TinyFFR.Factory.Local;
 using Egodystonic.TinyFFR.Rendering;
 using Egodystonic.TinyFFR.Resources;
 using Egodystonic.TinyFFR.World;
+using Egodystonic.TinyFFR.Testing;
 
 namespace Egodystonic.TinyFFR;
 
 [TestFixture, Explicit]
-unsafe class LocalDynamicVertexBufferTest {
+class LocalDynamicVertexBufferTest {
 	const int SingleGridDim = 128;
 	const int BlockGridDim = 48;
 	const int NumBlocks = 4;
@@ -33,9 +34,9 @@ unsafe class LocalDynamicVertexBufferTest {
 	public void TearDownTest() { }
 
 	[Test]
-	public void Execute() {
-		DoAnimatedGridTest();
-		DoSharedBufferViewsTest();
+	public async Task Execute() {
+		await DoAnimatedGridTest();
+		await DoSharedBufferViewsTest();
 	}
 
 	static int VertexCountFor(int dim) => dim * dim;
@@ -93,7 +94,19 @@ unsafe class LocalDynamicVertexBufferTest {
 		}
 	}
 
-	public void DoAnimatedGridTest() {
+	static unsafe void WriteGridTriangles(DynamicVertexBuffer buffer, GridIndices indices, Range range) {
+		buffer.WriteTrianglesParallelized(&WriteGridTriangleBlock, indices, recalculateBoundingBoxOnLeaseDispose: false, overwriteChildMeshBoundingBoxes: false, range);
+	}
+
+	static unsafe void WriteGridVertices(DynamicVertexBuffer buffer, GridWave wave, bool recalculateBoundingBox, bool overwriteChildBoundingBoxes, Range range) {
+		buffer.WriteVerticesParallelized(&WriteGridVertexBlock, wave, recalculateBoundingBox, overwriteChildBoundingBoxes, range);
+	}
+
+	static unsafe void CompareVertices(DynamicVertexBuffer buffer, PreservationCheck check) {
+		buffer.ReadVerticesParallelized(&CompareBlock, check);
+	}
+
+	public async Task DoAnimatedGridTest() {
 		var vertexCount = VertexCountFor(SingleGridDim);
 		var triangleCount = TriangleCountFor(SingleGridDim);
 
@@ -106,8 +119,8 @@ unsafe class LocalDynamicVertexBufferTest {
 		using var renderer = factory.RendererBuilder.CreateRenderer(scene, camera, window);
 
 		using var buffer = factory.MeshBuilder.CreateDynamicVertexBuffer(vertexCount, triangleCount, "Animated Grid Buffer");
-		buffer.WriteTrianglesParallelized(&WriteGridTriangleBlock, new GridIndices(SingleGridDim, 0), recalculateBoundingBoxOnLeaseDispose: false, overwriteChildMeshBoundingBoxes: false);
-		buffer.WriteVerticesParallelized(&WriteGridVertexBlock, new GridWave(SingleGridDim, GridExtent, 0f, 2f, 0.25f), recalculateBoundingBoxOnLeaseDispose: true, overwriteChildMeshBoundingBoxes: true);
+		WriteGridTriangles(buffer, new GridIndices(SingleGridDim, 0), ..);
+		WriteGridVertices(buffer, new GridWave(SingleGridDim, GridExtent, 0f, 2f, 0.25f), true, true, ..);
 
 		using var meshView = buffer.CreateMesh();
 		using var instance = factory.ObjectBuilder.CreateModelInstance(meshView, mat);
@@ -142,13 +155,12 @@ unsafe class LocalDynamicVertexBufferTest {
 		using var cameraController = camera.CreateController<FreeFlyingCameraController>();
 
 		var totalTime = 0f;
-		using var loop = factory.ApplicationLoopBuilder.CreateLoop();
-		while (!loop.Input.UserQuitRequested && !loop.Input.KeyboardAndMouse.KeyWasPressedThisIteration(KeyboardOrMouseKey.Escape)) {
-			var dt = loop.IterateOnce().AsDeltaTime();
+		await factory.ApplicationLoopBuilder.RunTestLoopAsync((frameTime, loop) => {
+			var dt = frameTime.AsDeltaTime();
 			totalTime += dt;
 
 			var amplitude = 0.15f + 0.35f * (0.5f + 0.5f * MathF.Sin(totalTime * 0.6f));
-			buffer.WriteVerticesParallelized(&WriteGridVertexBlock, new GridWave(SingleGridDim, GridExtent, totalTime, 2f, amplitude), recalculateBoundingBoxOnLeaseDispose: true, overwriteChildMeshBoundingBoxes: true);
+			WriteGridVertices(buffer, new GridWave(SingleGridDim, GridExtent, totalTime, 2f, amplitude), true, true, ..);
 
 			if (loop.Input.KeyboardAndMouse.NewMouseClicks.Any(mc => mc.Key == MouseKey.MouseLeft)) window.LockCursor = !window.LockCursor;
 
@@ -157,12 +169,14 @@ unsafe class LocalDynamicVertexBufferTest {
 			cameraController.Progress(dt);
 
 			compositor.RenderAll();
-		}
+
+			return !loop.Input.UserQuitRequested && !loop.Input.KeyboardAndMouse.KeyWasPressedThisIteration(KeyboardOrMouseKey.Escape);
+		});
 
 		scene.Remove(instance);
 	}
 
-	public void DoSharedBufferViewsTest() {
+	public async Task DoSharedBufferViewsTest() {
 		var blockVertexCount = VertexCountFor(BlockGridDim);
 		var blockTriangleCount = TriangleCountFor(BlockGridDim);
 		var vertexCount = blockVertexCount * NumBlocks;
@@ -182,11 +196,9 @@ unsafe class LocalDynamicVertexBufferTest {
 		void WriteAllIndices() {
 			for (var b = 0; b < NumBlocks; ++b) {
 				var sourceBlock = (b + indexShift) % NumBlocks;
-				buffer.WriteTrianglesParallelized(
-					&WriteGridTriangleBlock,
+				WriteGridTriangles(
+					buffer,
 					new GridIndices(BlockGridDim, sourceBlock * blockVertexCount),
-					recalculateBoundingBoxOnLeaseDispose: false,
-					overwriteChildMeshBoundingBoxes: false,
 					(b * blockTriangleCount)..((b + 1) * blockTriangleCount)
 				);
 			}
@@ -221,8 +233,8 @@ unsafe class LocalDynamicVertexBufferTest {
 
 		void AnimateBlocks() {
 			for (var b = 0; b < NumBlocks; ++b) {
-				buffer.WriteVerticesParallelized(
-					&WriteGridVertexBlock,
+				WriteGridVertices(
+					buffer,
 					new GridWave(BlockGridDim, GridExtent * 0.7f, totalTime, 1.5f + b * 1.5f, 0.2f + b * 0.05f),
 					recalculateBoundingBox,
 					overwriteChildBoxes,
@@ -287,9 +299,8 @@ unsafe class LocalDynamicVertexBufferTest {
 		cameraController.Distance = 8f;
 
 		try {
-			using var loop = factory.ApplicationLoopBuilder.CreateLoop();
-			while (!loop.Input.UserQuitRequested && !loop.Input.KeyboardAndMouse.KeyWasPressedThisIteration(KeyboardOrMouseKey.Escape)) {
-				var dt = loop.IterateOnce().AsDeltaTime();
+			await factory.ApplicationLoopBuilder.RunTestLoopAsync((frameTime, loop) => {
+				var dt = frameTime.AsDeltaTime();
 				totalTime += dt;
 				var kbm = loop.Input.KeyboardAndMouse;
 				var statusRequiresRefresh = false;
@@ -347,7 +358,7 @@ unsafe class LocalDynamicVertexBufferTest {
 					CreateViewsAndInstances();
 
 					var preservationCheck = new PreservationCheck { Before = before };
-					buffer.ReadVerticesParallelized(&CompareBlock, preservationCheck);
+					CompareVertices(buffer, preservationCheck);
 					lastAction = $"Resized buffers. Contents preserved: {preservationCheck.Mismatches == 0}";
 					statusRequiresRefresh = true;
 				}
@@ -361,7 +372,9 @@ unsafe class LocalDynamicVertexBufferTest {
 				cameraController.Progress(dt);
 
 				compositor.RenderAll();
-			}
+
+				return !loop.Input.UserQuitRequested && !loop.Input.KeyboardAndMouse.KeyWasPressedThisIteration(KeyboardOrMouseKey.Escape);
+			});
 		}
 		finally {
 			DestroyViewsAndInstances();

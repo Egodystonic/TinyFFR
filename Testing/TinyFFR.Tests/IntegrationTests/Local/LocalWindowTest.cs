@@ -7,7 +7,7 @@ using Egodystonic.TinyFFR.Factory.Local;
 
 namespace Egodystonic.TinyFFR;
 
-[TestFixture, Explicit]
+[TestFixture, Explicit, IgnoredOnWeb("Needs a real desktop window to move, resize and make fullscreen.")]
 class LocalWindowTest {
 	[SetUp]
 	public void SetUpTest() { }

@@ -110,7 +110,7 @@ class LocalAnimationTest {
 	}
 
 	[Test]
-	public void Execute() {
+	public async Task Execute() {
 		using var factory = new LocalTinyFfrFactory();
 		TestRepeatNodeNames(factory);
 		TestSynthesizedMesh(factory);
@@ -184,9 +184,8 @@ class LocalAnimationTest {
 			);
 		}
 
-		using var loop = factory.ApplicationLoopBuilder.CreateLoop(60);
-		while (!loop.Input.UserQuitRequested && !loop.Input.KeyboardAndMouse.KeyWasPressedThisIteration(KeyboardOrMouseKey.Escape)) {
-			var deltaTime = loop.IterateOnce().AsDeltaTime();
+		await factory.ApplicationLoopBuilder.RunTestLoopAsync((frameTime, loop) => {
+			var deltaTime = frameTime.AsDeltaTime();
 			
 			if (loop.Input.KeyboardAndMouse.KeyWasPressedThisIteration(KeyboardOrMouseKey.Space)) {
 				boundingBoxesOn = false;
@@ -372,6 +371,8 @@ class LocalAnimationTest {
 			light.ConeDirection = camera.ViewDirection;
 			
 			renderer.Render();
-		}
+
+			return !loop.Input.UserQuitRequested && !loop.Input.KeyboardAndMouse.KeyWasPressedThisIteration(KeyboardOrMouseKey.Escape);
+		}, 60);
 	}
 }

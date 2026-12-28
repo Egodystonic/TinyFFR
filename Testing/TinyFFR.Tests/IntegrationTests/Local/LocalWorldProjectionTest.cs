@@ -9,6 +9,7 @@ using Egodystonic.TinyFFR.Environment.Local;
 using Egodystonic.TinyFFR.Factory.Local;
 using Egodystonic.TinyFFR.Rendering;
 using Egodystonic.TinyFFR.World;
+using Egodystonic.TinyFFR.Testing;
 
 namespace Egodystonic.TinyFFR;
 
@@ -25,7 +26,7 @@ class LocalWorldProjectionTest {
 	public void TearDownTest() { }
 
 	[Test]
-	public void Execute() {
+	public async Task Execute() {
 		using var factory = new LocalTinyFfrFactory();
 		var display = factory.DisplayDiscoverer.Primary!.Value;
 		using var window = factory.WindowBuilder.CreateWindow(display, title: "World Projection Test");
@@ -92,11 +93,10 @@ class LocalWorldProjectionTest {
 		compositor.Add(pipRenderer, RenderCompositionType.Standard);
 		compositor.Add(pipHudRenderer, RenderCompositionType.RetainPreviousScenes);
 
-		using var loop = factory.ApplicationLoopBuilder.CreateLoop();
 		var orbitAngle = 0f;
 		var orbitPaused = false;
-		while (!loop.Input.UserQuitRequested && !loop.Input.KeyboardAndMouse.KeyWasPressedThisIteration(KeyboardOrMouseKey.Escape)) {
-			var dt = loop.IterateOnce().AsDeltaTime();
+		await factory.ApplicationLoopBuilder.RunTestLoopAsync((frameTime, loop) => {
+			var dt = frameTime.AsDeltaTime();
 			var kbm = loop.Input.KeyboardAndMouse;
 
 			if (kbm.KeyWasPressedThisIteration(KeyboardOrMouseKey.P)) {
@@ -131,7 +131,9 @@ class LocalWorldProjectionTest {
 				$"World Projection Test ({camera.ProjectionType}) | Target near-plane coord: {(nearPlaneCoord is { } npc ? $"{npc.X:N2}, {npc.Y:N2}" : "off-screen")} | " +
 				$"FPS: {loop.FramesPerSecondRecentAverage:N0}"
 			);
-		}
+
+			return !loop.Input.UserQuitRequested && !loop.Input.KeyboardAndMouse.KeyWasPressedThisIteration(KeyboardOrMouseKey.Escape);
+		});
 
 		scene.Remove(beacon);
 		scene.Remove(target);

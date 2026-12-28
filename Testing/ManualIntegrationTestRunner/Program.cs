@@ -1,11 +1,7 @@
 ﻿using System.Globalization;
-using System.Reflection;
 using Egodystonic.TinyFFR;
-using NUnit.Framework;
 
-var tests = typeof(GlobalSetup).Assembly.GetTypes()
-	.Where(t => t.GetCustomAttribute<ExplicitAttribute>() != null)
-	.ToArray();
+var tests = IntegrationTestCatalog.FindAll();
 
 Console.WriteLine("Select test to run (or 'q' to quit):");
 
@@ -23,31 +19,10 @@ Console.WriteLine(testType.Name);
 Console.WriteLine("=================================");
 Console.WriteLine();
 
-var testInstance = Activator.CreateInstance(testType);
-
 Console.WriteLine($"> {nameof(GlobalSetup)}.{nameof(GlobalSetup.TestSetup)}()");
 new GlobalSetup().TestSetup();
 Console.WriteLine();
 
-var setupMethod = testType.GetMethods().SingleOrDefault(m => m.GetCustomAttribute<SetUpAttribute>() != null);
-if (setupMethod != null) {
-	Console.WriteLine($"> {setupMethod.Name}()");
-	setupMethod.Invoke(testInstance, Array.Empty<object>());
-	Console.WriteLine();
-}
-
-var testMethods = testType.GetMethods().Where(m => m.GetCustomAttribute<TestAttribute>() != null).ToArray();
-foreach (var testMethod in testMethods) {
-	Console.WriteLine($"> {testMethod.Name}()");
-	testMethod.Invoke(testInstance, Array.Empty<object>());
-	Console.WriteLine();
-}
-
-var teardownMethod = testType.GetMethods().SingleOrDefault(m => m.GetCustomAttribute<TearDownAttribute>() != null);
-if (teardownMethod != null) {
-	Console.WriteLine($"> {teardownMethod.Name}()");
-	teardownMethod.Invoke(testInstance, Array.Empty<object>());
-	Console.WriteLine();
-}
+await IntegrationTestCatalog.RunAsync(testType);
 
 Console.WriteLine("Done!");

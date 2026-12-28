@@ -1,101 +1,58 @@
-using System.Net.Http;
-using System.Runtime.InteropServices.JavaScript;
+using System.Reflection;
 using System.Runtime.Versioning;
 using Egodystonic.TinyFFR;
-using Egodystonic.TinyFFR.Assets.Materials;
-using Egodystonic.TinyFFR.Assets.Meshes;
-using Egodystonic.TinyFFR.Environment.Input;
-using Egodystonic.TinyFFR.Factory.Local;
-using Egodystonic.TinyFFR.Rendering;
-using Egodystonic.TinyFFR.Threading;
+using Egodystonic.TinyFFR.Environment;
+using Egodystonic.TinyFFR.Environment.Local;
+using Egodystonic.TinyFFR.Testing;
 using Egodystonic.TinyFFR.Web;
-using Egodystonic.TinyFFR.World;
 
 namespace TinyFFR.Tests.Integrations.Web;
 
 [SupportedOSPlatform("browser")]
 static class Program {
-	const string FileSystemModelPath = "models/BoxTextured.glb";
-	const string HttpModelPath = "models/EmissiveStrengthTest.glb";
-	static readonly Rotation CubeRotationPerSec = new Rotation(60f, Direction.Up) + new Rotation(25f, Direction.Right);
-
 	public static async Task Main() {
-		var pageUri = new Uri(JSHost.GlobalThis.GetPropertyAsJSObject("location")!.GetPropertyAsString("href")!);
-		using var httpClient = new HttpClient { BaseAddress = pageUri };
-		var httpModelBytes = await httpClient.GetByteArrayAsync(HttpModelPath);
+		await TestSite.InitializeAsync();
+		Console.SetOut(new TestSiteLogWriter());
+		CommonTestAssets.RemoteAssetFetcher = RemoteTestAssets.Fetch;
+		TestLoopExtensions.LoopRunner = RunWebLoop;
 
-		using var factory = new LocalTinyFfrFactory();
-		using var window = factory.WindowBuilder.CreateWindow(factory.DisplayDiscoverer.Primary ?? throw new InvalidOperationException("No display connected!"));
-		using var scene = factory.SceneBuilder.CreateScene();
-		using var camera = factory.CameraBuilder.CreateCamera(initialPosition: (0f, 0.6f, -5f));
-		using var light = factory.LightBuilder.CreatePointLight(position: (0.5f, 2f, -3f));
-		scene.Add(light);
-		scene.SetBackdrop(BuiltInSceneBackdrop.Clouds);
+		var tests = IntegrationTestCatalog.FindAll().OrderBy(t => t.Name, StringComparer.Ordinal).ToArray();
+		foreach (var test in tests) TestSite.AddTest(test.Name, GetIgnoreReason(test) ?? "");
 
-		using var mesh = factory.MeshBuilder.CreateCuboid(new Cuboid(1f));
-		using var chequerboardMap = factory.TextureBuilder.CreateColorMap(TexturePattern.Chequerboard<ColorVect>(StandardColor.Maroon, StandardColor.White), includeAlpha: false);
-		using var blendMap = factory.TextureBuilder.CreateColorMap(StandardColor.Blue, includeAlpha: false);
-		using var absorptionTransmissionMap = factory.TextureBuilder.CreateAbsorptionTransmissionMap();
-		using var absorptionBlendMap = factory.TextureBuilder.CreateAbsorptionTransmissionMap(absorption: StandardColor.Green);
+		var requestedTestName = TestSite.GetRequestedTestName();
+		if (requestedTestName == null) return;
 
-		using var standardMaterial = factory.MaterialBuilder.CreateStandardMaterial(chequerboardMap, enablePerInstanceEffects: true);
-		using var fullRefractionMaterial = factory.MaterialBuilder.CreateTransmissiveMaterial(chequerboardMap, absorptionTransmissionMap, TransmissiveMaterialQuality.FullReflectionsAndRefraction, enablePerInstanceEffects: true);
-		using var skyboxRefractionMaterial = factory.MaterialBuilder.CreateTransmissiveMaterial(chequerboardMap, absorptionTransmissionMap, TransmissiveMaterialQuality.SkyboxOnlyReflectionsAndRefraction, enablePerInstanceEffects: true);
+		var requestedTest = Array.Find(tests, t => t.Name.Equals(requestedTestName, StringComparison.OrdinalIgnoreCase));
+		if (requestedTest == null) {
+			TestSite.SetStatus("failed", $"There is no test named '{requestedTestName}'.");
+			return;
+		}
+		if (GetIgnoreReason(requestedTest) is { } ignoreReason) {
+			TestSite.SetStatus("ignored", $"Not run in a browser: {ignoreReason}");
+			return;
+		}
 
-		using var standardCube = factory.ObjectBuilder.CreateModelInstance(mesh, standardMaterial, initialPosition: (-2.2f, 1f, 0f), name: "Standard Effects Cube");
-		using var fullRefractionCube = factory.ObjectBuilder.CreateModelInstance(mesh, fullRefractionMaterial, initialPosition: (0f, 1f, 0f), name: "Full Refraction Cube");
-		using var skyboxRefractionCube = factory.ObjectBuilder.CreateModelInstance(mesh, skyboxRefractionMaterial, initialPosition: (2.2f, 1f, 0f), name: "Skybox Refraction Cube");
-		ModelInstance[] cubes = [standardCube, fullRefractionCube, skyboxRefractionCube];
-		foreach (var cube in cubes) scene.Add(cube);
+		TestSite.SetStatus("running", "Running");
+		try {
+			await IntegrationTestCatalog.RunAsync(requestedTest);
+			TestSite.SetStatus("done", "Done");
+		}
+		catch (Exception e) {
+			Console.WriteLine(e);
+			TestSite.SetStatus("failed", $"Failed: {e.GetType().Name}: {e.Message}");
+		}
+	}
 
-		standardCube.MaterialEffects!.Value.SetBlendTexture(MaterialEffectMapType.Color, blendMap);
-		fullRefractionCube.MaterialEffects!.Value.SetBlendTexture(MaterialEffectMapType.AbsorptionTransmission, absorptionBlendMap);
-		skyboxRefractionCube.MaterialEffects!.Value.SetBlendTexture(MaterialEffectMapType.AbsorptionTransmission, absorptionBlendMap);
+	static string? GetIgnoreReason(Type test) => test.GetCustomAttribute<IgnoredOnWebAttribute>()?.Reason;
 
-		using var fileSystemModel = factory.AssetLoader.LoadBundledAsset(FileSystemModelPath);
-		using var fileSystemInstances = factory.ObjectBuilder.CreateModelInstances(fileSystemModel, initialPosition: (-1.1f, -0.8f, 0f), initialScaling: fileSystemModel.CalculateScalingForSize((1f, 1f, 1f)));
-		scene.Add(fileSystemInstances);
-
-		using var httpModel = factory.AssetLoader.LoadBundledAsset(httpModelBytes, "glb");
-		using var httpInstances = factory.ObjectBuilder.CreateModelInstances(httpModel, initialPosition: (1.1f, -0.8f, 0f), initialScaling: httpModel.CalculateScalingForSize((1f, 1f, 1f)));
-		scene.Add(httpInstances);
-
-		using var renderer = factory.RendererBuilder.CreateRenderer(scene, camera, window);
-
-		TinyFfrAsyncOperation<PixelPickResult?>? pendingPick = null;
-		TinyFfrAsyncOperation? pendingScreenshot = null;
-		var elapsedSeconds = 0f;
-		var pickCoord = XYPair<int>.Zero;
-
-		await factory.ApplicationLoopBuilder.StartWebBrowserUiLoopAsync((deltaTime, input) => {
-			elapsedSeconds += (float) deltaTime.TotalSeconds;
-			var blendDistance = MathF.Sin(elapsedSeconds) * 0.5f + 0.5f;
-			foreach (var cube in cubes) {
-				cube.RotateBy(CubeRotationPerSec * deltaTime.AsDeltaTime());
-				var effects = cube.MaterialEffects!.Value;
-				effects.SetTransform(new Transform2D(translation: (elapsedSeconds * 0.1f, 0f), scaling: (2f, 2f)));
-				effects.SetBlendDistance(cube == standardCube ? MaterialEffectMapType.Color : MaterialEffectMapType.AbsorptionTransmission, blendDistance);
-			}
-
-			if (pendingPick is null && input.KeyboardAndMouse.KeyWasPressedThisIteration(KeyboardOrMouseKey.MouseLeft)) {
-				pickCoord = input.KeyboardAndMouse.MouseCursorPosition;
-				pendingPick = renderer.PickModelInstanceFromRenderSurfaceAsync(pickCoord);
-			}
-			if (pendingPick is { IsCompleted: true } completedPick) {
-				_ = completedPick.GetResultAndDisposeOperation(TimeSpan.Zero, out var pickResult);
-				Console.WriteLine(pickResult is { } hit ? $"Picked '{hit.ModelInstance.GetNameAsNewStringObject()}' at {hit.Position} (cursor {pickCoord})." : $"Picked nothing (cursor {pickCoord}).");
-				pendingPick = null;
-			}
-
-			if (pendingScreenshot is null && input.KeyboardAndMouse.KeyWasPressedThisIteration(KeyboardOrMouseKey.S)) {
-				pendingScreenshot = renderer.CaptureScreenshotAsync((dimensions, texels) => Console.WriteLine($"Captured a {dimensions.X}x{dimensions.Y} screenshot ({texels.Length} texels)."));
-			}
-			if (pendingScreenshot is { IsCompleted: true } completedScreenshot) {
-				completedScreenshot.DisposeOperation();
-				pendingScreenshot = null;
-			}
-
-			renderer.Render();
-		});
+	static async Task RunWebLoop(ILocalApplicationLoopBuilder loopBuilder, Func<TimeSpan, ApplicationLoop, bool> tickCallback, int? frameRateCapHz) {
+		using var stopSource = new CancellationTokenSource();
+		await loopBuilder.StartWebBrowserUiLoopAsync(
+			(deltaTime, loop) => {
+				if (!tickCallback(deltaTime, loop)) stopSource.Cancel();
+			},
+			frameRateCapHz,
+			cancellationToken: stopSource.Token
+		);
 	}
 }

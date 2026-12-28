@@ -32,11 +32,11 @@ static class Program {
 		TinyFfrAsyncOperation<PixelPickResult?>? pendingPick = null;
 		TinyFfrAsyncOperation? pendingScreenshot = null;
 
-		await factory.ApplicationLoopBuilder.StartWebBrowserUiLoopAsync((deltaTime, input) => {
+		await factory.ApplicationLoopBuilder.StartWebBrowserUiLoopAsync((deltaTime, loop) => {
 			cube.RotateBy(CubeRotationPerSec * deltaTime.AsDeltaTime());
 
-			if (pendingPick is null && input.KeyboardAndMouse.KeyWasPressedThisIteration(KeyboardOrMouseKey.MouseLeft)) {
-				pendingPick = renderer.PickModelInstanceFromRenderSurfaceAsync(input.KeyboardAndMouse.MouseCursorPosition);
+			if (pendingPick is null && loop.Input.KeyboardAndMouse.KeyWasPressedThisIteration(KeyboardOrMouseKey.MouseLeft)) {
+				pendingPick = renderer.PickModelInstanceFromRenderSurfaceAsync(loop.Input.KeyboardAndMouse.MouseCursorPosition);
 			}
 			if (pendingPick is { IsCompleted: true } completedPick) {
 				_ = completedPick.GetResultAndDisposeOperation(TimeSpan.Zero, out var pickResult);
@@ -44,7 +44,7 @@ static class Program {
 				pendingPick = null;
 			}
 
-			if (pendingScreenshot is null && input.KeyboardAndMouse.KeyWasPressedThisIteration(KeyboardOrMouseKey.S)) {
+			if (pendingScreenshot is null && loop.Input.KeyboardAndMouse.KeyWasPressedThisIteration(KeyboardOrMouseKey.S)) {
 				pendingScreenshot = renderer.CaptureScreenshotAsync((dimensions, texels) => Console.WriteLine($"Captured a {dimensions.X}x{dimensions.Y} screenshot ({texels.Length} texels)."));
 			}
 			if (pendingScreenshot is { IsCompleted: true } completedScreenshot) {

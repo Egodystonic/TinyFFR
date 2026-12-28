@@ -11,6 +11,8 @@ public static class CommonTestAssets {
 	static Dictionary<string, string>? _preMappedAssetDict = null;
 	static string? _preFoundAssetFolder = null;
 
+	public static Func<string, string?>? RemoteAssetFetcher { get; set; } = null;
+
 	[MemberNotNull(nameof(_preFoundAssetFolder), nameof(_preMappedAssetDict))]
 	public static string FindAssetFolder() {
 		lock (_staticMutationLock) {
@@ -40,6 +42,10 @@ public static class CommonTestAssets {
 
 	public static string FindAsset(string filename) {
 		filename = filename.Replace('\\', '/');
+
+		if (RemoteAssetFetcher != null) {
+			return RemoteAssetFetcher(filename) ?? throw new InvalidOperationException($"Asset '{filename}' could not be fetched.");
+		}
 
 		lock (_staticMutationLock) {
 			if (_preMappedAssetDict == null) _ = FindAssetFolder();

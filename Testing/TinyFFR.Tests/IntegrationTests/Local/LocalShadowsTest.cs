@@ -28,8 +28,11 @@ class LocalShadowsTest {
 	[TearDown]
 	public void TearDownTest() { }
 
+	bool _quitRequested;
+
 	[Test]
-	public void Execute() {
+	public async Task Execute() {
+		_quitRequested = false;
 		using var factory = new LocalTinyFfrFactory();
 		var display = factory.DisplayDiscoverer.Primary!.Value;
 		using var window = factory.WindowBuilder.CreateWindow(display, title: "Local Shadows Test", size: (1920, 1080), position: (100, 100));
@@ -73,15 +76,13 @@ class LocalShadowsTest {
 		scene.Add(floor);
 
 		
-		using var loop = factory.ApplicationLoopBuilder.CreateLoop(60);
-
-		void ExecSubTest(Action<ILocalTinyFfrFactory, Scene, ApplicationLoop, Renderer, Camera> subTest) {
+		async Task ExecSubTest(Func<ILocalTinyFfrFactory, Scene, Renderer, Camera, Task> subTest) {
+			if (_quitRequested) return;
 			try {
 				camera.Position = new Location(HalfGridSize, HalfGridSize * 1.5f, -(GridSize + 1));
 				camera.HorizontalFieldOfView = 120f;
 				camera.LookAt(FloorPosition, Direction.Up);
-				loop.ResetTotalIteratedTime();
-				subTest(factory, scene, loop, renderer, camera);
+				await subTest(factory, scene, renderer, camera);
 			}
 			catch (Exception e) {
 				Console.WriteLine(e);
@@ -89,12 +90,12 @@ class LocalShadowsTest {
 			}
 		}
 
-		ExecSubTest(PointsInBoxes);
-		ExecSubTest(SpotlightRotating);
-		ExecSubTest(SpotlightsMoving);
-		ExecSubTest(DirectionalLongShadows);
-		ExecSubTest(DirectionalDynamic);
-		ExecSubTest(DoubleScene);
+		await ExecSubTest(PointsInBoxes);
+		await ExecSubTest(SpotlightRotating);
+		await ExecSubTest(SpotlightsMoving);
+		await ExecSubTest(DirectionalLongShadows);
+		await ExecSubTest(DirectionalDynamic);
+		await ExecSubTest(DoubleScene);
 
 		scene.Remove(floor);
 		foreach (var cube in cubeList) {
@@ -108,7 +109,7 @@ class LocalShadowsTest {
 		return totalTime.TotalSeconds >= timeFence.TotalSeconds && totalTime.TotalSeconds - deltaTime < timeFence.TotalSeconds;
 	}
 
-	void DirectionalLongShadows(ILocalTinyFfrFactory factory, Scene scene, ApplicationLoop loop, Renderer renderer, Camera camera) {
+	async Task DirectionalLongShadows(ILocalTinyFfrFactory factory, Scene scene, Renderer renderer, Camera camera) {
 		var lightBuilder = factory.LightBuilder;
 		using var directionalLight = lightBuilder.CreateDirectionalLight(
 			direction: new Location(0f, CubeSize, GridSize).DirectionTo(Location.Origin),
@@ -121,8 +122,8 @@ class LocalShadowsTest {
 		scene.Add(directionalLight);
 		renderer.SetQuality(new RenderQualityConfig() { ShadowQuality = Quality.VeryLow });
 
-		while (!loop.Input.UserQuitRequested && loop.TotalIteratedTime < TimeSpan.FromSeconds(9d)) {
-			var dt = (float) loop.IterateOnce().TotalSeconds;
+		await factory.ApplicationLoopBuilder.RunTestLoopAsync((frameTime, loop) => {
+			var dt = (float) frameTime.TotalSeconds;
 
 			directionalLight.RotateBy(4f % Direction.Down * dt);
 			directionalLight.Direction = (Location.Origin + directionalLight.Direction * -3f + Direction.Up * dt * 0.02f).DirectionTo(Location.Origin);
@@ -148,12 +149,15 @@ class LocalShadowsTest {
 			}
 
 			renderer.Render();
-		}
+
+			_quitRequested = loop.Input.UserQuitRequested;
+			return !_quitRequested && loop.TotalIteratedTime < TimeSpan.FromSeconds(9d);
+		}, 60);
 
 		scene.Remove(directionalLight);
 	}
 
-	void DirectionalDynamic(ILocalTinyFfrFactory factory, Scene scene, ApplicationLoop loop, Renderer renderer, Camera camera) {
+	async Task DirectionalDynamic(ILocalTinyFfrFactory factory, Scene scene, Renderer renderer, Camera camera) {
 		var lightBuilder = factory.LightBuilder;
 		using var directionalLight = lightBuilder.CreateDirectionalLight(
 			direction: new Direction(0.3f, -1f, 0.3f),
@@ -168,8 +172,8 @@ class LocalShadowsTest {
 
 		camera.Position = new Location(-HalfGridSize, HalfGridSize, -HalfGridSize);
 		camera.LookAt(Location.Origin);
-		while (!loop.Input.UserQuitRequested && loop.TotalIteratedTime < TimeSpan.FromSeconds(13d)) {
-			var dt = (float) loop.IterateOnce().TotalSeconds;
+		await factory.ApplicationLoopBuilder.RunTestLoopAsync((frameTime, loop) => {
+			var dt = (float) frameTime.TotalSeconds;
 
 			directionalLight.RotateBy(50f % Direction.Forward * dt * (directionalLight.Direction.Y > 0f ? 10f : 1f));
 			camera.Position = camera.Position.RotatedAroundOriginBy(-42f % Direction.Down * dt);
@@ -196,12 +200,15 @@ class LocalShadowsTest {
 			}
 
 			renderer.Render();
-		}
+
+			_quitRequested = loop.Input.UserQuitRequested;
+			return !_quitRequested && loop.TotalIteratedTime < TimeSpan.FromSeconds(13d);
+		}, 60);
 
 		scene.Remove(directionalLight);
 	}
 
-	void PointsInBoxes(ILocalTinyFfrFactory factory, Scene scene, ApplicationLoop loop, Renderer renderer, Camera camera) {
+	async Task PointsInBoxes(ILocalTinyFfrFactory factory, Scene scene, Renderer renderer, Camera camera) {
 		var lightBuilder = factory.LightBuilder;
 		using var pointLightUpper = lightBuilder.CreatePointLight(
 			color: StandardColor.LightingSunRiseSet,
@@ -218,8 +225,8 @@ class LocalShadowsTest {
 		scene.Add(pointLightLower);
 		renderer.SetQuality(new RenderQualityConfig() { ShadowQuality = Quality.VeryLow });
 
-		while (!loop.Input.UserQuitRequested && loop.TotalIteratedTime < TimeSpan.FromSeconds(10d)) {
-			var dt = (float) loop.IterateOnce().TotalSeconds;
+		await factory.ApplicationLoopBuilder.RunTestLoopAsync((frameTime, loop) => {
+			var dt = (float) frameTime.TotalSeconds;
 
 			pointLightUpper.Position = pointLightUpper.Position.RotatedAroundOriginBy(90f % Direction.Down * dt);
 
@@ -247,13 +254,16 @@ class LocalShadowsTest {
 			}
 
 			renderer.Render();
-		}
+
+			_quitRequested = loop.Input.UserQuitRequested;
+			return !_quitRequested && loop.TotalIteratedTime < TimeSpan.FromSeconds(10d);
+		}, 60);
 
 		scene.Remove(pointLightUpper);
 		scene.Remove(pointLightLower);
 	}
 
-	void SpotlightRotating(ILocalTinyFfrFactory factory, Scene scene, ApplicationLoop loop, Renderer renderer, Camera camera) {
+	async Task SpotlightRotating(ILocalTinyFfrFactory factory, Scene scene, Renderer renderer, Camera camera) {
 		var lightBuilder = factory.LightBuilder;
 		using var spotlight = lightBuilder.CreateSpotLight(
 			color: StandardColor.LightingSunRiseSet,
@@ -274,8 +284,8 @@ class LocalShadowsTest {
 		scene.Add(overhead);
 		renderer.SetQuality(new RenderQualityConfig() { ShadowQuality = Quality.VeryLow });
 
-		while (!loop.Input.UserQuitRequested && loop.TotalIteratedTime < TimeSpan.FromSeconds(10d)) {
-			var dt = (float) loop.IterateOnce().TotalSeconds;
+		await factory.ApplicationLoopBuilder.RunTestLoopAsync((frameTime, loop) => {
+			var dt = (float) frameTime.TotalSeconds;
 
 			spotlight.RotateBy(90f % Direction.Down * dt);
 
@@ -303,13 +313,16 @@ class LocalShadowsTest {
 			}
 
 			renderer.Render();
-		}
+
+			_quitRequested = loop.Input.UserQuitRequested;
+			return !_quitRequested && loop.TotalIteratedTime < TimeSpan.FromSeconds(10d);
+		}, 60);
 
 		scene.Remove(overhead);
 		scene.Remove(spotlight);
 	}
 
-	void SpotlightsMoving(ILocalTinyFfrFactory factory, Scene scene, ApplicationLoop loop, Renderer renderer, Camera camera) {
+	async Task SpotlightsMoving(ILocalTinyFfrFactory factory, Scene scene, Renderer renderer, Camera camera) {
 		var lightBuilder = factory.LightBuilder;
 		using var spotlightA = lightBuilder.CreateSpotLight(
 			color: StandardColor.LightingSunRiseSet,
@@ -330,8 +343,8 @@ class LocalShadowsTest {
 		scene.Add(spotlightB);
 		renderer.SetQuality(new RenderQualityConfig() { ShadowQuality = Quality.VeryLow });
 
-		while (!loop.Input.UserQuitRequested && loop.TotalIteratedTime < TimeSpan.FromSeconds(10d)) {
-			var dt = (float) loop.IterateOnce().TotalSeconds;
+		await factory.ApplicationLoopBuilder.RunTestLoopAsync((frameTime, loop) => {
+			var dt = (float) frameTime.TotalSeconds;
 
 			spotlightA.Position = spotlightA.Position.RotatedAroundOriginBy(45f % Direction.Down * dt);
 			spotlightB.Position = spotlightB.Position.RotatedAroundOriginBy(45f % Direction.Down * dt);
@@ -360,13 +373,16 @@ class LocalShadowsTest {
 			}
 
 			renderer.Render();
-		}
+
+			_quitRequested = loop.Input.UserQuitRequested;
+			return !_quitRequested && loop.TotalIteratedTime < TimeSpan.FromSeconds(10d);
+		}, 60);
 
 		scene.Remove(spotlightA);
 		scene.Remove(spotlightB);
 	}
 
-	void DoubleScene(ILocalTinyFfrFactory factory, Scene scene, ApplicationLoop loop, Renderer renderer, Camera camera) {
+	async Task DoubleScene(ILocalTinyFfrFactory factory, Scene scene, Renderer renderer, Camera camera) {
 		var lightBuilder = factory.LightBuilder;
 		using var directionalLight = lightBuilder.CreateDirectionalLight(
 			direction: new Location(0f, CubeSize, GridSize).DirectionTo(Location.Origin),
@@ -393,8 +409,8 @@ class LocalShadowsTest {
 		directionalLight2.SetSunDiscParameters(new() { Scaling = 5f, FringingScaling = 5f });
 		scene2.Add(directionalLight2);
 
-		while (!loop.Input.UserQuitRequested && loop.TotalIteratedTime < TimeSpan.FromSeconds(4d)) {
-			var dt = (float) loop.IterateOnce().TotalSeconds;
+		await factory.ApplicationLoopBuilder.RunTestLoopAsync((frameTime, loop) => {
+			var dt = (float) frameTime.TotalSeconds;
 
 			directionalLight.RotateBy(8f % Direction.Down * dt);
 			directionalLight.Direction = (Location.Origin + directionalLight.Direction * -3f + Direction.Up * dt * 0.04f).DirectionTo(Location.Origin);
@@ -406,7 +422,10 @@ class LocalShadowsTest {
 
 			renderer.Render();
 			renderer2.Render();
-		}
+
+			_quitRequested = loop.Input.UserQuitRequested;
+			return !_quitRequested && loop.TotalIteratedTime < TimeSpan.FromSeconds(4d);
+		}, 60);
 
 		scene.Remove(directionalLight);
 		scene2.Remove(directionalLight2);
