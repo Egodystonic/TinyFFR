@@ -93,9 +93,13 @@ void printSurfaceConfiguration(wgpu::SurfaceConfiguration const& config,
                               : std::array{
                                     wgpu::TextureFormat::RGBA8Unorm,
                                     wgpu::TextureFormat::BGRA8Unorm };
-    auto const firstFoundColorFormat = std::find_first_of(expectedColorFormats.begin(),
-            expectedColorFormats.end(), availableFormats, availableFormats + availableFormatsCount);
-    FILAMENT_CHECK_POSTCONDITION(firstFoundColorFormat != expectedColorFormats.end())
+    // === Begin TinyFFR Alteration ===
+    // Follow the surface's own order of preference, because Firefox copies every frame through main memory in any other format
+    auto const availableFormatsEnd = availableFormats + availableFormatsCount;
+    auto const firstFoundColorFormat = std::find_first_of(availableFormats, availableFormatsEnd,
+            expectedColorFormats.begin(), expectedColorFormats.end());
+    FILAMENT_CHECK_POSTCONDITION(firstFoundColorFormat != availableFormatsEnd)
+    // === End TinyFFR Alteration ===
             << "Cannot find a suitable WebGPU swapchain "
             << (useSRGBColorSpace ? "sRGB" : "non-standard (e.g. linear) RGB") << " color format";
     return *firstFoundColorFormat;
