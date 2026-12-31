@@ -890,8 +890,6 @@ class WebAssetBakingTest {
 		for (var i = 0; i < entries.Length; ++i) bakedFileSizes[i] = -1L;
 
 		var allPendingOperations = new List<TinyFfrAsyncOperation>();
-		var entryPendingOperations = new List<TinyFfrAsyncOperation>();
-		var entryHasCompleted = new bool[entries.Length];
 		var entryElapsedMilliseconds = new double[entries.Length];
 
 		using var factory = new LocalTinyFfrFactory(assetBakeryConfig: new AssetBakeryConfig { Enabled = true });
@@ -916,7 +914,6 @@ class WebAssetBakingTest {
 
 		var currentPhase = LoadPhase.Normal;
 		var loadInProgress = false;
-		var loadStartTimestamp = 0L;
 
 		void RefreshMetrics() {
 			var metricsText = BuildMetricsText(currentPhase, entries, normalMilliseconds, prebakedMilliseconds, bakedFileSizes);
@@ -926,12 +923,11 @@ class WebAssetBakingTest {
 
 		void BeginPhaseLoad() {
 			for (var i = 0; i < entries.Length; ++i) {
-				entryHasCompleted[i] = false;
-				entryElapsedMilliseconds[i] = 0d;
+				var beginStartTimestamp = Stopwatch.GetTimestamp();
 				if (currentPhase == LoadPhase.Normal) entries[i].BeginLoadFromSource(factory);
 				else entries[i].BeginLoadFromBakedFile(factory, Path.Combine(bakedDir, entries[i].BakedFileName));
+				entryElapsedMilliseconds[i] = Stopwatch.GetElapsedTime(beginStartTimestamp).TotalMilliseconds;
 			}
-			loadStartTimestamp = Stopwatch.GetTimestamp();
 			loadInProgress = true;
 		}
 
@@ -962,23 +958,7 @@ class WebAssetBakingTest {
 			await factory.ApplicationLoopBuilder.RunTestLoopAsync((_, loop) => {
 				if (loadInProgress) {
 					allPendingOperations.Clear();
-					for (var i = 0; i < entries.Length; ++i) {
-						entryPendingOperations.Clear();
-						entries[i].AddPendingOperationsTo(entryPendingOperations);
-						allPendingOperations.AddRange(entryPendingOperations);
-
-						if (entryHasCompleted[i]) continue;
-						var entryIsComplete = true;
-						foreach (var op in entryPendingOperations) {
-							if (op.IsCompleted) continue;
-							entryIsComplete = false;
-							break;
-						}
-						if (!entryIsComplete) continue;
-
-						entryHasCompleted[i] = true;
-						entryElapsedMilliseconds[i] = Stopwatch.GetElapsedTime(loadStartTimestamp).TotalMilliseconds;
-					}
+					foreach (var entry in entries) entry.AddPendingOperationsTo(allPendingOperations);
 
 					var stats = TinyFfrAsyncOperation.GetCompletionStats(allPendingOperations);
 					statusDisplay.SetText(
