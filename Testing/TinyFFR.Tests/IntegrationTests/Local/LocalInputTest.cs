@@ -14,7 +14,7 @@ using Egodystonic.TinyFFR.Testing;
 
 namespace Egodystonic.TinyFFR;
 
-[TestFixture, Explicit, IgnoredOnWeb("Calls ApplicationLoop.IterateOnce(), which has to block the thread. See WebInputTest.")]
+[TestFixture, Explicit]
 class LocalInputTest {
 	[SetUp]
 	public void SetUpTest() { }
@@ -46,7 +46,11 @@ class LocalInputTest {
 
 		_numControllers = 0;
 		await loopBuilder.RunTestLoopAsync((_, loop) => {
+#if TFFR_WEB
+			afterLoop.TryIterateOnce(out _);
+#else
 			afterLoop.IterateOnce();
+#endif
 			renderer.Render();
 
 			HandleInput(loop.Input);
@@ -58,7 +62,11 @@ class LocalInputTest {
 			if (loop.Input.KeyboardAndMouse.KeyWasPressedThisIteration(KeyboardOrMouseKey.Space)) window.LockCursor = !window.LockCursor;
 			AssertInputStatesAreEqual(loop.Input, beforeLoop.Input);
 			AssertInputStatesAreEqual(loop.Input, afterLoop.Input);
+#if TFFR_WEB
+			beforeLoop.TryIterateOnce(out _);
+#else
 			beforeLoop.IterateOnce();
+#endif
 			return true;
 		}, 60);
 	}

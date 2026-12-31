@@ -199,17 +199,22 @@ class TinyFfrArrayPoolTest {
 
 	[Test]
 	public void ShouldDelegateBuffersLargerThanThresholdToArrayPoolShared() {
-		var elementCount = TinyFfrArrayPool.LargeBufferThresholdBytes / sizeof(int) * 4;
+		const int MaxAttemptsInCaseGarbageCollectionTrimsSharedPool = 10;
 
-		var array = TinyFfrArrayPool<int>.Shared.Rent(elementCount);
-		Assert.GreaterOrEqual(array.Length, elementCount);
-		TinyFfrArrayPool<int>.Shared.Return(array);
+		var arrayWasHeldBySharedPool = false;
+		for (var i = 0; i < MaxAttemptsInCaseGarbageCollectionTrimsSharedPool && !arrayWasHeldBySharedPool; ++i) {
+			var array = TinyFfrArrayPool<int>.Shared.Rent(LargeBufferLength);
+			Assert.GreaterOrEqual(array.Length, LargeBufferLength);
+			TinyFfrArrayPool<int>.Shared.Return(array);
 
-		TinyFfrArrayPool.ReleaseAllPooledMemory();
+			TinyFfrArrayPool.ReleaseAllPooledMemory();
 
-		var afterRelease = TinyFfrArrayPool<int>.Shared.Rent(elementCount);
-		Assert.That(afterRelease, Is.SameAs(array), "Large buffer was not held by ArrayPool<T>.Shared, so it is not being delegated.");
-		TinyFfrArrayPool<int>.Shared.Return(afterRelease);
+			var afterRelease = TinyFfrArrayPool<int>.Shared.Rent(LargeBufferLength);
+			arrayWasHeldBySharedPool = ReferenceEquals(afterRelease, array);
+			TinyFfrArrayPool<int>.Shared.Return(afterRelease);
+		}
+
+		Assert.IsTrue(arrayWasHeldBySharedPool, "Large buffer was not held by ArrayPool<T>.Shared, so it is not being delegated.");
 	}
 
 	[Test]

@@ -8,6 +8,7 @@
     <TinyFfrWebJsLibraryDir>$(MSBuildThisFileDirectory)../../../ThirdParty/build_output/web/emdawnwebgpu/</TinyFfrWebJsLibraryDir>
     <WasmBuildNative Condition="!Exists('$(TinyFfrWebNativeDir)')">false</WasmBuildNative>
     <TrimMode>partial</TrimMode>
+    <DefineConstants>$(DefineConstants);TFFR_WEB</DefineConstants>
     <NoWarn>
       $(NoWarn);
       NUnit2049;

@@ -456,18 +456,18 @@ class TextureUtilsTest {
 		const string Channels = "rgba";
 
 		var random = new Random(20261230);
-		TexelRgba32[] CreateRandomTexture(int count) {
-			var result = new TexelRgba32[count];
-			random.NextBytes(MemoryMarshal.AsBytes(result.AsSpan()));
+		TTexel[][] CreateRandomTextures<TTexel>(int texelCount) where TTexel : unmanaged {
+			var result = new TTexel[4][];
+			for (var i = 0; i < result.Length; ++i) {
+				result[i] = new TTexel[texelCount];
+				random.NextBytes(MemoryMarshal.AsBytes(result[i].AsSpan()));
+			}
 			return result;
 		}
 
-		var fullBuffers = Enumerable.Range(0, 4).Select(_ => CreateRandomTexture(MaxTexels)).ToArray();
-		var singleTexelBuffers = Enumerable.Range(0, 4).Select(_ => CreateRandomTexture(1)).ToArray();
-
-		void AssertCombination<TOut>(int numInputs, int singleTexelMask, int area, string combinationStr, TOut guard) where TOut : unmanaged, ITexel<TOut, byte> {
+		void AssertCombination<TIn, TOut>(TIn[][] fullBuffers, TIn[][] singleTexelBuffers, int numInputs, int singleTexelMask, int area, string combinationStr, TOut guard) where TIn : unmanaged, ITexel<TIn, byte> where TOut : unmanaged, ITexel<TOut, byte> {
 			var comboConf = new TextureCombinationConfig(combinationStr);
-			var buffers = new TexelRgba32[numInputs][];
+			var buffers = new TIn[numInputs][];
 			var dims = new XYPair<int>[numInputs];
 			for (var k = 0; k < numInputs; ++k) {
 				var isSingleTexel = (singleTexelMask & (1 << k)) != 0;
@@ -478,37 +478,45 @@ class TextureUtilsTest {
 			var destBuffer = new TOut[destArea + NumGuardTexels];
 			Array.Fill(destBuffer, guard);
 
-			if (numInputs == 2) TextureUtils.CombineTextures<TexelRgba32, TOut, byte>(buffers[0], dims[0], buffers[1], dims[1], comboConf, destBuffer);
-			else if (numInputs == 3) TextureUtils.CombineTextures<TexelRgba32, TOut, byte>(buffers[0], dims[0], buffers[1], dims[1], buffers[2], dims[2], comboConf, destBuffer);
-			else TextureUtils.CombineTextures<TexelRgba32, TOut, byte>(buffers[0], dims[0], buffers[1], dims[1], buffers[2], dims[2], buffers[3], dims[3], comboConf, destBuffer);
+			if (numInputs == 2) TextureUtils.CombineTextures<TIn, TOut, byte>(buffers[0], dims[0], buffers[1], dims[1], comboConf, destBuffer);
+			else if (numInputs == 3) TextureUtils.CombineTextures<TIn, TOut, byte>(buffers[0], dims[0], buffers[1], dims[1], buffers[2], dims[2], comboConf, destBuffer);
+			else TextureUtils.CombineTextures<TIn, TOut, byte>(buffers[0], dims[0], buffers[1], dims[1], buffers[2], dims[2], buffers[3], dims[3], comboConf, destBuffer);
 
-			var inputs = new TexelRgba32[numInputs];
+			var inputs = new TIn[numInputs];
 			for (var i = 0; i < destBuffer.Length; ++i) {
 				for (var k = 0; k < numInputs; ++k) inputs[k] = buffers[k][buffers[k].Length == 1 || i >= destArea ? 0 : i];
-				var expectation = i < destArea ? comboConf.SelectTexel<TexelRgba32, TOut, byte>(inputs) : guard;
-				if (!expectation.Equals(destBuffer[i])) Assert.Fail($"{typeof(TOut).Name}, '{combinationStr}', {numInputs} inputs, single-texel mask {singleTexelMask}, area {area}, texel {i}: expected {expectation} but was {destBuffer[i]}");
+				var expectation = i < destArea ? comboConf.SelectTexel<TIn, TOut, byte>(inputs) : guard;
+				if (!expectation.Equals(destBuffer[i])) Assert.Fail($"{typeof(TIn).Name} to {typeof(TOut).Name}, '{combinationStr}', {numInputs} inputs, single-texel mask {singleTexelMask}, area {area}, texel {i}: expected {expectation} but was {destBuffer[i]}");
 			}
 		}
 
-		for (var numInputs = 2; numInputs <= 4; ++numInputs) {
-			var numSelections = numInputs * Channels.Length;
-			for (var area = 1; area <= MaxTexels; ++area) {
-				for (var mask = 0; mask < (1 << numInputs); ++mask) {
-					for (var s = 0; s < numSelections; ++s) {
-						var selections = Enumerable.Range(0, 4)
-							.Select(o => (s + o * 5) % numSelections)
-							.Select(n => $"{Textures[n / Channels.Length]}{Channels[n % Channels.Length]}")
-							.ToArray();
-						var withAlpha = String.Concat(selections);
-						var withoutAlpha = String.Concat(selections.Take(3));
-						AssertCombination(numInputs, mask, area, withAlpha, new TexelRgba32(1, 2, 3, 4));
-						AssertCombination(numInputs, mask, area, withoutAlpha, new TexelRgba32(1, 2, 3, 4));
-						AssertCombination(numInputs, mask, area, withAlpha, new TexelRgb24(1, 2, 3));
-						AssertCombination(numInputs, mask, area, withoutAlpha, new TexelRgb24(1, 2, 3));
+		void AssertAllCombinations<TIn>() where TIn : unmanaged, ITexel<TIn, byte> {
+			var fullBuffers = CreateRandomTextures<TIn>(MaxTexels);
+			var singleTexelBuffers = CreateRandomTextures<TIn>(1);
+
+			for (var numInputs = 2; numInputs <= 4; ++numInputs) {
+				var numSelections = numInputs * Channels.Length;
+				for (var area = 1; area <= MaxTexels; ++area) {
+					for (var mask = 0; mask < (1 << numInputs); ++mask) {
+						for (var s = 0; s < numSelections; ++s) {
+							var selections = Enumerable.Range(0, 4)
+								.Select(o => (s + o * 5) % numSelections)
+								.Select(n => $"{Textures[n / Channels.Length]}{Channels[n % Channels.Length]}")
+								.ToArray();
+							var withAlpha = String.Concat(selections);
+							var withoutAlpha = String.Concat(selections.Take(3));
+							AssertCombination(fullBuffers, singleTexelBuffers, numInputs, mask, area, withAlpha, new TexelRgba32(1, 2, 3, 4));
+							AssertCombination(fullBuffers, singleTexelBuffers, numInputs, mask, area, withoutAlpha, new TexelRgba32(1, 2, 3, 4));
+							AssertCombination(fullBuffers, singleTexelBuffers, numInputs, mask, area, withAlpha, new TexelRgb24(1, 2, 3));
+							AssertCombination(fullBuffers, singleTexelBuffers, numInputs, mask, area, withoutAlpha, new TexelRgb24(1, 2, 3));
+						}
 					}
 				}
 			}
 		}
+
+		AssertAllCombinations<TexelRgba32>();
+		AssertAllCombinations<TexelRgb24>();
 	}
 
 	[Test]
@@ -516,12 +524,16 @@ class TextureUtilsTest {
 		var dimensions = new XYPair<int>(8, 8);
 		var complete = new TexelRgba32[dimensions.Area];
 		var tooSmall = new TexelRgba32[dimensions.Area - 1];
+		var completeRgb24 = new TexelRgb24[dimensions.Area];
+		var tooSmallRgb24 = new TexelRgb24[dimensions.Area - 1];
 		var comboConf = new TextureCombinationConfig("arbgaraa");
 
 		Assert.Catch(() => TextureUtils.CombineTextures(tooSmall, dimensions, complete, dimensions, comboConf, new TexelRgba32[dimensions.Area]));
 		Assert.Catch(() => TextureUtils.CombineTextures(complete, dimensions, tooSmall, dimensions, comboConf, new TexelRgba32[dimensions.Area]));
 		Assert.Catch(() => TextureUtils.CombineTextures(complete, dimensions, complete, dimensions, tooSmall, dimensions, comboConf, new TexelRgb24[dimensions.Area]));
 		Assert.Catch(() => TextureUtils.CombineTextures(complete, dimensions, complete, dimensions, complete, dimensions, tooSmall, dimensions, comboConf, new TexelRgb24[dimensions.Area]));
+		Assert.Catch(() => TextureUtils.CombineTextures(tooSmallRgb24, dimensions, completeRgb24, dimensions, comboConf, new TexelRgba32[dimensions.Area]));
+		Assert.Catch(() => TextureUtils.CombineTextures(completeRgb24, dimensions, tooSmallRgb24, dimensions, comboConf, new TexelRgb24[dimensions.Area]));
 	}
 
 	[Test]

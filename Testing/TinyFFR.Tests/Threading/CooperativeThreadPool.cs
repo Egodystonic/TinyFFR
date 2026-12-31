@@ -455,10 +455,10 @@ unsafe class CooperativeThreadPoolTest {
 			Thread.Sleep(unblockDelay);
 			for (var i = QueuedJobCount - 1; i >= 0; --i) context.Operations[i].SetResult(i);
 		}) { IsBackground = true };
-		unblocker.Start();
 
 		var cpuBefore = Process.GetCurrentProcess().TotalProcessorTime;
 		var wallStart = Stopwatch.GetTimestamp();
+		unblocker.Start();
 		((IPrimaryThreadDispatcher) pool).ExecutePendingCooperativeJobs(null);
 		var wallElapsed = Stopwatch.GetElapsedTime(wallStart);
 		var cpuElapsed = Process.GetCurrentProcess().TotalProcessorTime - cpuBefore;

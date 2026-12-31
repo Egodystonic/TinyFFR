@@ -20,8 +20,35 @@ using static Egodystonic.TinyFFR.ColorChannel;
 
 namespace Egodystonic.TinyFFR;
 
-[TestFixture, Explicit, IgnoredOnWeb("Loads textures that do not fit in browser memory. See WebAssetStreamingTest.")]
+[TestFixture, Explicit]
 class LocalAssetStreamingTest {
+#if TFFR_WEB
+	const int NumReclamationFrames = 5;
+	const string TexturedModelFile = "models/BoxTextured.glb";
+	const string ColorMapFile = "hex_metal/albedo.jpg";
+	const string OpenGlNormalMapFile = "ELCrate_Normal.png";
+	const string DirectXNormalMapFile = "ELCrate_Normal.png";
+	const string CombinedOrmMapFile = "ELCrate_Specular.png";
+	const string OcclusionMapFile = "ELCrate.png";
+	const string RoughnessMapFile = "ELCrate_Specular.png";
+	const string MetallicMapFile = "ELCrate_Normal.png";
+	const string AbsorptionMapFile = "ELCrate.png";
+	const string AnisotropyAngleMapFile = "ELCrate_Normal.png";
+	const string AnisotropyStrengthMapFile = "ELCrate_Specular.png";
+#else
+	const string TexturedModelFile = "models/DamagedHelmet.glb";
+	const string ColorMapFile = "brickwalltextures/brick_wall_001_diffuse_2k.jpg";
+	const string OpenGlNormalMapFile = "brickwalltextures/brick_wall_001_nor_gl_2k.jpg";
+	const string DirectXNormalMapFile = "hex_metal/norm_dx.png";
+	const string CombinedOrmMapFile = "brickwalltextures/brick_wall_001_arm_2k.jpg";
+	const string OcclusionMapFile = "aniso_metal/occlusion.jpg";
+	const string RoughnessMapFile = "aniso_metal/roughness.jpg";
+	const string MetallicMapFile = "aniso_metal/metallic.jpg";
+	const string AbsorptionMapFile = "stained_glass/inverted_absorption.jpg";
+	const string AnisotropyAngleMapFile = "aniso_metal/aniso_angle.jpg";
+	const string AnisotropyStrengthMapFile = "aniso_metal/aniso_strength.jpg";
+#endif
+
 	enum BakedKind { Mesh, ResourceGroup, BundledAsset, Model, Material, Texture, Font, BackdropTexture }
 
 	sealed record StreamingCase(
@@ -70,7 +97,7 @@ class LocalAssetStreamingTest {
 
 	[Test]
 	public async Task Execute() {
-		_testDir = TestUtils.SetUpCleanTestDir(nameof(LocalAssetStreamingTest));
+		_testDir = Path.GetFullPath(TestUtils.SetUpCleanTestDir(nameof(LocalAssetStreamingTest)));
 		await RunWithFreshFactory(BakedOutputFromDataLoadsMatchesFileLoads);
 		await RunWithFreshFactory(ReadApisFromDataMatchFileReads);
 		await RunWithFreshFactory(HdrPreprocessingFromDataMatchesFilePreprocessing);
@@ -115,9 +142,21 @@ class LocalAssetStreamingTest {
 		_factory = null!;
 	}
 
+#if TFFR_WEB
+	void ReclaimGpuResources() { }
+
+	Task ReclaimMemoryAsync() {
+		var numFramesRendered = 0;
+		return _factory.ApplicationLoopBuilder.RunTestLoopAsync((_, _) => {
+			_reclamationRenderer.Render();
+			return ++numFramesRendered < NumReclamationFrames;
+		});
+	}
+#else
 	void ReclaimGpuResources() {
 		for (var i = 0; i < 3; ++i) _reclamationRenderer.RenderAndWaitForGpu();
 	}
+#endif
 
 	async Task BakedOutputFromDataLoadsMatchesFileLoads() {
 		var failures = new List<string>();
@@ -128,6 +167,7 @@ class LocalAssetStreamingTest {
 		}
 
 		foreach (var c in cases) {
+			Console.WriteLine($"Checking {c.Name}...");
 			var controlMatched = false;
 			await RunCase(failures, c.Name, "sync control", () => {
 				c.SyncFileLoadAndBake(BakedPath("sync/file", c));
@@ -159,6 +199,9 @@ class LocalAssetStreamingTest {
 				await LoadBakedAndRebake(c.Kind, source, asData: true, isAsync: true, BakedPath("baked/async/data", c));
 				if (isRebakeable) CompareFiles(failures, $"{c.Name} [baked async file vs baked async data]", BakedPath("baked/async/file", c), BakedPath("baked/async/data", c));
 			});
+#if TFFR_WEB
+			foreach (var bakedFile in Directory.GetFiles(_testDir, c.Name + ".tinyffr", SearchOption.AllDirectories)) File.Delete(bakedFile);
+#endif
 		}
 
 		Console.WriteLine($"Checked {cases.Count} cases.");
@@ -166,9 +209,9 @@ class LocalAssetStreamingTest {
 	}
 
 	void ReadApisFromDataMatchFileReads() {
-		var helmetPath = CommonTestAssets.FindAsset("models/DamagedHelmet.glb");
-		var helmetData = File.ReadAllBytes(helmetPath);
-		Assert.AreEqual(L.ReadMeshMetadata(helmetPath), L.ReadMeshMetadata(helmetData, "glb"));
+		var texturedModelPath = CommonTestAssets.FindAsset(TexturedModelFile);
+		var texturedModelData = File.ReadAllBytes(texturedModelPath);
+		Assert.AreEqual(L.ReadMeshMetadata(texturedModelPath), L.ReadMeshMetadata(texturedModelData, "glb"));
 
 		var crateMeshPath = CommonTestAssets.FindAsset("ELCrate.obj");
 		var crateMeshData = File.ReadAllBytes(crateMeshPath);
@@ -331,29 +374,29 @@ class LocalAssetStreamingTest {
 				d => L.LoadMesh(d[0], ".gltf", "Box"),
 				p => L.LoadMeshAsync(p[0], "Box"),
 				d => L.LoadMeshAsync(d[0], "gltf", "Box")),
-			Case("bundle_damagedhelmet", BakedKind.BundledAsset, Bake, ["models/DamagedHelmet.glb"],
-				p => L.LoadBundledAsset(p[0], "Helmet"),
-				d => L.LoadBundledAsset(d[0], "glb", "Helmet"),
-				p => L.LoadBundledAssetAsync(p[0], "Helmet"),
-				d => L.LoadBundledAssetAsync(d[0], "glb", "Helmet")),
+			Case("bundle_textured_model", BakedKind.BundledAsset, Bake, [TexturedModelFile],
+				p => L.LoadBundledAsset(p[0], "Textured Model"),
+				d => L.LoadBundledAsset(d[0], "glb", "Textured Model"),
+				p => L.LoadBundledAssetAsync(p[0], "Textured Model"),
+				d => L.LoadBundledAssetAsync(d[0], "glb", "Textured Model")),
 			Case("bundle_box_selfcontained_gltf", BakedKind.BundledAsset, Bake, ["models/BoxTexturedSelfContained.gltf"],
 				p => L.LoadBundledAsset(p[0], "Box"),
 				d => L.LoadBundledAsset(d[0], "gltf", "Box"),
 				p => L.LoadBundledAssetAsync(p[0], "Box"),
 				d => L.LoadBundledAssetAsync(d[0], "gltf", "Box")),
-			Case("model_damagedhelmet", BakedKind.Model, BakeFirstModel, ["models/DamagedHelmet.glb"],
-				p => L.LoadBundledAsset(p[0], "Helmet"),
-				d => L.LoadBundledAsset(d[0], "glb", "Helmet"),
-				p => L.LoadBundledAssetAsync(p[0], "Helmet"),
-				d => L.LoadBundledAssetAsync(d[0], "glb", "Helmet")),
-			Case("material_damagedhelmet", BakedKind.Material, BakeFirstMaterial, ["models/DamagedHelmet.glb"],
-				p => L.LoadBundledAsset(p[0], "Helmet"),
-				d => L.LoadBundledAsset(d[0], "glb", "Helmet"),
-				p => L.LoadBundledAssetAsync(p[0], "Helmet"),
-				d => L.LoadBundledAssetAsync(d[0], "glb", "Helmet")),
+			Case("model_textured_model", BakedKind.Model, BakeFirstModel, [TexturedModelFile],
+				p => L.LoadBundledAsset(p[0], "Textured Model"),
+				d => L.LoadBundledAsset(d[0], "glb", "Textured Model"),
+				p => L.LoadBundledAssetAsync(p[0], "Textured Model"),
+				d => L.LoadBundledAssetAsync(d[0], "glb", "Textured Model")),
+			Case("material_textured_model", BakedKind.Material, BakeFirstMaterial, [TexturedModelFile],
+				p => L.LoadBundledAsset(p[0], "Textured Model"),
+				d => L.LoadBundledAsset(d[0], "glb", "Textured Model"),
+				p => L.LoadBundledAssetAsync(p[0], "Textured Model"),
+				d => L.LoadBundledAssetAsync(d[0], "glb", "Textured Model")),
 
 			TextureCase("tex_crate_png", "ELCrate.png", isColor: true, null),
-			TextureCase("tex_brick_jpg", "brickwalltextures/brick_wall_001_diffuse_2k.jpg", isColor: true, null),
+			TextureCase("tex_color_map_jpg", ColorMapFile, isColor: true, null),
 			TextureCase("tex_swatch_bmp", "swatch.bmp", isColor: false, null),
 			TextureCase("tex_swatch_alpha_png", "swatch_alpha.png", isColor: true, null),
 			TextureCase("tex_crate_compressed", "ELCrate.png", isColor: true, Quality.VeryLow),
@@ -383,7 +426,7 @@ class LocalAssetStreamingTest {
 				p => L.LoadCombinedTextureAsync(p[0], p[1], p[2], p[3], FourSourceCombination, TextureCreationConfig.ForDataTexture(TextureDataType.LinearData, "Combined4")),
 				d => L.LoadCombinedTextureAsync(d[0], d[1], d[2], d[3], FourSourceCombination, TextureCreationConfig.ForDataTexture(TextureDataType.LinearData, "Combined4"))),
 
-			Case("map_color", BakedKind.Texture, Bake, ["brickwalltextures/brick_wall_001_diffuse_2k.jpg"],
+			Case("map_color", BakedKind.Texture, Bake, [ColorMapFile],
 				p => L.LoadColorMap(p[0], null, "Color"),
 				d => L.LoadColorMap(d[0], name: "Color"),
 				p => L.LoadColorMapAsync(p[0], null, "Color"),
@@ -393,27 +436,27 @@ class LocalAssetStreamingTest {
 				d => L.LoadCanvasTexture(d[0], "Canvas"),
 				p => L.LoadCanvasTextureAsync(p[0], "Canvas"),
 				d => L.LoadCanvasTextureAsync(d[0], "Canvas")),
-			Case("map_normal_gl", BakedKind.Texture, Bake, ["brickwalltextures/brick_wall_001_nor_gl_2k.jpg"],
+			Case("map_normal_gl", BakedKind.Texture, Bake, [OpenGlNormalMapFile],
 				p => L.LoadNormalMap(p[0], false, null, "NormalGl"),
 				d => L.LoadNormalMap(d[0], name: "NormalGl"),
 				p => L.LoadNormalMapAsync(p[0], false, null, "NormalGl"),
 				d => L.LoadNormalMapAsync(d[0], name: "NormalGl")),
-			Case("map_normal_dx", BakedKind.Texture, Bake, ["hex_metal/norm_dx.png"],
+			Case("map_normal_dx", BakedKind.Texture, Bake, [DirectXNormalMapFile],
 				p => L.LoadNormalMap(p[0], true, null, "NormalDx"),
 				d => L.LoadNormalMap(d[0], true, name: "NormalDx"),
 				p => L.LoadNormalMapAsync(p[0], true, null, "NormalDx"),
 				d => L.LoadNormalMapAsync(d[0], true, name: "NormalDx")),
-			Case("map_orm", BakedKind.Texture, Bake, ["brickwalltextures/brick_wall_001_arm_2k.jpg"],
+			Case("map_orm", BakedKind.Texture, Bake, [CombinedOrmMapFile],
 				p => L.LoadOcclusionRoughnessMetallicMap(p[0], null, "Orm"),
 				d => L.LoadOcclusionRoughnessMetallicMap(d[0], name: "Orm"),
 				p => L.LoadOcclusionRoughnessMetallicMapAsync(p[0], null, "Orm"),
 				d => L.LoadOcclusionRoughnessMetallicMapAsync(d[0], name: "Orm")),
-			Case("map_orm_3", BakedKind.Texture, Bake, ["aniso_metal/occlusion.jpg", "aniso_metal/roughness.jpg", "aniso_metal/metallic.jpg"],
+			Case("map_orm_3", BakedKind.Texture, Bake, [OcclusionMapFile, RoughnessMapFile, MetallicMapFile],
 				p => L.LoadOcclusionRoughnessMetallicMap(p[0], p[1], p[2], null, "Orm3"),
 				d => L.LoadOcclusionRoughnessMetallicMap(d[0], d[1], d[2], name: "Orm3"),
 				p => L.LoadOcclusionRoughnessMetallicMapAsync(p[0], p[1], p[2], null, "Orm3"),
 				d => L.LoadOcclusionRoughnessMetallicMapAsync(d[0], d[1], d[2], name: "Orm3")),
-			Case("map_ormr_builtin_fallback", BakedKind.Texture, Bake, ["brickwalltextures/brick_wall_001_arm_2k.jpg"],
+			Case("map_ormr_builtin_fallback", BakedKind.Texture, Bake, [CombinedOrmMapFile],
 				p => L.LoadOcclusionRoughnessMetallicReflectanceMap(p[0], null, "Ormr"),
 				d => L.LoadOcclusionRoughnessMetallicReflectanceMap(d[0], name: "Ormr"),
 				p => L.LoadOcclusionRoughnessMetallicReflectanceMapAsync(p[0], null, "Ormr"),
@@ -428,17 +471,17 @@ class LocalAssetStreamingTest {
 				d => L.LoadOcclusionRoughnessMetallicReflectanceMap(d[0], name: "OrmrAlpha"),
 				p => L.LoadOcclusionRoughnessMetallicReflectanceMapAsync(p[0], null, "OrmrAlpha"),
 				d => L.LoadOcclusionRoughnessMetallicReflectanceMapAsync(d[0], name: "OrmrAlpha")),
-			Case("map_ormr_2", BakedKind.Texture, Bake, ["brickwalltextures/brick_wall_001_arm_2k.jpg", "white.bmp"],
+			Case("map_ormr_2", BakedKind.Texture, Bake, [CombinedOrmMapFile, "white.bmp"],
 				p => L.LoadOcclusionRoughnessMetallicReflectanceMap(p[0], p[1], null, "Ormr2"),
 				d => L.LoadOcclusionRoughnessMetallicReflectanceMap(d[0], d[1], name: "Ormr2"),
 				p => L.LoadOcclusionRoughnessMetallicReflectanceMapAsync(p[0], p[1], null, "Ormr2"),
 				d => L.LoadOcclusionRoughnessMetallicReflectanceMapAsync(d[0], d[1], name: "Ormr2")),
-			Case("map_ormr_4", BakedKind.Texture, Bake, ["aniso_metal/occlusion.jpg", "aniso_metal/roughness.jpg", "aniso_metal/metallic.jpg", "white.bmp"],
+			Case("map_ormr_4", BakedKind.Texture, Bake, [OcclusionMapFile, RoughnessMapFile, MetallicMapFile, "white.bmp"],
 				p => L.LoadOcclusionRoughnessMetallicReflectanceMap(p[0], p[1], p[2], p[3], null, "Ormr4"),
 				d => L.LoadOcclusionRoughnessMetallicReflectanceMap(d[0], d[1], d[2], d[3], name: "Ormr4"),
 				p => L.LoadOcclusionRoughnessMetallicReflectanceMapAsync(p[0], p[1], p[2], p[3], null, "Ormr4"),
 				d => L.LoadOcclusionRoughnessMetallicReflectanceMapAsync(d[0], d[1], d[2], d[3], name: "Ormr4")),
-			Case("map_at_builtin_fallback", BakedKind.Texture, Bake, ["stained_glass/inverted_absorption.jpg"],
+			Case("map_at_builtin_fallback", BakedKind.Texture, Bake, [AbsorptionMapFile],
 				p => L.LoadAbsorptionTransmissionMap(p[0], true, null, "At"),
 				d => L.LoadAbsorptionTransmissionMap(d[0], true, name: "At"),
 				p => L.LoadAbsorptionTransmissionMapAsync(p[0], true, null, "At"),
@@ -448,7 +491,7 @@ class LocalAssetStreamingTest {
 				d => L.LoadAbsorptionTransmissionMap(d[0], true, name: "AtAlpha"),
 				p => L.LoadAbsorptionTransmissionMapAsync(p[0], true, null, "AtAlpha"),
 				d => L.LoadAbsorptionTransmissionMapAsync(d[0], true, name: "AtAlpha")),
-			Case("map_at_2", BakedKind.Texture, Bake, ["stained_glass/inverted_absorption.jpg", "white.bmp"],
+			Case("map_at_2", BakedKind.Texture, Bake, [AbsorptionMapFile, "white.bmp"],
 				p => L.LoadAbsorptionTransmissionMap(p[0], p[1], false, null, "At2"),
 				d => L.LoadAbsorptionTransmissionMap(d[0], d[1], false, name: "At2"),
 				p => L.LoadAbsorptionTransmissionMapAsync(p[0], p[1], false, null, "At2"),
@@ -468,37 +511,37 @@ class LocalAssetStreamingTest {
 				d => L.LoadEmissiveMap(d[0], d[1], name: "Emissive2"),
 				p => L.LoadEmissiveMapAsync(p[0], p[1], null, "Emissive2"),
 				d => L.LoadEmissiveMapAsync(d[0], d[1], name: "Emissive2")),
-			Case("map_aniso_vector_builtin_fallback", BakedKind.Texture, Bake, ["aniso_metal/aniso_angle.jpg"],
+			Case("map_aniso_vector_builtin_fallback", BakedKind.Texture, Bake, [AnisotropyAngleMapFile],
 				p => L.LoadAnisotropyMapVectorFormatted(p[0], (ColorChannel?) null, null, "AnisoVector"),
 				d => L.LoadAnisotropyMapVectorFormatted(d[0], (ColorChannel?) null, name: "AnisoVector"),
 				p => L.LoadAnisotropyMapVectorFormattedAsync(p[0], (ColorChannel?) null, null, "AnisoVector"),
 				d => L.LoadAnisotropyMapVectorFormattedAsync(d[0], (ColorChannel?) null, name: "AnisoVector")),
-			Case("map_aniso_vector_b", BakedKind.Texture, Bake, ["aniso_metal/aniso_angle.jpg"],
+			Case("map_aniso_vector_b", BakedKind.Texture, Bake, [AnisotropyAngleMapFile],
 				p => L.LoadAnisotropyMapVectorFormatted(p[0], B, null, "AnisoVectorB"),
 				d => L.LoadAnisotropyMapVectorFormatted(d[0], B, name: "AnisoVectorB"),
 				p => L.LoadAnisotropyMapVectorFormattedAsync(p[0], B, null, "AnisoVectorB"),
 				d => L.LoadAnisotropyMapVectorFormattedAsync(d[0], B, name: "AnisoVectorB")),
-			Case("map_aniso_vector_2", BakedKind.Texture, Bake, ["aniso_metal/aniso_angle.jpg", "aniso_metal/aniso_strength.jpg"],
+			Case("map_aniso_vector_2", BakedKind.Texture, Bake, [AnisotropyAngleMapFile, AnisotropyStrengthMapFile],
 				p => L.LoadAnisotropyMapVectorFormatted(p[0], p[1], null, "AnisoVector2"),
 				d => L.LoadAnisotropyMapVectorFormatted(d[0], d[1], name: "AnisoVector2"),
 				p => L.LoadAnisotropyMapVectorFormattedAsync(p[0], p[1], null, "AnisoVector2"),
 				d => L.LoadAnisotropyMapVectorFormattedAsync(d[0], d[1], name: "AnisoVector2")),
-			Case("map_aniso_radial", BakedKind.Texture, Bake, ["aniso_metal/aniso_angle.jpg"],
+			Case("map_aniso_radial", BakedKind.Texture, Bake, [AnisotropyAngleMapFile],
 				p => L.LoadAnisotropyMapRadialAngleFormatted(p[0], Orientation2D.Right, AnisotropyRadialAngleRange.ZeroTo360, true, G, null, "AnisoRadial"),
 				d => L.LoadAnisotropyMapRadialAngleFormatted(d[0], Orientation2D.Right, AnisotropyRadialAngleRange.ZeroTo360, true, G, name: "AnisoRadial"),
 				p => L.LoadAnisotropyMapRadialAngleFormattedAsync(p[0], Orientation2D.Right, AnisotropyRadialAngleRange.ZeroTo360, true, G, null, "AnisoRadial"),
 				d => L.LoadAnisotropyMapRadialAngleFormattedAsync(d[0], Orientation2D.Right, AnisotropyRadialAngleRange.ZeroTo360, true, G, name: "AnisoRadial")),
-			Case("map_aniso_radial_2", BakedKind.Texture, Bake, ["aniso_metal/aniso_angle.jpg", "aniso_metal/aniso_strength.jpg"],
+			Case("map_aniso_radial_2", BakedKind.Texture, Bake, [AnisotropyAngleMapFile, AnisotropyStrengthMapFile],
 				p => L.LoadAnisotropyMapRadialAngleFormatted(p[0], p[1], Orientation2D.Up, AnisotropyRadialAngleRange.ZeroTo360, false, null, "AnisoRadial2"),
 				d => L.LoadAnisotropyMapRadialAngleFormatted(d[0], d[1], Orientation2D.Up, AnisotropyRadialAngleRange.ZeroTo360, false, name: "AnisoRadial2"),
 				p => L.LoadAnisotropyMapRadialAngleFormattedAsync(p[0], p[1], Orientation2D.Up, AnisotropyRadialAngleRange.ZeroTo360, false, null, "AnisoRadial2"),
 				d => L.LoadAnisotropyMapRadialAngleFormattedAsync(d[0], d[1], Orientation2D.Up, AnisotropyRadialAngleRange.ZeroTo360, false, name: "AnisoRadial2")),
-			Case("map_clearcoat", BakedKind.Texture, Bake, ["brickwalltextures/brick_wall_001_arm_2k.jpg"],
+			Case("map_clearcoat", BakedKind.Texture, Bake, [CombinedOrmMapFile],
 				p => L.LoadClearCoatMap(p[0], null, "ClearCoat"),
 				d => L.LoadClearCoatMap(d[0], name: "ClearCoat"),
 				p => L.LoadClearCoatMapAsync(p[0], null, "ClearCoat"),
 				d => L.LoadClearCoatMapAsync(d[0], name: "ClearCoat")),
-			Case("map_clearcoat_2", BakedKind.Texture, Bake, ["aniso_metal/metallic.jpg", "aniso_metal/roughness.jpg"],
+			Case("map_clearcoat_2", BakedKind.Texture, Bake, [MetallicMapFile, RoughnessMapFile],
 				p => L.LoadClearCoatMap(p[0], p[1], null, "ClearCoat2"),
 				d => L.LoadClearCoatMap(d[0], d[1], name: "ClearCoat2"),
 				p => L.LoadClearCoatMapAsync(p[0], p[1], null, "ClearCoat2"),
@@ -685,20 +728,23 @@ class LocalAssetStreamingTest {
 		Assert.Fail($"Expected {typeof(TException).Name} but nothing was thrown.");
 	}
 
-	static Task RunCase(List<string> failures, string caseName, string stage, Action action) {
+	Task RunCase(List<string> failures, string caseName, string stage, Action action) {
 		return RunCase(failures, caseName, stage, () => {
 			action();
 			return Task.CompletedTask;
 		});
 	}
 
-	static async Task RunCase(List<string> failures, string caseName, string stage, Func<Task> action) {
+	async Task RunCase(List<string> failures, string caseName, string stage, Func<Task> action) {
 		try {
 			await action();
 		}
 		catch (Exception e) {
 			failures.Add($"{caseName} [{stage}] threw {e}");
 		}
+#if TFFR_WEB
+		await ReclaimMemoryAsync();
+#endif
 	}
 
 	static void CompareFiles(List<string> failures, string description, string expectedPath, string actualPath) {

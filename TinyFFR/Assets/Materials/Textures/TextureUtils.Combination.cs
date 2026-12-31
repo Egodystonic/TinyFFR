@@ -1127,9 +1127,11 @@ public static partial class TextureUtils {
 		const int MaxSources = 4;
 		const int TexelsPerVector = 4;
 		const int BytesPerVector = 16;
+		const int MinRgb24TexelsPerVector = (BytesPerVector + TexelRgb24.TexelSizeBytes - 1) / TexelRgb24.TexelSizeBytes;
 		const byte UnusedByte = Byte.MaxValue;
 
-		if (typeof(TIn) != typeof(TexelRgba32)) return 0;
+		var inputIsRgb24 = typeof(TIn) == typeof(TexelRgb24);
+		if (!inputIsRgb24 && typeof(TIn) != typeof(TexelRgba32)) return 0;
 		var outputIsRgb24 = typeof(TOut) == typeof(TexelRgb24);
 		if (!outputIsRgb24 && typeof(TOut) != typeof(TexelRgba32)) return 0;
 
@@ -1139,17 +1141,17 @@ public static partial class TextureUtils {
 		if (cIsFullSize && cBuffer.Length < area) return 0;
 		if (dIsFullSize && dBuffer.Length < area) return 0;
 
-		var minTexelsRemaining = outputIsRgb24 ? (BytesPerVector + TexelRgb24.TexelSizeBytes - 1) / TexelRgb24.TexelSizeBytes : TexelsPerVector;
+		var minTexelsRemaining = inputIsRgb24 || outputIsRgb24 ? MinRgb24TexelsPerVector : TexelsPerVector;
 		if (area < minTexelsRemaining) return 0;
 
 		var selectionBytes = stackalloc byte[MaxSources * BytesPerVector];
 		new Span<byte>(selectionBytes, MaxSources * BytesPerVector).Fill(UnusedByte);
-		AddSelection(selectionBytes, combinationConfig.OutputTextureXRedChannelSource, 0);
-		AddSelection(selectionBytes, combinationConfig.OutputTextureYGreenChannelSource, 1);
-		AddSelection(selectionBytes, combinationConfig.OutputTextureZBlueChannelSource, 2);
-		var constantBits = Vector128<byte>.Zero;
-		if (combinationConfig.OutputTextureWAlphaChannelSource is { } alphaSource) AddSelection(selectionBytes, alphaSource, 3);
-		else constantBits = Vector128.Create(0xFF000000U).AsByte();
+		var inputTexelSizeBytes = sizeof(TIn);
+		_ = TryAddSelection(selectionBytes, combinationConfig.OutputTextureXRedChannelSource, 0, inputTexelSizeBytes);
+		_ = TryAddSelection(selectionBytes, combinationConfig.OutputTextureYGreenChannelSource, 1, inputTexelSizeBytes);
+		_ = TryAddSelection(selectionBytes, combinationConfig.OutputTextureZBlueChannelSource, 2, inputTexelSizeBytes);
+		var outputAlphaIsSelected = combinationConfig.OutputTextureWAlphaChannelSource is { } alphaSource && TryAddSelection(selectionBytes, alphaSource, 3, inputTexelSizeBytes);
+		var constantBits = outputAlphaIsSelected ? Vector128<byte>.Zero : Vector128.Create(0xFF000000U).AsByte();
 
 		var aSelection = Vector128.Load(selectionBytes);
 		var bSelection = Vector128.Load(selectionBytes + BytesPerVector);
@@ -1157,19 +1159,19 @@ public static partial class TextureUtils {
 		var dSelection = Vector128.Load(selectionBytes + BytesPerVector * 3);
 		var rgb24Packing = Vector128.Create((byte) 0, 1, 2, 4, 5, 6, 8, 9, 10, 12, 13, 14, UnusedByte, UnusedByte, UnusedByte, UnusedByte);
 
-		var repeatedTexels = stackalloc TIn[MaxSources * TexelsPerVector];
-		new Span<TIn>(repeatedTexels, TexelsPerVector).Fill(aIsFullSize ? default : aBuffer[0]);
-		new Span<TIn>(repeatedTexels + TexelsPerVector, TexelsPerVector).Fill(bIsFullSize ? default : bBuffer[0]);
-		new Span<TIn>(repeatedTexels + TexelsPerVector * 2, TexelsPerVector).Fill(cIsFullSize || cBuffer.IsEmpty ? default : cBuffer[0]);
-		new Span<TIn>(repeatedTexels + TexelsPerVector * 3, TexelsPerVector).Fill(dIsFullSize || dBuffer.IsEmpty ? default : dBuffer[0]);
+		var repeatedTexels = stackalloc TIn[MaxSources * MinRgb24TexelsPerVector];
+		new Span<TIn>(repeatedTexels, MinRgb24TexelsPerVector).Fill(aIsFullSize ? default : aBuffer[0]);
+		new Span<TIn>(repeatedTexels + MinRgb24TexelsPerVector, MinRgb24TexelsPerVector).Fill(bIsFullSize ? default : bBuffer[0]);
+		new Span<TIn>(repeatedTexels + MinRgb24TexelsPerVector * 2, MinRgb24TexelsPerVector).Fill(cIsFullSize || cBuffer.IsEmpty ? default : cBuffer[0]);
+		new Span<TIn>(repeatedTexels + MinRgb24TexelsPerVector * 3, MinRgb24TexelsPerVector).Fill(dIsFullSize || dBuffer.IsEmpty ? default : dBuffer[0]);
 
 		var numCombined = 0;
 		fixed (TIn* aFixed = aBuffer, bFixed = bBuffer, cFixed = cBuffer, dFixed = dBuffer)
 		fixed (TOut* destination = destinationBuffer) {
 			var aSource = aIsFullSize ? aFixed : repeatedTexels;
-			var bSource = bIsFullSize ? bFixed : repeatedTexels + TexelsPerVector;
-			var cSource = cIsFullSize ? cFixed : repeatedTexels + TexelsPerVector * 2;
-			var dSource = dIsFullSize ? dFixed : repeatedTexels + TexelsPerVector * 3;
+			var bSource = bIsFullSize ? bFixed : repeatedTexels + MinRgb24TexelsPerVector;
+			var cSource = cIsFullSize ? cFixed : repeatedTexels + MinRgb24TexelsPerVector * 2;
+			var dSource = dIsFullSize ? dFixed : repeatedTexels + MinRgb24TexelsPerVector * 3;
 			var aStep = aIsFullSize ? TexelsPerVector : 0;
 			var bStep = bIsFullSize ? TexelsPerVector : 0;
 			var cStep = cIsFullSize ? TexelsPerVector : 0;
@@ -1192,16 +1194,18 @@ public static partial class TextureUtils {
 		}
 		return numCombined;
 
-		static void AddSelection(byte* selectionBytes, TextureCombinationSource source, int outputChannelIndex) {
+		static bool TryAddSelection(byte* selectionBytes, TextureCombinationSource source, int outputChannelIndex, int inputTexelSizeBytes) {
 			var sourceChannelIndex = source.SourceChannel switch {
 				R => 0,
 				G => 1,
 				B => 2,
 				_ => 3
 			};
+			if (sourceChannelIndex >= inputTexelSizeBytes) return false;
 			for (var t = 0; t < TexelsPerVector; ++t) {
-				selectionBytes[(int) source.SourceTexture * BytesPerVector + t * TexelRgba32.TexelSizeBytes + outputChannelIndex] = (byte) (t * TexelRgba32.TexelSizeBytes + sourceChannelIndex);
+				selectionBytes[(int) source.SourceTexture * BytesPerVector + t * TexelRgba32.TexelSizeBytes + outputChannelIndex] = (byte) (t * inputTexelSizeBytes + sourceChannelIndex);
 			}
+			return true;
 		}
 	}
 	#endregion

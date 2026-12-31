@@ -18,8 +18,13 @@ using static Egodystonic.TinyFFR.ColorChannel;
 
 namespace Egodystonic.TinyFFR;
 
-[TestFixture, Explicit, IgnoredOnWeb("Loads models that are too large and slow for a browser. See WebAsyncLoadingTest.")]
+[TestFixture, Explicit]
 class LocalAsyncLoadingTest {
+#if TFFR_WEB
+	const Quality BackdropQuality = Quality.VeryLow;
+#else
+	const Quality BackdropQuality = Quality.Standard;
+#endif
 	static readonly TimeSpan AsyncTimeout = TimeSpan.FromSeconds(60d);
 
 	static string CrateColorFile => CommonTestAssets.FindAsset("ELCrate.png");
@@ -45,9 +50,13 @@ class LocalAsyncLoadingTest {
 		("CompareRoughness.glb", 1f),
 		("CompareMetallic.glb", 1f),
 		("MetalRoughSpheres.glb", 1f),
+#if !TFFR_WEB
 		("CompareAmbientOcclusion.glb", 1f),
+#endif
 		("AnisotropyStrengthTest.glb", 1f),
+#if !TFFR_WEB
 		("AnisotropyDiscTest.glb", 1f),
+#endif
 		("EmissiveStrengthTest.glb", 1f),
 		("TransmissionTest.glb", 1f),
 		("CompareTransmission.glb", 1f),
@@ -55,6 +64,7 @@ class LocalAsyncLoadingTest {
 		("AttenuationTest.glb", 1f),
 		("CompareIor.glb", 1f),
 		("ClearCoatTest.glb", 1f),
+#if !TFFR_WEB
 		("BarramundiFish.glb", 1f),
 		("Avocado.glb", 1f),
 		("DamagedHelmet.glb", 1f),
@@ -69,6 +79,7 @@ class LocalAsyncLoadingTest {
 		("showcase_ChronographWatch.glb", 1f),
 		("showcase_CommercialRefrigerator.glb", 1f),
 		("NodePerformanceTest.glb", 1f),
+#endif
 		("SimpleSkin.gltf", 1f),
 		("RiggedSimple.glb", 0.25f),
 		("RiggedFigure.glb", 1f),
@@ -103,6 +114,14 @@ class LocalAsyncLoadingTest {
 		await RunInteractiveTest();
 	}
 
+	static void AssertBoundingBoxesEquivalent(PositionedCuboid expected, PositionedCuboid actual, string message) {
+#if TFFR_WEB
+		Assert.IsTrue(expected.Equals(actual, 1E-6f), message);
+#else
+		Assert.AreEqual(expected, actual, message);
+#endif
+	}
+
 	static string FormatProgressBar(int completed, int total) {
 		// const int BarWidth = 24;
 		// var filled = total <= 0 ? 0 : (int) MathF.Round(BarWidth * (completed / (float) total));
@@ -118,7 +137,7 @@ class LocalAsyncLoadingTest {
 		using var cameraController = camera.CreateController<InspectorCameraController>();
 		using var light = factory.LightBuilder.CreateSpotLight(position: camera.Position, coneDirection: camera.ViewDirection, highQuality: true, brightness: 0f);
 		using var sunlight = factory.LightBuilder.CreateDirectionalLight(castsShadows: true);
-		using var backdrop = factory.AssetLoader.LoadBackdropTexture(CommonTestAssets.FindAsset(KnownTestAsset.CloudsHdr));
+		using var backdrop = factory.AssetLoader.LoadBackdropTexture(CommonTestAssets.FindAsset(KnownTestAsset.CloudsHdr), BackdropQuality);
 		using var scene = factory.SceneBuilder.CreateScene(backdrop);
 		using var sceneRenderer = factory.RendererBuilder.CreateRenderer(scene, camera, window);
 		sceneRenderer.SetQuality(new RenderQualityConfig(BuiltInQualityConfiguration.Ultra));
@@ -148,16 +167,21 @@ class LocalAsyncLoadingTest {
 		var loadedCount = 0;
 		var failedCount = 0;
 
-		// Everything is dispatched up front; the point of the test is that the loop below stays
-		// responsive while all of it streams in on worker threads.
-		for (var i = 0; i < fileCount; ++i) {
+		var dispatchedCount = 0;
+
+		void DispatchNextLoad() {
+			var i = dispatchedCount++;
 			ops[i] = factory.AssetLoader.LoadBundledAssetAsync(
 				CommonTestAssets.FindAsset("models/" + InteractiveTestFiles[i].Filename),
 				new ModelCreationConfig {
 					MeshConfig = new() { LinearRescalingFactor = InteractiveTestFiles[i].ScalingFactor },
 					TextureConfig = new() { 
 						DataType = TextureDataType.ColorSrgb, 
+#if TFFR_WEB
+						CompressionQuality = null
+#else
 						CompressionQuality = InteractiveTestFiles[i].Filename.Equals("NodePerformanceTest.glb", StringComparison.Ordinal) ? null : Quality.Low
+#endif
 					}
 				},
 				new ModelReadConfig {
@@ -166,7 +190,13 @@ class LocalAsyncLoadingTest {
 				}
 			);
 		}
+
+#if !TFFR_WEB
+		// Everything is dispatched up front; the point of the test is that the loop below stays
+		// responsive while all of it streams in on worker threads.
+		while (dispatchedCount < fileCount) DispatchNextLoad();
 		Console.WriteLine($"Dispatched {fileCount} asynchronous model loads.");
+#endif
 
 		var currentIndex = -1;
 		var curAnimIndex = 0;
@@ -219,6 +249,8 @@ class LocalAsyncLoadingTest {
 			var deltaTime = frameTime.AsDeltaTime();
 			var somethingCompleted = false;
 
+			if (dispatchedCount < fileCount) DispatchNextLoad();
+
 			for (var i = 0; i < fileCount; ++i) {
 				if (ops[i] is not { } op || !op.IsCompleted) continue;
 				ops[i] = null;
@@ -242,6 +274,7 @@ class LocalAsyncLoadingTest {
 			if (somethingCompleted || textRefreshTimer <= 0f) {
 				textRefreshTimer = 0.25f;
 				var doneCount = loadedCount + failedCount;
+				if (somethingCompleted && doneCount == fileCount) Console.WriteLine($"Finished loading: {loadedCount} succeeded, {failedCount} failed.");
 				progressText.SetText(
 					$"{FormatProgressBar(doneCount, fileCount)}  {doneCount} / {fileCount} loaded" +
 					(failedCount > 0 ? $"  ({failedCount} failed)" : "") +
@@ -587,7 +620,7 @@ class LocalAsyncLoadingTest {
 			DescribeMesh("sync ", loader, syncMesh);
 			DescribeMesh("async", loader, asyncMesh);
 
-			Assert.AreEqual(syncMesh.BoundingBox, asyncMesh.BoundingBox, $"{file}: bounding boxes differ.");
+			AssertBoundingBoxesEquivalent(syncMesh.BoundingBox, asyncMesh.BoundingBox, $"{file}: bounding boxes differ.");
 
 			var syncAnims = syncMesh.Animations.Select(a => a.GetNameAsNewStringObject()).ToList();
 			var asyncAnims = asyncMesh.Animations.Select(a => a.GetNameAsNewStringObject()).ToList();
@@ -657,7 +690,7 @@ class LocalAsyncLoadingTest {
 		Assert.AreEqual(expected.ResourceCount, actual.ResourceCount, $"{label}: total resource count differs.");
 
 		for (var i = 0; i < expected.Meshes.Count; ++i) {
-			Assert.AreEqual(expected.Meshes[i].BoundingBox, actual.Meshes[i].BoundingBox, $"{label}: mesh {i} bounding box differs.");
+			AssertBoundingBoxesEquivalent(expected.Meshes[i].BoundingBox, actual.Meshes[i].BoundingBox, $"{label}: mesh {i} bounding box differs.");
 			Assert.AreEqual(expected.Meshes[i].GetNameAsNewStringObject(), actual.Meshes[i].GetNameAsNewStringObject(), $"{label}: mesh {i} name differs.");
 			Assert.AreEqual(expected.Meshes[i].Animations.Count(), actual.Meshes[i].Animations.Count(), $"{label}: mesh {i} animation count differs.");
 			Assert.AreEqual(expected.Meshes[i].Skeleton.Nodes.Count(), actual.Meshes[i].Skeleton.Nodes.Count(), $"{label}: mesh {i} skeleton node count differs.");

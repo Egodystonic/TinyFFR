@@ -23,8 +23,14 @@ using Egodystonic.TinyFFR.World;
 
 namespace Egodystonic.TinyFFR;
 
-[TestFixture, Explicit, IgnoredOnWeb("Calls ApplicationLoop.IterateOnce(), which has to block the thread. See WebResourceDisposalTest.")]
+[TestFixture, Explicit]
 class LocalResourceDisposalTest {
+#if TFFR_WEB
+	const Quality BackdropQuality = Quality.VeryLow;
+#else
+	const Quality BackdropQuality = Quality.Standard;
+#endif
+
 	char[] _nameDestinationBuffer = null!;
 
 	[SetUp]
@@ -71,7 +77,9 @@ class LocalResourceDisposalTest {
 			v => _ = v.Input,
 			v => _ = v.TimeUntilNextIteration,
 			v => _ = v.TotalIteratedTime,
+#if !TFFR_WEB
 			v => _ = v.IterateOnce(),
+#endif
 			v => _ = v.TryIterateOnce(out _)
 		};
 		AssertUseAfterDisposalThrowsException(loopBuilder.CreateLoop(), objectIsAlreadyDisposed: false, loopActions);
@@ -279,7 +287,7 @@ class LocalResourceDisposalTest {
 			v => v.Remove(modelInstance)
 		};
 		AssertUseAfterDisposalThrowsException(sceneBuilder.CreateScene(), objectIsAlreadyDisposed: false, sceneActions);
-		var cubemap = factory.AssetLoader.LoadBackdropTexture(CommonTestAssets.FindAsset(KnownTestAsset.CloudsHdr));
+		var cubemap = factory.AssetLoader.LoadBackdropTexture(CommonTestAssets.FindAsset(KnownTestAsset.CloudsHdr), BackdropQuality);
 		var cubemapActions = new Action<BackdropTexture>[] {
 			v => _ = v.Handle,
 			v => _ = v.GetNameAsNewStringObject(),
@@ -288,7 +296,7 @@ class LocalResourceDisposalTest {
 			v => _ = v.SkyboxTextureHandle,
 			v => _ = v.IndirectLightingTextureHandle,
 		};
-		AssertUseAfterDisposalThrowsException(factory.AssetLoader.LoadBackdropTexture(CommonTestAssets.FindAsset(KnownTestAsset.CloudsHdr)), objectIsAlreadyDisposed: false, cubemapActions);
+		AssertUseAfterDisposalThrowsException(factory.AssetLoader.LoadBackdropTexture(CommonTestAssets.FindAsset(KnownTestAsset.CloudsHdr), BackdropQuality), objectIsAlreadyDisposed: false, cubemapActions);
 		var rendererBuilder = factory.RendererBuilder;
 		var renderer = rendererBuilder.CreateRenderer(scene, camera, window);
 		var rendererActions = new Action<Renderer>[] {
