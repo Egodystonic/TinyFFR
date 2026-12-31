@@ -58,6 +58,7 @@ bool isTransientUsage(wgpu::TextureUsage usage) {
 }
 
 // === Begin TinyFFR Alteration ===
+// WebGPU only allows transient attachments on 2D textures with one layer and one mip level
 bool canUseTransientAttachment(wgpu::Device const& device, SamplerType const samplerType,
         uint8_t const levels, uint32_t const depth) {
     return supportsTransientAttachment(device) && samplerType == SamplerType::SAMPLER_2D
@@ -208,6 +209,7 @@ WebGPUTexture::WebGPUTexture(const SamplerType samplerType, const uint8_t levels
               mMipmapGenerationStrategy == MipmapGenerationStrategy::SPD_COMPUTE_PASS,
               mMipmapGenerationStrategy == MipmapGenerationStrategy::RENDER_PASS,
               // === Begin TinyFFR Alteration ===
+              // Only request transient usage for textures that WebGPU allows it on
               canUseTransientAttachment(device, samplerType, levels, depth)) },
       mViewUsage{ fToWGPUTextureUsage(usage, format, samples, false, false,
               canUseTransientAttachment(device, samplerType, levels, depth)) },
@@ -411,7 +413,10 @@ void WebGPUTexture::createMsaaSidecarTextureIfNotAlreadyCreated(const uint8_t sa
         .size = {
             .width = mTexture.GetWidth(),
             .height = mTexture.GetHeight(),
-            .depthOrArrayLayers = mTexture.GetDepthOrArrayLayers(),
+            // === Begin TinyFFR Alteration ===
+            // WebGPU multisampled textures can only have one layer
+            .depthOrArrayLayers = 1,
+            // === End TinyFFR Alteration ===
         },
         .format = mTexture.GetFormat(),
         .mipLevelCount = mTexture.GetMipLevelCount(),
@@ -438,10 +443,13 @@ wgpu::TextureView WebGPUTexture::makeMsaaSidecarTextureViewIfTextureSidecarExist
     const wgpu::TextureViewDescriptor descriptor{
         .label = "msaa_sidecar_texture_view",
         .format = mViewFormat,
-        .dimension = mDimension,
+        // === Begin TinyFFR Alteration ===
+        // The multisampled texture always has one layer, so its view must be 2D and start at layer 0
+        .dimension = wgpu::TextureViewDimension::e2D,
         .baseMipLevel = mipLevel,
         .mipLevelCount = 1,
-        .baseArrayLayer = arrayLayer,
+        .baseArrayLayer = 0,
+        // === End TinyFFR Alteration ===
         .arrayLayerCount = 1,
         .aspect = mAspect,
         .usage = mViewUsage,

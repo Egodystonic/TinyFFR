@@ -6,11 +6,10 @@ using System.Reflection;
 namespace Egodystonic.TinyFFR;
 
 static class IntegrationTestCatalog {
-	public static Type[] FindAll() {
-		return typeof(IntegrationTestCatalog).Assembly.GetTypes()
-			.Where(t => t.GetCustomAttribute<ExplicitAttribute>() != null)
-			.ToArray();
-	}
+	public static Type[] FindAllForDesktop() => FindAll().Where(t => t.GetCustomAttribute<WebOnlyAttribute>() == null).ToArray();
+	public static Type[] FindAllForWeb() => FindAll().ToArray();
+
+	static IEnumerable<Type> FindAll() => typeof(IntegrationTestCatalog).Assembly.GetTypes().Where(t => t.GetCustomAttribute<ExplicitAttribute>() != null);
 
 	public static async Task RunAsync(Type testType) {
 		var testInstance = Activator.CreateInstance(testType)!;

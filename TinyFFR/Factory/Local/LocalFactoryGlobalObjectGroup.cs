@@ -29,6 +29,7 @@ sealed class LocalFactoryGlobalObjectGroup {
 	public bool InHeadlessEnvironment { get; }
 	public bool InBrowserEnvironment { get; }
 	public bool PrimaryThreadStallingSupported => !InBrowserEnvironment;
+	public bool CompressedTexturesMustBeBlockAligned => InBrowserEnvironment;
 
 	public IJobExecutionFacade SynchronousWorkScheduler => IJobExecutionFacade.Synchronous;
 	public IJobExecutionFacade ThreadPoolWorkScheduler => _threadPool;

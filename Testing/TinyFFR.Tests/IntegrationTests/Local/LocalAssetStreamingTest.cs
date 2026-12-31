@@ -20,7 +20,7 @@ using static Egodystonic.TinyFFR.ColorChannel;
 
 namespace Egodystonic.TinyFFR;
 
-[TestFixture, Explicit]
+[TestFixture, Explicit, IgnoredOnWeb("Loads textures that do not fit in browser memory. See WebAssetStreamingTest.")]
 class LocalAssetStreamingTest {
 	enum BakedKind { Mesh, ResourceGroup, BundledAsset, Model, Material, Texture, Font, BackdropTexture }
 

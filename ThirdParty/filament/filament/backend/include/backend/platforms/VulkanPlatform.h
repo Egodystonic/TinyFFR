@@ -273,6 +273,7 @@ public:
      */
     virtual ExtensionSet getRequiredInstanceExtensions() { return {}; }
     // === Begin TinyFFR Alteration ===
+    // Lets TinyFFR request the extra device extensions needed to share textures with UI frameworks
     virtual ExtensionSet getRequiredDeviceExtensions() { return {}; }
     // === End TinyFFR Alteration ===
 

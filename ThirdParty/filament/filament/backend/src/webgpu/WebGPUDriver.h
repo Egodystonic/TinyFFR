@@ -80,6 +80,7 @@ private:
             ShaderLanguage preferredLanguage) const noexcept final;
     [[nodiscard]] wgpu::Sampler makeSampler(SamplerParams const& params);
     // === Begin TinyFFR Alteration ===
+    // Reclaim staging buffers during bulk uploads instead of only at the end of the frame
     void throttleStagingBufferGrowth();
     // === End TinyFFR Alteration ===
     [[nodiscard]] static wgpu::AddressMode fWrapModeToWAddressMode(const filament::backend::SamplerWrapMode& fUsage);
@@ -125,6 +126,7 @@ private:
     WebGPUSwapChain* mSwapChain = nullptr;
     uint64_t mNextFakeHandle = 1;
     // === Begin TinyFFR Alteration ===
+    // Counts uploads since staging buffers were last reclaimed
     uint32_t mBufferUpdatesSinceStagingReclaim = 0;
     // === End TinyFFR Alteration ===
     wgpu::TextureView mSwapChainView = nullptr;
@@ -154,7 +156,10 @@ private:
     struct DescriptorSetBindingInfo{
         wgpu::BindGroup bindGroup;
         size_t offsetCount;
-        backend::DescriptorSetOffsetArray offsets;
+        // === Begin TinyFFR Alteration ===
+        // Owns the offsets, as DescriptorSetOffsetArray points to command stream memory that is reused in large frames
+        std::array<uint32_t, MAX_DESCRIPTOR_COUNT> offsets;
+        // === End TinyFFR Alteration ===
     };
     std::array<DescriptorSetBindingInfo,MAX_DESCRIPTOR_SET_COUNT> mCurrentDescriptorSets;
 

@@ -119,6 +119,7 @@ bool PlatformEGL::isOpenGL() const noexcept {
 PlatformEGL::ExternalImageEGL::~ExternalImageEGL() = default;
 
 // === Begin TinyFFR Alteration ===
+// OpenGL VSync toggle; not compiled at present, kept in case the OpenGL backend returns
 static int vsyncParameter = 0;
 // === End TinyFFR Alteration ===
 
@@ -132,6 +133,7 @@ void PlatformEGL::setEglDisplay(EGLDisplay display) noexcept {
 
 Driver* PlatformEGL::createDriver(void* sharedContext, const DriverConfig& driverConfig) {
     // === Begin TinyFFR Alteration ===
+    // OpenGL VSync toggle; not compiled at present, kept in case the OpenGL backend returns
     vsyncParameter = driverConfig.disableVsync ? 0 : 1;
     // === End TinyFFR Alteration ===
 
@@ -944,6 +946,7 @@ EGLBoolean PlatformEGL::EGL::makeCurrent(EGLContext const context, EGLSurface co
             mCurrentReadSurface = readSurface;
             mCurrentContext = context;
             // === Begin TinyFFR Alteration ===
+            // OpenGL VSync toggle; not compiled at present, kept in case the OpenGL backend returns
             eglSwapInterval(mEGLDisplay, vsyncParameter);
             // === End TinyFFR Alteration ===
         }

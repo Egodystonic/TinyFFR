@@ -81,12 +81,14 @@ class TransformManager;
 
 #ifndef FILAMENT_PER_RENDER_PASS_ARENA_SIZE_IN_MB
 // === Begin TinyFFR Alteration ===
+// Larger default for complex scenes; TinyFFR normally overrides it at runtime through Engine::Config
 #    define FILAMENT_PER_RENDER_PASS_ARENA_SIZE_IN_MB 100
 // === End TinyFFR Alteration ===
 #endif
 
 #ifndef FILAMENT_PER_FRAME_COMMANDS_SIZE_IN_MB
 // === Begin TinyFFR Alteration ===
+// Larger default for complex scenes; TinyFFR normally overrides it at runtime through Engine::Config
 #    define FILAMENT_PER_FRAME_COMMANDS_SIZE_IN_MB 50
 // === End TinyFFR Alteration ===
 #endif
@@ -97,6 +99,7 @@ class TransformManager;
 
 #ifndef FILAMENT_COMMAND_BUFFER_SIZE_IN_MB
 // === Begin TinyFFR Alteration ===
+// Larger default for complex scenes; TinyFFR normally overrides it at runtime through Engine::Config
 #    define FILAMENT_COMMAND_BUFFER_SIZE_IN_MB (FILAMENT_MIN_COMMAND_BUFFERS_SIZE_IN_MB * 10)
 // === End TinyFFR Alteration ===
 #endif
@@ -449,6 +452,7 @@ public:
         bool assertNativeWindowIsValid = false;
 
         // === Begin TinyFFR Alteration ===
+        // Carries TinyFFR's VSync choice and swapchain recreation callback, which Filament has no options for
         bool disableVsync = false;
         UTILS_NULLABLE backend::swapchain_recreation_notify_delegate swapchainRecreationHintCallback = nullptr;
         // === End TinyFFR Alteration ===
@@ -1294,6 +1298,7 @@ public:
     void flush();
 
     // === Begin TinyFFR Alteration ===
+    // Runs a callback on the driver thread in command order, so TinyFFR can swap in imported surfaces safely
     void tffrEnqueueBackendCallback(void (* UTILS_NONNULL callback)(void* UTILS_NULLABLE), void* UTILS_NULLABLE userData) noexcept;
     // === End TinyFFR Alteration ===
 

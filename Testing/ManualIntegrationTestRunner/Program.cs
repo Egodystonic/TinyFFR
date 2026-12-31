@@ -1,7 +1,7 @@
 ﻿using System.Globalization;
 using Egodystonic.TinyFFR;
 
-var tests = IntegrationTestCatalog.FindAll();
+var tests = IntegrationTestCatalog.FindAllForDesktop();
 
 Console.WriteLine("Select test to run (or 'q' to quit):");
 

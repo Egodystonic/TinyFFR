@@ -2,10 +2,13 @@
 // (c) Egodystonic / TinyFFR 2026
 
 using System;
+using System.Numerics;
 using System.Reflection;
 using System.Text;
+using Egodystonic.TinyFFR.Assets.Meshes;
 using Egodystonic.TinyFFR.Factory.Local;
 using Egodystonic.TinyFFR.Interop;
+using Egodystonic.TinyFFR.World;
 using Microsoft.Extensions.Logging;
 
 namespace Egodystonic.TinyFFR.Factory;
@@ -65,6 +68,62 @@ class LocalNativeUtilsTest {
 		renderer.RenderAndWaitForGpu();
 		Assert.AreEqual(0, GetOutstandingUploadCount());
 		Assert.AreEqual(0L, pool.CurrentlyLeasedTotalBytes);
+	}
+
+	[TestCase(MemoryUsageRubric.UseSignificantlyLessMemory, 1L)]
+	[TestCase(MemoryUsageRubric.UseLessMemory, 7L)]
+	public void QueuedCommandsShouldStayWithinRubricBudgetWhenCreatingResourcesWithoutRendering(MemoryUsageRubric rubric, long minExpectedPeakMegabytes) {
+		const int NumIterations = 20_000;
+		var guaranteedBytes = rubric.Quantify(inBrowserEnvironment: false).MinCommandBufferSizeMb * 1024L * 1024L;
+		using var factory = new LocalTinyFfrFactory(new LocalTinyFfrFactoryConfig { MemoryUsageRubric = rubric });
+
+		var peakQueuedBytes = 0L;
+		for (var i = 0; i < NumIterations; ++i) {
+			factory.MeshBuilder.CreateCuboid(Cuboid.UnitCube).Dispose();
+			peakQueuedBytes = Int64.Max(peakQueuedBytes, LocalNativeUtils.EstimatedQueuedCommandSizeBytes);
+		}
+
+		Assert.GreaterOrEqual(peakQueuedBytes, minExpectedPeakMegabytes * 1024L * 1024L);
+		Assert.Less(peakQueuedBytes, guaranteedBytes);
+	}
+
+	[Test]
+	public void QueuedCommandsShouldStayWithinRubricBudgetWhenAnimatingWithoutRendering() {
+		const int NumIterations = 2_000;
+		var guaranteedBytes = MemoryUsageRubric.UseSignificantlyLessMemory.Quantify(inBrowserEnvironment: false).MinCommandBufferSizeMb * 1024L * 1024L;
+		using var factory = new LocalTinyFfrFactory(new LocalTinyFfrFactoryConfig { MemoryUsageRubric = MemoryUsageRubric.UseSignificantlyLessMemory });
+		var nodes = new SkeletalAnimationNode[IMeshBuilder.MaxSkeletalBoneCount];
+		for (var i = 0; i < nodes.Length; ++i) nodes[i] = new(Matrix4x4.Identity, Matrix4x4.Identity, i == 0 ? null : 0, i);
+		var vertices = new MeshVertexSkeletal[3];
+		for (var i = 0; i < vertices.Length; ++i) vertices[i] = new(new Location(i, i % 2, 0f), new XYPair<float>(0f, 0f), Quaternion.Identity, default, default);
+		using var mesh = factory.MeshBuilder.CreateFromVertices(vertices, new[] { new VertexTriangle(0, 1, 2) }, nodes);
+		using var material = factory.MaterialBuilder.CreateTestMaterial();
+		using var instance = factory.ObjectBuilder.CreateModelInstance(mesh, material);
+
+		var bytesBeforeSingleUpdate = LocalNativeUtils.EstimatedQueuedCommandSizeBytes;
+		mesh.Skeleton.ApplyBindPose((SceneObject) instance);
+		Assert.GreaterOrEqual(LocalNativeUtils.EstimatedQueuedCommandSizeBytes - bytesBeforeSingleUpdate, nodes.Length * 64L);
+
+		var peakQueuedBytes = 0L;
+		for (var i = 0; i < NumIterations; ++i) {
+			mesh.Skeleton.ApplyBindPose((SceneObject) instance);
+			peakQueuedBytes = Int64.Max(peakQueuedBytes, LocalNativeUtils.EstimatedQueuedCommandSizeBytes);
+		}
+
+		Assert.Less(peakQueuedBytes, guaranteedBytes);
+	}
+
+	[Test]
+	public void QueuedCommandsShouldNotBeFlushedOutsideOfFactoryLifetime() {
+		const int NumIterations = 1_000_000;
+		new LocalTinyFfrFactory(new LocalTinyFfrFactoryConfig { MemoryUsageRubric = MemoryUsageRubric.UseSignificantlyLessMemory }).Dispose();
+		Assert.AreEqual(0L, LocalNativeUtils.EstimatedQueuedCommandSizeBytes);
+
+		for (var i = 0; i < NumIterations; ++i) LocalNativeUtils.PrepareToQueueCommands();
+		Assert.AreEqual(NumIterations * LocalNativeUtils.MaxEstimatedCommandSizeBytesPerOperation, LocalNativeUtils.EstimatedQueuedCommandSizeBytes);
+
+		LocalNativeUtils.DisableQueuedCommandFlushing();
+		Assert.AreEqual(0L, LocalNativeUtils.EstimatedQueuedCommandSizeBytes);
 	}
 
 	[Test, PerformanceTest]

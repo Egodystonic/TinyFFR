@@ -16,7 +16,7 @@ static class Program {
 		CommonTestAssets.RemoteAssetFetcher = RemoteTestAssets.Fetch;
 		TestLoopExtensions.LoopRunner = RunWebLoop;
 
-		var tests = IntegrationTestCatalog.FindAll().OrderBy(t => t.Name, StringComparer.Ordinal).ToArray();
+		var tests = IntegrationTestCatalog.FindAllForWeb().OrderBy(t => t.Name, StringComparer.Ordinal).ToArray();
 		foreach (var test in tests) TestSite.AddTest(test.Name, GetIgnoreReason(test) ?? "");
 
 		var requestedTestName = TestSite.GetRequestedTestName();

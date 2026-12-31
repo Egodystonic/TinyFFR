@@ -143,8 +143,9 @@ public static unsafe class TextureCompressor {
 	/// <param name="textureAllowsDynamicWrites">Whether the texture's contents may be overwritten after creation, which rules out compression entirely.</param>
 	/// <param name="includesMipMapGeneration">Whether the texture carries successively smaller copies of itself.</param>
 	/// <param name="includeUnsupportedFormats">Whether to return the ideal format even if this machine can not use it. Leaving this <see langword="false"/> falls back to a supported format instead.</param>
-	public static TextureCompressionFormat GetRecommendedFormat(XYPair<int> sourceTextureDimensions, TexelType texelType, TextureDataType dataType, Quality? compressionQuality, bool textureAllowsDynamicWrites, bool includesMipMapGeneration, bool includeUnsupportedFormats = false) {
+	public static TextureCompressionFormat GetRecommendedFormat(XYPair<int> sourceTextureDimensions, TexelType texelType, TextureDataType dataType, Quality? compressionQuality, bool textureAllowsDynamicWrites, bool includesMipMapGeneration, bool includeUnsupportedFormats = false, bool environmentRequiresBlockAlignedDimensions = false) {
 		if (textureAllowsDynamicWrites || compressionQuality is not { } cq) return TextureCompressionFormat.None;
+		if (environmentRequiresBlockAlignedDimensions && !DimensionsAreBlockAligned(sourceTextureDimensions)) return TextureCompressionFormat.None;
 		
 		var result = (dataTextureType: dataType, cq, sourceTexelType: texelType) switch {
 			(TextureDataType.LinearDataUnitVector, _, _) => TextureCompressionFormat.Bc5,
@@ -177,6 +178,8 @@ public static unsafe class TextureCompressor {
 		var uncompressedSize = GetNonCompressedSizeBytes(sourceTextureDimensions, texelType == TexelType.Rgb24 ? TexelRgb24.TexelSizeBytes : TexelRgba32.TexelSizeBytes, includesMipMapGeneration);
 		return compressedSize < uncompressedSize ? result : TextureCompressionFormat.None;
 	}
+
+	internal static bool DimensionsAreBlockAligned(XYPair<int> dimensions) => dimensions.X % BlockDimension == 0 && dimensions.Y % BlockDimension == 0;
 	#endregion
 	
 	#region Metrics

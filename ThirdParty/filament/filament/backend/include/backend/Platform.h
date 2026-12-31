@@ -44,6 +44,7 @@ class CallbackHandler;
 class Driver;
 
 // === Begin TinyFFR Alteration ===
+// Lets the driver tell TinyFFR's managed code that the swapchain should be recreated
 typedef void(*swapchain_recreation_notify_delegate)();
 // === End TinyFFR Alteration ===
 
@@ -370,6 +371,7 @@ public:
         bool metalDisablePanicOnDrawableFailure = false;
 
         // === Begin TinyFFR Alteration ===
+        // Carries TinyFFR's VSync choice and swapchain recreation callback, which Filament has no options for
         bool disableVsync = false;
         UTILS_NULLABLE swapchain_recreation_notify_delegate swapchainRecreationHintCallback = nullptr;
         // === End TinyFFR Alteration ===

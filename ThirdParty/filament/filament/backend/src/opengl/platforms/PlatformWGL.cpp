@@ -74,6 +74,7 @@ struct WGLSwapChain {
 
 static PFNWGLCREATECONTEXTATTRIBSARBPROC wglCreateContextAttribs = nullptr;
 // === Begin TinyFFR Alteration ===
+// OpenGL VSync toggle; not compiled at present, kept in case the OpenGL backend returns
 static PFNWGLSWAPINTERVALEXTPROC wglSwapIntervalEXT = nullptr;
 static int vsyncParameter = 0;
 // === End TinyFFR Alteration ===
@@ -173,6 +174,7 @@ Driver* PlatformWGL::createDriver(void* sharedGLContext,
     FILAMENT_CHECK_POSTCONDITION(!result) << "Unable to load OpenGL entry points.";
 
     // === Begin TinyFFR Alteration ===
+    // OpenGL VSync toggle; not compiled at present, kept in case the OpenGL backend returns
     wglSwapIntervalEXT = (PFNWGLSWAPINTERVALEXTPROC) wglGetProcAddress("wglSwapIntervalEXT");
     FILAMENT_CHECK_POSTCONDITION(wglSwapIntervalEXT != nullptr) << "Unable to load vsync setup entry point.";
     vsyncParameter = driverConfig.disableVsync ? 0 : 1;
@@ -308,6 +310,7 @@ bool PlatformWGL::makeCurrent(ContextType type, SwapChain* drawSwapChain,
             wglMakeCurrent(0, NULL);
         }
         // === Begin TinyFFR Alteration ===
+        // OpenGL VSync toggle; not compiled at present, kept in case the OpenGL backend returns
         else {
             wglSwapIntervalEXT(vsyncParameter);
         }

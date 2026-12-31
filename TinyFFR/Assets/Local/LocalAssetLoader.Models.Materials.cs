@@ -199,6 +199,7 @@ unsafe partial class LocalAssetLoader {
 		int _count = 0;
 
 		public IJobExecutionFacade JobExecutionFacade { get; set; } = IJobExecutionFacade.Synchronous;
+		public bool CompressedTexturesMustBeBlockAligned { get; set; } = false;
 
 		public NameSlice AppendName(ReadOnlySpan<char> name) {
 			var startIndex = _nameChars.Count;
@@ -228,7 +229,7 @@ unsafe partial class LocalAssetLoader {
 			metadata.IsRgba = TTexel.BlitType == TexelType.Rgba32;
 			ApplyCreationConfigToMetadata(metadata, in config);
 
-			CompressTextureIfRequested(metadata, heapPool, JobExecutionFacade);
+			CompressTextureIfRequested(metadata, heapPool, JobExecutionFacade, CompressedTexturesMustBeBlockAligned);
 
 			_names.Add(AppendName(config.Name));
 			return _count++;

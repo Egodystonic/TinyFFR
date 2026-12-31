@@ -152,6 +152,7 @@ int VulkanPlatformSwapChainBase::setFrameRate(float,
 VulkanPlatformSurfaceSwapChain::VulkanPlatformSurfaceSwapChain(VulkanContext const& context,
         VkPhysicalDevice physicalDevice, VkDevice device, VkQueue queue, VkInstance instance,
         // === Begin TinyFFR Alteration ===
+        // Carries TinyFFR's VSync choice and swapchain recreation callback, which Filament has no options for
         VkSurfaceKHR surface, VkExtent2D fallbackExtent, void* nativeWindow, uint64_t flags, bool disableVSync, swapchain_recreation_notify_delegate swapchainRecreationHintCallback)
         // === End TinyFFR Alteration ===
     : VulkanPlatformSwapChainBase(context, device, queue),
@@ -163,6 +164,7 @@ VulkanPlatformSurfaceSwapChain::VulkanPlatformSurfaceSwapChain(VulkanContext con
       mHasStencil((flags & backend::SWAP_CHAIN_HAS_STENCIL_BUFFER) != 0),
       mIsProtected((flags & backend::SWAP_CHAIN_CONFIG_PROTECTED_CONTENT) != 0),
       // === Begin TinyFFR Alteration ===
+      // Carries TinyFFR's VSync choice and swapchain recreation callback, which Filament has no options for
       mDisableVSync(disableVSync),
       mSwapchainRecreationHintCallback(swapchainRecreationHintCallback),
       // === End TinyFFR Alteration ===
@@ -247,6 +249,7 @@ VkResult VulkanPlatformSurfaceSwapChain::create() {
             << "Cannot find suitable swapchain format";
 
     // === Begin TinyFFR Alteration ===
+    // Filament always uses FIFO, so pick an uncapped present mode when VSync is off
     FixedCapacityVector<VkPresentModeKHR> presentModes = fvkutils::enumerate(
         vkGetPhysicalDeviceSurfacePresentModesKHR, mPhysicalDevice, mSurface);
 
@@ -318,6 +321,7 @@ VkResult VulkanPlatformSurfaceSwapChain::create() {
     VkResult result = vkCreateSwapchainKHR(mDevice, &createInfo, VKALLOC, &mSwapchain);
 
     // === Begin TinyFFR Alteration ===
+    // An out of date or suboptimal swapchain is recoverable, so ask TinyFFR to recreate it instead of failing
     if (mSwapchainRecreationHintCallback != nullptr && (result == VK_ERROR_OUT_OF_DATE_KHR || result == VK_SUBOPTIMAL_KHR)) {
         mSwapchainRecreationHintCallback();
     }
@@ -343,6 +347,7 @@ VkResult VulkanPlatformSurfaceSwapChain::create() {
            << "identity-transform=" << (caps.currentTransform == 1) << ", "
            << "depth=" << mSwapChainBundle.depthFormat << ", "
            // === Begin TinyFFR Alteration ===
+           // Log the chosen present mode and result to help diagnose VSync and swapchain problems
            << "present-mode=" << (desiredPresentMode == VK_PRESENT_MODE_MAILBOX_KHR ? "mailbox" : (desiredPresentMode == VK_PRESENT_MODE_IMMEDIATE_KHR ? "immediate" : "fifo")) << ", "
            << "result=" << result << ", "
            // === End TinyFFR Alteration ===
@@ -385,6 +390,7 @@ VkResult VulkanPlatformSurfaceSwapChain::acquire(VulkanPlatform::ImageSyncData* 
     }
 
     // === Begin TinyFFR Alteration ===
+    // Ask TinyFFR to recreate the swapchain when presenting reports it out of date or suboptimal
     if (mSwapchainRecreationHintCallback != nullptr && (result == VK_ERROR_OUT_OF_DATE_KHR || result == VK_SUBOPTIMAL_KHR)) {
         mSwapchainRecreationHintCallback();
     }

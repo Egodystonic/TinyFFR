@@ -51,6 +51,7 @@ sealed unsafe class LocalObjectBuilder : IObjectBuilder, IModelInstanceImplProvi
 	}
 
 	public ModelInstance CreateModelInstance(Mesh mesh, Material? material, in ModelInstanceCreationConfig config) {
+		LocalNativeUtils.PrepareToQueueCommands();
 		ThrowIfThisIsDisposed();
 		ResourceUtils.ThrowIfNotLocal(mesh);
 		if (material is { } m) ResourceUtils.ThrowIfNotLocal(m);
@@ -295,6 +296,7 @@ sealed unsafe class LocalObjectBuilder : IObjectBuilder, IModelInstanceImplProvi
 		return _activeInstanceData[handle].Mesh;
 	}
 	public void SetMesh(ResourceHandle<ModelInstance> handle, Mesh newMesh) {
+		LocalNativeUtils.PrepareToQueueCommands();
 		ThrowIfThisOrHandleIsDisposed(handle);
 		ResourceUtils.ThrowIfNotLocal(newMesh);
 		_vertexLeaseTracker.ThrowIfAnyActiveRentals(handle, nameof(ModelInstance), _globals.GetResourceName(handle.Ident, DefaultModelInstanceName));
@@ -442,6 +444,7 @@ sealed unsafe class LocalObjectBuilder : IObjectBuilder, IModelInstanceImplProvi
 		return _activeInstanceData[handle].Material;
 	}
 	public void SetMaterial(ResourceHandle<ModelInstance> handle, Material newMaterial) {
+		LocalNativeUtils.PrepareToQueueCommands();
 		ThrowIfThisOrHandleIsDisposed(handle);
 		ResourceUtils.ThrowIfNotLocal(newMaterial);
 
@@ -525,6 +528,7 @@ sealed unsafe class LocalObjectBuilder : IObjectBuilder, IModelInstanceImplProvi
 		}
 	}
 	public void SetDefaultMaterialShadingStyle(ResourceHandle<ModelInstance> handle, DefaultMaterialShadingStyle newStyle) {
+		LocalNativeUtils.PrepareToQueueCommands();
 		ThrowIfThisOrHandleIsDisposed(handle);
 		if (!_privateMaterialInstances.TryGetValue(handle, out var privateMaterialData) || !privateMaterialData.IsDefault) {
 			SetMaterial(handle, _materialBuilder.DefaultMaterial);
@@ -873,6 +877,7 @@ sealed unsafe class LocalObjectBuilder : IObjectBuilder, IModelInstanceImplProvi
 	public void Dispose(ResourceHandle<ModelInstance> handle) => Dispose(handle, removeFromMap: true);
 
 	void Dispose(ResourceHandle<ModelInstance> handle, bool removeFromMap) {
+		LocalNativeUtils.PrepareToQueueCommands();
 		if (IsDisposed(handle)) return;
 		if (removeFromMap && _activeInstanceCanvases.TryGetValue(handle, out var canvas)) {
 			_globals.DependencyTracker.ThrowForPrematureDisposalIfTargetHasDependents(HandleToInstance(handle));

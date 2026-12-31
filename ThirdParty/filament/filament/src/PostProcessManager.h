@@ -249,6 +249,7 @@ public:
     void clearAncillaryBuffersPrepare(backend::DriverApi& driver,
             Variant::type_t variant) noexcept;
     // === Begin TinyFFR Alteration ===
+    // Lets callers say when the bound per-view descriptor set uses the VSM layout
     void clearAncillaryBuffers(backend::DriverApi& driver,
             backend::TargetBufferFlags attachments,
             Variant::type_t variant, bool useVsmDescriptorSetLayout = false) const noexcept;
@@ -257,6 +258,7 @@ public:
     // postfx fog
     void fogPrepare(backend::DriverApi& driver) noexcept;
     // === Begin TinyFFR Alteration ===
+    // Lets callers say when the bound per-view descriptor set uses the VSM layout
     void fog(backend::DriverApi& driver, bool useVsmDescriptorSetLayout = false) noexcept;
     // === End TinyFFR Alteration ===
 

@@ -1,5 +1,6 @@
 #include "pch.h"
 #include "assets/native_impl_backdrop_generator.h"
+#include "native_impl_init.h"
 
 #include <cmath>
 #include <cstdlib>
@@ -241,12 +242,16 @@ void native_impl_backdrop_generator::generate_backdrop_ktx(const float* texels, 
 	generated_backdrop_ktx result{};
 	std::string failureMessage{};
 	bool failed = false;
-	std::thread generationThread{ [&] {
+	const auto runGeneration = [&] {
 		try {
+#if defined(TFFR_WEB)
+			generate_backdrop_ktx_on_adopted_thread(filament_engine->getJobSystem(), texels, w, h, static_cast<size_t>(floatsPerTexel), static_cast<size_t>(outputSize), result);
+#else
 			utils::JobSystem js{};
 			js.adopt();
 			generate_backdrop_ktx_on_adopted_thread(js, texels, w, h, static_cast<size_t>(floatsPerTexel), static_cast<size_t>(outputSize), result);
 			js.emancipate();
+#endif
 		}
 		catch (std::exception& e) {
 			failureMessage = e.what();
@@ -256,8 +261,13 @@ void native_impl_backdrop_generator::generate_backdrop_ktx(const float* texels, 
 			failureMessage = "Unknown exception occurred.";
 			failed = true;
 		}
-	} };
+	};
+#if defined(TFFR_WEB)
+	runGeneration();
+#else
+	std::thread generationThread{ runGeneration };
 	generationThread.join();
+#endif
 	ThrowIf(failed, "Backdrop generation failed:", failureMessage.c_str());
 
 	auto* skybox = static_cast<uint8_t*>(malloc(result.skybox.size()));

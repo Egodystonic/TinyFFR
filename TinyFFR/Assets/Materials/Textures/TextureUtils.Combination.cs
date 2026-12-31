@@ -1,6 +1,7 @@
 ﻿// Created on 2026-02-01 by Ben Bowen
 // (c) Egodystonic / TinyFFR 2026
 
+using System.Runtime.Intrinsics;
 using static Egodystonic.TinyFFR.Assets.Materials.TextureCombinationSourceTexture;
 using static Egodystonic.TinyFFR.ColorChannel;
 using static Egodystonic.TinyFFR.IConfigStruct;
@@ -543,9 +544,16 @@ public static partial class TextureUtils {
 		}
 		
 		var area = destDimensions.Area;
+		var numTexelsCombined = CombineTexelsVectorized(
+			aBuffer, aDimensionsMatchDest,
+			bBuffer, bDimensionsMatchDest,
+			default, false,
+			default, false,
+			in combinationConfig, destinationBuffer[..area]
+		);
 		switch (aDimensionsMatchDest, bDimensionsMatchDest) {
 			case (true, true): {
-				for (var i = 0; i < area; ++i) {
+				for (var i = numTexelsCombined; i < area; ++i) {
 					localSampleBuffer[0] = aBuffer[i];
 					localSampleBuffer[1] = bBuffer[i];
 					destinationBuffer[i] = combinationConfig.SelectTexel<TIn, TOut, TChannel>(localSampleBuffer);
@@ -554,7 +562,7 @@ public static partial class TextureUtils {
 			}
 			case (false, true): {
 				localSampleBuffer[0] = aBuffer[0];
-				for (var i = 0; i < area; ++i) {
+				for (var i = numTexelsCombined; i < area; ++i) {
 					localSampleBuffer[1] = bBuffer[i];
 					destinationBuffer[i] = combinationConfig.SelectTexel<TIn, TOut, TChannel>(localSampleBuffer);
 				}
@@ -562,7 +570,7 @@ public static partial class TextureUtils {
 			}
 			default: {
 				localSampleBuffer[1] = bBuffer[0];
-				for (var i = 0; i < area; ++i) {
+				for (var i = numTexelsCombined; i < area; ++i) {
 					localSampleBuffer[0] = aBuffer[i];
 					destinationBuffer[i] = combinationConfig.SelectTexel<TIn, TOut, TChannel>(localSampleBuffer);
 				}
@@ -713,9 +721,16 @@ public static partial class TextureUtils {
 		}
 		
 		var area = destDimensions.Area;
+		var numTexelsCombined = CombineTexelsVectorized(
+			aBuffer, aDimensionsMatchDest,
+			bBuffer, bDimensionsMatchDest,
+			cBuffer, cDimensionsMatchDest,
+			default, false,
+			in combinationConfig, destinationBuffer[..area]
+		);
 		switch (aDimensionsMatchDest, bDimensionsMatchDest, cDimensionsMatchDest) {
 			case (true, true, true): {
-				for (var i = 0; i < area; ++i) {
+				for (var i = numTexelsCombined; i < area; ++i) {
 					localSampleBuffer[0] = aBuffer[i];
 					localSampleBuffer[1] = bBuffer[i];
 					localSampleBuffer[2] = cBuffer[i];
@@ -725,7 +740,7 @@ public static partial class TextureUtils {
 			}
 			case (false, true, true): {
 				localSampleBuffer[0] = aBuffer[0];
-				for (var i = 0; i < area; ++i) {
+				for (var i = numTexelsCombined; i < area; ++i) {
 					localSampleBuffer[1] = bBuffer[i];
 					localSampleBuffer[2] = cBuffer[i];
 					destinationBuffer[i] = combinationConfig.SelectTexel<TIn, TOut, TChannel>(localSampleBuffer);
@@ -734,7 +749,7 @@ public static partial class TextureUtils {
 			}
 			case (true, false, true): {
 				localSampleBuffer[1] = bBuffer[0];
-				for (var i = 0; i < area; ++i) {
+				for (var i = numTexelsCombined; i < area; ++i) {
 					localSampleBuffer[0] = aBuffer[i];
 					localSampleBuffer[2] = cBuffer[i];
 					destinationBuffer[i] = combinationConfig.SelectTexel<TIn, TOut, TChannel>(localSampleBuffer);
@@ -744,7 +759,7 @@ public static partial class TextureUtils {
 			case (false, false, true): {
 				localSampleBuffer[0] = aBuffer[0];
 				localSampleBuffer[1] = bBuffer[0];
-				for (var i = 0; i < area; ++i) {
+				for (var i = numTexelsCombined; i < area; ++i) {
 					localSampleBuffer[2] = cBuffer[i];
 					destinationBuffer[i] = combinationConfig.SelectTexel<TIn, TOut, TChannel>(localSampleBuffer);
 				}
@@ -752,7 +767,7 @@ public static partial class TextureUtils {
 			}
 			case (true, true, false): {
 				localSampleBuffer[2] = cBuffer[0];
-				for (var i = 0; i < area; ++i) {
+				for (var i = numTexelsCombined; i < area; ++i) {
 					localSampleBuffer[0] = aBuffer[i];
 					localSampleBuffer[1] = bBuffer[i];
 					destinationBuffer[i] = combinationConfig.SelectTexel<TIn, TOut, TChannel>(localSampleBuffer);
@@ -762,7 +777,7 @@ public static partial class TextureUtils {
 			case (false, true, false): {
 				localSampleBuffer[0] = aBuffer[0];
 				localSampleBuffer[2] = cBuffer[0];
-				for (var i = 0; i < area; ++i) {
+				for (var i = numTexelsCombined; i < area; ++i) {
 					localSampleBuffer[1] = bBuffer[i];
 					destinationBuffer[i] = combinationConfig.SelectTexel<TIn, TOut, TChannel>(localSampleBuffer);
 				}
@@ -771,7 +786,7 @@ public static partial class TextureUtils {
 			default: {
 				localSampleBuffer[1] = bBuffer[0];
 				localSampleBuffer[2] = cBuffer[0];
-				for (var i = 0; i < area; ++i) {
+				for (var i = numTexelsCombined; i < area; ++i) {
 					localSampleBuffer[0] = aBuffer[i];
 					destinationBuffer[i] = combinationConfig.SelectTexel<TIn, TOut, TChannel>(localSampleBuffer);
 				}
@@ -941,9 +956,16 @@ public static partial class TextureUtils {
 		}
 		
 		var area = destDimensions.Area;
+		var numTexelsCombined = CombineTexelsVectorized(
+			aBuffer, aDimensionsMatchDest,
+			bBuffer, bDimensionsMatchDest,
+			cBuffer, cDimensionsMatchDest,
+			dBuffer, dDimensionsMatchDest,
+			in combinationConfig, destinationBuffer[..area]
+		);
 		switch (aDimensionsMatchDest, bDimensionsMatchDest, cDimensionsMatchDest, dDimensionsMatchDest) {
 			case (true, true, true, true): {
-				for (var i = 0; i < area; ++i) {
+				for (var i = numTexelsCombined; i < area; ++i) {
 					localSampleBuffer[0] = aBuffer[i];
 					localSampleBuffer[1] = bBuffer[i];
 					localSampleBuffer[2] = cBuffer[i];
@@ -954,7 +976,7 @@ public static partial class TextureUtils {
 			}
 			case (false, true, true, true): {
 				localSampleBuffer[0] = aBuffer[0];
-				for (var i = 0; i < area; ++i) {
+				for (var i = numTexelsCombined; i < area; ++i) {
 					localSampleBuffer[1] = bBuffer[i];
 					localSampleBuffer[2] = cBuffer[i];
 					localSampleBuffer[3] = dBuffer[i];
@@ -964,7 +986,7 @@ public static partial class TextureUtils {
 			}
 			case (true, false, true, true): {
 				localSampleBuffer[1] = bBuffer[0];
-				for (var i = 0; i < area; ++i) {
+				for (var i = numTexelsCombined; i < area; ++i) {
 					localSampleBuffer[0] = aBuffer[i];
 					localSampleBuffer[2] = cBuffer[i];
 					localSampleBuffer[3] = dBuffer[i];
@@ -975,7 +997,7 @@ public static partial class TextureUtils {
 			case (false, false, true, true): {
 				localSampleBuffer[0] = aBuffer[0];
 				localSampleBuffer[1] = bBuffer[0];
-				for (var i = 0; i < area; ++i) {
+				for (var i = numTexelsCombined; i < area; ++i) {
 					localSampleBuffer[2] = cBuffer[i];
 					localSampleBuffer[3] = dBuffer[i];
 					destinationBuffer[i] = combinationConfig.SelectTexel<TIn, TOut, TChannel>(localSampleBuffer);
@@ -984,7 +1006,7 @@ public static partial class TextureUtils {
 			}
 			case (true, true, false, true): {
 				localSampleBuffer[2] = cBuffer[0];
-				for (var i = 0; i < area; ++i) {
+				for (var i = numTexelsCombined; i < area; ++i) {
 					localSampleBuffer[0] = aBuffer[i];
 					localSampleBuffer[1] = bBuffer[i];
 					localSampleBuffer[3] = dBuffer[i];
@@ -995,7 +1017,7 @@ public static partial class TextureUtils {
 			case (false, true, false, true): {
 				localSampleBuffer[0] = aBuffer[0];
 				localSampleBuffer[2] = cBuffer[0];
-				for (var i = 0; i < area; ++i) {
+				for (var i = numTexelsCombined; i < area; ++i) {
 					localSampleBuffer[1] = bBuffer[i];
 					localSampleBuffer[3] = dBuffer[i];
 					destinationBuffer[i] = combinationConfig.SelectTexel<TIn, TOut, TChannel>(localSampleBuffer);
@@ -1005,7 +1027,7 @@ public static partial class TextureUtils {
 			case (true, false, false, true): {
 				localSampleBuffer[1] = bBuffer[0];
 				localSampleBuffer[2] = cBuffer[0];
-				for (var i = 0; i < area; ++i) {
+				for (var i = numTexelsCombined; i < area; ++i) {
 					localSampleBuffer[0] = aBuffer[i];
 					localSampleBuffer[3] = dBuffer[i];
 					destinationBuffer[i] = combinationConfig.SelectTexel<TIn, TOut, TChannel>(localSampleBuffer);
@@ -1016,7 +1038,7 @@ public static partial class TextureUtils {
 				localSampleBuffer[0] = aBuffer[0];
 				localSampleBuffer[1] = bBuffer[0];
 				localSampleBuffer[2] = cBuffer[0];
-				for (var i = 0; i < area; ++i) {
+				for (var i = numTexelsCombined; i < area; ++i) {
 					localSampleBuffer[3] = dBuffer[i];
 					destinationBuffer[i] = combinationConfig.SelectTexel<TIn, TOut, TChannel>(localSampleBuffer);
 				}
@@ -1024,7 +1046,7 @@ public static partial class TextureUtils {
 			}
 			case (true, true, true, false): {
 				localSampleBuffer[3] = dBuffer[0];
-				for (var i = 0; i < area; ++i) {
+				for (var i = numTexelsCombined; i < area; ++i) {
 					localSampleBuffer[0] = aBuffer[i];
 					localSampleBuffer[1] = bBuffer[i];
 					localSampleBuffer[2] = cBuffer[i];
@@ -1035,7 +1057,7 @@ public static partial class TextureUtils {
 			case (false, true, true, false): {
 				localSampleBuffer[0] = aBuffer[0];
 				localSampleBuffer[3] = dBuffer[0];
-				for (var i = 0; i < area; ++i) {
+				for (var i = numTexelsCombined; i < area; ++i) {
 					localSampleBuffer[1] = bBuffer[i];
 					localSampleBuffer[2] = cBuffer[i];
 					destinationBuffer[i] = combinationConfig.SelectTexel<TIn, TOut, TChannel>(localSampleBuffer);
@@ -1045,7 +1067,7 @@ public static partial class TextureUtils {
 			case (true, false, true, false): {
 				localSampleBuffer[1] = bBuffer[0];
 				localSampleBuffer[3] = dBuffer[0];
-				for (var i = 0; i < area; ++i) {
+				for (var i = numTexelsCombined; i < area; ++i) {
 					localSampleBuffer[0] = aBuffer[i];
 					localSampleBuffer[2] = cBuffer[i];
 					destinationBuffer[i] = combinationConfig.SelectTexel<TIn, TOut, TChannel>(localSampleBuffer);
@@ -1056,7 +1078,7 @@ public static partial class TextureUtils {
 				localSampleBuffer[0] = aBuffer[0];
 				localSampleBuffer[1] = bBuffer[0];
 				localSampleBuffer[3] = dBuffer[0];
-				for (var i = 0; i < area; ++i) {
+				for (var i = numTexelsCombined; i < area; ++i) {
 					localSampleBuffer[2] = cBuffer[i];
 					destinationBuffer[i] = combinationConfig.SelectTexel<TIn, TOut, TChannel>(localSampleBuffer);
 				}
@@ -1065,7 +1087,7 @@ public static partial class TextureUtils {
 			case (true, true, false, false): {
 				localSampleBuffer[2] = cBuffer[0];
 				localSampleBuffer[3] = dBuffer[0];
-				for (var i = 0; i < area; ++i) {
+				for (var i = numTexelsCombined; i < area; ++i) {
 					localSampleBuffer[0] = aBuffer[i];
 					localSampleBuffer[1] = bBuffer[i];
 					destinationBuffer[i] = combinationConfig.SelectTexel<TIn, TOut, TChannel>(localSampleBuffer);
@@ -1076,7 +1098,7 @@ public static partial class TextureUtils {
 				localSampleBuffer[0] = aBuffer[0];
 				localSampleBuffer[2] = cBuffer[0];
 				localSampleBuffer[3] = dBuffer[0];
-				for (var i = 0; i < area; ++i) {
+				for (var i = numTexelsCombined; i < area; ++i) {
 					localSampleBuffer[1] = bBuffer[i];
 					destinationBuffer[i] = combinationConfig.SelectTexel<TIn, TOut, TChannel>(localSampleBuffer);
 				}
@@ -1086,11 +1108,99 @@ public static partial class TextureUtils {
 				localSampleBuffer[1] = bBuffer[0];
 				localSampleBuffer[2] = cBuffer[0];
 				localSampleBuffer[3] = dBuffer[0];
-				for (var i = 0; i < area; ++i) {
+				for (var i = numTexelsCombined; i < area; ++i) {
 					localSampleBuffer[0] = aBuffer[i];
 					destinationBuffer[i] = combinationConfig.SelectTexel<TIn, TOut, TChannel>(localSampleBuffer);
 				}
 				break;
+			}
+		}
+	}
+
+	static unsafe int CombineTexelsVectorized<TIn, TOut>(
+		ReadOnlySpan<TIn> aBuffer, bool aIsFullSize,
+		ReadOnlySpan<TIn> bBuffer, bool bIsFullSize,
+		ReadOnlySpan<TIn> cBuffer, bool cIsFullSize,
+		ReadOnlySpan<TIn> dBuffer, bool dIsFullSize,
+		in TextureCombinationConfig combinationConfig, Span<TOut> destinationBuffer
+	) where TIn : unmanaged where TOut : unmanaged {
+		const int MaxSources = 4;
+		const int TexelsPerVector = 4;
+		const int BytesPerVector = 16;
+		const byte UnusedByte = Byte.MaxValue;
+
+		if (typeof(TIn) != typeof(TexelRgba32)) return 0;
+		var outputIsRgb24 = typeof(TOut) == typeof(TexelRgb24);
+		if (!outputIsRgb24 && typeof(TOut) != typeof(TexelRgba32)) return 0;
+
+		var area = destinationBuffer.Length;
+		if (aIsFullSize && aBuffer.Length < area) return 0;
+		if (bIsFullSize && bBuffer.Length < area) return 0;
+		if (cIsFullSize && cBuffer.Length < area) return 0;
+		if (dIsFullSize && dBuffer.Length < area) return 0;
+
+		var minTexelsRemaining = outputIsRgb24 ? (BytesPerVector + TexelRgb24.TexelSizeBytes - 1) / TexelRgb24.TexelSizeBytes : TexelsPerVector;
+		if (area < minTexelsRemaining) return 0;
+
+		var selectionBytes = stackalloc byte[MaxSources * BytesPerVector];
+		new Span<byte>(selectionBytes, MaxSources * BytesPerVector).Fill(UnusedByte);
+		AddSelection(selectionBytes, combinationConfig.OutputTextureXRedChannelSource, 0);
+		AddSelection(selectionBytes, combinationConfig.OutputTextureYGreenChannelSource, 1);
+		AddSelection(selectionBytes, combinationConfig.OutputTextureZBlueChannelSource, 2);
+		var constantBits = Vector128<byte>.Zero;
+		if (combinationConfig.OutputTextureWAlphaChannelSource is { } alphaSource) AddSelection(selectionBytes, alphaSource, 3);
+		else constantBits = Vector128.Create(0xFF000000U).AsByte();
+
+		var aSelection = Vector128.Load(selectionBytes);
+		var bSelection = Vector128.Load(selectionBytes + BytesPerVector);
+		var cSelection = Vector128.Load(selectionBytes + BytesPerVector * 2);
+		var dSelection = Vector128.Load(selectionBytes + BytesPerVector * 3);
+		var rgb24Packing = Vector128.Create((byte) 0, 1, 2, 4, 5, 6, 8, 9, 10, 12, 13, 14, UnusedByte, UnusedByte, UnusedByte, UnusedByte);
+
+		var repeatedTexels = stackalloc TIn[MaxSources * TexelsPerVector];
+		new Span<TIn>(repeatedTexels, TexelsPerVector).Fill(aIsFullSize ? default : aBuffer[0]);
+		new Span<TIn>(repeatedTexels + TexelsPerVector, TexelsPerVector).Fill(bIsFullSize ? default : bBuffer[0]);
+		new Span<TIn>(repeatedTexels + TexelsPerVector * 2, TexelsPerVector).Fill(cIsFullSize || cBuffer.IsEmpty ? default : cBuffer[0]);
+		new Span<TIn>(repeatedTexels + TexelsPerVector * 3, TexelsPerVector).Fill(dIsFullSize || dBuffer.IsEmpty ? default : dBuffer[0]);
+
+		var numCombined = 0;
+		fixed (TIn* aFixed = aBuffer, bFixed = bBuffer, cFixed = cBuffer, dFixed = dBuffer)
+		fixed (TOut* destination = destinationBuffer) {
+			var aSource = aIsFullSize ? aFixed : repeatedTexels;
+			var bSource = bIsFullSize ? bFixed : repeatedTexels + TexelsPerVector;
+			var cSource = cIsFullSize ? cFixed : repeatedTexels + TexelsPerVector * 2;
+			var dSource = dIsFullSize ? dFixed : repeatedTexels + TexelsPerVector * 3;
+			var aStep = aIsFullSize ? TexelsPerVector : 0;
+			var bStep = bIsFullSize ? TexelsPerVector : 0;
+			var cStep = cIsFullSize ? TexelsPerVector : 0;
+			var dStep = dIsFullSize ? TexelsPerVector : 0;
+
+			for (; area - numCombined >= minTexelsRemaining; numCombined += TexelsPerVector) {
+				var texels = Vector128.Shuffle(Vector128.Load((byte*) aSource), aSelection)
+					| Vector128.Shuffle(Vector128.Load((byte*) bSource), bSelection)
+					| Vector128.Shuffle(Vector128.Load((byte*) cSource), cSelection)
+					| Vector128.Shuffle(Vector128.Load((byte*) dSource), dSelection)
+					| constantBits;
+				if (outputIsRgb24) texels = Vector128.Shuffle(texels, rgb24Packing);
+				Vector128.Store(texels, (byte*) (destination + numCombined));
+
+				aSource += aStep;
+				bSource += bStep;
+				cSource += cStep;
+				dSource += dStep;
+			}
+		}
+		return numCombined;
+
+		static void AddSelection(byte* selectionBytes, TextureCombinationSource source, int outputChannelIndex) {
+			var sourceChannelIndex = source.SourceChannel switch {
+				R => 0,
+				G => 1,
+				B => 2,
+				_ => 3
+			};
+			for (var t = 0; t < TexelsPerVector; ++t) {
+				selectionBytes[(int) source.SourceTexture * BytesPerVector + t * TexelRgba32.TexelSizeBytes + outputChannelIndex] = (byte) (t * TexelRgba32.TexelSizeBytes + sourceChannelIndex);
 			}
 		}
 	}

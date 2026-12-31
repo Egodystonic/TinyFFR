@@ -21,7 +21,7 @@ using Egodystonic.TinyFFR.World;
 
 namespace Egodystonic.TinyFFR;
 
-[TestFixture, Explicit]
+[TestFixture, Explicit, IgnoredOnWeb("Bakes a model whose textures do not fit in browser memory. See WebAssetBakingTest.")]
 class LocalAssetBakingTest {
 	enum LoadPhase { Normal, Prebaked }
 

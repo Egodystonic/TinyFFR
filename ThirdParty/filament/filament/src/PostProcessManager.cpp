@@ -2851,6 +2851,7 @@ void PostProcessManager::clearAncillaryBuffersPrepare(DriverApi& driver,
 }
 
 // === Begin TinyFFR Alteration ===
+// Lets callers say when the bound per-view descriptor set uses the VSM layout
 void PostProcessManager::clearAncillaryBuffers(DriverApi& driver,
         TargetBufferFlags attachments, Variant::type_t variant,
         bool const useVsmDescriptorSetLayout) const noexcept {
@@ -2872,6 +2873,7 @@ void PostProcessManager::clearAncillaryBuffers(DriverApi& driver,
 
     auto pipeline = getPipelineState(mi, variant);
     // === Begin TinyFFR Alteration ===
+    // Match the pipeline layout to the bound VSM descriptor set, as WebGPU rejects a mismatch
     if (useVsmDescriptorSetLayout) {
         pipeline.pipelineLayout.setLayout[+DescriptorSetBindingPoints::PER_VIEW] =
                 ma->getPerViewDescriptorSetLayout(Variant{ variant }, true).getHandle();
@@ -2892,6 +2894,7 @@ void PostProcessManager::fogPrepare(DriverApi& driver) noexcept {
 }
 
 // === Begin TinyFFR Alteration ===
+// Lets callers say when the bound per-view descriptor set uses the VSM layout
 void PostProcessManager::fog(DriverApi& driver, bool const useVsmDescriptorSetLayout) noexcept {
 // === End TinyFFR Alteration ===
     // note the per-view descriptor set is assumed to be already set
@@ -2905,6 +2908,7 @@ void PostProcessManager::fog(DriverApi& driver, bool const useVsmDescriptorSetLa
 
     auto pipeline = getPipelineState(mi, Variant::NO_VARIANT);
     // === Begin TinyFFR Alteration ===
+    // Match the pipeline layout to the bound VSM descriptor set, as WebGPU rejects a mismatch
     if (useVsmDescriptorSetLayout) {
         pipeline.pipelineLayout.setLayout[+DescriptorSetBindingPoints::PER_VIEW] =
                 ma->getPerViewDescriptorSetLayout(Variant{ Variant::NO_VARIANT }, true).getHandle();

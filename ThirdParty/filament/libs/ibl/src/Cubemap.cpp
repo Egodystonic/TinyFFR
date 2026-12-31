@@ -100,7 +100,10 @@ void Cubemap::makeSeamless() {
     const size_t bpp = getImageForFace(Face::NX).getBytesPerPixel();
 
     auto getTexel = [](Image& image, ssize_t x, ssize_t y) -> Texel* {
-        return (Texel*)((uint8_t*)image.getData() + x * image.getBytesPerPixel() + y * image.getBytesPerRow());
+        // === Begin TinyFFR Alteration ===
+        // Signed math, as negative x and y offsets wrap around when size_t is 32-bit (WASM)
+        return (Texel*)((uint8_t*)image.getData() + x * ssize_t(image.getBytesPerPixel()) + y * ssize_t(image.getBytesPerRow()));
+        // === End TinyFFR Alteration ===
     };
 
     auto stitch = [ & ](

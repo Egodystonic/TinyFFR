@@ -147,6 +147,7 @@ Dispatcher WebGPUDriver::getDispatcher() const noexcept {
 
 ShaderModel WebGPUDriver::getShaderModel() const noexcept {
 // === Begin TinyFFR Alteration ===
+// Filament treats web as mobile, but TinyFFR's materials are built for the desktop shader model
 #if defined(__ANDROID__) || defined(FILAMENT_IOS) || (defined(__EMSCRIPTEN__) && !defined(TFFR_WASM_DESKTOP_SHADER_MODEL))
 // === End TinyFFR Alteration ===
     return ShaderModel::MOBILE;
@@ -189,6 +190,7 @@ void WebGPUDriver::tick(int) {
 }
 
 // === Begin TinyFFR Alteration ===
+// Filament only reclaims staging buffers at the end of a frame, so many uploads between frames would exhaust memory
 void WebGPUDriver::throttleStagingBufferGrowth() {
     constexpr uint32_t BUFFER_UPDATES_PER_STAGING_RECLAIM = 1024;
     if (++mBufferUpdatesSinceStagingReclaim < BUFFER_UPDATES_PER_STAGING_RECLAIM) {
@@ -241,6 +243,7 @@ void WebGPUDriver::endFrame(const uint32_t /* frameId */) {
     // Garbage collection (if necessary)
     mStagePool.gc();
     // === Begin TinyFFR Alteration ===
+    // The end of a frame reclaims staging buffers anyway, so restart the count
     mBufferUpdatesSinceStagingReclaim = 0;
     // === End TinyFFR Alteration ===
 
@@ -444,8 +447,10 @@ void WebGPUDriver::destroyDescriptorSet(Handle<HwDescriptorSet> descriptorSetHan
                     bindGroup->getBindGroup().Get() == mCurrentDescriptorSets[i].bindGroup.Get()) {
                 // Clear this from our current entries
                 mCurrentDescriptorSets[i].bindGroup = nullptr;
-                mCurrentDescriptorSets[i].offsets.clear();
+                // === Begin TinyFFR Alteration ===
+                // The offsets are now a fixed array, so resetting the count is enough
                 mCurrentDescriptorSets[i].offsetCount = 0;
+                // === End TinyFFR Alteration ===
             }
         }
     }
@@ -1313,6 +1318,7 @@ void WebGPUDriver::updateBufferObject(Handle<HwBufferObject> bufferObjectHandle,
             ->updateGPUBuffer(bufferDescriptor, byteOffset, mDevice, &mQueueManager, &mStagePool);
     scheduleDestroy(std::move(bufferDescriptor));
     // === Begin TinyFFR Alteration ===
+    // Reclaim staging buffers during bulk uploads instead of only at the end of the frame
     throttleStagingBufferGrowth();
     // === End TinyFFR Alteration ===
 }
@@ -1336,6 +1342,7 @@ void WebGPUDriver::updateBufferObjectUnsynchronized(Handle<HwBufferObject> buffe
             ->updateGPUBuffer(bufferDescriptor, byteOffset, mDevice, &mQueueManager, &mStagePool);
     scheduleDestroy(std::move(bufferDescriptor));
     // === Begin TinyFFR Alteration ===
+    // Reclaim staging buffers during bulk uploads instead of only at the end of the frame
     throttleStagingBufferGrowth();
     // === End TinyFFR Alteration ===
 }
@@ -1782,15 +1789,18 @@ void WebGPUDriver::beginRenderPass(Handle<HwRenderTarget> renderTargetHandle,
 
     mRenderPassEncoder = commandEncoder.BeginRenderPass(&renderPassDescriptor);
 
-    // TODO: there's a bug here because the webgpu viewport has the origin at top-left, whereas
-    // filament expects it to be bottom left.
+    // === Begin TinyFFR Alteration ===
+    // Filament viewports start at the bottom left but WebGPU viewports start at the top left
+    float const viewportTop = static_cast<float>(renderTarget->height) -
+            (static_cast<float>(params.viewport.bottom) + static_cast<float>(params.viewport.height));
     mRenderPassEncoder.SetViewport(
             static_cast<float>(params.viewport.left),
-            static_cast<float>(params.viewport.bottom),
+            viewportTop,
             static_cast<float>(params.viewport.width),
             static_cast<float>(params.viewport.height),
             params.depthRange.near,
             params.depthRange.far);
+    // === End TinyFFR Alteration ===
 }
 
 void WebGPUDriver::endRenderPass(int /* dummy */) {
@@ -1974,6 +1984,7 @@ void WebGPUDriver::readTextureToBuffer(wgpu::Texture srcTexture, uint32_t level,
                 .source = {
                         .texture = srcTexture,
                         // === Begin TinyFFR Alteration ===
+                        // Filament read regions start at the bottom left but WebGPU textures start at the top left
                         .origin = {.x = x, .y = levelHeight - y - actualHeight,},
                         // === End TinyFFR Alteration ===
                         .extent = {
@@ -2554,10 +2565,15 @@ void WebGPUDriver::bindDescriptorSet(Handle<HwDescriptorSet> descriptorSetHandle
     const auto bindGroup = handleCast<WebGPUDescriptorSet>(descriptorSetHandle);
     const auto wbg = bindGroup->lockAndReturn(mDevice);
 
-    mCurrentDescriptorSets[setIndex] = {
-        .bindGroup = wbg,
-        .offsetCount = bindGroup->getEntitiesWithDynamicOffsetsCount(),
-        .offsets = std::move(offsets) };
+    // === Begin TinyFFR Alteration ===
+    // Copy the offsets (as the OpenGL backend does), as their memory can be reused before the draws that need them
+    auto& binding = mCurrentDescriptorSets[setIndex];
+    binding.bindGroup = wbg;
+    binding.offsetCount = bindGroup->getEntitiesWithDynamicOffsetsCount();
+    assert_invariant(binding.offsetCount == 0 || !offsets.empty());
+    assert_invariant(binding.offsetCount <= binding.offsets.size());
+    std::copy_n(offsets.data(), binding.offsetCount, binding.offsets.data());
+    // === End TinyFFR Alteration ===
 }
 
 void WebGPUDriver::setDebugTag(HandleBase::HandleId handleId, utils::ImmutableCString&& tag) {
@@ -2653,6 +2669,7 @@ wgpu::Sampler WebGPUDriver::makeSampler(SamplerParams const& params) {
     }
 
     // === Begin TinyFFR Alteration ===
+    // WebGPU rejects anisotropic filtering unless every filter is linear
     bool const allFiltersLinear = desc.magFilter == wgpu::FilterMode::Linear
             && desc.minFilter == wgpu::FilterMode::Linear
             && desc.mipmapFilter == wgpu::MipmapFilterMode::Linear;

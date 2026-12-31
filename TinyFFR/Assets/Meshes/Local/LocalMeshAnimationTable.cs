@@ -412,6 +412,7 @@ sealed unsafe class LocalMeshAnimationTable : IMeshAnimationImplProvider, IDispo
 	
 	#region Node Transform Math & Bone Writing 
 	void WriteBindPoseNodeTransformsToWorkspace() {
+		LocalNativeUtils.PrepareToQueueCommands();
 		ThrowIfThisIsDisposed();
 		var skeleton = GetSkeletonOrThrow();
 
@@ -427,6 +428,7 @@ sealed unsafe class LocalMeshAnimationTable : IMeshAnimationImplProvider, IDispo
 	}
 	
 	void WriteAnimationNodeTransformsToWorkspace(StartingAnimationData startAnimData, EndingAnimationData? endAnimData) {
+		LocalNativeUtils.PrepareToQueueCommands();
 		ThrowIfAnimationDataIsDisposed(startAnimData, endAnimData);
 		var skeleton = GetSkeletonOrThrow();
 
@@ -477,6 +479,7 @@ sealed unsafe class LocalMeshAnimationTable : IMeshAnimationImplProvider, IDispo
 			_applyTransformsBuffer.AsSpan
 		);
 		
+		LocalNativeUtils.RecordQueuedCommandPayload(boneSet.BoneCount * sizeof(Matrix4x4));
 		SetModelInstanceBoneTransforms(
 			targetInstance.GetLocalHandle(), 
 			_applyTransformsBuffer.BufferPointer, 

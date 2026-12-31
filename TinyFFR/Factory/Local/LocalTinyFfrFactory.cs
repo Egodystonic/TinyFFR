@@ -170,17 +170,20 @@ public sealed class LocalTinyFfrFactory : ILocalTinyFfrFactory, ILocalGpuHolding
 			LocalNativeUtils.InitializeNativeLibIfNecessary(factoryConfig.HeadlessMode);
 			var actualRenderingApi = rendererBuilderConfig.GetActualRenderingApi();
 
+			var quantifiedMemoryUsage = factoryConfig.QuantifiedMemoryUsage;
+			TinyFfrArrayPool.MaxRetainedLargeBufferBytes = quantifiedMemoryUsage.MaxRetainedLargeBufferBytes;
+
 			OnFactoryBuild(
 				rendererBuilderConfig.EnableVSync,
-				factoryConfig.MemoryUsageRubric switch {
-					MemoryUsageRubric.UseSignificantlyLessMemory => 2U,
-					MemoryUsageRubric.UseLessMemory => 15U,
-					_ => 50U
-				},
-				factoryConfig.MemoryUsageRubric == MemoryUsageRubric.UseSignificantlyLessMemory,
+				quantifiedMemoryUsage.CommandBufferSizeMb,
+				quantifiedMemoryUsage.MinCommandBufferSizeMb,
+				quantifiedMemoryUsage.PerRenderPassArenaSizeMb,
+				quantifiedMemoryUsage.DriverHandleArenaSizeMb,
+				quantifiedMemoryUsage.PerFrameCommandsSizeMb,
 				(int) actualRenderingApi,
 				(void*) (delegate* unmanaged<void>) &LocalRendererBuilder.RenewSwapchains
 			).ThrowIfFailure();
+			LocalNativeUtils.EnableQueuedCommandFlushing(quantifiedMemoryUsage.MinCommandBufferSizeMb * MemoryUsageRubricExtensions.BytesPerMb);
 
 			TextureCompressor.AscertainCompressionSupport();
 
@@ -232,6 +235,8 @@ public sealed class LocalTinyFfrFactory : ILocalTinyFfrFactory, ILocalGpuHolding
 			}
 			finally {
 				if (SynchronizationContext.Current is TinyFfrSynchronizationContext) SynchronizationContext.SetSynchronizationContext(null);
+				LocalNativeUtils.DisableQueuedCommandFlushing();
+				TinyFfrArrayPool.MaxRetainedLargeBufferBytes = TinyFfrArrayPool.UnlimitedLargeBufferRetention;
 				ThreadSafetyTracker.ClearPrimaryThread();
 				Log.Receiver = null;
 			}
@@ -290,6 +295,7 @@ public sealed class LocalTinyFfrFactory : ILocalTinyFfrFactory, ILocalGpuHolding
 			DisposeObjectIfDisposable(_heapPool);
 			DisposeObjectIfDisposable(_stringPool);
 			DisposeObjectIfDisposable(_dependencyTracker);
+			LocalNativeUtils.DisableQueuedCommandFlushing();
 			OnFactoryTeardown().ThrowIfFailure();
 			LocalNativeUtils.DisposeTemporaryCpuBufferPoolIfSafe(this);
 		}
@@ -303,6 +309,7 @@ public sealed class LocalTinyFfrFactory : ILocalTinyFfrFactory, ILocalGpuHolding
 				try {
 					if (SynchronizationContext.Current is TinyFfrSynchronizationContext) SynchronizationContext.SetSynchronizationContext(null);
 					TinyFfrArrayPool.ReleaseAllPooledMemory();
+					TinyFfrArrayPool.MaxRetainedLargeBufferBytes = TinyFfrArrayPool.UnlimitedLargeBufferRetention;
 					LocalFileSystemUtils.ReleaseThreadLocalBuffers();
 				}
 				finally {
@@ -320,7 +327,7 @@ public sealed class LocalTinyFfrFactory : ILocalTinyFfrFactory, ILocalGpuHolding
 
 	#region Native Methods
 	[DllImport(LocalNativeUtils.NativeLibName, EntryPoint = "on_factory_build")]
-	static extern unsafe InteropResult OnFactoryBuild(InteropBool enableVSync, uint commandBufferSizeMb, InteropBool furtherReduceMemoryUsage, int renderingApiIndex, void* swapchainRenewalHintDelegate);
+	static extern unsafe InteropResult OnFactoryBuild(InteropBool enableVSync, uint commandBufferSizeMb, uint minCommandBufferSizeMb, uint perRenderPassArenaSizeMb, uint driverHandleArenaSizeMb, uint perFrameCommandsSizeMb, int renderingApiIndex, void* swapchainRenewalHintDelegate);
 
 	[DllImport(LocalNativeUtils.NativeLibName, EntryPoint = "on_factory_teardown")]
 	static extern InteropResult OnFactoryTeardown();

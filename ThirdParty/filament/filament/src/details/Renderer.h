@@ -133,6 +133,7 @@ public:
     bool shouldRenderFrame() const noexcept;
 
     // === Begin TinyFFR Alteration ===
+    // Lets TinyFFR change the queued frame limit and wait for only the oldest frame, as draining the whole queue causes hitches
     void setFrameLatency(size_t latency) noexcept;
     bool waitForFrameLatency(uint64_t timeoutNanoseconds);
     // === End TinyFFR Alteration ===

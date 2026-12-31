@@ -14,6 +14,7 @@ interface IReleasablePool {
 static class TinyFfrArrayPool {
 	public const int LargeBufferThresholdBytes = 1024 * 1024;
 	public const int MinimumBucketLength = 16;
+	public const long UnlimitedLargeBufferRetention = Int64.MaxValue;
 
 	// Object pools must be released before array pools: releasing a pooled object returns its backing array
 	// to an array pool, so doing it the other way round would leave those arrays retained after the valve.
@@ -23,6 +24,24 @@ static class TinyFfrArrayPool {
 	static readonly Lock _registryLock = new();
 	static IReleasablePool[] _registeredPools = new IReleasablePool[16];
 	static int _registeredPoolCount;
+	static long _maxRetainedLargeBufferBytes = UnlimitedLargeBufferRetention;
+	static long _retainedLargeBufferBytes;
+
+	public static long MaxRetainedLargeBufferBytes {
+		get => Volatile.Read(ref _maxRetainedLargeBufferBytes);
+		set {
+			ArgumentOutOfRangeException.ThrowIfNegative(value);
+			Volatile.Write(ref _maxRetainedLargeBufferBytes, value);
+		}
+	}
+	public static long RetainedLargeBufferBytes => Volatile.Read(ref _retainedLargeBufferBytes);
+
+	internal static bool TryAddRetainedLargeBufferBytes(long numBytes) {
+		if (Interlocked.Add(ref _retainedLargeBufferBytes, numBytes) <= MaxRetainedLargeBufferBytes) return true;
+		RemoveRetainedLargeBufferBytes(numBytes);
+		return false;
+	}
+	internal static void RemoveRetainedLargeBufferBytes(long numBytes) => Interlocked.Add(ref _retainedLargeBufferBytes, -numBytes);
 
 	internal static void Register(IReleasablePool pool) {
 		lock (_registryLock) {
@@ -54,19 +73,23 @@ static class TinyFfrArrayPool {
 // This pool retains every returned buffer indefinitely instead, freeing them only when ReleaseAllPooledMemory
 // is called (which LocalTinyFfrFactory does upon disposal, bounding retention to one factory's lifetime)
 // Buffers larger than LargeBufferThresholdBytes are delegated to ArrayPool<T>.Shared, which was measured to
-// handle multi-megabyte asset buffers better than we would and whose bounded retention is desirable there.
+// handle multi-megabyte asset buffers better than we would and whose bounded retention is desirable there;
+// unless MaxRetainedLargeBufferBytes is set (according to the factory's MemoryUsageRubric), in which case we
+// retain them ourselves up to that total and leave the rest to the GC.
 sealed class TinyFfrArrayPool<T> : ArrayPool<T>, IReleasablePool {
 	const int MinimumBucketLength = TinyFfrArrayPool.MinimumBucketLength;
 	const int MinimumBucketLengthLog2 = 4;
 	const int InitialBucketStoreCapacity = 16;
+	const int MaxBucketLength = 1 << 30;
 
 	// ReSharper disable StaticMemberInGenericType This is deliberate specialization over T
 	static readonly int ElementSizeBytes = Unsafe.SizeOf<T>();
 	static readonly int PooledBucketCount = CalculatePooledBucketCount();
 	static readonly int MaxPooledLength = PooledBucketCount > 0 ? MinimumBucketLength << (PooledBucketCount - 1) : 0;
+	static readonly int TotalBucketCount = GetBucketIndex(MaxBucketLength) + 1;
 	static readonly object[] BucketLocks = CreateBucketLocks();
 	static readonly T[]?[][] BucketStores = CreateBucketStores();
-	static readonly int[] BucketStoreCounts = new int[PooledBucketCount];
+	static readonly int[] BucketStoreCounts = new int[TotalBucketCount];
 
 	public static readonly new TinyFfrArrayPool<T> Shared = new();
 
@@ -98,22 +121,26 @@ sealed class TinyFfrArrayPool<T> : ArrayPool<T>, IReleasablePool {
 	}
 
 	static object[] CreateBucketLocks() {
-		var result = new object[PooledBucketCount];
+		var result = new object[TotalBucketCount];
 		for (var i = 0; i < result.Length; ++i) result[i] = new object();
 		return result;
 	}
 
 	static T[]?[][] CreateBucketStores() {
-		var result = new T[PooledBucketCount][][];
-		for (var i = 0; i < result.Length; ++i) result[i] = new T[InitialBucketStoreCapacity][];
+		var result = new T[TotalBucketCount][][];
+		for (var i = 0; i < result.Length; ++i) result[i] = CreateBucketStore(i);
 		return result;
 	}
+
+	static T[][] CreateBucketStore(int bucketIndex) => new T[bucketIndex < PooledBucketCount ? InitialBucketStoreCapacity : 0][];
 
 	[MethodImpl(MethodImplOptions.AggressiveInlining)]
 	static int GetBucketIndex(int length) => BitOperations.Log2((uint) (length - 1) | (MinimumBucketLength - 1)) - MinimumBucketLengthLog2 + 1;
 
 	[MethodImpl(MethodImplOptions.AggressiveInlining)]
 	static int GetBucketLength(int bucketIndex) => MinimumBucketLength << bucketIndex;
+
+	static bool IsBucketLength(int length) => length <= MaxBucketLength && length == GetBucketLength(GetBucketIndex(length));
 
 	static T[]?[] GetThreadLocalBuffers() {
 		var currentEpoch = Volatile.Read(ref _epoch);
@@ -128,7 +155,7 @@ sealed class TinyFfrArrayPool<T> : ArrayPool<T>, IReleasablePool {
 	public override T[] Rent(int minimumLength) {
 		ArgumentOutOfRangeException.ThrowIfNegative(minimumLength);
 		if (minimumLength == 0) return Array.Empty<T>();
-		if (minimumLength > MaxPooledLength) return ArrayPool<T>.Shared.Rent(minimumLength);
+		if (minimumLength > MaxPooledLength) return RentLarge(minimumLength);
 
 		var bucketIndex = GetBucketIndex(minimumLength);
 		var result = RentFromThreadLocal(bucketIndex) ?? RentFromBucketStore(bucketIndex) ?? new T[GetBucketLength(bucketIndex)];
@@ -142,6 +169,33 @@ sealed class TinyFfrArrayPool<T> : ArrayPool<T>, IReleasablePool {
 #endif
 
 		return result;
+	}
+
+	static T[] RentLarge(int minimumLength) {
+		var maxRetainedBytes = TinyFfrArrayPool.MaxRetainedLargeBufferBytes;
+		if (maxRetainedBytes == TinyFfrArrayPool.UnlimitedLargeBufferRetention) return ArrayPool<T>.Shared.Rent(minimumLength);
+		if (minimumLength > MaxBucketLength) return GC.AllocateUninitializedArray<T>(minimumLength);
+
+		var bucketIndex = GetBucketIndex(minimumLength);
+		var bucketLength = GetBucketLength(bucketIndex);
+		var bucketSizeBytes = (long) bucketLength * ElementSizeBytes;
+		if (bucketSizeBytes > maxRetainedBytes) return GC.AllocateUninitializedArray<T>(minimumLength);
+		if (RentFromBucketStore(bucketIndex) is not { } result) return GC.AllocateUninitializedArray<T>(bucketLength);
+
+		TinyFfrArrayPool.RemoveRetainedLargeBufferBytes(bucketSizeBytes);
+		return result;
+	}
+
+	static void ReturnLarge(T[] array, bool clearArray) {
+		if (!IsBucketLength(array.Length)) return;
+		if (TinyFfrArrayPool.MaxRetainedLargeBufferBytes == TinyFfrArrayPool.UnlimitedLargeBufferRetention) {
+			ArrayPool<T>.Shared.Return(array, clearArray);
+			return;
+		}
+
+		if (!TinyFfrArrayPool.TryAddRetainedLargeBufferBytes((long) array.Length * ElementSizeBytes)) return;
+		if (clearArray) Array.Clear(array);
+		ReturnToBucketStore(GetBucketIndex(array.Length), array);
 	}
 
 	static T[]? RentFromThreadLocal(int bucketIndex) {
@@ -169,7 +223,7 @@ sealed class TinyFfrArrayPool<T> : ArrayPool<T>, IReleasablePool {
 		if (array.Length == 0) return;
 
 		if (array.Length > MaxPooledLength) {
-			ArrayPool<T>.Shared.Return(array, clearArray);
+			ReturnLarge(array, clearArray);
 			return;
 		}
 
@@ -208,7 +262,7 @@ sealed class TinyFfrArrayPool<T> : ArrayPool<T>, IReleasablePool {
 			var count = BucketStoreCounts[bucketIndex];
 
 			if (count == store.Length) {
-				var grown = new T[store.Length * 2][];
+				var grown = new T[Int32.Max(store.Length * 2, InitialBucketStoreCapacity)][];
 				Array.Copy(store, grown, count);
 				store = grown;
 				BucketStores[bucketIndex] = store;
@@ -222,9 +276,10 @@ sealed class TinyFfrArrayPool<T> : ArrayPool<T>, IReleasablePool {
 	public int ReleaseOrder => TinyFfrArrayPool.ArrayPoolReleaseOrder;
 
 	public void ReleaseAllPooledMemory() {
-		for (var i = 0; i < PooledBucketCount; ++i) {
+		for (var i = 0; i < TotalBucketCount; ++i) {
 			lock (BucketLocks[i]) {
-				BucketStores[i] = new T[InitialBucketStoreCapacity][];
+				if (i >= PooledBucketCount) TinyFfrArrayPool.RemoveRetainedLargeBufferBytes((long) GetBucketLength(i) * ElementSizeBytes * BucketStoreCounts[i]);
+				BucketStores[i] = CreateBucketStore(i);
 				BucketStoreCounts[i] = 0;
 			}
 		}

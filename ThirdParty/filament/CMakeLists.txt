@@ -657,6 +657,7 @@ if (FILAMENT_SUPPORTS_WEBGPU)
 endif()
 
 # === Begin TinyFFR Alteration ===
+# Filament treats WASM as mobile, but TinyFFR's materials are built for the desktop shader model
 option(TFFR_WASM_DESKTOP_SHADER_MODEL "Use the desktop shader model (and desktop built-in materials) for WASM builds" OFF)
 if (WASM AND TFFR_WASM_DESKTOP_SHADER_MODEL)
     add_definitions(-DTFFR_WASM_DESKTOP_SHADER_MODEL)
@@ -731,6 +732,7 @@ endif()
 
 # Target system.
 # === Begin TinyFFR Alteration ===
+# Build the desktop built-in materials for WASM when it uses the desktop shader model
 if (IS_MOBILE_TARGET AND NOT (WASM AND TFFR_WASM_DESKTOP_SHADER_MODEL))
 # === End TinyFFR Alteration ===
     set(MATC_TARGET mobile)

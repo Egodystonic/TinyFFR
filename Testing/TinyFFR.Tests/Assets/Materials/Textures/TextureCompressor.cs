@@ -561,6 +561,31 @@ unsafe class TextureCompressorTest {
 	}
 
 	[Test]
+	public void ShouldNotCompressUnalignedDimensionsWhenEnvironmentRequiresAlignment() {
+		static TextureCompressionFormat Recommend(XYPair<int> dimensions, bool environmentRequiresBlockAlignedDimensions) {
+			return TextureCompressor.GetRecommendedFormat(
+				dimensions,
+				TexelType.Rgba32,
+				TextureDataType.ColorSrgb,
+				Quality.Standard,
+				textureAllowsDynamicWrites: false,
+				includesMipMapGeneration: true,
+				includeUnsupportedFormats: true,
+				environmentRequiresBlockAlignedDimensions
+			);
+		}
+
+		foreach (var dimensions in new XYPair<int>[] { new(256, 256), new(1000, 500), new(1024, 12) }) {
+			Assert.AreEqual(TextureCompressionFormat.Bc7Srgb, Recommend(dimensions, environmentRequiresBlockAlignedDimensions: true));
+			Assert.AreEqual(TextureCompressionFormat.Bc7Srgb, Recommend(dimensions, environmentRequiresBlockAlignedDimensions: false));
+		}
+		foreach (var dimensions in new XYPair<int>[] { new(211, 211), new(256, 254), new(254, 256) }) {
+			Assert.AreEqual(TextureCompressionFormat.None, Recommend(dimensions, environmentRequiresBlockAlignedDimensions: true));
+			Assert.AreEqual(TextureCompressionFormat.Bc7Srgb, Recommend(dimensions, environmentRequiresBlockAlignedDimensions: false));
+		}
+	}
+
+	[Test]
 	public void ShouldMapQualityLevelsOntoMonotonicEffortLevels() {
 		var previous = Int32.MinValue;
 		foreach (var quality in new[] { Quality.VeryLow, Quality.Low, Quality.Standard, Quality.High, Quality.VeryHigh }) {

@@ -23,11 +23,7 @@ void* native_impl_window::get_window_metal_layer(WindowHandle handle) {
 #endif
 
 WindowHandle native_impl_window::create_window(int32_t width, int32_t height, int32_t xPos, int32_t yPos, int32_t renderingApiIndex) {
-#if defined(TFFR_LINUX) || defined(TFFR_MACOS)
 	Uint32 windowFlags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI;
-#else
-	Uint32 windowFlags = SDL_WINDOW_RESIZABLE;
-#endif
 	
 #if defined(TFFR_WEB)
 	(void) renderingApiIndex;

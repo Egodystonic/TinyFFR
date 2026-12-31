@@ -14,6 +14,7 @@ using Egodystonic.TinyFFR.Environment.Input;
 using Egodystonic.TinyFFR.Environment.Local;
 using Egodystonic.TinyFFR.Factory;
 using Egodystonic.TinyFFR.Factory.Local;
+using Egodystonic.TinyFFR.Rendering;
 using Egodystonic.TinyFFR.Resources;
 using Egodystonic.TinyFFR.Resources.Memory;
 using Egodystonic.TinyFFR.Testing;
@@ -82,10 +83,12 @@ class LocalResourceDirectoryTest {
 			supportProbeSurface.Dispose();
 			TestDirectoryRetrieval(n => factory.RendererBuilder.TryCreateExportableRenderSurface(name: n)!.Value);
 		}
+		else _resourceTypes.Remove(typeof(ExportableRenderSurface));
 		if (factory.RendererBuilder.TryCreateImportableRenderSurface((64, 64)) is { } importSupportProbeSurface) {
 			importSupportProbeSurface.Dispose();
 			TestDirectoryRetrieval(n => factory.RendererBuilder.TryCreateImportableRenderSurface((64, 64), name: n)!.Value);
 		}
+		else _resourceTypes.Remove(typeof(ImportableRenderSurface));
 		var boneIdx = MeshVertexSkeletal.BoneIndexArray.Create(0, 0, 0, 0);
 		var boneWgt = MeshVertexSkeletal.BoneWeightArray.Create(1f, 0f, 0f, 0f);
 		var skeletalVertices = new MeshVertexSkeletal[] {

@@ -18,9 +18,8 @@ using static Egodystonic.TinyFFR.ColorChannel;
 
 namespace Egodystonic.TinyFFR;
 
-[TestFixture, Explicit]
+[TestFixture, Explicit, IgnoredOnWeb("Loads models that are too large and slow for a browser. See WebAsyncLoadingTest.")]
 class LocalAsyncLoadingTest {
-	const float BrowserBoundingBoxTolerance = 1E-6f;
 	static readonly TimeSpan AsyncTimeout = TimeSpan.FromSeconds(60d);
 
 	static string CrateColorFile => CommonTestAssets.FindAsset("ELCrate.png");
@@ -87,11 +86,6 @@ class LocalAsyncLoadingTest {
 		var results = new List<T>();
 		foreach (var op in ops) results.Add(await LoadAsync(factory, op));
 		return results;
-	}
-
-	static void AssertBoundingBoxesEquivalent(PositionedCuboid expected, PositionedCuboid actual, string message) {
-		if (OperatingSystem.IsBrowser() && expected.Equals(actual, BrowserBoundingBoxTolerance)) return;
-		Assert.AreEqual(expected, actual, message);
 	}
 
 	static void AssertTexturesEquivalent(Texture expected, Texture actual, string context) {
@@ -593,7 +587,7 @@ class LocalAsyncLoadingTest {
 			DescribeMesh("sync ", loader, syncMesh);
 			DescribeMesh("async", loader, asyncMesh);
 
-			AssertBoundingBoxesEquivalent(syncMesh.BoundingBox, asyncMesh.BoundingBox, $"{file}: bounding boxes differ.");
+			Assert.AreEqual(syncMesh.BoundingBox, asyncMesh.BoundingBox, $"{file}: bounding boxes differ.");
 
 			var syncAnims = syncMesh.Animations.Select(a => a.GetNameAsNewStringObject()).ToList();
 			var asyncAnims = asyncMesh.Animations.Select(a => a.GetNameAsNewStringObject()).ToList();
@@ -663,7 +657,7 @@ class LocalAsyncLoadingTest {
 		Assert.AreEqual(expected.ResourceCount, actual.ResourceCount, $"{label}: total resource count differs.");
 
 		for (var i = 0; i < expected.Meshes.Count; ++i) {
-			AssertBoundingBoxesEquivalent(expected.Meshes[i].BoundingBox, actual.Meshes[i].BoundingBox, $"{label}: mesh {i} bounding box differs.");
+			Assert.AreEqual(expected.Meshes[i].BoundingBox, actual.Meshes[i].BoundingBox, $"{label}: mesh {i} bounding box differs.");
 			Assert.AreEqual(expected.Meshes[i].GetNameAsNewStringObject(), actual.Meshes[i].GetNameAsNewStringObject(), $"{label}: mesh {i} name differs.");
 			Assert.AreEqual(expected.Meshes[i].Animations.Count(), actual.Meshes[i].Animations.Count(), $"{label}: mesh {i} animation count differs.");
 			Assert.AreEqual(expected.Meshes[i].Skeleton.Nodes.Count(), actual.Meshes[i].Skeleton.Nodes.Count(), $"{label}: mesh {i} skeleton node count differs.");

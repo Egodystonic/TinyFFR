@@ -64,6 +64,7 @@ fragment {
 vertex {
     void materialVertex(inout MaterialVertexInputs material) {
         // === Begin TinyFFR Alteration ===
+        // Use the far plane, as getWorldRayFromClip() uses the near plane and distorts the sky with orthographic cameras
         material.eyeDirection.xyz = mat3(getWorldFromViewMatrix()) * (getViewFromClipMatrix() * vec4(getPosition().xy, 0.0, 1.0)).xyz;
         // === End TinyFFR Alteration ===
     }

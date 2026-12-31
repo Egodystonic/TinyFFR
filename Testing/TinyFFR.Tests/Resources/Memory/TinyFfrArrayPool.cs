@@ -12,11 +12,19 @@ class TinyFfrArrayPoolTest {
 	const int BucketLength = 64;
 	const int SimultaneousRentalCount = 5_000;
 
+	const int LargeBufferLength = TinyFfrArrayPool.LargeBufferThresholdBytes / sizeof(int) * 4;
+	const long LargeBufferSizeBytes = (long) LargeBufferLength * sizeof(int);
+
 	[SetUp]
-	public void SetUpTest() => TinyFfrArrayPool.ReleaseAllPooledMemory();
+	public void SetUpTest() => ResetPool();
 
 	[TearDown]
-	public void TearDownTest() => TinyFfrArrayPool.ReleaseAllPooledMemory();
+	public void TearDownTest() => ResetPool();
+
+	static void ResetPool() {
+		TinyFfrArrayPool.ReleaseAllPooledMemory();
+		TinyFfrArrayPool.MaxRetainedLargeBufferBytes = TinyFfrArrayPool.UnlimitedLargeBufferRetention;
+	}
 
 	[Test]
 	public void ShouldReturnArrayOfAtLeastRequestedLength() {
@@ -202,5 +210,98 @@ class TinyFfrArrayPoolTest {
 		var afterRelease = TinyFfrArrayPool<int>.Shared.Rent(elementCount);
 		Assert.That(afterRelease, Is.SameAs(array), "Large buffer was not held by ArrayPool<T>.Shared, so it is not being delegated.");
 		TinyFfrArrayPool<int>.Shared.Return(afterRelease);
+	}
+
+	[Test]
+	public void ShouldNotRetainLargeBuffersWhenRetentionIsZero() {
+		TinyFfrArrayPool.MaxRetainedLargeBufferBytes = 0L;
+
+		var array = TinyFfrArrayPool<int>.Shared.Rent(LargeBufferLength + 1);
+		Assert.AreEqual(LargeBufferLength + 1, array.Length);
+		TinyFfrArrayPool<int>.Shared.Return(array);
+		Assert.AreEqual(0L, TinyFfrArrayPool.RetainedLargeBufferBytes);
+		Assert.That(TinyFfrArrayPool<int>.Shared.Rent(LargeBufferLength + 1), Is.Not.SameAs(array));
+
+		var bucketSizedArray = TinyFfrArrayPool<int>.Shared.Rent(LargeBufferLength);
+		TinyFfrArrayPool<int>.Shared.Return(bucketSizedArray);
+		Assert.AreEqual(0L, TinyFfrArrayPool.RetainedLargeBufferBytes);
+		Assert.That(TinyFfrArrayPool<int>.Shared.Rent(LargeBufferLength), Is.Not.SameAs(bucketSizedArray));
+	}
+
+	[Test]
+	public void ShouldStillRetainSmallBuffersWhenLargeBufferRetentionIsZero() {
+		TinyFfrArrayPool.MaxRetainedLargeBufferBytes = 0L;
+
+		var array = TinyFfrArrayPool<int>.Shared.Rent(BucketLength);
+		TinyFfrArrayPool<int>.Shared.Return(array);
+		var reused = TinyFfrArrayPool<int>.Shared.Rent(BucketLength);
+		Assert.That(reused, Is.SameAs(array));
+		TinyFfrArrayPool<int>.Shared.Return(reused);
+	}
+
+	[Test]
+	public void ShouldRetainLargeBuffersOnlyUpToLimitSharedAcrossElementTypes() {
+		TinyFfrArrayPool.MaxRetainedLargeBufferBytes = LargeBufferSizeBytes * 2L;
+
+		var first = TinyFfrArrayPool<int>.Shared.Rent(LargeBufferLength);
+		var second = TinyFfrArrayPool<byte>.Shared.Rent((int) LargeBufferSizeBytes);
+		var third = TinyFfrArrayPool<int>.Shared.Rent(LargeBufferLength);
+		TinyFfrArrayPool<int>.Shared.Return(first);
+		Assert.AreEqual(LargeBufferSizeBytes, TinyFfrArrayPool.RetainedLargeBufferBytes);
+		TinyFfrArrayPool<byte>.Shared.Return(second);
+		Assert.AreEqual(LargeBufferSizeBytes * 2L, TinyFfrArrayPool.RetainedLargeBufferBytes);
+		TinyFfrArrayPool<int>.Shared.Return(third);
+		Assert.AreEqual(LargeBufferSizeBytes * 2L, TinyFfrArrayPool.RetainedLargeBufferBytes);
+
+		Assert.That(TinyFfrArrayPool<int>.Shared.Rent(LargeBufferLength - 1), Is.SameAs(first));
+		Assert.That(TinyFfrArrayPool<byte>.Shared.Rent((int) LargeBufferSizeBytes), Is.SameAs(second));
+		Assert.That(TinyFfrArrayPool<int>.Shared.Rent(LargeBufferLength), Is.Not.SameAs(third));
+		Assert.AreEqual(0L, TinyFfrArrayPool.RetainedLargeBufferBytes);
+	}
+
+	[Test]
+	public void ShouldReleaseRetainedLargeBuffersWhenReleaseValveIsPulled() {
+		TinyFfrArrayPool.MaxRetainedLargeBufferBytes = LargeBufferSizeBytes * 4L;
+
+		var arrays = Enumerable.Range(0, 3).Select(_ => TinyFfrArrayPool<int>.Shared.Rent(LargeBufferLength)).ToArray();
+		foreach (var array in arrays) TinyFfrArrayPool<int>.Shared.Return(array);
+		Assert.AreEqual(LargeBufferSizeBytes * 3L, TinyFfrArrayPool.RetainedLargeBufferBytes);
+
+		TinyFfrArrayPool.ReleaseAllPooledMemory();
+		Assert.AreEqual(0L, TinyFfrArrayPool.RetainedLargeBufferBytes);
+		Assert.IsFalse(arrays.Contains(TinyFfrArrayPool<int>.Shared.Rent(LargeBufferLength)));
+	}
+
+	[Test]
+	public void ShouldAcceptLargeBuffersReturnedAfterRetentionLimitHasChanged() {
+		TinyFfrArrayPool.MaxRetainedLargeBufferBytes = 0L;
+		var exactlySizedArray = TinyFfrArrayPool<int>.Shared.Rent(LargeBufferLength + 1);
+
+		TinyFfrArrayPool.MaxRetainedLargeBufferBytes = TinyFfrArrayPool.UnlimitedLargeBufferRetention;
+		Assert.DoesNotThrow(() => TinyFfrArrayPool<int>.Shared.Return(exactlySizedArray));
+		var sharedArray = TinyFfrArrayPool<int>.Shared.Rent(LargeBufferLength);
+
+		TinyFfrArrayPool.MaxRetainedLargeBufferBytes = LargeBufferSizeBytes;
+		Assert.DoesNotThrow(() => TinyFfrArrayPool<int>.Shared.Return(sharedArray));
+		Assert.AreEqual(LargeBufferSizeBytes, TinyFfrArrayPool.RetainedLargeBufferBytes);
+	}
+
+	[Test]
+	public void ShouldKeepRetainedLargeBufferTotalAccurateUnderContention() {
+		const int ThreadCount = 8;
+		const int IterationsPerThread = 500;
+		TinyFfrArrayPool.MaxRetainedLargeBufferBytes = LargeBufferSizeBytes * 3L;
+
+		Parallel.For(0, ThreadCount, _ => {
+			for (var i = 0; i < IterationsPerThread; ++i) {
+				var array = TinyFfrArrayPool<int>.Shared.Rent(LargeBufferLength);
+				TinyFfrArrayPool<int>.Shared.Return(array);
+			}
+		});
+
+		Assert.LessOrEqual(TinyFfrArrayPool.RetainedLargeBufferBytes, LargeBufferSizeBytes * 3L);
+		Assert.AreEqual(0L, TinyFfrArrayPool.RetainedLargeBufferBytes % LargeBufferSizeBytes);
+		TinyFfrArrayPool.ReleaseAllPooledMemory();
+		Assert.AreEqual(0L, TinyFfrArrayPool.RetainedLargeBufferBytes);
 	}
 }

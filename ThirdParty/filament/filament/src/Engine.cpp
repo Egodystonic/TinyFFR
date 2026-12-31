@@ -387,6 +387,7 @@ void Engine::flush() {
 }
 
 // === Begin TinyFFR Alteration ===
+// Runs a callback on the driver thread in command order, so TinyFFR can swap in imported surfaces safely
 void Engine::tffrEnqueueBackendCallback(void (*callback)(void*), void* userData) noexcept {
     downcast(this)->getDriverApi().queueCommand([callback, userData]() { callback(userData); });
 }

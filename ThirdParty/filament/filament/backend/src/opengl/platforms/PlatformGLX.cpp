@@ -48,6 +48,7 @@ struct GLXFunctions {
     PFNGLXMAKECONTEXTCURRENTPROC setCurrentContext;
 
     // === Begin TinyFFR Alteration ===
+    // OpenGL VSync toggle; not compiled at present, kept in case the OpenGL backend returns
     PFNGLXSWAPINTERVALEXTPROC setSwapInterval;
     // === End TinyFFR Alteration ===
 
@@ -98,6 +99,7 @@ struct X11Functions {
 
 static PFNGLXGETPROCADDRESSPROC getProcAddress;
 // === Begin TinyFFR Alteration ===
+// OpenGL VSync toggle; not compiled at present, kept in case the OpenGL backend returns
 static int vsyncParameter = 0;
 // === End TinyFFR Alteration ===
 
@@ -126,6 +128,7 @@ static bool loadLibraries() {
     g_glx.swapBuffers = (GLX_SWAP_BUFFERS)
             getProcAddress((const GLubyte*)"glXSwapBuffers");
     // === Begin TinyFFR Alteration ===
+    // OpenGL VSync toggle; not compiled at present, kept in case the OpenGL backend returns
     g_glx.setSwapInterval = (PFNGLXSWAPINTERVALEXTPROC)
             getProcAddress((const GLubyte*)"glXSwapIntervalEXT");
     // === End TinyFFR Alteration ===
@@ -252,6 +255,7 @@ Driver* PlatformGLX::createDriver(void* sharedGLContext,
     FILAMENT_CHECK_POSTCONDITION(!result) << "Unable to load OpenGL entry points.";
 
     // === Begin TinyFFR Alteration ===
+    // OpenGL VSync toggle; not compiled at present, kept in case the OpenGL backend returns
     FILAMENT_CHECK_POSTCONDITION(g_glx.setSwapInterval != nullptr) << "Could not load swap interval set function.";
     vsyncParameter = driverConfig.disableVsync ? 0 : 1;
     // === End TinyFFR Alteration ===
@@ -362,6 +366,7 @@ bool PlatformGLX::makeCurrent(ContextType type, SwapChain* drawSwapChain,
     g_glx.setCurrentContext(mGLXDisplay,
             (GLXDrawable)drawSwapChain, (GLXDrawable)readSwapChain, mGLXContext);
     // === Begin TinyFFR Alteration ===
+    // OpenGL VSync toggle; not compiled at present, kept in case the OpenGL backend returns
     g_glx.setSwapInterval(mGLXDisplay, (GLXDrawable)drawSwapChain, vsyncParameter);
     // === End TinyFFR Alteration ===
     return true;

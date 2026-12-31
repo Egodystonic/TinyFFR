@@ -79,7 +79,8 @@ sealed unsafe class LocalTextureBuilder : ITextureBuilder, ITextureImplProvider,
 			dataType,
 			compressionQuality,
 			allowsDynamicWrites,
-			generateMipMaps
+			generateMipMaps,
+			environmentRequiresBlockAlignedDimensions: _globals.CompressedTexturesMustBeBlockAligned
 		);
 
 		if (compressionFormat != TextureCompressionFormat.None && compressionQuality is { } cq) {
@@ -146,6 +147,13 @@ sealed unsafe class LocalTextureBuilder : ITextureBuilder, ITextureImplProvider,
 		}
 		if (!TextureCompressor.FormatIsSupported(compressionFormat)) {
 			throw new ArgumentException($"Texture compression format '{compressionFormat}' is not supported on this machine.", nameof(compressionFormat));
+		}
+		if (_globals.CompressedTexturesMustBeBlockAligned && !TextureCompressor.DimensionsAreBlockAligned(dimensions)) {
+			throw new ArgumentException(
+				$"Compressed textures must have a width and height that are multiples of {TextureCompressor.BlockDimension} when running in the current environment, " +
+				$"but the given dimensions are {dimensions.X}x{dimensions.Y}. Resize the texture or create it without compression.",
+				nameof(dimensions)
+			);
 		}
 
 		var maxLevelCount = TextureUtils.GetMipLevelCount(dimensions);

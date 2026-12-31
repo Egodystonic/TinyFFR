@@ -446,6 +446,7 @@ bool FRenderer::shouldRenderFrame() const noexcept {
 }
 
 // === Begin TinyFFR Alteration ===
+// Lets TinyFFR change the queued frame limit and wait for only the oldest frame, as draining the whole queue causes hitches
 void FRenderer::setFrameLatency(size_t const latency) noexcept {
     FEngine& engine = mEngine;
     FEngine::DriverApi& driver = engine.getDriverApi();
@@ -1437,6 +1438,7 @@ void FRenderer::renderJob(DriverApi& driver, LinearAllocatorArena& arena, FView&
             0, [&ppm, &driver, &view, isRenderingMultiview] {
                 // set the per-view descriptor set (always unlit, no ssr, no fog, no vsm)
                 // === Begin TinyFFR Alteration ===
+                // Detect a VSM per-view descriptor set, so the pipeline drawn with it can use the same layout
                 auto const& colorPassDescriptorSet = view.getColorPassDescriptorSet();
                 bool const useVsmDescriptorSetLayout = colorPassDescriptorSet.isVSM();
                 auto const& ds = colorPassDescriptorSet[ColorPassDescriptorSet::getIndex(false, false, false)];
@@ -1445,6 +1447,7 @@ void FRenderer::renderJob(DriverApi& driver, LinearAllocatorArena& arena, FView&
 
                 Variant::type_t variant = isRenderingMultiview ? Variant::STE : 0;
                 // === Begin TinyFFR Alteration ===
+                // Pass on which per-view layout is bound, as WebGPU rejects a mismatched pipeline
                 ppm.clearAncillaryBuffers(driver, TargetBufferFlags::DEPTH, variant, useVsmDescriptorSetLayout);
                 // === End TinyFFR Alteration ===
             });
@@ -1455,6 +1458,7 @@ void FRenderer::renderJob(DriverApi& driver, LinearAllocatorArena& arena, FView&
                 0, [&ppm, &driver, &view] {
                     // set the per-view descriptor set (always unlit, no ssr, no fog, no vsm)
                     // === Begin TinyFFR Alteration ===
+                    // Detect a VSM per-view descriptor set, so the pipeline drawn with it can use the same layout
                     auto const& colorPassDescriptorSet = view.getColorPassDescriptorSet();
                     bool const useVsmDescriptorSetLayout = colorPassDescriptorSet.isVSM();
                     auto const& ds = colorPassDescriptorSet[ColorPassDescriptorSet::getIndex(false, false, false)];
@@ -1462,6 +1466,7 @@ void FRenderer::renderJob(DriverApi& driver, LinearAllocatorArena& arena, FView&
                     ds.bind(driver, DescriptorSetBindingPoints::PER_VIEW);
 
                     // === Begin TinyFFR Alteration ===
+                    // Pass on which per-view layout is bound, as WebGPU rejects a mismatched pipeline
                     ppm.clearAncillaryBuffers(driver, TargetBufferFlags::DEPTH, 0, useVsmDescriptorSetLayout);
                     // === End TinyFFR Alteration ===
 
@@ -1484,12 +1489,14 @@ void FRenderer::renderJob(DriverApi& driver, LinearAllocatorArena& arena, FView&
                 0, [&ppm, &driver, &view]() {
                     // set the per-view descriptor set (always unlit, no ssr, no fog, no vsm)
                     // === Begin TinyFFR Alteration ===
+                    // Detect a VSM per-view descriptor set, so the pipeline drawn with it can use the same layout
                     auto const& colorPassDescriptorSet = view.getColorPassDescriptorSet();
                     bool const useVsmDescriptorSetLayout = colorPassDescriptorSet.isVSM();
                     auto const& ds = colorPassDescriptorSet[ColorPassDescriptorSet::getIndex(false, false, false)];
                     // === End TinyFFR Alteration ===
                     ds.bind(driver, DescriptorSetBindingPoints::PER_VIEW);
                     // === Begin TinyFFR Alteration ===
+                    // Pass on which per-view layout is bound, as WebGPU rejects a mismatched pipeline
                     ppm.fog(driver, useVsmDescriptorSetLayout);
                     // === End TinyFFR Alteration ===
                 });
@@ -1543,6 +1550,7 @@ void FRenderer::renderJob(DriverApi& driver, LinearAllocatorArena& arena, FView&
     // if MSAA is enabled, we end-up rendering in an intermediate buffer. This is the only case where
     // "!hasPostProcess" doesn't guarantee rendering into the swapchain.
     // === Begin TinyFFR Alteration ===
+    // These also render to an intermediate buffer; without them the scissor is offset wrongly and translucent layers vanish
     const bool useIntermediateBuffer = hasPostProcess || msaaOptions.enabled ||
             ssReflectionsOptions.enabled || hasScreenSpaceRefraction ||
             blendModeTranslucent ||

@@ -18,7 +18,7 @@ using System.Numerics;
 
 namespace Egodystonic.TinyFFR;
 
-[TestFixture, Explicit]
+[TestFixture, Explicit, IgnoredOnWeb("Expects readbacks to finish within a set number of frames. See WebRenderOutputBufferTest.")]
 class LocalRenderOutputBufferTest {
 	static readonly double MaxHslAverageDiffFraction = 0.00075d;
 	static readonly float MinHueComparisonSaturation = 0.15f;
@@ -284,15 +284,13 @@ class LocalRenderOutputBufferTest {
 			ImageUtils.SaveBitmap(bitmapFilePath, size, texels, new() { IncludeAlphaChannel = false });
 		});
 
-		var targetDumpCount = renderDumpList.Count + 1;
 		var numFramesToRender = waitExplicitly ? 1 : frameBufferCount + 1;
 		var numFramesRendered = 0;
-		await loopBuilder.RunTestLoopAsync((_, loop) => {
+		await loopBuilder.RunTestLoopAsync((_, _) => {
 			if (waitExplicitly) renderer.RenderAndWaitForGpu();
 			else renderer.Render();
 
-			if (++numFramesRendered < numFramesToRender) return true;
-			return OperatingSystem.IsBrowser() && renderDumpList.Count < targetDumpCount && loop.TotalIteratedTime < AsyncTimeout;
+			return ++numFramesRendered < numFramesToRender;
 		});
 	}
 }

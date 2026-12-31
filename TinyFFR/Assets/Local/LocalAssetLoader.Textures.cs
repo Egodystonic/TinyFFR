@@ -231,7 +231,7 @@ unsafe partial class LocalAssetLoader {
 			throw new InvalidOperationException("No file path or built-in source set in context (this is a bug in TinyFFR).");
 		}
 
-		CompressTextureIfRequested(creationMetadata, context.HeapPool, context.Self._globals.ThreadPoolWorkScheduler);
+		CompressTextureIfRequested(creationMetadata, context.HeapPool, context.Self._globals.ThreadPoolWorkScheduler, context.Self._globals.CompressedTexturesMustBeBlockAligned);
 
 		return context.GenerateResourceOnPrimaryAndWait(&CompleteTextureLoad);
 	}
@@ -244,7 +244,7 @@ unsafe partial class LocalAssetLoader {
 		data.DataType = config.DataType;
 	}
 
-	static void CompressTextureIfRequested(TextureCreationMetadata data, ThreadSafeHeapPoolWrapper heapPool, IJobExecutionFacade jobExecutionFacade) {
+	static void CompressTextureIfRequested(TextureCreationMetadata data, ThreadSafeHeapPoolWrapper heapPool, IJobExecutionFacade jobExecutionFacade, bool dimensionsMustBeBlockAligned) {
 		var sourceTexelType = data.IsRgba ? TexelType.Rgba32 : TexelType.Rgb24;
 		var format = TextureCompressor.GetRecommendedFormat(
 			data.Dimensions,
@@ -252,7 +252,8 @@ unsafe partial class LocalAssetLoader {
 			data.DataType,
 			data.CompressionQuality,
 			data.AllowsDynamicWrites,
-			data.GenerateMipMaps
+			data.GenerateMipMaps,
+			environmentRequiresBlockAlignedDimensions: dimensionsMustBeBlockAligned
 		);
 		if (format == TextureCompressionFormat.None) return;
 

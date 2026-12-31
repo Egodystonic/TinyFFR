@@ -62,15 +62,15 @@ void native_impl_init::notify_of_log_msg(const char* msg, int32_t level) {
 	log_delegate(msg == nullptr ? "" : msg, level);
 }
 
-void native_impl_init::on_factory_build(interop_bool enableVsync, uint32_t commandBufferSizeMb, interop_bool furtherReduceMemoryUsage, int32_t renderingApiIndex, filament::backend::swapchain_recreation_notify_delegate swapchainRecreationHintCallback) {
+void native_impl_init::on_factory_build(interop_bool enableVsync, uint32_t commandBufferSizeMb, uint32_t minCommandBufferSizeMb, uint32_t perRenderPassArenaSizeMb, uint32_t driverHandleArenaSizeMb, uint32_t perFrameCommandsSizeMb, int32_t renderingApiIndex, filament::backend::swapchain_recreation_notify_delegate swapchainRecreationHintCallback) {
 	vsync_enabled = enableVsync;
 
 	auto config = filament::Engine::Config{
-		.commandBufferSizeMB = commandBufferSizeMb * 5U, // x5 because we allow up to 5x frame queue
-		.perRenderPassArenaSizeMB = furtherReduceMemoryUsage ? 3U : 70U,
-		.driverHandleArenaSizeMB = furtherReduceMemoryUsage ? 8U : 128U,
-		.minCommandBufferSizeMB = commandBufferSizeMb,
-		.perFrameCommandsSizeMB = furtherReduceMemoryUsage ? 2U : 35U,
+		.commandBufferSizeMB = commandBufferSizeMb,
+		.perRenderPassArenaSizeMB = perRenderPassArenaSizeMb,
+		.driverHandleArenaSizeMB = driverHandleArenaSizeMb,
+		.minCommandBufferSizeMB = minCommandBufferSizeMb,
+		.perFrameCommandsSizeMB = perFrameCommandsSizeMb,
 		.disableVsync = enableVsync ? false : true,
 		.swapchainRecreationHintCallback = swapchainRecreationHintCallback
 	};
@@ -104,8 +104,8 @@ void native_impl_init::on_factory_build(interop_bool enableVsync, uint32_t comma
 
 	native_impl_texture_compression::initialize_encoders();
 }
-StartExportedFunc(on_factory_build, interop_bool enableVsync, uint32_t commandBufferSizeMb, interop_bool furtherReduceMemoryUsage, int32_t renderingApiIndex, filament::backend::swapchain_recreation_notify_delegate swapchainRecreationHintCallback) {
-	native_impl_init::on_factory_build(enableVsync, commandBufferSizeMb, furtherReduceMemoryUsage, renderingApiIndex, swapchainRecreationHintCallback);
+StartExportedFunc(on_factory_build, interop_bool enableVsync, uint32_t commandBufferSizeMb, uint32_t minCommandBufferSizeMb, uint32_t perRenderPassArenaSizeMb, uint32_t driverHandleArenaSizeMb, uint32_t perFrameCommandsSizeMb, int32_t renderingApiIndex, filament::backend::swapchain_recreation_notify_delegate swapchainRecreationHintCallback) {
+	native_impl_init::on_factory_build(enableVsync, commandBufferSizeMb, minCommandBufferSizeMb, perRenderPassArenaSizeMb, driverHandleArenaSizeMb, perFrameCommandsSizeMb, renderingApiIndex, swapchainRecreationHintCallback);
 	EndExportedFunc
 }
 void native_impl_init::on_factory_teardown() {

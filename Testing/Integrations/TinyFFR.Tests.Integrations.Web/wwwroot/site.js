@@ -4,6 +4,7 @@ const windowTitle = document.getElementById('window-title');
 const testList = document.getElementById('tests');
 const requestedTestName = new URLSearchParams(window.location.search).get('test');
 const runtimeExitedMessage = '.NET runtime already exited';
+const pendingLogLines = document.createDocumentFragment();
 const siteState = window.tffrTestSite = { state: 'loading', text: '', errors: [], log: [], tests: [] };
 
 export function getRequestedTestName() {
@@ -40,8 +41,13 @@ export function appendLog(text, isError = false) {
 	const line = document.createElement('div');
 	line.textContent = text;
 	if (isError) line.className = 'error';
+	if (!pendingLogLines.hasChildNodes()) requestAnimationFrame(showPendingLogLines);
+	pendingLogLines.append(line);
+}
+
+function showPendingLogLines() {
 	const isScrolledToEnd = log.scrollTop + log.clientHeight >= log.scrollHeight - 4;
-	log.append(line);
+	log.append(pendingLogLines);
 	if (isScrolledToEnd) log.scrollTop = log.scrollHeight;
 }
 

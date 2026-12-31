@@ -152,6 +152,7 @@ Platform::DriverConfig getDriverConfig(FEngine* instance) {
         .metalDisablePanicOnDrawableFailure =
                 instance->getConfig().metalDisablePanicOnDrawableFailure,
         // === Begin TinyFFR Alteration ===
+        // Carries TinyFFR's VSync choice and swapchain recreation callback, which Filament has no options for
         .disableVsync = instance->getConfig().disableVsync,
         .swapchainRecreationHintCallback = instance->getConfig().swapchainRecreationHintCallback,
         // === End TinyFFR Alteration ===

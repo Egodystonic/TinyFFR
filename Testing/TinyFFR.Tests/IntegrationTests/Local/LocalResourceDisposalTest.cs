@@ -23,7 +23,7 @@ using Egodystonic.TinyFFR.World;
 
 namespace Egodystonic.TinyFFR;
 
-[TestFixture, Explicit]
+[TestFixture, Explicit, IgnoredOnWeb("Calls ApplicationLoop.IterateOnce(), which has to block the thread. See WebResourceDisposalTest.")]
 class LocalResourceDisposalTest {
 	char[] _nameDestinationBuffer = null!;
 
@@ -71,7 +71,7 @@ class LocalResourceDisposalTest {
 			v => _ = v.Input,
 			v => _ = v.TimeUntilNextIteration,
 			v => _ = v.TotalIteratedTime,
-			v => _ = v.TryIterateOnce(out _),
+			v => _ = v.IterateOnce(),
 			v => _ = v.TryIterateOnce(out _)
 		};
 		AssertUseAfterDisposalThrowsException(loopBuilder.CreateLoop(), objectIsAlreadyDisposed: false, loopActions);

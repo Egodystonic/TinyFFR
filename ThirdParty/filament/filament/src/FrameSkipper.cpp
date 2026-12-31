@@ -95,6 +95,7 @@ size_t FrameSkipper::getFrameToSkipCount() const noexcept {
 }
 
 // === Begin TinyFFR Alteration ===
+// Lets TinyFFR change the queued frame limit and wait for only the oldest frame, as draining the whole queue causes hitches
 void FrameSkipper::setLatency(DriverApi& driver, size_t const latency) noexcept {
     size_t const newLatency = std::clamp(latency, size_t(1), MAX_FRAME_LATENCY) - 1;
     size_t const oldLatency = mLatency;

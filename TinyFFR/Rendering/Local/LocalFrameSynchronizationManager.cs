@@ -134,6 +134,7 @@ static unsafe class LocalFrameSynchronizationManager {
 	}
 
 	public static void QueueResourceDisposal(bool permitStalling, UIntPtr handle, delegate*<UIntPtr, InteropResult> callback) {
+		LocalNativeUtils.PrepareToQueueCommands();
 		var qrc = new QueuedResourceCallback(handle, callback);
 
 		// If there are no renderers registered we won't get any fences, so just dispose straight away

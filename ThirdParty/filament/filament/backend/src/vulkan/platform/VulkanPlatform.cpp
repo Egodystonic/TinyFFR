@@ -65,6 +65,7 @@ struct VulkanPlatformPrivate {
 
     int64_t mPresentationTime = 0;
     // === Begin TinyFFR Alteration ===
+    // Carries TinyFFR's VSync choice and swapchain recreation callback, which Filament has no options for
     bool mDisableVSync = false;
     swapchain_recreation_notify_delegate mSwapchainRecreationHintCallback = nullptr;
     // === End TinyFFR Alteration ===
@@ -312,6 +313,7 @@ ExtensionSet getInstanceExtensions(ExtensionSet const& externallyRequiredExts,
 }
 
 // === Begin TinyFFR Alteration ===
+// Lets TinyFFR request the extra device extensions needed to share textures with UI frameworks
 ExtensionSet getDeviceExtensions(VkPhysicalDevice device, bool enableDebugUtils = false,
         ExtensionSet const& enabledLayers = {}, ExtensionSet const& externallyRequiredExts = {}) {
 // === End TinyFFR Alteration ===
@@ -384,6 +386,7 @@ ExtensionSet getDeviceExtensions(VkPhysicalDevice device, bool enableDebugUtils 
             }
 
             // === Begin TinyFFR Alteration ===
+            // Lets TinyFFR request the extra device extensions needed to share textures with UI frameworks
             if (setContains(TARGET_EXTS, name) || setContains(externallyRequiredExts, name) ||
                     (enableDebugUtils && name == VK_EXT_DEBUG_MARKER_EXTENSION_NAME)) {
             // === End TinyFFR Alteration ===
@@ -680,6 +683,7 @@ Driver* VulkanPlatform::createDriver(void* sharedContext,
     }
 
     // === Begin TinyFFR Alteration ===
+    // Carries TinyFFR's VSync choice and swapchain recreation callback, which Filament has no options for
     mImpl->mDisableVSync = driverConfig.disableVsync;
     mImpl->mSwapchainRecreationHintCallback = driverConfig.swapchainRecreationHintCallback;
     // === End TinyFFR Alteration ===
@@ -818,6 +822,7 @@ Driver* VulkanPlatform::createDriver(void* sharedContext,
     // assume any extensions.
     if (!mImpl->mSharedContext) {
         // === Begin TinyFFR Alteration ===
+        // Lets TinyFFR request the extra device extensions needed to share textures with UI frameworks
         deviceExts = getDeviceExtensions(mImpl->mPhysicalDevice, enableDebugUtils,
                 mImpl->mEnabledLayers, getRequiredDeviceExtensions());
         // === End TinyFFR Alteration ===
@@ -1011,6 +1016,7 @@ SwapChainPtr VulkanPlatform::createSwapChain(void* nativeWindow, uint64_t flags,
     VulkanPlatformSurfaceSwapChain* swapchain = new VulkanPlatformSurfaceSwapChain(mImpl->mContext,
             mImpl->mPhysicalDevice, mImpl->mDevice, mImpl->mGraphicsQueueHandle, mImpl->mInstance,
             // === Begin TinyFFR Alteration ===
+            // Carries TinyFFR's VSync choice and swapchain recreation callback, which Filament has no options for
             surface, fallbackExtent, nativeWindow, flags, mImpl->mDisableVSync, mImpl->mSwapchainRecreationHintCallback);
             // === End TinyFFR Alteration ===
     return swapchain;

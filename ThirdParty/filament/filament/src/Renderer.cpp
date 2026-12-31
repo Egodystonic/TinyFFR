@@ -125,6 +125,7 @@ size_t Renderer::getFrameToSkipCount() const noexcept {
 }
 
 // === Begin TinyFFR Alteration ===
+// Lets TinyFFR change the queued frame limit and wait for only the oldest frame, as draining the whole queue causes hitches
 void Renderer::setFrameLatency(size_t latency) noexcept {
     downcast(this)->setFrameLatency(latency);
 }

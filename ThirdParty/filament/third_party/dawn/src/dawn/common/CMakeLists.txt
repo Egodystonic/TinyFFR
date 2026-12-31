@@ -162,6 +162,7 @@ if (DAWN_ENABLE_VULKAN)
 endif ()
 
 # === Begin TinyFFR Alteration ===
+# Only Dawn's tests use DRMUtils, so do not require the gbm.h system header otherwise
 if (DAWN_ENABLE_VULKAN AND UNIX AND NOT ANDROID AND NOT APPLE AND DAWN_BUILD_TESTS)
 # === End TinyFFR Alteration ===
     list(APPEND private_headers

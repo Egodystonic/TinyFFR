@@ -30,10 +30,14 @@ static unsafe class LocalNativeUtils {
 	static readonly ArrayPoolBackedMap<nuint, ActiveBufferData> _activeTemporaryBuffers = new();
 
 	public const string NativeLibName = "TinyFFR.Native";
+	public const long MaxEstimatedCommandSizeBytesPerOperation = 1024L;
 	static bool _nativeLibInitialized = false;
 	static bool _sdlInitialized = false;
 	static nuint _nextTemporaryBufferId = 0;
 	static int _bufferDeallocationDepth = 0;
+	static long _queuedCommandFlushThresholdBytes = Int64.MaxValue;
+
+	public static long EstimatedQueuedCommandSizeBytes { get; private set; }
 
 	[DllImport(NativeLibName, EntryPoint = "get_err_buffer")]
 	static extern byte* GetErrorBuffer();
@@ -95,6 +99,28 @@ static unsafe class LocalNativeUtils {
 	[DllImport(NativeLibName, EntryPoint = "flush_pending_uploads")]
 	static extern InteropResult FlushPendingUploads(InteropBool waitForCompletion);
 
+	public static void EnableQueuedCommandFlushing(long guaranteedCommandBufferSizeBytes) {
+		_queuedCommandFlushThresholdBytes = guaranteedCommandBufferSizeBytes / 2L;
+		EstimatedQueuedCommandSizeBytes = 0L;
+	}
+
+	public static void DisableQueuedCommandFlushing() {
+		_queuedCommandFlushThresholdBytes = Int64.MaxValue;
+		EstimatedQueuedCommandSizeBytes = 0L;
+	}
+
+	public static void PrepareToQueueCommands() {
+		if (EstimatedQueuedCommandSizeBytes >= _queuedCommandFlushThresholdBytes && _bufferDeallocationDepth == 0) FlushQueuedCommands(false);
+		EstimatedQueuedCommandSizeBytes += MaxEstimatedCommandSizeBytesPerOperation;
+	}
+
+	public static void RecordQueuedCommandPayload(int payloadSizeBytes) => EstimatedQueuedCommandSizeBytes += payloadSizeBytes;
+
+	static void FlushQueuedCommands(bool waitForCompletion) {
+		EstimatedQueuedCommandSizeBytes = 0L;
+		FlushPendingUploads(waitForCompletion).ThrowIfFailure();
+	}
+
 	[UnmanagedCallersOnly]
 	static void DeallocateRentedBufferFromNativeCaller(nuint bufferId) => DeallocateRentedBuffer(bufferId);
 
@@ -117,12 +143,12 @@ static unsafe class LocalNativeUtils {
 	static void ReleaseCompletedUploadsIfOverBudget(ILocalGpuHoldingBufferAllocator allocator, int sizeBytes, bool permitStalling) {
 		var pool = allocator.GpuHoldingBufferPool;
 		if (pool.CurrentlyLeasedTotalBytes + sizeBytes <= allocator.GpuHoldingBufferFlushThresholdBytes) return;
-		FlushPendingUploads(false).ThrowIfFailure();
+		FlushQueuedCommands(false);
 		
 		var shouldStall = permitStalling 
 					&& !LocalFrameSynchronizationManager.IsInMultiRenderFrameScope
 					&& pool.CurrentlyLeasedTotalBytes + sizeBytes > Int64.Max(allocator.GpuHoldingBufferStallThresholdBytes, 2L * sizeBytes);
-		if (shouldStall) FlushPendingUploads(true).ThrowIfFailure();
+		if (shouldStall) FlushQueuedCommands(true);
 	}
 
 	[UnmanagedCallersOnly]
@@ -181,8 +207,9 @@ static unsafe class LocalNativeUtils {
 
 	public static TemporaryLoadSpaceBuffer CreateGpuHoldingBuffer(ILocalGpuHoldingBufferAllocator allocator, int sizeBytes, delegate* managed<nuint, Span<byte>, void> optionalReadbackFunc) {
 		ObjectDisposedException.ThrowIf(allocator.IsDisposed, allocator);
-		if (optionalReadbackFunc == null && _bufferDeallocationDepth == 0) {
-			ReleaseCompletedUploadsIfOverBudget(allocator, sizeBytes, allocator.PermitStallingOnUpload);
+		if (optionalReadbackFunc == null) {
+			PrepareToQueueCommands();
+			if (_bufferDeallocationDepth == 0) ReleaseCompletedUploadsIfOverBudget(allocator, sizeBytes, allocator.PermitStallingOnUpload);
 		}
 		var bufferId = _nextTemporaryBufferId++;
 		var rental = allocator.GpuHoldingBufferPool.Rent(sizeBytes);

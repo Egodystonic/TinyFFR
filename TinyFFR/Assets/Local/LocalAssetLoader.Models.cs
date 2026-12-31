@@ -289,6 +289,7 @@ unsafe partial class LocalAssetLoader : IResourceDirectory<Model> {
 		var creationConfig = config.CreationConfig;
 		var readConfig = config.ReadConfig;
 		context.CurrentSubMeshData.TextureRegistry.JobExecutionFacade = self._globals.ThreadPoolWorkScheduler;
+		context.CurrentSubMeshData.TextureRegistry.CompressedTexturesMustBeBlockAligned = self._globals.CompressedTexturesMustBeBlockAligned;
 
 		try {
 			var pathBuffer = self.AssetFilePathBuffer;

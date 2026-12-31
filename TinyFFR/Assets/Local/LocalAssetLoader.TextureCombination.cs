@@ -416,7 +416,7 @@ unsafe partial class LocalAssetLoader {
 			TextureUtils.ProcessTexture(destSpan, destDimensions, creationConfig.ProcessingToApply);
 		}
 
-		CompressTextureIfRequested(data, context.HeapPool, context.Self._globals.ThreadPoolWorkScheduler);
+		CompressTextureIfRequested(data, context.HeapPool, context.Self._globals.ThreadPoolWorkScheduler, context.Self._globals.CompressedTexturesMustBeBlockAligned);
 
 		return context.GenerateResourceOnPrimaryAndWait(&CompleteTextureLoad);
 	}

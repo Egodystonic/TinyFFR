@@ -87,6 +87,7 @@ struct VulkanPlatformSurfaceSwapChain : public VulkanPlatformSwapChainBase {
     VulkanPlatformSurfaceSwapChain(VulkanContext const& context, VkPhysicalDevice physicalDevice,
             VkDevice device, VkQueue queue, VkInstance instance, VkSurfaceKHR surface,
             // === Begin TinyFFR Alteration ===
+            // Carries TinyFFR's VSync choice and swapchain recreation callback, which Filament has no options for
             VkExtent2D fallbackExtent, void* nativeWindow, uint64_t flags, bool disableVSync, swapchain_recreation_notify_delegate swapchainRecreationHintCallback);
             // === End TinyFFR Alteration ===
 
@@ -136,6 +137,7 @@ private:
     bool const mHasStencil = false;
     bool const mIsProtected = false;
     // === Begin TinyFFR Alteration ===
+    // Carries TinyFFR's VSync choice and swapchain recreation callback, which Filament has no options for
     bool const mDisableVSync = false;
     swapchain_recreation_notify_delegate const mSwapchainRecreationHintCallback = nullptr;
     // === End TinyFFR Alteration ===

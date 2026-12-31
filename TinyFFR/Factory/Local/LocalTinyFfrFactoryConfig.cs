@@ -1,6 +1,7 @@
 ﻿// Created on 2024-10-02 by Ben Bowen
 // (c) Egodystonic / TinyFFR 2024
 
+using Egodystonic.TinyFFR.Resources.Memory;
 using Egodystonic.TinyFFR.Threading;
 using Microsoft.Extensions.Logging;
 
@@ -11,9 +12,13 @@ namespace Egodystonic.TinyFFR.Factory.Local;
 /// </summary>
 public enum MemoryUsageRubric {
 	/// <summary>
-	/// TinyFFR is permitted to use as much memory as it deems necessary to provide a high performance threshold.  
+	/// TinyFFR will automatically adjust the memory profile according to the host environment.  
 	/// </summary>
-	Standard = 0,
+	/// <remarks>
+	/// Currently, selecting this value means desktop users will get an <see cref="Unrestricted"/> profile while
+	/// web/browser users will get the <see cref="UseSignificantlyLessMemory"/> profile.
+	/// </remarks>
+	Recommended = 0,
 	/// <summary>
 	/// TinyFFR will reduce its memory footprint at the potential cost of performance.
 	/// </summary>
@@ -21,13 +26,55 @@ public enum MemoryUsageRubric {
 	/// <summary>
 	/// TinyFFR will use as little memory as possible, regardless of the performance cost.
 	/// </summary>
-	UseSignificantlyLessMemory = 2
+	UseSignificantlyLessMemory = 2,
+	/// <summary>
+	/// TinyFFR is permitted to use as much memory as it deems necessary to provide a high performance threshold.  
+	/// </summary>
+	Unrestricted = 3
+}
+
+static class MemoryUsageRubricExtensions {
+	const uint MaxQueuedFrames = 5U;
+	const uint StandardDriverHandleArenaSizeMb = 128U;
+	const uint ReducedDriverHandleArenaSizeMb = 32U;
+
+	public const long BytesPerMb = 1024L * 1024L;
+
+	public readonly record struct QuantifiedMemoryUsageRubric(
+		uint MinCommandBufferSizeMb, uint CommandBufferSizeMb, uint PerRenderPassArenaSizeMb, uint DriverHandleArenaSizeMb, uint PerFrameCommandsSizeMb,
+		long MaxRetainedUploadMemoryBytes, long UploadMemoryBufferFlushThresholdBytes, long UploadMemoryBufferStallThresholdBytes, long MaxRetainedLargeBufferBytes
+	);
+
+	public static QuantifiedMemoryUsageRubric Quantify(this MemoryUsageRubric @this, bool inBrowserEnvironment) {
+		return @this switch {
+			MemoryUsageRubric.Unrestricted => new(
+				50U, 50U * MaxQueuedFrames, 70U, StandardDriverHandleArenaSizeMb, 35U,
+				LocalTinyFfrFactoryConfig.DefaultMaxRetainedUploadMemoryBytes,
+				LocalTinyFfrFactoryConfig.DefaultUploadMemoryBufferFlushThresholdBytes,
+				LocalTinyFfrFactoryConfig.DefaultUploadMemoryBufferStallThresholdBytes,
+				TinyFfrArrayPool.UnlimitedLargeBufferRetention
+			),
+			MemoryUsageRubric.UseLessMemory => new(
+				15U, 15U * MaxQueuedFrames, 70U, inBrowserEnvironment ? ReducedDriverHandleArenaSizeMb : StandardDriverHandleArenaSizeMb, 35U,
+				128L * BytesPerMb, 128L * BytesPerMb, 512L * BytesPerMb, 128L * BytesPerMb
+			),
+			MemoryUsageRubric.UseSignificantlyLessMemory => new(
+				2U, 2U * MaxQueuedFrames, 3U, 8U, 2U,
+				16L * BytesPerMb, 32L * BytesPerMb, 128L * BytesPerMb, 0L
+			),
+			_ => inBrowserEnvironment ? MemoryUsageRubric.UseSignificantlyLessMemory.Quantify(inBrowserEnvironment) : MemoryUsageRubric.Unrestricted.Quantify(inBrowserEnvironment),
+		};
+	}
 }
 
 /// <summary>
 /// Object used to configure a <see cref="Egodystonic.TinyFFR.Factory.Local.LocalTinyFfrFactory"/>'s general settings.
 /// </summary>
 public sealed class LocalTinyFfrFactoryConfig {
+	readonly long? _maxRetainedUploadMemoryBytes;
+	readonly long? _uploadMemoryBufferFlushThresholdBytes;
+	readonly long? _uploadMemoryBufferStallThresholdBytes;
+
 	/// <summary>
 	/// The default value for <see cref="MaxRetainedUploadMemoryBytes"/>: <c>536,870,912</c> (512 MB).
 	/// </summary>
@@ -47,7 +94,7 @@ public sealed class LocalTinyFfrFactoryConfig {
 	/// <summary>
 	/// The default value for <see cref="MemoryUsageRubric"/>: <c>Standard</c>.
 	/// </summary>
-	public static readonly MemoryUsageRubric DefaultMemoryUsageRubric = MemoryUsageRubric.Standard;
+	public static readonly MemoryUsageRubric DefaultMemoryUsageRubric = MemoryUsageRubric.Recommended;
 	/// <summary>
 	/// The default value for <see cref="EnhanceSecurity"/>: <c>false</c>.
 	/// </summary>
@@ -71,12 +118,12 @@ public sealed class LocalTinyFfrFactoryConfig {
 	/// </remarks>
 	/// <exception cref="ArgumentOutOfRangeException">Thrown if negative.</exception>
 	public long MaxRetainedUploadMemoryBytes {
-		get;
+		get => _maxRetainedUploadMemoryBytes ?? QuantifiedMemoryUsage.MaxRetainedUploadMemoryBytes;
 		init {
 			ArgumentOutOfRangeException.ThrowIfNegative(value);
-			field = value;
+			_maxRetainedUploadMemoryBytes = value;
 		}
-	} = DefaultMaxRetainedUploadMemoryBytes;
+	}
 
 	/// <summary>
 	/// How long memory kept for reuse after uploading data to the GPU (see <see cref="MaxRetainedUploadMemoryBytes"/>) may go unused
@@ -106,12 +153,12 @@ public sealed class LocalTinyFfrFactoryConfig {
 	/// </remarks>
 	/// <exception cref="ArgumentOutOfRangeException">Thrown if not positive.</exception>
 	public long UploadMemoryBufferFlushThresholdBytes {
-		get;
+		get => _uploadMemoryBufferFlushThresholdBytes ?? Int64.Min(QuantifiedMemoryUsage.UploadMemoryBufferFlushThresholdBytes, _uploadMemoryBufferStallThresholdBytes ?? Int64.MaxValue);
 		init {
 			ArgumentOutOfRangeException.ThrowIfNegativeOrZero(value);
-			field = value;
+			_uploadMemoryBufferFlushThresholdBytes = value;
 		}
-	} = DefaultUploadMemoryBufferFlushThresholdBytes;
+	}
 
 	/// <summary>
 	/// Once this many bytes of data are waiting to be uploaded to the GPU, TinyFFR waits for the GPU to catch up before continuing, which
@@ -123,12 +170,12 @@ public sealed class LocalTinyFfrFactoryConfig {
 	/// </remarks>
 	/// <exception cref="ArgumentOutOfRangeException">Thrown if not positive.</exception>
 	public long UploadMemoryBufferStallThresholdBytes {
-		get;
+		get => _uploadMemoryBufferStallThresholdBytes ?? Int64.Max(QuantifiedMemoryUsage.UploadMemoryBufferStallThresholdBytes, _uploadMemoryBufferFlushThresholdBytes ?? 0L);
 		init {
 			ArgumentOutOfRangeException.ThrowIfNegativeOrZero(value);
-			field = value;
+			_uploadMemoryBufferStallThresholdBytes = value;
 		}
-	} = DefaultUploadMemoryBufferStallThresholdBytes;
+	}
 
 	/// <summary>
 	/// Setting this property allows you to moderate how much RAM TinyFFR uses (at the cost of its performance ceiling).
@@ -189,6 +236,8 @@ public sealed class LocalTinyFfrFactoryConfig {
 	public bool HeadlessMode { get; init; } = DefaultHeadlessMode;
 
 	public bool BrowserMode { get; init; } = DefaultBrowserMode;
+
+	internal MemoryUsageRubricExtensions.QuantifiedMemoryUsageRubric QuantifiedMemoryUsage => MemoryUsageRubric.Quantify(BrowserMode);
 
 	/// <summary>
 	/// The <see cref="ILogger"/> that TinyFFR will send its log output to while the factory is live.

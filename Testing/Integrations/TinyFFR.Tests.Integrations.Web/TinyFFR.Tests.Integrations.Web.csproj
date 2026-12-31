@@ -41,6 +41,10 @@
     <WasmFilesToIncludeInFileSystem Include="models/BoxTextured.glb" />
   </ItemGroup>
 
+  <Target Name="DeleteUnusedDotnetJsThatHidesDotnetCommandInPublishFolder" AfterTargets="Publish">
+    <Delete Files="$(PublishDir)dotnet.js" />
+  </Target>
+
   <Target Name="ReportMissingWebNativeLibraries" BeforeTargets="Build" Condition="!Exists('$(TinyFfrWebNativeDir)')">
     <Message Importance="high" Text="$(MSBuildProjectName) was compiled without the web native libraries, so it will not run in a browser. See the Web section of BUILDING.md." />
   </Target>
